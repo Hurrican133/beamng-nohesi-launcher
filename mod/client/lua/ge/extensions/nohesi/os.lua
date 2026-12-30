@@ -55,6 +55,14 @@ local C = {
 
 local S = {
   useVanillaMenu = false,
+  vueRoutesReady = false,
+  pendingRedirectToMain = false,
+  redirectRetries = 0,
+  redirectDelay = 0,
+  pendingHudReapply = false,
+  hudReapplyDelay = 0,
+  userOverrodeHudLayout = false,
+  pauseRouteActive = false,
   lastServerLoaded = false,
   lastServer = {
     ip = C.DEFAULT_IP,
@@ -118,17 +126,41 @@ end
 local function navigateRoute(routeName, params)
   local target = trim(routeName)
   if target == "" then
-    return false
+    return false, nil
   end
   if type(extensions) == "table" and extensions.ui_router and type(extensions.ui_router.navigate) == "function" then
-    local ok, err = pcall(extensions.ui_router.navigate, target, type(params) == "table" and params or {})
+    local ok, res = pcall(extensions.ui_router.navigate, target, type(params) == "table" and params or {})
     if not ok then
-      logWarn("ui_router.navigate('" .. target .. "') failed: " .. tostring(err))
-      return false
+      logWarn("ui_router.navigate('" .. target .. "') failed: " .. tostring(res))
+      return false, res
     end
-    return true
+    if type(res) == "table" and res.result == false then
+      return false, res
+    end
+    return true, res
+  end
+  return false, nil
+end
+
+local function setPauseRoute(routeName)
+  if type(extensions) == "table" and extensions.ui_menuManager and type(extensions.ui_menuManager.setPauseRoute) == "function" then
+    local ok, err = pcall(extensions.ui_menuManager.setPauseRoute, routeName)
+    if ok then
+      S.pauseRouteActive = (type(routeName) == "string" and routeName ~= "")
+      return true
+    else
+      logWarn("ui_menuManager.setPauseRoute(" .. tostring(routeName) .. ") failed: " .. tostring(err))
+    end
+  end
+  if routeName == nil or routeName == "" then
+    S.pauseRouteActive = false
   end
   return false
+end
+
+local function clearMissionPauseRoute()
+  setPauseRoute(nil)
+  S.pauseRouteActive = false
 end
 
 local function normalizePreviewUrl(raw)
@@ -355,21 +387,27 @@ end
 
 function M.openMainMenu()
   S.useVanillaMenu = false
-  return navigateRoute("nohesiMain")
+  S.pendingRedirectToMain = false
+  return (navigateRoute("nohesiMain", {}))
 end
 
 function M.openVanillaMenu()
   S.useVanillaMenu = true
-  return navigateRoute("menu")
+  S.pendingRedirectToMain = false
+  return (navigateRoute("menu", {}))
+end
+
+function M.openVanillaPause()
+  return (navigateRoute("pause", {}))
 end
 
 function M.toggleHub()
   local route = getCurrentRouteName()
   if isInMission() then
     if route == "nohesiOS" then
-      return navigateRoute("play")
+      return (navigateRoute("play", {}))
     end
-    return navigateRoute("nohesiOS")
+    return (navigateRoute("nohesiOS", {}))
   else
     if route == "nohesiMain" then
       return M.openVanillaMenu()
@@ -380,21 +418,56 @@ end
 
 function M.openHub()
   if isInMission() then
-    return navigateRoute("nohesiOS")
+    return (navigateRoute("nohesiOS", {}))
   end
   return M.openMainMenu()
 end
 
 function M.closeHub()
   if isInMission() then
-    return navigateRoute("play")
+    return (navigateRoute("play", {}))
   end
   S.useVanillaMenu = true
-  return navigateRoute("menu")
+  S.pendingRedirectToMain = false
+  return (navigateRoute("menu", {}))
 end
 
 function M.shouldAutoOpenNoHesiMain()
   return (not S.useVanillaMenu) and (not isInMission())
+end
+
+function M.onVueRoutesRegistered()
+  S.vueRoutesReady = true
+  S.redirectRetries = 0
+  S.redirectDelay = 0
+
+  if isInMission() then
+    setPauseRoute("nohesiOS")
+  else
+    clearMissionPauseRoute()
+    if getCurrentRouteName() == "menu" and M.shouldAutoOpenNoHesiMain() then
+      S.pendingRedirectToMain = true
+      S.redirectRetries = 0
+      S.redirectDelay = 0
+    end
+  end
+
+  local shouldAuto = M.shouldAutoOpenNoHesiMain()
+  logInfo("Vue routes registered (inMission=" .. tostring(isInMission()) .. ", shouldAutoOpen=" .. tostring(shouldAuto) .. ").")
+  return {
+    ok = true,
+    shouldAutoOpen = shouldAuto,
+  }
+end
+
+function M.onVueRoutesUnregistered()
+  S.vueRoutesReady = false
+  S.pendingRedirectToMain = false
+  S.redirectRetries = 0
+  S.redirectDelay = 0
+  clearMissionPauseRoute()
+  logInfo("Vue routes unregistered.")
+  return { ok = true }
 end
 
 function M.openBeamngOptions()
@@ -536,15 +609,17 @@ function M.connectBeamMP(ip, port, name)
 
   local mpNet = getBeamMPNet()
   if mpNet and type(mpNet.connectToServer) == "function" then
-    local ok, err = pcall(mpNet.connectToServer, cleanIp, portNum, srvName, false)
-    if ok then
+    S.useVanillaMenu = false
+    local ok, res = pcall(mpNet.connectToServer, cleanIp, portNum, srvName, false)
+    if ok and res ~= false then
       logInfo("BeamMP direct connect -> " .. cleanIp .. ":" .. tostring(portNum))
       return { ok = true, ip = cleanIp, port = portNum, name = srvName }
     end
-    logWarn("MPCoreNetwork.connectToServer failed: " .. tostring(err))
+    local errMsg = (not ok) and tostring(res) or "Ligação recusada pelo BeamMP."
+    logWarn("MPCoreNetwork.connectToServer failed: " .. errMsg)
     return {
       ok = false,
-      error = "Falha ao ligar ao servidor BeamMP: " .. tostring(err),
+      error = "Falha ao ligar ao servidor BeamMP: " .. errMsg,
     }
   end
 
@@ -669,22 +744,24 @@ function M.startSolo(levelName, spawnPointName, starterModel)
   end
 
   if fr and type(fr.startFreeroamByName) == "function" then
-    local ok, err = pcall(fr.startFreeroamByName, lvl, spArg)
-    if ok then
+    local ok, res = pcall(fr.startFreeroamByName, lvl, spArg)
+    if ok and res ~= false then
       logInfo("Starting solo freeroam: " .. lvl .. (spArg and (" @ " .. spArg) or ""))
       return { ok = true }
     end
-    logWarn("freeroam_freeroam.startFreeroamByName failed: " .. tostring(err))
-    return { ok = false, error = tostring(err) }
+    local errMsg = (not ok) and tostring(res) or ("Não foi possível iniciar o mapa '" .. lvl .. "'.")
+    logWarn("freeroam_freeroam.startFreeroamByName failed: " .. errMsg)
+    return { ok = false, error = errMsg }
   end
 
   local cl = getCoreLevels()
   if cl and type(cl.startLevel) == "function" then
-    local ok, err = pcall(cl.startLevel, "/levels/" .. lvl .. "/info.json")
-    if ok then
+    local ok, res = pcall(cl.startLevel, "/levels/" .. lvl .. "/info.json")
+    if ok and res ~= false then
       return { ok = true }
     end
-    return { ok = false, error = tostring(err) }
+    local errMsg = (not ok) and tostring(res) or ("Não foi possível carregar o nível '" .. lvl .. "'.")
+    return { ok = false, error = errMsg }
   end
 
   return { ok = false, error = "Sistema de lançamento freeroam indisponível." }
@@ -718,10 +795,8 @@ function M.getVehicleCatalog()
         local name = trim(tostring(m.Name or key))
         local brand = trim(tostring(m.Brand or ""))
         local country = trim(tostring(m.Country or ""))
-        local isMod = (m.Source == "Mod")
-          or (type(m.aggregates) == "table"
-            and type(m.aggregates.Source) == "table"
-            and m.aggregates.Source.Mod ~= nil)
+        local srcAgg = type(m.aggregates) == "table" and m.aggregates.Source or nil
+        local isMod = (m.Source == "Mod") or (type(srcAgg) == "table" and not srcAgg["BeamNG - Official"])
 
         local category = "other"
         if C.SPORT_KEYS[lk] then
@@ -835,19 +910,21 @@ function M.spawnVehicle(modelKey, configKey)
   end
 
   if canReplace and type(cv.replaceVehicle) == "function" then
-    local ok, err = pcall(cv.replaceVehicle, model, opts)
-    if ok then
+    local ok, res = pcall(cv.replaceVehicle, model, opts)
+    if ok and res ~= false then
       return { ok = true }
     end
-    logWarn("core_vehicles.replaceVehicle failed: " .. tostring(err))
-    return { ok = false, error = tostring(err) }
+    local errMsg = (not ok) and tostring(res) or ("Não foi possível substituir pelo veículo '" .. model .. "'.")
+    logWarn("core_vehicles.replaceVehicle failed: " .. errMsg)
+    return { ok = false, error = errMsg }
   elseif type(cv.spawnNewVehicle) == "function" then
-    local ok, err = pcall(cv.spawnNewVehicle, model, opts)
-    if ok then
+    local ok, res = pcall(cv.spawnNewVehicle, model, opts)
+    if ok and res ~= false then
       return { ok = true }
     end
-    logWarn("core_vehicles.spawnNewVehicle failed: " .. tostring(err))
-    return { ok = false, error = tostring(err) }
+    local errMsg = (not ok) and tostring(res) or ("Não foi possível fazer spawn do veículo '" .. model .. "'.")
+    logWarn("core_vehicles.spawnNewVehicle failed: " .. errMsg)
+    return { ok = false, error = errMsg }
   end
 
   return { ok = false, error = "Função de spawn de veículo indisponível." }
@@ -862,7 +939,7 @@ function M.repairInPlace()
   if not v then
     return false
   end
-  pcall(function() v:requestReset(RESET_PHYSICS) end)
+  pcall(function() v:queueLuaCommand("obj:requestReset(RESET_PHYSICS)") end)
   pcall(function() v:resetBrokenFlexMesh() end)
   return true
 end
@@ -955,7 +1032,12 @@ function M.applyEnvironmentPreset(presetId)
     end
   end
 
-  return M.getEnvironmentState()
+  local targetHour24 = math.floor((((preset.time + 0.5) % 1.0) * 24.0) * 100 + 0.5) / 100
+  return {
+    hour24 = targetHour24,
+    play = preset.play == true,
+    time = preset.time,
+  }
 end
 
 function M.setTimeHour(hour24, play)
@@ -975,8 +1057,19 @@ end
 -- ============================================================================
 
 function M.applyNoHesiLayout()
+  S.userOverrodeHudLayout = false
   local applied = false
-  if type(extensions) == "table" and extensions.ui_appLayouts then
+
+  -- ALWAYS trigger appContainer:loadLayoutByType first so Vue appLayoutsStore keeps usedLayoutKey synced
+  if type(guihooks) == "table" and type(guihooks.trigger) == "function" then
+    local ok = pcall(guihooks.trigger, "appContainer:loadLayoutByType", "nohesi")
+    if ok then
+      applied = true
+    end
+  end
+
+  -- Fall back to ui_appLayouts.setUsedLayout ONLY if guihooks is unavailable
+  if not applied and type(extensions) == "table" and extensions.ui_appLayouts then
     local layoutsExt = extensions.ui_appLayouts
     local targetFilename = nil
     if type(layoutsExt.getAvailableLayouts) == "function" then
@@ -1005,12 +1098,6 @@ function M.applyNoHesiLayout()
     end
   end
 
-  if not applied and type(guihooks) == "table" and type(guihooks.trigger) == "function" then
-    local ok = pcall(guihooks.trigger, "appContainer:loadLayoutByType", "nohesi")
-    if ok then
-      applied = true
-    end
-  end
   return applied
 end
 
@@ -1041,12 +1128,176 @@ function M.getHubSnapshot()
 end
 
 -- ============================================================================
--- Lifecycle Hooks
+-- Lifecycle Hooks (Router, Mission, GameState & Deferred Update Loop)
 -- ============================================================================
+
+function M.onAfterRouteChange(entry)
+  if type(entry) ~= "table" then
+    return
+  end
+
+  local toName = ""
+  if type(entry.resolved) == "table" and type(entry.resolved.name) == "string" then
+    toName = entry.resolved.name
+  elseif type(entry.name) == "string" then
+    toName = entry.name
+  end
+
+  local fromName = ""
+  if type(entry.fromRoute) == "table" and type(entry.fromRoute.name) == "string" then
+    fromName = entry.fromRoute.name
+  elseif type(entry.origin) == "table" and type(entry.origin.route) == "string" then
+    fromName = entry.origin.route
+  end
+
+  if toName == "nohesiMain" then
+    S.useVanillaMenu = false
+    S.pendingRedirectToMain = false
+    S.redirectRetries = 0
+    S.redirectDelay = 0
+    return
+  end
+
+  if toName == "menu" then
+    if fromName == "nohesiMain" then
+      -- Infinite-loop guard: stay on vanilla menu when leaving nohesiMain intentionally
+      S.useVanillaMenu = true
+      S.pendingRedirectToMain = false
+      S.redirectRetries = 0
+      S.redirectDelay = 0
+    elseif M.shouldAutoOpenNoHesiMain() then
+      S.pendingRedirectToMain = true
+      S.redirectRetries = 0
+      S.redirectDelay = 0
+    end
+  elseif toName ~= "" then
+    S.pendingRedirectToMain = false
+    S.redirectRetries = 0
+    S.redirectDelay = 0
+  end
+end
+
+function M.onGameStateUpdate(gs)
+  if isInMission()
+    and type(gs) == "table"
+    and (gs.appLayout == "freeroam" or gs.appLayout == "beammp")
+    and not S.userOverrodeHudLayout
+  then
+    S.pendingHudReapply = true
+    S.hudReapplyDelay = 0.15
+  end
+end
+
+function M.onClientStartMission()
+  S.useVanillaMenu = false
+  S.pendingRedirectToMain = false
+  S.redirectRetries = 0
+  S.redirectDelay = 0
+  S.userOverrodeHudLayout = false
+
+  if S.vueRoutesReady then
+    setPauseRoute("nohesiOS")
+  end
+end
+
+function M.onClientEndMission()
+  clearMissionPauseRoute()
+  S.pendingHudReapply = false
+  S.hudReapplyDelay = 0
+end
+
+function M.onWorldReadyState(readyState)
+  if readyState == 2 then
+    S.useVanillaMenu = false
+    S.pendingRedirectToMain = false
+    S.redirectRetries = 0
+    S.redirectDelay = 0
+    S.userOverrodeHudLayout = false
+
+    if S.vueRoutesReady then
+      setPauseRoute("nohesiOS")
+    end
+  elseif readyState == 0 then
+    clearMissionPauseRoute()
+    S.pendingHudReapply = false
+    S.hudReapplyDelay = 0
+  end
+end
+
+function M.onUpdate(dtReal)
+  local dt = (type(dtReal) == "number" and dtReal > 0) and math.min(dtReal, 0.25) or 0
+
+  -- 1. Deferred redirect to "nohesiMain" (race-free cooperative handoff + lock retry)
+  if S.pendingRedirectToMain then
+    if S.redirectDelay > 0 then
+      S.redirectDelay = math.max(0, S.redirectDelay - dt)
+    elseif S.vueRoutesReady
+      and type(extensions) == "table"
+      and extensions.ui_router_routeManager
+      and type(extensions.ui_router_routeManager.getRoute) == "function"
+    then
+      local okRoute, routeDef = pcall(extensions.ui_router_routeManager.getRoute, "nohesiMain")
+      if okRoute and routeDef ~= nil then
+        if getCurrentRouteName() == "menu" and M.shouldAutoOpenNoHesiMain() then
+          if extensions.ui_router and type(extensions.ui_router.navigate) == "function" then
+            local okNav, res = pcall(extensions.ui_router.navigate, "nohesiMain", {})
+            if okNav
+              and type(res) == "table"
+              and res.result == false
+              and res.reason == "active_navigation_not_cancellable"
+              and S.redirectRetries < 12
+            then
+              S.redirectRetries = S.redirectRetries + 1
+              S.redirectDelay = 0.15
+              S.pendingRedirectToMain = true
+            else
+              S.pendingRedirectToMain = false
+              S.redirectRetries = 0
+              S.redirectDelay = 0
+            end
+          else
+            S.pendingRedirectToMain = false
+            S.redirectRetries = 0
+            S.redirectDelay = 0
+          end
+        else
+          S.pendingRedirectToMain = false
+          S.redirectRetries = 0
+          S.redirectDelay = 0
+        end
+      end
+    end
+  end
+
+  -- 2. Deferred HUD layout re-apply after GameStateUpdate ("freeroam" / "beammp")
+  if S.pendingHudReapply then
+    if S.hudReapplyDelay > 0 then
+      S.hudReapplyDelay = math.max(0, S.hudReapplyDelay - dt)
+    else
+      S.pendingHudReapply = false
+      if isInMission() and not S.userOverrodeHudLayout then
+        M.applyNoHesiLayout()
+      end
+    end
+  end
+end
 
 function M.onExtensionLoaded()
   ensureLastServerLoaded()
-  logInfo("NoHesi OS v3.0.1 GE Lua backend loaded.")
+  -- Support hot Lua reload (Ctrl+L) while Vue routes are already registered
+  if type(extensions) == "table"
+    and extensions.ui_router_routeManager
+    and type(extensions.ui_router_routeManager.getRoute) == "function"
+  then
+    local okRoute, routeDef = pcall(extensions.ui_router_routeManager.getRoute, "nohesiMain")
+    if okRoute and routeDef ~= nil then
+      S.vueRoutesReady = true
+      if isInMission() then
+        setPauseRoute("nohesiOS")
+      end
+    end
+  end
+  logInfo("NoHesi OS v3.0.2 GE Lua backend loaded.")
   if type(guihooks) == "table" and type(guihooks.trigger) == "function" then
     pcall(guihooks.trigger, "NoHesiOsReady", {
       shouldAutoOpen = M.shouldAutoOpenNoHesiMain(),
@@ -1055,7 +1306,10 @@ function M.onExtensionLoaded()
 end
 
 function M.onExtensionUnloaded()
-  logInfo("NoHesi OS v3.0 GE Lua backend unloaded.")
+  clearMissionPauseRoute()
+  S.pendingRedirectToMain = false
+  S.pendingHudReapply = false
+  logInfo("NoHesi OS v3.0.2 GE Lua backend unloaded.")
 end
 
 return M

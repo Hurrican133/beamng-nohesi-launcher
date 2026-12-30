@@ -109,22 +109,25 @@ local function loadBackupFromDisk()
 end
 
 local function ensureBackup()
-  if hasValidBackup() then
-    return true
-  end
-  loadBackupFromDisk()
-  if hasValidBackup() then
-    return true
+  if not hasValidBackup() then
+    loadBackupFromDisk()
   end
 
-  local captured = {}
+  local captured = hasValidBackup() and backupData.keys or {}
+  local changed = false
   local count = 0
+
   for i = 1, #MANAGED_KEYS do
     local key = MANAGED_KEYS[i]
-    local val = safeGetSetting(key)
-    if val ~= nil then
-      captured[key] = val
+    if captured[key] ~= nil then
       count = count + 1
+    else
+      local val = safeGetSetting(key)
+      if val ~= nil then
+        captured[key] = val
+        count = count + 1
+        changed = true
+      end
     end
   end
 
@@ -132,17 +135,19 @@ local function ensureBackup()
     return false
   end
 
-  backupData = {
-    version = 1,
-    keys = captured,
-  }
+  if changed or not hasValidBackup() then
+    backupData = {
+      version = 1,
+      keys = captured,
+    }
 
-  if type(jsonWriteFile) == "function" then
-    local ok, err = pcall(jsonWriteFile, BACKUP_PATH, backupData, true)
-    if not ok then
-      logWarn("Failed to save graphics backup: " .. tostring(err))
-    else
-      logInfo("Saved original graphics settings backup to " .. BACKUP_PATH)
+    if type(jsonWriteFile) == "function" then
+      local ok, err = pcall(jsonWriteFile, BACKUP_PATH, backupData, true)
+      if not ok then
+        logWarn("Failed to save graphics backup: " .. tostring(err))
+      else
+        logInfo("Saved original graphics settings backup to " .. BACKUP_PATH)
+      end
     end
   end
   return true
@@ -287,6 +292,10 @@ function M.update(dtReal)
       applyTier2()
     end
   end
+end
+
+function M.ensureBackup()
+  return ensureBackup()
 end
 
 function M.restoreOriginalSettings()

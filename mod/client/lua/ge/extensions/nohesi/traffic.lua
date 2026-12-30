@@ -137,14 +137,22 @@ function M.spawnTraffic(cfg)
     useSimple = perf.shouldUseSimpleTraffic(cfg and cfg.simpleTrafficVehicles)
   end
 
+  -- Record original trafficSimpleVehicles into perf backup before changing it
+  if perf and type(perf.ensureBackup) == "function" then
+    pcall(perf.ensureBackup)
+  end
+
   -- One-shot Simple Traffic toggle before spawning
   if type(settings) == "table" and type(settings.setValue) == "function" then
     pcall(settings.setValue, "trafficSimpleVehicles", useSimple)
   end
 
-  local ok, err = pcall(gameplay_traffic.setupTraffic, count, 0.0, 0, 0)
-  if not ok then
-    logWarn("gameplay_traffic.setupTraffic failed: " .. tostring(err))
+  local opts = {
+    simpleVehs = useSimple,
+  }
+  local ok, res = pcall(gameplay_traffic.setupTraffic, count, opts)
+  if not ok or res == false then
+    logWarn("gameplay_traffic.setupTraffic failed: " .. tostring(res))
     return false, 0
   end
 

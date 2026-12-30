@@ -3,7 +3,7 @@
     <div class="nh-speedo-shell">
       <svg class="nh-speedo-svg" viewBox="0 0 240 240">
         <defs>
-          <linearGradient id="nhSpeedoGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+          <linearGradient :id="gradId" x1="0%" y1="100%" x2="100%" y2="0%">
             <stop offset="0%" stop-color="#00E5FF" />
             <stop offset="58%" stop-color="#A855F7" />
             <stop offset="100%" stop-color="#FF2E55" />
@@ -33,6 +33,7 @@
             cx="120"
             cy="120"
             r="94"
+            :style="{ stroke: `url(#${gradId})` }"
             :stroke-dasharray="arcTrackDash"
             :stroke-dashoffset="gauge.arcDashOffset"
           />
@@ -83,6 +84,7 @@ const CIRCUMFERENCE = 2 * Math.PI * RADIUS
 const SWEEP_FRACTION = 240 / 360
 const ARC_LEN = CIRCUMFERENCE * SWEEP_FRACTION
 const PSI_PER_BAR = 14.5038
+const gradId = `nhSpeedoGrad-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 
 const arcTrackDash = `${ARC_LEN.toFixed(2)} ${CIRCUMFERENCE.toFixed(2)}`
 const redlineDash = ref(`${(ARC_LEN * 0.14).toFixed(2)} ${CIRCUMFERENCE.toFixed(2)}`)
@@ -181,12 +183,15 @@ useStreams(["electrics", "engineInfo"], streams => {
   const speedKmh = Math.round(Math.abs(Number.isFinite(rawSpeedMs) ? rawSpeedMs : 0) * 3.6)
 
   const rawBoostPsi = e ? safeNum(e.turboBoost, NaN) : NaN
-  const hasTurbo = Number.isFinite(rawBoostPsi)
+  const rawMaxPsi = e ? safeNum(e.boostMax, NaN) : NaN
+  const hasTurbo =
+    (Number.isFinite(rawMaxPsi) && rawMaxPsi > 0.5) ||
+    (Number.isFinite(rawBoostPsi) && Math.abs(rawBoostPsi) > 0.05)
   let turboBar = 0
   let turboPct = 0
   if (hasTurbo) {
-    turboBar = rawBoostPsi / PSI_PER_BAR
-    const rawMaxPsi = e ? safeNum(e.boostMax, NaN) : NaN
+    const boostPsi = Number.isFinite(rawBoostPsi) ? rawBoostPsi : 0
+    turboBar = boostPsi / PSI_PER_BAR
     const maxBar = Number.isFinite(rawMaxPsi) && rawMaxPsi > 2 ? rawMaxPsi / PSI_PER_BAR : 2.0
     turboPct = Math.round(clamp(Math.max(0, turboBar) / Math.max(0.5, maxBar), 0, 1) * 100)
   }
@@ -217,11 +222,13 @@ useStreams(["electrics", "engineInfo"], streams => {
 .nh-speedo {
   width: 100%;
   height: 100%;
+  padding: 2%;
   box-sizing: border-box;
   position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
+  container-type: size;
   font-family: 'Segoe UI', Roboto, Arial, sans-serif;
   color: #EDF3FF;
   user-select: none;
@@ -234,8 +241,15 @@ useStreams(["electrics", "engineInfo"], streams => {
 }
 
 .nh-speedo-shell {
-  width: 240px;
-  height: 240px;
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  max-width: 100cqmin;
+  max-height: 100cqmin;
+  aspect-ratio: 1 / 1;
+  box-sizing: border-box;
+  container-type: size;
   border-radius: 50%;
   position: relative;
   background: radial-gradient(circle at 50% 42%, rgba(16, 22, 36, 0.92) 0%, rgba(7, 10, 18, 0.94) 68%, rgba(5, 7, 13, 0.96) 100%);
@@ -280,7 +294,6 @@ useStreams(["electrics", "engineInfo"], streams => {
 
 .nh-arc-active {
   fill: none;
-  stroke: url(#nhSpeedoGrad);
   stroke-width: 12;
   stroke-linecap: round;
   transition: stroke-dashoffset 0.045s linear;
@@ -296,26 +309,33 @@ useStreams(["electrics", "engineInfo"], streams => {
 .nh-center-readout {
   position: absolute;
   inset: 0;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   padding-top: 10px;
+  padding-top: 4.17cqmin;
 }
 
 .nh-brand-mini {
   font-size: 8px;
+  font-size: 3.33cqmin;
   font-weight: 900;
   letter-spacing: 2px;
+  letter-spacing: 0.83cqmin;
   color: rgba(0, 229, 255, 0.72);
   margin-bottom: 2px;
+  margin-bottom: 0.83cqmin;
 }
 
 .nh-speed-big {
   font-size: 50px;
+  font-size: 20.83cqmin;
   line-height: 0.94;
   font-weight: 900;
   letter-spacing: -1.5px;
+  letter-spacing: -0.625cqmin;
   font-family: Consolas, 'Courier New', monospace;
   font-variant-numeric: tabular-nums;
   color: #FFFFFF;
@@ -329,28 +349,38 @@ useStreams(["electrics", "engineInfo"], streams => {
 
 .nh-speed-lbl {
   font-size: 9px;
+  font-size: 3.75cqmin;
   font-weight: 800;
   letter-spacing: 2px;
+  letter-spacing: 0.83cqmin;
   color: #7E8FA9;
   margin-top: 2px;
+  margin-top: 0.83cqmin;
 }
 
 .nh-gear-row {
   display: flex;
   align-items: center;
   gap: 8px;
+  gap: 3.33cqmin;
   margin-top: 6px;
+  margin-top: 2.5cqmin;
 }
 
 .nh-gear-badge {
   min-width: 28px;
+  min-width: 11.67cqmin;
   height: 24px;
+  height: 10cqmin;
   padding: 0 7px;
+  padding: 0 2.92cqmin;
   border-radius: 6px;
+  border-radius: 2.5cqmin;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   font-size: 15px;
+  font-size: 6.25cqmin;
   font-weight: 900;
   font-family: Consolas, 'Courier New', monospace;
   background: rgba(0, 229, 255, 0.14);
@@ -368,6 +398,7 @@ useStreams(["electrics", "engineInfo"], streams => {
 
 .nh-rpm-mini {
   font-size: 10px;
+  font-size: 4.17cqmin;
   font-weight: 700;
   font-family: Consolas, 'Courier New', monospace;
   font-variant-numeric: tabular-nums;
@@ -376,32 +407,41 @@ useStreams(["electrics", "engineInfo"], streams => {
 
 .nh-rpm-mini span {
   font-size: 8px;
+  font-size: 3.33cqmin;
   color: #64748B;
   margin-left: 2px;
+  margin-left: 0.83cqmin;
 }
 
 .nh-bars-dock {
   position: absolute;
   bottom: 22px;
+  bottom: 9.17cqmin;
   left: 50%;
   transform: translateX(-50%);
   width: 124px;
+  width: 51.67cqmin;
   display: flex;
   flex-direction: column;
   gap: 4px;
+  gap: 1.67cqmin;
 }
 
 .nh-bar-line {
   display: flex;
   align-items: center;
   gap: 5px;
+  gap: 2.08cqmin;
 }
 
 .nh-bar-k {
   width: 22px;
+  width: 9.17cqmin;
   font-size: 7.5px;
+  font-size: 3.125cqmin;
   font-weight: 800;
   letter-spacing: 0.5px;
+  letter-spacing: 0.21cqmin;
   color: #7E8FA9;
   text-align: right;
 }
@@ -409,6 +449,7 @@ useStreams(["electrics", "engineInfo"], streams => {
 .nh-bar-track {
   flex: 1;
   height: 4px;
+  height: 1.67cqmin;
   border-radius: 99px;
   background: rgba(255, 255, 255, 0.09);
   overflow: hidden;
@@ -437,9 +478,11 @@ useStreams(["electrics", "engineInfo"], streams => {
 
 .nh-boost-val {
   font-size: 7.5px;
+  font-size: 3.125cqmin;
   font-family: Consolas, 'Courier New', monospace;
   color: #C084FC;
   min-width: 26px;
+  min-width: 10.83cqmin;
   text-align: right;
 }
 </style>

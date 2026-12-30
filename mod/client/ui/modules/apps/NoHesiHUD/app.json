@@ -17,6 +17,6 @@
     "width": "560px",
     "height": "230px",
     "top": "14px",
-    "left": "calc(50% - 280px)"
+    "left": "50%"
   }
 }

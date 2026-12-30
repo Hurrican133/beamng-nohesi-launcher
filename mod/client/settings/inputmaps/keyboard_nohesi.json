@@ -1,6 +1,4 @@
 {
-  "devicetype": "keyboard",
-  "version": 1,
   "bindings": [
     { "control": "f9", "action": "nohesi_toggle_hub" }
   ]

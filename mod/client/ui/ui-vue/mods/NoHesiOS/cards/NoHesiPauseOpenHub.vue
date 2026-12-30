@@ -5,7 +5,7 @@
 <script setup>
 import { onMounted } from "vue"
 import { useBridge } from "@/bridge"
-import { NOHESI_HUB_ROUTE } from "../routes.js"
+import { NOHESI_HUB_ROUTE } from "../shared/constants.js"
 
 const { lua } = useBridge()
 

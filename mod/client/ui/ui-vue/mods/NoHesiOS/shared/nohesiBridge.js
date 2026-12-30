@@ -1,0 +1,172 @@
+import { useBridge } from "@/bridge"
+
+const DEFAULT_TIMEOUT_MS = 6000
+const HEAVY_TIMEOUT_MS = 15000
+
+function getBridge() {
+  return useBridge()
+}
+
+function serializeArg(api, value) {
+  if (value === undefined || value === null) return "nil"
+  if (typeof value === "number" && !Number.isFinite(value)) return "nil"
+  if (typeof api?.serializeToLua === "function") {
+    return api.serializeToLua(value)
+  }
+  if (typeof value === "boolean") return value ? "true" : "false"
+  if (typeof value === "number") return String(value)
+  if (typeof value === "string") {
+    const escaped = value
+      .replace(/\\/g, "\\\\")
+      .replace(/"/g, '\\"')
+      .replace(/\n/g, "\\n")
+      .replace(/\r/g, "\\r")
+    return `"${escaped}"`
+  }
+  return "nil"
+}
+
+export function toLuaArray(val) {
+  return Array.isArray(val) ? val : []
+}
+
+export function setCEFTyping(active) {
+  const flag = Boolean(active)
+  try {
+    const bridge = getBridge()
+    if (typeof bridge?.lua?.setCEFTyping === "function") {
+      const res = bridge.lua.setCEFTyping(flag)
+      if (res && typeof res.catch === "function") {
+        res.catch(() => {})
+      }
+      return
+    }
+    if (typeof bridge?.api?.engineLua === "function") {
+      bridge.api.engineLua(`if setCEFTyping then setCEFTyping(${flag ? "true" : "false"}) end`)
+    }
+  } catch (err) {
+    // ignore CEF typing errors
+  }
+}
+
+function callLuaExtension(extensionName, methodName, args = [], timeoutMs = DEFAULT_TIMEOUT_MS) {
+  return new Promise((resolve, reject) => {
+    let api
+    try {
+      api = getBridge()?.api
+    } catch (err) {
+      reject(err)
+      return
+    }
+
+    if (!api || typeof api.engineLua !== "function") {
+      reject(new Error(`[NoHesiBridge] BeamNG bridge API unavailable for ${extensionName}.${methodName}`))
+      return
+    }
+
+    const extLit = serializeArg(api, extensionName)
+    const methodLit = serializeArg(api, methodName)
+    const missingExtErr = serializeArg(api, `Extension not loaded: ${extensionName}`)
+    const missingMethodErr = serializeArg(api, `Method not found: ${extensionName}.${methodName}`)
+    const serializedArgs = args.map(arg => serializeArg(api, arg)).join(", ")
+    const pcallArgs = serializedArgs ? `, ${serializedArgs}` : ""
+
+    const expr =
+      `(function() ` +
+      `local _ext = (type(extensions) == "table" and extensions[${extLit}]) or _G[${extLit}]; ` +
+      `if type(_ext) ~= "table" then return { ok = false, error = ${missingExtErr} } end; ` +
+      `local _fn = _ext[${methodLit}]; ` +
+      `if type(_fn) ~= "function" then return { ok = false, error = ${missingMethodErr} } end; ` +
+      `local _ok, _val = pcall(_fn${pcallArgs}); ` +
+      `if not _ok then return { ok = false, error = tostring(_val) } end; ` +
+      `return { ok = true, value = _val } ` +
+      `end)()`
+
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      reject(new Error(`[NoHesiBridge] Timeout (${timeoutMs}ms) calling ${extensionName}.${methodName}`))
+    }, timeoutMs)
+
+    try {
+      api.engineLua(expr, result => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+
+        if (!result || typeof result !== "object") {
+          reject(new Error(`[NoHesiBridge] Invalid response calling ${extensionName}.${methodName}`))
+          return
+        }
+        if (result.ok !== true) {
+          reject(new Error(result.error || `[NoHesiBridge] Lua call failed: ${extensionName}.${methodName}`))
+          return
+        }
+        resolve(result.value)
+      })
+    } catch (err) {
+      if (!settled) {
+        settled = true
+        clearTimeout(timer)
+        reject(err)
+      }
+    }
+  })
+}
+
+export function callNoHesiOs(method, ...args) {
+  return callLuaExtension("nohesi_os", method, args, DEFAULT_TIMEOUT_MS)
+}
+
+export function callNoHesiMain(method, ...args) {
+  return callLuaExtension("nohesi_main", method, args, DEFAULT_TIMEOUT_MS)
+}
+
+export const nohesiOs = {
+  onVueRoutesRegistered: () => callNoHesiOs("onVueRoutesRegistered"),
+  onVueRoutesUnregistered: () => callNoHesiOs("onVueRoutesUnregistered"),
+  shouldAutoOpenNoHesiMain: () => callNoHesiOs("shouldAutoOpenNoHesiMain"),
+  openMainMenu: () => callNoHesiOs("openMainMenu"),
+  openVanillaMenu: () => callNoHesiOs("openVanillaMenu"),
+  openVanillaPause: () => callNoHesiOs("openVanillaPause"),
+  openHub: () => callNoHesiOs("openHub"),
+  closeHub: () => callNoHesiOs("closeHub"),
+  openBeamngOptions: () => callNoHesiOs("openBeamngOptions"),
+  openBeamMPMenu: (target = "") => callNoHesiOs("openBeamMPMenu", target),
+  quitGame: () => callNoHesiOs("quitGame"),
+  getBeamMPStatus: () => callNoHesiOs("getBeamMPStatus"),
+  getClipboardText: () => callNoHesiOs("getClipboardText"),
+  connectBeamMP: (ip, port, name = "NoHesi Server") => callNoHesiOs("connectBeamMP", ip, port, name),
+  getLevelCatalog: () => callLuaExtension("nohesi_os", "getLevelCatalog", [], HEAVY_TIMEOUT_MS),
+  startSolo: (levelName, spawnPointName = "", starterModel = "etkc") =>
+    callLuaExtension("nohesi_os", "startSolo", [levelName, spawnPointName, starterModel], HEAVY_TIMEOUT_MS),
+  getVehicleCatalog: () => callLuaExtension("nohesi_os", "getVehicleCatalog", [], HEAVY_TIMEOUT_MS),
+  getVehicleConfigs: modelKey => callLuaExtension("nohesi_os", "getVehicleConfigs", [modelKey], HEAVY_TIMEOUT_MS),
+  spawnVehicle: (modelKey, configKey = "") =>
+    callLuaExtension("nohesi_os", "spawnVehicle", [modelKey, configKey], HEAVY_TIMEOUT_MS),
+  repairInPlace: () => callNoHesiOs("repairInPlace"),
+  recoverToRoad: () => callNoHesiOs("recoverToRoad"),
+  setLights: mode => callNoHesiOs("setLights", mode),
+  toggleHazards: () => callNoHesiOs("toggleHazards"),
+  getEnvironmentState: () => callNoHesiOs("getEnvironmentState"),
+  applyEnvironmentPreset: presetId => callNoHesiOs("applyEnvironmentPreset", presetId),
+  setTimeHour: (hour24, play = false) => callNoHesiOs("setTimeHour", hour24, Boolean(play)),
+  applyNoHesiLayout: () => callNoHesiOs("applyNoHesiLayout"),
+  getHubSnapshot: () => callNoHesiOs("getHubSnapshot"),
+}
+
+export const nohesiMain = {
+  applyPreset: presetId => callNoHesiMain("applyPreset", presetId),
+  adjustTrafficCount: delta => callNoHesiMain("adjustTrafficCount", delta),
+  adjustTrafficSpeed: delta => callNoHesiMain("adjustTrafficSpeed", delta),
+  spawnTraffic: () => callLuaExtension("nohesi_main", "spawnTraffic", [], HEAVY_TIMEOUT_MS),
+  clearTraffic: () => callNoHesiMain("clearTraffic"),
+  resetRun: () => callNoHesiMain("resetRun"),
+  teleportToSpawn: zoneId => callNoHesiMain("teleportToSpawn", zoneId),
+  saveCurrentSpawn: name => callNoHesiMain("saveCurrentSpawn", name),
+  respawnStarterCar: () => callLuaExtension("nohesi_main", "respawnStarterCar", [], HEAVY_TIMEOUT_MS),
+  toggleAdaptiveFps: () => callNoHesiMain("toggleAdaptiveFps"),
+  setLocalTrafficCap: n => callNoHesiMain("setLocalTrafficCap", n),
+  restoreOriginalGraphics: () => callNoHesiMain("restoreOriginalGraphics"),
+}

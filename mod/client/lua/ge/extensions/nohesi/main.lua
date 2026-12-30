@@ -249,6 +249,16 @@ local function isBeamMP()
   return type(TriggerServerEvent) == "function" and type(AddEventHandler) == "function"
 end
 
+local function isInMission()
+  if type(getMissionFilename) == "function" then
+    local ok, fn = pcall(getMissionFilename)
+    if ok and type(fn) == "string" then
+      return fn ~= ""
+    end
+  end
+  return false
+end
+
 local function getPerfExt()
   if type(extensions) == "table" and type(extensions.nohesi_perf) == "table" then
     return extensions.nohesi_perf
@@ -812,9 +822,9 @@ local function applyStarterVehicle(force)
     end
 
     if type(core_vehicles.replaceVehicle) == "function" then
-      local okRep, errRep = pcall(core_vehicles.replaceVehicle, model, opts, veh)
-      rt.starterAppliedForLevel = true
-      if okRep then
+      local okRep, resRep = pcall(core_vehicles.replaceVehicle, model, opts, veh)
+      if okRep and resRep ~= false then
+        rt.starterAppliedForLevel = true
         rt.lastCrashTime = rt.simTime
         rt.prevDamage = 0
         state.statusMessage = "Carro da sala: " .. model
@@ -822,21 +832,24 @@ local function applyStarterVehicle(force)
         logInfo("Replaced vehicle with starter model: " .. model)
         return true
       else
-        logWarn("core_vehicles.replaceVehicle failed for '" .. model .. "': " .. tostring(errRep))
+        if force then
+          rt.starterAppliedForLevel = true
+        end
+        logWarn("core_vehicles.replaceVehicle failed for '" .. model .. "': " .. tostring(resRep))
         return false
       end
     end
   elseif force and type(core_vehicles.spawnNewVehicle) == "function" then
-    local okSp, errSp = pcall(core_vehicles.spawnNewVehicle, model, opts)
+    local okSp, resSp = pcall(core_vehicles.spawnNewVehicle, model, opts)
     rt.starterAppliedForLevel = true
-    if okSp then
+    if okSp and resSp ~= false then
       rt.lastCrashTime = rt.simTime
       rt.prevDamage = 0
       state.statusMessage = "Carro da sala: " .. model
       logInfo("Spawned starter vehicle: " .. model)
       return true
     else
-      logWarn("core_vehicles.spawnNewVehicle failed: " .. tostring(errSp))
+      logWarn("core_vehicles.spawnNewVehicle failed: " .. tostring(resSp))
       return false
     end
   end
@@ -1454,8 +1467,16 @@ function M.spawnTraffic()
     end
     if gameplay_traffic and type(gameplay_traffic.setupTraffic) == "function" then
       local count = math.max(1, math.floor(cfg.trafficCount or 12))
-      local callOk = pcall(gameplay_traffic.setupTraffic, count, 0.0, 0, 0)
-      if callOk then
+      local perf = getPerfExt()
+      local useSimple = (cfg and cfg.simpleTrafficVehicles == true)
+      if perf and type(perf.shouldUseSimpleTraffic) == "function" then
+        useSimple = perf.shouldUseSimpleTraffic(cfg and cfg.simpleTrafficVehicles)
+      end
+      local opts = {
+        simpleVehs = useSimple,
+      }
+      local callOk, callRes = pcall(gameplay_traffic.setupTraffic, count, opts)
+      if callOk and callRes ~= false then
         ok = true
         spawnedCount = count
       end
@@ -1892,9 +1913,9 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
   rt.cooldownCleanupAccum = rt.cooldownCleanupAccum + realDt
   rt.trafficCheckAccum = rt.trafficCheckAccum + realDt
 
-  -- Adaptive FPS optimizer (per-player local)
+  -- Adaptive FPS optimizer (per-player local; ONLY active inside a mission with running simulation)
   local perf = getPerfExt()
-  if perf and type(perf.update) == "function" then
+  if perf and type(perf.update) == "function" and simDt > 0 and isInMission() then
     perf.update(realDt)
   end
 

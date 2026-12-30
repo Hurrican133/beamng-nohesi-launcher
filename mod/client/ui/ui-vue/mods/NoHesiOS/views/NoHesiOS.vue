@@ -44,6 +44,14 @@
 
       <!-- Top Right Navigation -->
       <div class="nh-top-actions">
+        <button
+          type="button"
+          class="nh-top-btn nh-top-btn-pause"
+          title="Abrir menu de pausa clássico do BeamNG (Controlos, HUD, Replay, Peças)"
+          @click="openVanillaPause"
+        >
+          Pausa Clássica BeamNG
+        </button>
         <button type="button" class="nh-top-btn" @click="openMainMenu">
           Menu Principal
         </button>
@@ -146,6 +154,8 @@
                 placeholder="Pesquisar carro ou marca (ex: ETK, Scintilla, BX)..."
                 autocomplete="off"
                 spellcheck="false"
+                @focus="setCEFTyping(true)"
+                @blur="setCEFTyping(false)"
               />
               <button
                 v-if="garageSearch"
@@ -276,7 +286,7 @@
         <section v-else-if="activeTab === 'traffic'" class="nh-panel">
           <div class="nh-section-head">
             <h2>Presets de Tráfego &amp; Dificuldade</h2>
-            <p>Escolhe o ritmo da autoestrada. Em Multiplayer, os presets sincronizam para toda a sala.</p>
+            <p>Escolhe o ritmo da autoestrada. Em Multiplayer, o preset aplica-se localmente (sincroniza apenas se fores o host).</p>
           </div>
 
           <div class="nh-preset-grid">
@@ -426,6 +436,8 @@
                 type="text"
                 maxlength="32"
                 placeholder="Ex: Tatsumi PA, Reta Principal..."
+                @focus="setCEFTyping(true)"
+                @blur="setCEFTyping(false)"
                 @keydown.enter="saveCurrentSpawn"
               />
               <button type="button" class="nh-big-btn nh-big-violet" @click="saveCurrentSpawn">
@@ -600,8 +612,9 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from "vue"
 import { useBridge } from "@/bridge"
+import { nohesiMain, nohesiOs, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
 
-const { lua, events } = useBridge()
+const { events } = useBridge()
 
 const FALLBACK_IMG = "/ui/images/appDefault.png"
 
@@ -823,8 +836,9 @@ const formattedClock = computed(() => {
 })
 
 const displaySpawnZones = computed(() => {
-  if (Array.isArray(nohesi.value.spawnZones) && nohesi.value.spawnZones.length > 0) {
-    return nohesi.value.spawnZones
+  const zones = toLuaArray(nohesi.value.spawnZones)
+  if (zones.length > 0) {
+    return zones
   }
   return [{ id: "default", name: "Spawn Padrão da Autoestrada" }]
 })
@@ -883,11 +897,11 @@ function applyNoHesiPayload(data) {
   nohesi.value.activeSpawnZoneId = data.activeSpawnZoneId || "default"
   nohesi.value.isMultiplayer = !!data.isMultiplayer
 
-  if (Array.isArray(data.spawnZones)) {
-    nohesi.value.spawnZones = data.spawnZones
+  if (data.spawnZones !== undefined) {
+    nohesi.value.spawnZones = toLuaArray(data.spawnZones)
   }
-  if (Array.isArray(data.leaderboard)) {
-    nohesi.value.leaderboard = data.leaderboard
+  if (data.leaderboard !== undefined) {
+    nohesi.value.leaderboard = toLuaArray(data.leaderboard)
   }
 
   if (data.perf && typeof data.perf === "object") {
@@ -905,6 +919,7 @@ function onNoHesiUpdate(data) {
 }
 
 async function selectTab(tabId) {
+  setCEFTyping(false)
   activeTab.value = tabId
   if (tabId === "garage" && !vehiclesLoaded.value) {
     await loadVehicles()
@@ -914,25 +929,43 @@ async function selectTab(tabId) {
 }
 
 // Navigation
+let closingHub = false
+
 async function closeHub() {
+  if (closingHub) return
+  closingHub = true
+  setCEFTyping(false)
   try {
-    await lua.extensions.nohesi_os.closeHub()
+    await nohesiOs.closeHub()
   } catch (err) {
     // ignore
+  } finally {
+    closingHub = false
+  }
+}
+
+async function openVanillaPause() {
+  setCEFTyping(false)
+  try {
+    await nohesiOs.openVanillaPause()
+  } catch (err) {
+    showToast("Não foi possível abrir a Pausa Clássica.", "error")
   }
 }
 
 async function openMainMenu() {
+  setCEFTyping(false)
   try {
-    await lua.extensions.nohesi_os.openMainMenu()
+    await nohesiOs.openMainMenu()
   } catch (err) {
     // ignore
   }
 }
 
 async function openBeamngOptions() {
+  setCEFTyping(false)
   try {
-    await lua.extensions.nohesi_os.openBeamngOptions()
+    await nohesiOs.openBeamngOptions()
   } catch (err) {
     // ignore
   }
@@ -943,8 +976,8 @@ async function loadVehicles() {
   if (loadingVehicles.value) return
   loadingVehicles.value = true
   try {
-    const list = await lua.extensions.nohesi_os.getVehicleCatalog()
-    vehicles.value = Array.isArray(list) ? list : []
+    const list = await nohesiOs.getVehicleCatalog()
+    vehicles.value = toLuaArray(list)
     vehiclesLoaded.value = true
   } catch (err) {
     vehicles.value = []
@@ -958,8 +991,8 @@ async function openCarConfigs(car) {
   carConfigs.value = []
   loadingConfigs.value = true
   try {
-    const list = await lua.extensions.nohesi_os.getVehicleConfigs(car.key)
-    carConfigs.value = Array.isArray(list) ? list : []
+    const list = await nohesiOs.getVehicleConfigs(car.key)
+    carConfigs.value = toLuaArray(list)
   } catch (err) {
     carConfigs.value = []
   } finally {
@@ -971,10 +1004,14 @@ async function spawnVehicle(modelKey, configKey) {
   if (spawningVehicle.value) return
   spawningVehicle.value = true
   try {
-    await lua.extensions.nohesi_os.spawnVehicle(modelKey, configKey || "")
-    showToast("Veículo carregado na estrada!", "success")
+    const res = await nohesiOs.spawnVehicle(modelKey, configKey || "")
+    if (res && res.ok === false) {
+      showToast(res.error || "Não foi possível trocar de veículo.", "error")
+    } else {
+      showToast("Veículo carregado na estrada!", "success")
+    }
   } catch (err) {
-    showToast("Não foi possível trocar de veículo.", "error")
+    showToast(err?.message || "Não foi possível trocar de veículo.", "error")
   } finally {
     spawningVehicle.value = false
   }
@@ -983,28 +1020,28 @@ async function spawnVehicle(modelKey, configKey) {
 // Quick Car Actions
 async function respawnStarterCar() {
   try {
-    await lua.extensions.nohesi_main.respawnStarterCar()
+    await nohesiMain.respawnStarterCar()
     showToast("Carro da sala restaurado!", "success")
   } catch (err) {
-    // ignore
+    showToast("Não foi possível restaurar o carro da sala.", "error")
   }
 }
 
 async function repairInPlace() {
   try {
-    await lua.extensions.nohesi_os.repairInPlace()
+    await nohesiOs.repairInPlace()
     showToast("Carro reparado no sítio!", "success")
   } catch (err) {
-    // ignore
+    showToast("Não foi possível reparar o carro.", "error")
   }
 }
 
 async function recoverToRoad() {
   try {
-    await lua.extensions.nohesi_os.recoverToRoad()
+    await nohesiOs.recoverToRoad()
     showToast("Recuperado para a estrada!", "info")
   } catch (err) {
-    // ignore
+    showToast("Não foi possível recuperar o carro.", "error")
   }
 }
 
@@ -1012,7 +1049,7 @@ async function setLights(mode) {
   lightMode.value = mode
   const labels = ["Faróis desligados", "Médios ligados", "Máximos ligados"]
   try {
-    await lua.extensions.nohesi_os.setLights(mode)
+    await nohesiOs.setLights(mode)
     showToast(labels[mode] || "Faróis atualizados", "info")
   } catch (err) {
     // ignore
@@ -1021,7 +1058,7 @@ async function setLights(mode) {
 
 async function toggleHazards() {
   try {
-    await lua.extensions.nohesi_os.toggleHazards()
+    await nohesiOs.toggleHazards()
     showToast("Piscas alternados", "info")
   } catch (err) {
     // ignore
@@ -1032,16 +1069,16 @@ async function toggleHazards() {
 async function applyPreset(presetId, title) {
   nohesi.value.presetId = presetId
   try {
-    await lua.extensions.nohesi_main.applyPreset(presetId)
+    await nohesiMain.applyPreset(presetId)
     showToast(`Modo aplicado: ${title}`, "success")
   } catch (err) {
-    // ignore
+    showToast("Não foi possível aplicar o preset.", "error")
   }
 }
 
 async function adjustTrafficCount(delta) {
   try {
-    await lua.extensions.nohesi_main.adjustTrafficCount(delta)
+    await nohesiMain.adjustTrafficCount(delta)
   } catch (err) {
     // ignore
   }
@@ -1049,7 +1086,7 @@ async function adjustTrafficCount(delta) {
 
 async function adjustTrafficSpeed(delta) {
   try {
-    await lua.extensions.nohesi_main.adjustTrafficSpeed(delta)
+    await nohesiMain.adjustTrafficSpeed(delta)
   } catch (err) {
     // ignore
   }
@@ -1057,35 +1094,35 @@ async function adjustTrafficSpeed(delta) {
 
 async function spawnTraffic() {
   try {
-    await lua.extensions.nohesi_main.spawnTraffic()
+    await nohesiMain.spawnTraffic()
     showToast("A recarregar tráfego...", "info")
   } catch (err) {
-    // ignore
+    showToast("Não foi possível recarregar o tráfego.", "error")
   }
 }
 
 async function clearTraffic() {
   try {
-    await lua.extensions.nohesi_main.clearTraffic()
+    await nohesiMain.clearTraffic()
     showToast("Tráfego limpo.", "info")
   } catch (err) {
-    // ignore
+    showToast("Não foi possível limpar o tráfego.", "error")
   }
 }
 
 async function resetRun() {
   try {
-    await lua.extensions.nohesi_main.resetRun()
+    await nohesiMain.resetRun()
     showToast("Pontuação reiniciada.", "info")
   } catch (err) {
-    // ignore
+    showToast("Não foi possível reiniciar a pontuação.", "error")
   }
 }
 
 // Environment & Time
 async function refreshEnvironment() {
   try {
-    const state = await lua.extensions.nohesi_os.getEnvironmentState()
+    const state = await nohesiOs.getEnvironmentState()
     if (state && typeof state === "object") {
       env.value.hour24 = Number.isFinite(Number(state.hour24)) ? Number(state.hour24) : 0
       env.value.play = !!state.play
@@ -1101,16 +1138,21 @@ async function applyEnvPreset(preset) {
   env.value.hour24 = preset.hour
   env.value.play = false
   try {
-    await lua.extensions.nohesi_os.applyEnvironmentPreset(preset.id)
+    const nextEnv = await nohesiOs.applyEnvironmentPreset(preset.id)
+    if (nextEnv && typeof nextEnv === "object") {
+      if (Number.isFinite(Number(nextEnv.hour24))) env.value.hour24 = Number(nextEnv.hour24)
+      if (typeof nextEnv.play === "boolean") env.value.play = nextEnv.play
+      if (Number.isFinite(Number(nextEnv.time))) env.value.time = Number(nextEnv.time)
+    }
     showToast(`Ambiente: ${preset.title}`, "success")
   } catch (err) {
-    // ignore
+    showToast("Não foi possível alterar o ambiente.", "error")
   }
 }
 
 function sendTimeHour() {
   activeEnvPreset.value = ""
-  lua.extensions.nohesi_os.setTimeHour(Number(env.value.hour24) || 0, !!env.value.play).catch(() => {})
+  nohesiOs.setTimeHour(Number(env.value.hour24) || 0, !!env.value.play).catch(() => {})
 }
 
 function onTimeSliderInput() {
@@ -1132,7 +1174,7 @@ function onTimeSliderCommit() {
 async function toggleTimePlay() {
   env.value.play = !env.value.play
   try {
-    await lua.extensions.nohesi_os.setTimeHour(Number(env.value.hour24) || 0, env.value.play)
+    await nohesiOs.setTimeHour(Number(env.value.hour24) || 0, env.value.play)
     showToast(env.value.play ? "Relógio em movimento" : "Relógio pausado", "info")
   } catch (err) {
     // ignore
@@ -1142,10 +1184,10 @@ async function toggleTimePlay() {
 // Spawns
 async function teleportToSpawn(zoneId, zoneName) {
   try {
-    await lua.extensions.nohesi_main.teleportToSpawn(zoneId)
+    await nohesiMain.teleportToSpawn(zoneId)
     showToast(`Teleportado para ${zoneName || zoneId}`, "success")
   } catch (err) {
-    // ignore
+    showToast("Não foi possível teleportar.", "error")
   }
 }
 
@@ -1155,19 +1197,20 @@ async function saveCurrentSpawn() {
     showToast("Escreve um nome para o novo spawn.", "warn")
     return
   }
+  setCEFTyping(false)
   try {
-    await lua.extensions.nohesi_main.saveCurrentSpawn(name)
+    await nohesiMain.saveCurrentSpawn(name)
     newSpawnName.value = ""
     showToast(`Spawn "${name}" guardado!`, "success")
   } catch (err) {
-    // ignore
+    showToast("Não foi possível guardar o spawn.", "error")
   }
 }
 
 // Performance & HUD Layout
 async function toggleAdaptiveFps() {
   try {
-    await lua.extensions.nohesi_main.toggleAdaptiveFps()
+    await nohesiMain.toggleAdaptiveFps()
   } catch (err) {
     // ignore
   }
@@ -1175,7 +1218,7 @@ async function toggleAdaptiveFps() {
 
 async function setLocalTrafficCap(val, label) {
   try {
-    await lua.extensions.nohesi_main.setLocalTrafficCap(val)
+    await nohesiMain.setLocalTrafficCap(val)
     showToast(`Limite local de tráfego: ${label}`, "info")
   } catch (err) {
     // ignore
@@ -1184,25 +1227,25 @@ async function setLocalTrafficCap(val, label) {
 
 async function restoreOriginalGraphics() {
   try {
-    await lua.extensions.nohesi_main.restoreOriginalGraphics()
+    await nohesiMain.restoreOriginalGraphics()
     showToast("Gráficos originais restaurados!", "success")
   } catch (err) {
-    // ignore
+    showToast("Não foi possível restaurar os gráficos.", "error")
   }
 }
 
 async function applyNoHesiLayout() {
   try {
-    await lua.extensions.nohesi_os.applyNoHesiLayout()
+    await nohesiOs.applyNoHesiLayout()
     showToast("Esquema HUD NoHesi ativado!", "success")
   } catch (err) {
-    // ignore
+    showToast("Não foi possível ativar o esquema HUD NoHesi.", "error")
   }
 }
 
 async function loadSnapshot() {
   try {
-    const snap = await lua.extensions.nohesi_os.getHubSnapshot()
+    const snap = await nohesiOs.getHubSnapshot()
     if (snap && typeof snap === "object") {
       if (snap.nohesi) applyNoHesiPayload(snap.nohesi)
       if (snap.env && typeof snap.env === "object") {
@@ -1216,14 +1259,28 @@ async function loadSnapshot() {
   }
 }
 
-onMounted(async () => {
+function onKeyDown(event) {
+  if (event.key !== "Escape") return
+  const target = event.target
+  const tag = String(target?.tagName || "").toUpperCase()
+  if (tag === "INPUT" || tag === "TEXTAREA" || target?.isContentEditable) {
+    return
+  }
+  event.preventDefault()
+  closeHub()
+}
+
+onMounted(() => {
   events.on("NoHesiUpdate", onNoHesiUpdate)
-  await loadSnapshot()
-  await loadVehicles()
+  window.addEventListener("keydown", onKeyDown)
+  loadSnapshot()
+  loadVehicles()
 })
 
 onUnmounted(() => {
   events.off("NoHesiUpdate", onNoHesiUpdate)
+  window.removeEventListener("keydown", onKeyDown)
+  setCEFTyping(false)
   if (toastTimer) {
     clearTimeout(toastTimer)
     toastTimer = null
@@ -1269,7 +1326,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  padding: 10px 16px;
+  padding: 10px 76px 10px 16px;
   border-radius: 15px;
   background: rgba(12, 16, 28, 0.86);
   border: 1px solid rgba(0, 229, 255, 0.24);
@@ -1409,12 +1466,25 @@ onUnmounted(() => {
   color: #dbeafe;
   font-size: 12px;
   font-weight: 700;
+  white-space: nowrap;
   cursor: pointer;
   transition: all 0.14s ease;
 }
 
 .nh-top-btn:hover {
   border-color: rgba(0, 229, 255, 0.65);
+  color: #ffffff;
+}
+
+.nh-top-btn-pause {
+  border-color: rgba(168, 85, 247, 0.55);
+  background: rgba(168, 85, 247, 0.16);
+  color: #e9d5ff;
+}
+
+.nh-top-btn-pause:hover {
+  border-color: #a855f7;
+  background: rgba(168, 85, 247, 0.28);
   color: #ffffff;
 }
 
@@ -1429,6 +1499,7 @@ onUnmounted(() => {
   color: #07090e;
   font-size: 12.5px;
   font-weight: 900;
+  white-space: nowrap;
   cursor: pointer;
   box-shadow: 0 0 20px rgba(0, 229, 255, 0.42);
   transition: transform 0.14s ease, filter 0.14s ease;
@@ -2733,6 +2804,12 @@ onUnmounted(() => {
   border-radius: 99px;
 }
 
+@media (max-width: 1380px) {
+  .nh-telemetry-strip {
+    display: none;
+  }
+}
+
 @media (max-width: 1180px) {
   .nh-env-grid {
     grid-template-columns: repeat(2, 1fr);
@@ -2740,9 +2817,6 @@ onUnmounted(() => {
   .nh-ranking-grid {
     grid-template-columns: 1fr;
     overflow-y: auto;
-  }
-  .nh-telemetry-strip {
-    display: none;
   }
 }
 </style>

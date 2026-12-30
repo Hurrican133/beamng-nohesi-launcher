@@ -1,9 +1,8 @@
 import NoHesiMainMenu from "./views/NoHesiMainMenu.vue"
 import NoHesiOS from "./views/NoHesiOS.vue"
+import { ROUTE_SOURCE_ID, NOHESI_MAIN_ROUTE, NOHESI_HUB_ROUTE } from "./shared/constants.js"
 
-export const ROUTE_SOURCE_ID = "NoHesiOS.routes"
-export const NOHESI_MAIN_ROUTE = "nohesiMain"
-export const NOHESI_HUB_ROUTE = "nohesiOS"
+export { ROUTE_SOURCE_ID, NOHESI_MAIN_ROUTE, NOHESI_HUB_ROUTE }
 
 export const routeRecords = [
   {

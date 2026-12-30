@@ -1,11 +1,11 @@
 {
-  "version": 0.60,
+  "version": 0.65,
   "title": "NoHesi",
   "type": "nohesi",
   "apps": [
     {
       "appName": "noHesiHud",
-      "appVersion": 3,
+      "appVersion": 4,
       "placement": {
         "top": "14px",
         "left": "0",
@@ -18,16 +18,13 @@
     },
     {
       "appName": "noHesiSpeedo",
-      "appVersion": 3,
+      "appVersion": 4,
       "placement": {
         "bottom": "18px",
         "right": "20px",
         "position": "absolute",
         "width": "250px",
         "height": "250px"
-      },
-      "settings": {
-        "noCockpit": true
       }
     },
     {
@@ -62,17 +59,6 @@
         "position": "absolute",
         "width": "700px",
         "height": "140px"
-      }
-    },
-    {
-      "appName": "beammpChat2",
-      "appVersion": 1,
-      "placement": {
-        "bottom": "0px",
-        "left": "315px",
-        "position": "absolute",
-        "width": "520px",
-        "height": "160px"
       }
     }
   ]

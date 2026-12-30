@@ -1,5 +1,7 @@
 import { useBridge } from "@/bridge"
-import { ROUTE_SOURCE_ID, NOHESI_MAIN_ROUTE, routeRecords } from "./routes.js"
+import { ROUTE_SOURCE_ID, NOHESI_MAIN_ROUTE } from "./shared/constants.js"
+import { nohesiOs } from "./shared/nohesiBridge.js"
+import { routeRecords } from "./routes.js"
 
 const { lua, events } = useBridge()
 
@@ -49,10 +51,14 @@ async function registerRoutes() {
 
 async function unregisterRoutes() {
   window.bngRoutes.remove([ROUTE_SOURCE_ID])
-  await lua.extensions.ui_router_routeManager.unregisterModRoutes(
-    ROUTE_SOURCE_ID,
-    { fallbackRoute: "menu" },
-  )
+  try {
+    await lua.extensions.ui_router_routeManager.unregisterModRoutes(
+      ROUTE_SOURCE_ID,
+      { fallbackRoute: "menu" },
+    )
+  } catch (err) {
+    // ignore cleanup error
+  }
 }
 
 function getRouter() {
@@ -70,9 +76,11 @@ async function maybeAutoOpenNoHesiMain(routeName) {
 
   redirectingToMain = true
   try {
-    const shouldOpen = await lua.extensions.nohesi_os.shouldAutoOpenNoHesiMain()
-    if (shouldOpen) {
-      await lua.extensions.ui_router.navigate(NOHESI_MAIN_ROUTE, {})
+    const shouldOpen = await nohesiOs.shouldAutoOpenNoHesiMain()
+    if (!shouldOpen) return false
+
+    const navRes = await lua.extensions.ui_router.navigate(NOHESI_MAIN_ROUTE, {})
+    if (navRes?.result !== false) {
       clearBootTimers()
       return true
     }
@@ -97,18 +105,18 @@ async function registerPauseMenuTab() {
       icon: "AIRace",
     })
     await lua.extensions.ui_pause_actions.registerModButton({
-      id: "nohesi-pause-open-hub",
-      tabId: PAUSE_TAB_ID,
-      label: "Abrir NoHesi OS (F9)",
-      icon: "AIRace",
-      componentName: `${MOD_ROOT}/cards/NoHesiPauseOpenHub.vue`,
-    })
-    await lua.extensions.ui_pause_actions.registerModButton({
       id: "nohesi-pause-quick-controls",
       tabId: PAUSE_TAB_ID,
       label: "Controlo Rápido",
       icon: "carChase01",
       componentName: `${MOD_ROOT}/cards/NoHesiPauseQuickCard.vue`,
+    })
+    await lua.extensions.ui_pause_actions.registerModButton({
+      id: "nohesi-pause-open-hub",
+      tabId: PAUSE_TAB_ID,
+      label: "Abrir NoHesi OS (F9)",
+      icon: "AIRace",
+      componentName: `${MOD_ROOT}/cards/NoHesiPauseOpenHub.vue`,
     })
   } catch (err) {
     console.warn("[NoHesiOS] Pause tab registration skipped:", err)
@@ -125,29 +133,36 @@ async function unregisterPauseMenuTab() {
 
 export async function onLoad() {
   const routeResult = await registerRoutes()
-  if (routeResult?.success) {
-    events.on("MainMenuButtons", addNoHesiMainMenuButton)
-    events.emit("BroadcastMainMenuButtons")
-    events.on("NoHesiOsReady", onNoHesiOsReady)
+  if (!routeResult?.success) return
 
-    await registerPauseMenuTab()
+  // Notify Lua immediately before pause tab registration so boot redirect / ESC hook starts with zero delay
+  nohesiOs.onVueRoutesRegistered().catch(() => {})
 
-    const router = getRouter()
-    if (router && typeof router.afterEach === "function") {
-      removeAfterEach = router.afterEach(to => {
-        if (to?.name === "menu") {
-          maybeAutoOpenNoHesiMain(to.name)
-        }
-      })
+  events.on("MainMenuButtons", addNoHesiMainMenuButton)
+  events.emit("BroadcastMainMenuButtons")
+  events.on("NoHesiOsReady", onNoHesiOsReady)
 
-      maybeAutoOpenNoHesiMain(router.currentRoute?.value?.name)
-      for (const delay of [200, 750, 1800]) {
-        bootTimers.push(setTimeout(() => {
-          maybeAutoOpenNoHesiMain()
-        }, delay))
+  const router = getRouter()
+  if (router && typeof router.afterEach === "function") {
+    removeAfterEach = router.afterEach((to, from) => {
+      if (to?.name === NOHESI_MAIN_ROUTE || from?.name === NOHESI_MAIN_ROUTE) {
+        clearBootTimers()
+        return
       }
+      if (to?.name === "menu") {
+        maybeAutoOpenNoHesiMain(to.name)
+      }
+    })
+
+    maybeAutoOpenNoHesiMain(router.currentRoute?.value?.name)
+    for (const delay of [200, 750, 1800]) {
+      bootTimers.push(setTimeout(() => {
+        maybeAutoOpenNoHesiMain()
+      }, delay))
     }
   }
+
+  await registerPauseMenuTab()
 }
 
 export async function onUnload() {
@@ -161,6 +176,7 @@ export async function onUnload() {
   events.off("MainMenuButtons", addNoHesiMainMenuButton)
   events.emit("BroadcastMainMenuButtons")
 
+  await nohesiOs.onVueRoutesUnregistered().catch(() => {})
   await unregisterPauseMenuTab()
   await unregisterRoutes()
 }

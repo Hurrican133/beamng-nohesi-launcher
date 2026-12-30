@@ -122,7 +122,15 @@
             <option v-if="state.spawnZones.length === 0" value="default">Default</option>
           </select>
           <button type="button" class="nh2-btn is-violet" @click="teleportToSpawn">Teleportar</button>
-          <input v-model="ui.newSpawnName" type="text" class="nh2-input" placeholder="Nome spawn..." maxlength="32" />
+          <input
+            v-model="ui.newSpawnName"
+            type="text"
+            class="nh2-input"
+            placeholder="Nome spawn..."
+            maxlength="32"
+            @focus="setTyping(true)"
+            @blur="setTyping(false)"
+          />
           <button type="button" class="nh2-btn" @click="saveCurrentSpawn">Guardar Aqui</button>
           <button type="button" class="nh2-btn is-active" title="Carregar carro da sala" @click="respawnStarterCar">Carro da Sala</button>
         </div>
@@ -164,6 +172,7 @@ let toastTimer = null
 let initTimer = null
 let lastEventKey = null
 let lastServerZoneId = ""
+let isTyping = false
 
 const state = reactive({
   active: true,
@@ -267,6 +276,17 @@ function runLua(expr) {
   api.engineLua(`if extensions.nohesi_main then ${expr} end`)
 }
 
+function setTyping(active) {
+  isTyping = !!active
+  api.engineLua("if setCEFTyping then setCEFTyping(" + (active ? "true" : "false") + ") end")
+}
+
+function normalizeList(val) {
+  if (Array.isArray(val)) return val
+  if (val && typeof val === "object") return Object.values(val)
+  return []
+}
+
 function showToast(ev) {
   if (!ev || !ev.label) return
   toast.kind = ev.kind || "info"
@@ -281,10 +301,12 @@ function showToast(ev) {
 }
 
 function toggleDrawer(name) {
+  if (isTyping) setTyping(false)
   ui.drawer = ui.drawer === name ? null : name
 }
 
 function openHub() {
+  if (isTyping) setTyping(false)
   api.engineLua("if extensions.nohesi_os and extensions.nohesi_os.openHub then extensions.nohesi_os.openHub() end")
 }
 
@@ -376,16 +398,14 @@ function onNoHesiUpdate(data) {
   state.isMultiplayer = !!data.isMultiplayer
   state.statusMessage = data.statusMessage || ""
 
-  if (Array.isArray(data.spawnZones)) {
-    state.spawnZones = data.spawnZones
-  }
+  state.spawnZones = normalizeList(data.spawnZones)
 
   if (state.activeSpawnZoneId && state.activeSpawnZoneId !== lastServerZoneId) {
     lastServerZoneId = state.activeSpawnZoneId
     ui.selectedSpawnId = state.activeSpawnZoneId
   }
 
-  state.leaderboard = Array.isArray(data.leaderboard) ? data.leaderboard : []
+  state.leaderboard = normalizeList(data.leaderboard)
   state.rivalDelta = data.rivalDelta && typeof data.rivalDelta === "object" && data.rivalDelta.targetName
     ? data.rivalDelta
     : null
@@ -421,6 +441,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  setTyping(false)
   events.off("NoHesiUpdate", onNoHesiUpdate)
   if (toastTimer) clearTimeout(toastTimer)
   if (initTimer) clearTimeout(initTimer)
@@ -440,7 +461,7 @@ onUnmounted(() => {
   user-select: none;
   background: transparent;
   pointer-events: none;
-  overflow: hidden;
+  overflow: visible;
 }
 
 @keyframes nh2PulseWarn {
@@ -466,6 +487,7 @@ onUnmounted(() => {
 
 .nh2-bar {
   width: 100%;
+  flex-shrink: 0;
   box-sizing: border-box;
   pointer-events: auto;
   border-radius: 11px;
@@ -757,6 +779,7 @@ onUnmounted(() => {
 
 .nh2-below-stack {
   margin-top: 5px;
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -842,6 +865,7 @@ onUnmounted(() => {
 
 .nh2-drawer {
   width: 100%;
+  flex-shrink: 0;
   box-sizing: border-box;
   margin-top: 5px;
   padding: 7px 10px;

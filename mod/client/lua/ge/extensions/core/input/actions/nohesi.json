@@ -3,7 +3,7 @@
     "cat": "gameplay",
     "order": 200,
     "ctx": "tlua",
-    "actionMap": "MenuIndependent",
+    "actionMap": "First",
     "isBasic": true,
     "onDown": "if extensions.nohesi_os and extensions.nohesi_os.toggleHub then extensions.nohesi_os.toggleHub() end",
     "title": "NoHesi OS: Abrir/Fechar Hub",

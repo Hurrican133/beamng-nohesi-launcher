@@ -63,6 +63,8 @@
                 placeholder="ex: 127.0.0.1 ou play.nohesi.pt"
                 autocomplete="off"
                 spellcheck="false"
+                @focus="setCEFTyping(true)"
+                @blur="setCEFTyping(false)"
                 @paste="onIpPaste"
                 @keydown.enter="connectServer"
               />
@@ -75,6 +77,8 @@
                 inputmode="numeric"
                 placeholder="30814"
                 maxlength="5"
+                @focus="setCEFTyping(true)"
+                @blur="setCEFTyping(false)"
                 @keydown.enter="connectServer"
               />
             </label>
@@ -256,6 +260,10 @@
               </div>
             </div>
 
+            <div v-if="soloError" class="nh-alert nh-alert-error">
+              <span>{{ soloError }}</span>
+            </div>
+
             <button
               type="button"
               class="nh-cta nh-cta-violet"
@@ -316,9 +324,7 @@
 
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from "vue"
-import { useBridge } from "@/bridge"
-
-const { lua } = useBridge()
+import { nohesiOs, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
 
 const FALLBACK_IMG = "/ui/images/appDefault.png"
 
@@ -352,10 +358,26 @@ const selectedLevelName = ref("")
 const selectedSpawn = ref("")
 const selectedStarterCar = ref("etkc")
 const launchingSolo = ref(false)
+const soloError = ref("")
+let soloErrorTimer = null
 
 // Quit 2-click safety
 const confirmQuit = ref(false)
 let quitResetTimer = null
+
+function setSoloError(message) {
+  soloError.value = message || ""
+  if (soloErrorTimer) {
+    clearTimeout(soloErrorTimer)
+    soloErrorTimer = null
+  }
+  if (soloError.value) {
+    soloErrorTimer = setTimeout(() => {
+      soloError.value = ""
+      soloErrorTimer = null
+    }, 5500)
+  }
+}
 
 const beammpStatusLabel = computed(() => {
   if (!beammp.value.available) return "Modo Solo"
@@ -391,7 +413,7 @@ const selectedLevel = computed(() => {
 })
 
 const currentSpawns = computed(() => {
-  return Array.isArray(selectedLevel.value?.spawnPoints) ? selectedLevel.value.spawnPoints : []
+  return toLuaArray(selectedLevel.value?.spawnPoints)
 })
 
 const selectedStarterLabel = computed(() => {
@@ -407,7 +429,7 @@ function onImgError(event) {
 }
 
 function pickBestDefaultSpawn(lvl) {
-  const spawns = Array.isArray(lvl?.spawnPoints) ? lvl.spawnPoints : []
+  const spawns = toLuaArray(lvl?.spawnPoints)
   if (spawns.length === 0) return ""
   const preferred = spawns.find(sp => {
     const label = `${sp.objectname || ""} ${sp.title || ""}`.toLowerCase()
@@ -420,6 +442,7 @@ function selectLevel(lvl) {
   if (!lvl) return
   selectedLevelName.value = lvl.levelName
   selectedSpawn.value = pickBestDefaultSpawn(lvl)
+  setSoloError("")
 }
 
 function extractAddressFromText(rawText) {
@@ -493,7 +516,7 @@ function onIpPaste(event) {
 
 async function pasteFromClipboard() {
   try {
-    const clip = await lua.extensions.nohesi_os.getClipboardText()
+    const clip = await nohesiOs.getClipboardText()
     applyParsedAddress(clip, true)
   } catch (err) {
     mpFeedback.value = {
@@ -530,24 +553,7 @@ async function connectServer() {
     }
   }
 
-  if (beammp.value.available && !beammp.value.launcherConnected) {
-    mpFeedback.value = {
-      kind: "warn",
-      text: "BeamMP-Launcher não detetado em execução. Inicia o jogo pelo BeamMP-Launcher.",
-      showLoginHint: true,
-    }
-    return
-  }
-
-  if (beammp.value.available && !beammp.value.loggedIn) {
-    mpFeedback.value = {
-      kind: "warn",
-      text: "Inicia sessão na tua conta BeamMP antes de entrar no servidor.",
-      showLoginHint: true,
-    }
-    return
-  }
-
+  setCEFTyping(false)
   connectingMp.value = true
   mpFeedback.value = {
     kind: "info",
@@ -556,7 +562,7 @@ async function connectServer() {
   }
 
   try {
-    const res = await lua.extensions.nohesi_os.connectBeamMP(finalIp, finalPort, "NoHesi Server")
+    const res = await nohesiOs.connectBeamMP(finalIp, finalPort, "NoHesi Server")
     if (!res?.ok) {
       mpFeedback.value = {
         kind: "error",
@@ -573,8 +579,8 @@ async function connectServer() {
   } catch (err) {
     mpFeedback.value = {
       kind: "error",
-      text: "Erro ao comunicar com o módulo BeamMP.",
-      showLoginHint: false,
+      text: err?.message || "Erro ao comunicar com o módulo BeamMP.",
+      showLoginHint: beammp.value.available,
     }
   } finally {
     connectingMp.value = false
@@ -582,8 +588,9 @@ async function connectServer() {
 }
 
 async function openBeamMP(target) {
+  setCEFTyping(false)
   try {
-    await lua.extensions.nohesi_os.openBeamMPMenu(target)
+    await nohesiOs.openBeamMPMenu(target)
   } catch (err) {
     mpFeedback.value = {
       kind: "warn",
@@ -596,29 +603,38 @@ async function openBeamMP(target) {
 async function launchSolo() {
   const lvl = selectedLevel.value
   if (!lvl || launchingSolo.value) return
+  setCEFTyping(false)
+  setSoloError("")
   launchingSolo.value = true
   try {
-    await lua.extensions.nohesi_os.startSolo(
+    const res = await nohesiOs.startSolo(
       lvl.levelName,
       selectedSpawn.value || "",
       selectedStarterCar.value || "etkc",
     )
+    if (res?.ok === false) {
+      setSoloError(res.error || "Não foi possível iniciar o mapa selecionado.")
+    }
   } catch (err) {
+    setSoloError(err?.message || "Erro ao iniciar o modo Solo.")
+  } finally {
     launchingSolo.value = false
   }
 }
 
 async function openOptions() {
+  setCEFTyping(false)
   try {
-    await lua.extensions.nohesi_os.openBeamngOptions()
+    await nohesiOs.openBeamngOptions()
   } catch (err) {
     // ignore
   }
 }
 
 async function openVanillaMenu() {
+  setCEFTyping(false)
   try {
-    await lua.extensions.nohesi_os.openVanillaMenu()
+    await nohesiOs.openVanillaMenu()
   } catch (err) {
     // ignore
   }
@@ -635,8 +651,9 @@ async function handleQuitClick() {
     return
   }
 
+  setCEFTyping(false)
   try {
-    await lua.extensions.nohesi_os.quitGame()
+    await nohesiOs.quitGame()
   } catch (err) {
     // ignore
   }
@@ -646,8 +663,8 @@ async function loadInitialData() {
   loadingLevels.value = true
   try {
     const [mpStatus, levelList] = await Promise.all([
-      lua.extensions.nohesi_os.getBeamMPStatus().catch(() => null),
-      lua.extensions.nohesi_os.getLevelCatalog().catch(() => []),
+      nohesiOs.getBeamMPStatus().catch(() => null),
+      nohesiOs.getLevelCatalog().catch(() => []),
     ])
 
     if (mpStatus && typeof mpStatus === "object") {
@@ -662,29 +679,71 @@ async function loadInitialData() {
       serverPort.value = String(beammp.value.lastPort || 30814)
     }
 
-    if (Array.isArray(levelList)) {
-      levels.value = [...levelList].sort((a, b) => {
-        const pa = Number(a?.priority ?? 50)
-        const pb = Number(b?.priority ?? 50)
-        if (pa !== pb) return pa - pb
-        return String(a?.title || "").localeCompare(String(b?.title || ""))
-      })
-      const first = visibleLevels.value[0] || levels.value[0]
-      if (first) selectLevel(first)
-    }
+    const normalizedLevels = toLuaArray(levelList).map(lvl => ({
+      ...lvl,
+      spawnPoints: toLuaArray(lvl?.spawnPoints),
+    }))
+
+    levels.value = normalizedLevels.sort((a, b) => {
+      const pa = Number(a?.priority ?? 50)
+      const pb = Number(b?.priority ?? 50)
+      if (pa !== pb) return pa - pb
+      return String(a?.title || "").localeCompare(String(b?.title || ""))
+    })
+
+    const first = visibleLevels.value[0] || levels.value[0]
+    if (first) selectLevel(first)
+  } catch (err) {
+    levels.value = []
   } finally {
     loadingLevels.value = false
   }
 }
 
+function onKeyDown(event) {
+  if (event.key !== "Escape") return
+  const target = event.target
+  const tag = String(target?.tagName || "").toUpperCase()
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) {
+    target?.blur?.()
+    setCEFTyping(false)
+    return
+  }
+
+  event.preventDefault()
+  if (confirmQuit.value) {
+    confirmQuit.value = false
+    if (quitResetTimer) {
+      clearTimeout(quitResetTimer)
+      quitResetTimer = null
+    }
+    return
+  }
+
+  if (mpFeedback.value.text || soloError.value) {
+    mpFeedback.value = { kind: "info", text: "", showLoginHint: false }
+    setSoloError("")
+    return
+  }
+
+  openVanillaMenu()
+}
+
 onMounted(() => {
+  window.addEventListener("keydown", onKeyDown)
   loadInitialData()
 })
 
 onUnmounted(() => {
+  window.removeEventListener("keydown", onKeyDown)
+  setCEFTyping(false)
   if (quitResetTimer) {
     clearTimeout(quitResetTimer)
     quitResetTimer = null
+  }
+  if (soloErrorTimer) {
+    clearTimeout(soloErrorTimer)
+    soloErrorTimer = null
   }
 })
 </script>
