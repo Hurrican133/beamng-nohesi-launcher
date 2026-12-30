@@ -18,9 +18,16 @@ const ALLOWED_EXTERNAL_HOSTS = new Set([
   'wiki.beammp.com',
   'github.com',
   'www.github.com',
+  'radmin-vpn.com',
+  'www.radmin-vpn.com',
+  'tailscale.com',
+  'www.tailscale.com',
 ]);
 
-function rankIpv4(ip: string): number {
+const VPN_ADAPTER_REGEX = /radmin|tailscale|zerotier|hamachi/i;
+
+function rankIpv4(ip: string, adapterName = ''): number {
+  if (VPN_ADAPTER_REGEX.test(adapterName)) return -1;
   if (ip.startsWith('192.168.')) return 3;
   if (ip.startsWith('10.')) return 2;
   if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(ip)) return 1;
@@ -28,20 +35,20 @@ function rankIpv4(ip: string): number {
 }
 
 /**
- * Returns the best non-internal LAN IPv4 address (preferring private RFC1918 ranges),
- * falling back to `127.0.0.1`.
+ * Returns the best non-internal LAN IPv4 address (preferring private RFC1918 ranges
+ * on non-VPN adapters), falling back to `127.0.0.1`.
  */
 export function getLanIp(): string {
   const interfaces = os.networkInterfaces();
   let bestIp = '';
-  let bestRank = -1;
+  let bestRank = -2;
 
-  for (const entries of Object.values(interfaces)) {
+  for (const [adapterName, entries] of Object.entries(interfaces)) {
     if (!entries) continue;
     for (const iface of entries) {
       if (iface.family !== 'IPv4' || iface.internal) continue;
       if (iface.address.startsWith('169.254.')) continue; // Skip link-local APIPA
-      const rank = rankIpv4(iface.address);
+      const rank = rankIpv4(iface.address, adapterName);
       if (rank > bestRank) {
         bestRank = rank;
         bestIp = iface.address;

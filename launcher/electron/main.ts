@@ -5,6 +5,7 @@ import type {
   AppPaths,
   LogEntry,
   NearMissEvent,
+  NetworkStatus,
   NoHesiSettings,
   RecentServer,
   ServerConfig,
@@ -21,6 +22,7 @@ import {
   openLocalPath,
 } from './services/gameLauncher';
 import { getModSyncStatus, syncModAll } from './services/modSync';
+import { NetworkHelper } from './services/networkHelper';
 import { ServerManager } from './services/serverManager';
 import { AppUpdater } from './services/updater';
 import { ConfigStore } from './store';
@@ -29,6 +31,7 @@ let mainWindow: BrowserWindow | null = null;
 let store: ConfigStore;
 let appUpdater: AppUpdater;
 const serverManager = new ServerManager();
+const networkHelper = new NetworkHelper();
 let isQuitting = false;
 let didInitialUpdateCheck = false;
 
@@ -46,6 +49,23 @@ function sendToRenderer(channel: string, payload: unknown): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(channel, payload);
   }
+}
+
+function triggerAutoUpnp(port: number): void {
+  void networkHelper
+    .setupUpnp(port)
+    .then((status) => {
+      if (status.upnpStatus === 'mapped') {
+        serverManager.appendSystemLog(
+          `[Rede] UPnP ativo: ${status.bestAddress} (${status.upnpMessage})`
+        );
+      } else if (status.upnpMessage) {
+        serverManager.appendSystemLog(`[Rede] ${status.upnpMessage}`);
+      }
+    })
+    .catch(() => {
+      // Never propagate background UPnP errors
+    });
 }
 
 function resolveWindowIcon(): Electron.NativeImage | string | undefined {
@@ -142,6 +162,7 @@ function registerIpcHandlers(): void {
     if (serverManager.getState().status === 'stopped') {
       serverManager.setNetworkInfo(getLanIp(), updated.serverConfig.port);
     }
+    networkHelper.setPort(updated.serverConfig.port);
     return updated;
   });
 
@@ -222,17 +243,22 @@ function registerIpcHandlers(): void {
     const res = await serverManager.start(cfg, getLanIp());
     if (res.ok) {
       store.setLastModSyncAt(Date.now());
+      triggerAutoUpnp(cfg.serverConfig.port);
     }
     return res;
   });
 
-  ipcMain.handle('server:stop', async () => serverManager.stop());
+  ipcMain.handle('server:stop', async () => {
+    const [res] = await Promise.all([serverManager.stop(), networkHelper.teardownUpnp()]);
+    return res;
+  });
 
   ipcMain.handle('server:restart', async () => {
     const cfg = store.get();
     const res = await serverManager.restart(cfg, getLanIp());
     if (res.ok) {
       store.setLastModSyncAt(Date.now());
+      triggerAutoUpnp(cfg.serverConfig.port);
     }
     return res;
   });
@@ -256,6 +282,38 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('game:getLanIp', () => getLanIp());
 
+  // Multiplayer Network Helper (UPnP, VPN detection, Firewall, Friend Invite)
+  ipcMain.handle('network:getStatus', () => {
+    const cfg = store.get();
+    return networkHelper.getStatus(cfg.serverConfig.port);
+  });
+
+  ipcMain.handle('network:setupUpnp', () => {
+    const cfg = store.get();
+    return networkHelper.setupUpnp(cfg.serverConfig.port);
+  });
+
+  ipcMain.handle('network:openFirewall', () => {
+    const cfg = store.get();
+    return networkHelper.openFirewall(cfg.serverConfig.port, cfg.paths.beammpServerExe);
+  });
+
+  ipcMain.handle('network:copyInvite', () => {
+    const cfg = store.get();
+    const effectiveRepo = appUpdater?.getState().repo || cfg.updateRepo;
+    const invite = networkHelper.buildInvite(
+      cfg.serverConfig.name,
+      effectiveRepo,
+      cfg.serverConfig.port
+    );
+    try {
+      clipboard.writeText(invite.text);
+      return invite;
+    } catch {
+      return { ...invite, ok: false };
+    }
+  });
+
   // Auto-Updater (GitHub Releases)
   ipcMain.handle('updater:getState', () => appUpdater.getState());
 
@@ -277,6 +335,9 @@ function registerIpcHandlers(): void {
   ipcMain.handle('updater:installAndRestart', async () => {
     if (serverManager.getState().status !== 'stopped') {
       await serverManager.stop();
+    }
+    if (networkHelper.hasActiveUpnpMapping()) {
+      await networkHelper.teardownUpnp();
     }
     return appUpdater.installUpdateAndRestart();
   });
@@ -321,6 +382,10 @@ serverManager.on('nearMiss', (ev: NearMissEvent) => {
   sendToRenderer('server:nearMiss', ev);
 });
 
+networkHelper.on('statusChanged', (status: NetworkStatus) => {
+  sendToRenderer('network:statusChanged', status);
+});
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
@@ -353,7 +418,9 @@ if (!gotLock) {
       store.savePaths(detected.paths);
     }
 
-    serverManager.setNetworkInfo(getLanIp(), store.get().serverConfig.port);
+    const initialPort = store.get().serverConfig.port;
+    serverManager.setNetworkInfo(getLanIp(), initialPort);
+    networkHelper.setPort(initialPort);
     registerIpcHandlers();
     createWindow();
 
@@ -366,10 +433,15 @@ if (!gotLock) {
 
   app.on('before-quit', (event) => {
     if (isQuitting) return;
-    if (serverManager.getState().status !== 'stopped') {
+    const needsServerStop = serverManager.getState().status !== 'stopped';
+    const needsUpnpTeardown = networkHelper.hasActiveUpnpMapping();
+    if (needsServerStop || needsUpnpTeardown) {
       event.preventDefault();
       isQuitting = true;
-      void serverManager.stop().finally(() => {
+      const tasks: Promise<unknown>[] = [];
+      if (needsServerStop) tasks.push(serverManager.stop());
+      if (needsUpnpTeardown) tasks.push(networkHelper.teardownUpnp());
+      void Promise.allSettled(tasks).finally(() => {
         app.quit();
       });
     }

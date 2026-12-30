@@ -13,11 +13,14 @@ local CRASH_DAMAGE_THRESHOLD = 35.0 -- Damage delta threshold for crash detectio
 local CRASH_COOLDOWN_SEC = 1.5
 local VEHICLE_HALF_WIDTH_PAD = 2.2  -- Approximate combined vehicle half-widths (m)
 local MAX_MULTIPLIER = 10.0
+local AUTO_SPAWN_DELAY_SEC = 4.5
+local HUD_HINT_DELAY_SEC = 10.0
 
 local DEFAULT_CFG = {
   mapId = "west_coast_usa",
   customMapPath = "",
   trafficCount = 12,
+  autoSpawnTraffic = true,
   trafficSpeedKmh = 110,
   trafficRisk = 0.6,
   trafficAiMode = "traffic",
@@ -57,6 +60,21 @@ local vehicleCooldowns = {}
 local cooldownCleanupAccum = 0
 local mpHandlersRegistered = false
 local trafficCheckAccum = 0
+
+local autoSpawnPending = false
+local autoSpawnTimer = 0
+local autoSpawnDone = false
+
+local hudConnected = false
+local hudHintPending = false
+local hudHintTimer = 0
+local hudHintShown = false
+
+local function showUiMessage(msg, ttl, category, icon)
+  if ui_message then
+    pcall(ui_message, msg, ttl, category, icon)
+  end
+end
 
 local function logInfo(msg)
   if type(log) == "function" then
@@ -120,6 +138,9 @@ local function mergeConfig(source)
   end
   if tonumber(source.trafficCount) then
     cfg.trafficCount = math.floor(clamp(tonumber(source.trafficCount), 0, 40))
+  end
+  if type(source.autoSpawnTraffic) == "boolean" then
+    cfg.autoSpawnTraffic = source.autoSpawnTraffic
   end
   if tonumber(source.trafficSpeedKmh) then
     cfg.trafficSpeedKmh = clamp(tonumber(source.trafficSpeedKmh), 30, 300)
@@ -185,6 +206,7 @@ local function buildHudPayload()
     trafficActive = state.trafficActive,
     trafficCount = state.trafficCountActive,
     configuredTrafficCount = cfg.trafficCount,
+    autoSpawnTraffic = cfg.autoSpawnTraffic,
     isMultiplayer = state.isMultiplayer,
     lastEvent = state.lastEvent,
     leaderboard = state.leaderboard,
@@ -379,6 +401,15 @@ local function triggerCrash()
     state.closeCalls = 0
   end
 
+  if not hudConnected then
+    showUiMessage(
+      "NOHESI CRASH! Melhor: " .. tostring(math.floor(state.bestScore)) .. " pts",
+      3,
+      "nohesi_score",
+      "warning"
+    )
+  end
+
   pushHudUpdate()
   sendScoreUpdate(true)
 end
@@ -458,6 +489,14 @@ local function checkNearMisses(playerId, playerObj, speedKmh)
 
                 vehicleCooldowns[vehId] = simTime
                 setEvent(kind, label, pts)
+                if not hudConnected then
+                  showUiMessage(
+                    label .. " +" .. tostring(pts) .. " pts (x" .. string.format("%.1f", state.multiplier) .. ") | Score: " .. tostring(math.floor(state.score)),
+                    2.5,
+                    "nohesi_score",
+                    "info"
+                  )
+                end
                 pushHudUpdate()
                 sendNearMissEvent(kind, pts, state.multiplier, speedKmh)
                 sendScoreUpdate(true)
@@ -475,6 +514,10 @@ end
 -- ============================================================================
 
 function M.spawnTraffic()
+  autoSpawnPending = false
+  autoSpawnTimer = 0
+  autoSpawnDone = true
+
   if not ensureTrafficExtension() then
     state.statusMessage = "Traffic module unavailable"
     logWarn("gameplay_traffic extension is not available.")
@@ -498,11 +541,19 @@ function M.spawnTraffic()
   state.statusMessage = "Traffic spawned (" .. tostring(count) .. ")"
   setEvent("info", "TRAFFIC x" .. tostring(count), 0)
   logInfo("Spawned NoHesi traffic: count=" .. tostring(count) .. ", speedKmh=" .. tostring(cfg.trafficSpeedKmh))
+  if not hudConnected and not hudHintShown and not hudHintPending then
+    hudHintPending = true
+    hudHintTimer = HUD_HINT_DELAY_SEC
+  end
   pushHudUpdate()
   return true
 end
 
 function M.clearTraffic()
+  autoSpawnPending = false
+  autoSpawnTimer = 0
+  autoSpawnDone = true
+
   if not gameplay_traffic or type(gameplay_traffic.deleteVehicles) ~= "function" then
     state.trafficActive = false
     state.trafficCountActive = 0
@@ -552,6 +603,8 @@ function M.toggleActive()
 end
 
 function M.requestState()
+  hudConnected = true
+  hudHintPending = false
   state.isMultiplayer = isBeamMP()
   pushHudUpdate()
 end
@@ -585,8 +638,23 @@ function M.onWorldReadyState(readyState)
     lastPlayerId = -1
     prevDamage = 0
     vehicleCooldowns = {}
+    autoSpawnDone = false
+    autoSpawnPending = false
+    autoSpawnTimer = 0
+    hudHintPending = false
+    hudHintTimer = 0
+    hudHintShown = false
+    if cfg.autoSpawnTraffic then
+      autoSpawnPending = true
+      autoSpawnTimer = AUTO_SPAWN_DELAY_SEC
+    end
     requestServerConfig()
     pushHudUpdate()
+  elseif readyState == 0 then
+    autoSpawnPending = false
+    autoSpawnTimer = 0
+    hudHintPending = false
+    hudHintTimer = 0
   end
 end
 
@@ -649,6 +717,77 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
     lastPlayerId = playerId
     prevDamage = tonumber(playerObj.damage) or 0
     vehicleCooldowns = {}
+  end
+
+  local stepDt = math.min(realDt, 0.25)
+
+  -- Auto-spawn traffic once per map session after player vehicle & map settle
+  if cfg.autoSpawnTraffic and not autoSpawnDone and not autoSpawnPending then
+    local alreadyHasTraffic = state.trafficActive
+    if not alreadyHasTraffic and gameplay_traffic and type(gameplay_traffic.getTrafficList) == "function" then
+      local ok, tList = pcall(gameplay_traffic.getTrafficList)
+      if ok and type(tList) == "table" and #tList > 0 then
+        alreadyHasTraffic = true
+        state.trafficCountActive = #tList
+        state.trafficActive = true
+      end
+    end
+
+    if alreadyHasTraffic then
+      autoSpawnDone = true
+    else
+      autoSpawnPending = true
+      autoSpawnTimer = AUTO_SPAWN_DELAY_SEC
+    end
+  elseif not cfg.autoSpawnTraffic and not hudConnected and not hudHintShown and not hudHintPending then
+    hudHintPending = true
+    hudHintTimer = HUD_HINT_DELAY_SEC
+  end
+
+  if autoSpawnPending then
+    if not cfg.autoSpawnTraffic or autoSpawnDone then
+      autoSpawnPending = false
+      autoSpawnTimer = 0
+    else
+      autoSpawnTimer = autoSpawnTimer - stepDt
+      if autoSpawnTimer <= 0 then
+        autoSpawnPending = false
+        autoSpawnDone = true
+        if not state.trafficActive and (cfg.trafficCount or 0) > 0 then
+          showUiMessage(
+            "NoHesi ativo! Tráfego a carregar... Acelera acima de " .. tostring(math.floor(cfg.minScoreSpeedKmh)) .. " km/h!",
+            6,
+            "nohesi",
+            "info"
+          )
+          M.spawnTraffic()
+        end
+        if not hudConnected and not hudHintShown and not hudHintPending then
+          hudHintPending = true
+          hudHintTimer = HUD_HINT_DELAY_SEC
+        end
+      end
+    end
+  end
+
+  -- Single non-intrusive HUD tip 10s after spawn if NoHesi HUD app isn't connected
+  if hudHintPending then
+    if hudConnected or hudHintShown then
+      hudHintPending = false
+      hudHintTimer = 0
+    else
+      hudHintTimer = hudHintTimer - stepDt
+      if hudHintTimer <= 0 then
+        hudHintPending = false
+        hudHintShown = true
+        showUiMessage(
+          "Dica NoHesi: adiciona 'NoHesi HUD' em ESC > Aplicações de Interface para ver a Leaderboard!",
+          7,
+          "nohesi_tip",
+          "info"
+        )
+      end
+    end
   end
 
   local vel = playerObj.vel

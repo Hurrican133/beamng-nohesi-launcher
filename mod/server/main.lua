@@ -11,6 +11,7 @@ local DEFAULT_CONFIG = {
   mapId = "west_coast_usa",
   customMapPath = "",
   trafficCount = 12,
+  autoSpawnTraffic = true,
   trafficSpeedKmh = 110,
   trafficRisk = 0.6,
   trafficAiMode = "traffic",
@@ -377,6 +378,7 @@ local function loadConfig()
       if type(parsed.mapId) == "string" and parsed.mapId ~= "" then config.mapId = parsed.mapId end
       if type(parsed.customMapPath) == "string" then config.customMapPath = parsed.customMapPath end
       if tonumber(parsed.trafficCount) then config.trafficCount = math.floor(clamp(tonumber(parsed.trafficCount), 0, 40)) end
+      if type(parsed.autoSpawnTraffic) == "boolean" then config.autoSpawnTraffic = parsed.autoSpawnTraffic end
       if tonumber(parsed.trafficSpeedKmh) then config.trafficSpeedKmh = clamp(tonumber(parsed.trafficSpeedKmh), 30, 300) end
       if tonumber(parsed.trafficRisk) then config.trafficRisk = clamp(tonumber(parsed.trafficRisk), 0.05, 1.5) end
       if parsed.trafficAiMode == "traffic" or parsed.trafficAiMode == "random" then config.trafficAiMode = parsed.trafficAiMode end
@@ -524,7 +526,13 @@ function nohesi_onPlayerJoin(player_id)
   sendConfigToClient(player_id)
   broadcastPlayers()
   broadcastLeaderboard(true)
-  sendChat(player_id, "[NoHesi] Bem-vindo! Abre a UI App 'NoHesi HUD' para pontuar. Comandos: /nohesi, /lb, /traffic")
+  sendChat(
+    player_id,
+    string.format(
+      "[NoHesi] Bem-vindo! O tráfego arranca sozinho — acelera >%d km/h e passa rente aos carros! (/lb para ver a Leaderboard)",
+      math.floor(config.minScoreSpeedKmh)
+    )
+  )
 end
 
 function nohesi_onPlayerDisconnect(player_id)
@@ -611,7 +619,7 @@ function nohesi_onChatMessage(player_id, player_name, message)
   cmd = cmd:lower()
 
   if cmd == "/nohesi" then
-    sendChat(player_id, "[NoHesi] Comandos: /lb (Top 5 Leaderboard) | /traffic (Config trafego) | Usa a UI App 'NoHesi HUD' para spawnar trafego e ver o combo.")
+    sendChat(player_id, "[NoHesi] Comandos: /lb (Top 5 Leaderboard) | /traffic (Config trafego) | O tráfego arranca sozinho! Adiciona 'NoHesi HUD' em ESC > Aplicações de Interface para HUD completa.")
     return 1
   elseif cmd == "/leaderboard" or cmd == "/lb" then
     local entries = buildSortedLeaderboard()

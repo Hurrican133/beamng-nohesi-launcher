@@ -3,10 +3,12 @@ import type {
   AppPaths,
   DetectionResult,
   DownloadProgress,
+  InviteMethod,
   LogEntry,
   ModSyncResult,
   ModSyncStatus,
   NearMissEvent,
+  NetworkStatus,
   NoHesiSettings,
   PersistedAppConfig,
   RecentServer,
@@ -78,6 +80,14 @@ export function resolveMapJsonPath(settings: NoHesiSettings): string {
   return `/levels/${settings.mapId}/info.json`;
 }
 
+export function getInviteMethodTone(
+  method: InviteMethod
+): 'emerald' | 'cyan' | 'amber' {
+  if (method === 'upnp-public') return 'emerald';
+  if (method === 'radmin' || method === 'tailscale' || method === 'zerotier') return 'cyan';
+  return 'amber';
+}
+
 const DEFAULT_CONFIG: PersistedAppConfig = {
   paths: {
     beamngInstallDir: '',
@@ -103,6 +113,7 @@ const DEFAULT_CONFIG: PersistedAppConfig = {
     trafficSpeedKmh: 110,
     trafficRisk: 0.55,
     trafficAiMode: 'traffic',
+    autoSpawnTraffic: true,
     minScoreSpeedKmh: 80,
     nearMissDistanceM: 2.6,
     closeCallDistanceM: 1.6,
@@ -133,6 +144,40 @@ const EMPTY_SERVER_STATE: ServerState = {
   port: 30814,
   players: [],
   leaderboard: [],
+};
+
+const EMPTY_NETWORK_STATUS: NetworkStatus = {
+  port: 30814,
+  lanIp: '127.0.0.1',
+  publicIp: '',
+  upnpStatus: 'idle',
+  upnpMessage: '',
+  vpnInterfaces: [],
+  bestIp: '127.0.0.1',
+  bestAddress: '127.0.0.1:30814',
+  bestMethod: 'lan',
+  bestMethodLabel: 'Apenas Rede Local (LAN)',
+  firewallRuleAdded: false,
+};
+
+const PREVIEW_NETWORK_STATUS: NetworkStatus = {
+  port: 30814,
+  lanIp: '192.168.1.24',
+  publicIp: '85.242.19.104',
+  upnpStatus: 'mapped',
+  upnpMessage: 'Porta 30814 aberta automaticamente via UPnP.',
+  vpnInterfaces: [
+    {
+      provider: 'radmin',
+      label: 'Radmin VPN',
+      ip: '26.114.82.19',
+    },
+  ],
+  bestIp: '85.242.19.104',
+  bestAddress: '85.242.19.104:30814',
+  bestMethod: 'upnp-public',
+  bestMethodLabel: 'Internet Direta (UPnP)',
+  firewallRuleAdded: true,
 };
 
 const DEFAULT_UPDATE_STATE: UpdateState = {
@@ -356,6 +401,9 @@ interface AppStoreState {
   modStatus: ModSyncStatus;
   beammpDownloadProgress: DownloadProgress | null;
   serverState: ServerState;
+  networkStatus: NetworkStatus;
+  upnpBusy: boolean;
+  firewallBusy: boolean;
   updateState: UpdateState;
   updateBannerDismissed: boolean;
   logs: LogEntry[];
@@ -394,6 +442,11 @@ interface AppStoreState {
   sendServerCommand: (cmd: string) => Promise<boolean>;
   clearLogs: () => void;
 
+  refreshNetworkStatus: () => Promise<NetworkStatus>;
+  setupUpnp: (silent?: boolean) => Promise<NetworkStatus>;
+  openFirewall: () => Promise<boolean>;
+  copyFriendInvite: () => Promise<boolean>;
+
   launchBeamMP: (connectAddress?: string) => Promise<void>;
   launchSolo: () => Promise<void>;
 
@@ -423,6 +476,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   modStatus: EMPTY_MOD_STATUS,
   beammpDownloadProgress: null,
   serverState: EMPTY_SERVER_STATE,
+  networkStatus: EMPTY_NETWORK_STATUS,
+  upnpBusy: false,
+  firewallBusy: false,
   updateState: DEFAULT_UPDATE_STATE,
   updateBannerDismissed: false,
   logs: [],
@@ -459,6 +515,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         detection: PREVIEW_DETECTION,
         modStatus: PREVIEW_MOD_STATUS,
         serverState: PREVIEW_SERVER_STATE,
+        networkStatus: PREVIEW_NETWORK_STATUS,
         updateState: DEFAULT_UPDATE_STATE,
         logs: PREVIEW_LOGS,
         nearMissFeed: PREVIEW_NEAR_MISSES,
@@ -502,16 +559,29 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }));
     });
 
+    const unsubNetwork = api.network.onStatusChanged((networkStatus) => {
+      set({ networkStatus });
+    });
+
     unsubscribeIPC = () => {
       unsubState();
       unsubLog();
       unsubNearMiss();
       unsubDownload();
       unsubUpdater();
+      unsubNetwork();
     };
 
     try {
       let config = await api.config.get();
+      config = {
+        ...config,
+        nohesiSettings: {
+          ...DEFAULT_CONFIG.nohesiSettings,
+          ...config.nohesiSettings,
+          autoSpawnTraffic: config.nohesiSettings.autoSpawnTraffic ?? true,
+        },
+      };
       const allPathsEmpty =
         !config.paths.beamngInstallDir &&
         !config.paths.beamngUserDir &&
@@ -527,12 +597,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         detection = await api.setup.checkPaths(config.paths);
       }
 
-      const [modStatus, serverState, logs, lanIp, updateState] = await Promise.all([
+      const [modStatus, serverState, logs, lanIp, updateState, networkStatus] = await Promise.all([
         api.mod.getStatus(),
         api.server.getState(),
         api.server.getLogs(),
         api.game.getLanIp(),
         api.updater.getState(),
+        api.network.getStatus().catch(() => ({
+          ...EMPTY_NETWORK_STATUS,
+          port: config.serverConfig.port,
+        })),
       ]);
 
       set({
@@ -542,6 +616,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         detection,
         modStatus,
         updateState,
+        networkStatus,
         serverState: {
           ...serverState,
           lanAddress: serverState.lanAddress || lanIp || '127.0.0.1',
@@ -759,6 +834,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             ...s.serverState,
             port: syncedServerConfig.port,
           },
+          networkStatus: {
+            ...s.networkStatus,
+            port: syncedServerConfig.port,
+            bestAddress: `${s.networkStatus.bestIp}:${syncedServerConfig.port}`,
+          },
         }));
         if (syncAfter) {
           await get().syncMod();
@@ -773,8 +853,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
       await api.config.saveServerConfig(syncedServerConfig);
       const updated = await api.config.saveNoHesiSettings(nohesiSettings);
+      const latestNetwork = await api.network.getStatus().catch(() => get().networkStatus);
       set((s) => ({
         config: updated,
+        networkStatus: latestNetwork,
         serverState: {
           ...s.serverState,
           port: updated.serverConfig.port,
@@ -890,7 +972,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           ].slice(-500),
         }));
         if (navigateToConsole) set({ activeTab: 'console' });
-        get().addToast({ kind: 'success', title: 'Servidor iniciado (Preview)' });
+        get().addToast({ kind: 'success', title: 'Sala NoHesi criada! (Preview)' });
+        if (get().networkStatus.upnpStatus !== 'mapped') {
+          void get().setupUpnp(true);
+        }
         return true;
       }
 
@@ -899,9 +984,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         if (navigateToConsole) set({ activeTab: 'console' });
         get().addToast({
           kind: 'success',
-          title: 'Servidor BeamMP a iniciar',
-          message: `Porta ${get().config.serverConfig.port} ativa.`,
+          title: 'Sala NoHesi a iniciar!',
+          message: `Porta ${get().config.serverConfig.port} ativa. A abrir porta UPnP automaticamente...`,
         });
+        if (get().networkStatus.upnpStatus !== 'mapped' && !get().upnpBusy) {
+          void get().setupUpnp(true);
+        }
         return true;
       }
       get().addToast({
@@ -1041,6 +1129,199 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   clearLogs: () => set({ logs: [] }),
+
+  refreshNetworkStatus: async () => {
+    const api = window.nohesi;
+    if (!api) {
+      const current = get().networkStatus;
+      const port = get().config.serverConfig.port;
+      const updated: NetworkStatus = {
+        ...current,
+        port,
+        bestAddress: `${current.bestIp}:${port}`,
+      };
+      set({ networkStatus: updated });
+      return updated;
+    }
+
+    try {
+      const status = await api.network.getStatus();
+      set({ networkStatus: status });
+      return status;
+    } catch {
+      return get().networkStatus;
+    }
+  },
+
+  setupUpnp: async (silent = false) => {
+    const api = window.nohesi;
+    if (get().upnpBusy) return get().networkStatus;
+
+    set({ upnpBusy: true });
+    try {
+      if (!api) {
+        await new Promise((r) => window.setTimeout(r, 350));
+        const port = get().config.serverConfig.port;
+        const publicIp = PREVIEW_NETWORK_STATUS.publicIp;
+        const next: NetworkStatus = {
+          ...get().networkStatus,
+          port,
+          publicIp,
+          upnpStatus: 'mapped',
+          upnpMessage: `Porta ${port} aberta automaticamente via UPnP (Preview).`,
+          bestIp: publicIp,
+          bestAddress: `${publicIp}:${port}`,
+          bestMethod: 'upnp-public',
+          bestMethodLabel: 'Internet Direta (UPnP)',
+        };
+        set({ networkStatus: next });
+        if (!silent) {
+          get().addToast({
+            kind: 'success',
+            title: 'Porta aberta automaticamente (UPnP)!',
+            message: next.bestAddress,
+          });
+        }
+        return next;
+      }
+
+      const status = await api.network.setupUpnp();
+      set({ networkStatus: status });
+      if (!silent) {
+        if (status.upnpStatus === 'mapped') {
+          get().addToast({
+            kind: 'success',
+            title: 'Porta aberta automaticamente (UPnP)!',
+            message: `O teu colega já pode ligar-se a ${status.bestAddress}.`,
+          });
+        } else {
+          get().addToast({
+            kind: 'warning',
+            title: 'UPnP não disponível neste router',
+            message:
+              status.upnpMessage ||
+              'Usa Radmin VPN (grátis e sem mexer no router) para jogar com amigos.',
+          });
+        }
+      }
+      return status;
+    } catch (err) {
+      if (!silent) {
+        get().addToast({
+          kind: 'error',
+          title: 'Falha ao tentar abrir porta UPnP',
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return get().networkStatus;
+    } finally {
+      set({ upnpBusy: false });
+    }
+  },
+
+  openFirewall: async () => {
+    const api = window.nohesi;
+    if (get().firewallBusy) return false;
+
+    set({ firewallBusy: true });
+    try {
+      const port = get().serverState.port || get().config.serverConfig.port;
+      if (!api) {
+        await new Promise((r) => window.setTimeout(r, 250));
+        set((s) => ({
+          networkStatus: { ...s.networkStatus, firewallRuleAdded: true },
+        }));
+        get().addToast({
+          kind: 'success',
+          title: 'Firewall do Windows liberada! (Preview)',
+          message: `Porta UDP/TCP ${port} autorizada para o servidor NoHesi.`,
+        });
+        return true;
+      }
+
+      const res = await api.network.openFirewall();
+      if (res.ok) {
+        const status = await api.network.getStatus().catch(() => ({
+          ...get().networkStatus,
+          firewallRuleAdded: true,
+        }));
+        set({ networkStatus: status });
+        get().addToast({
+          kind: 'success',
+          title: 'Firewall do Windows liberada!',
+          message: `Porta UDP/TCP ${port} autorizada para ligações de amigos.`,
+        });
+        return true;
+      }
+
+      get().addToast({
+        kind: 'error',
+        title: 'Não foi possível liberar a Firewall',
+        message:
+          res.error || 'Aceita o pedido de administrador do Windows (UAC) e tenta novamente.',
+      });
+      return false;
+    } catch (err) {
+      get().addToast({
+        kind: 'error',
+        title: 'Erro ao configurar Firewall',
+        message: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    } finally {
+      set({ firewallBusy: false });
+    }
+  },
+
+  copyFriendInvite: async () => {
+    const api = window.nohesi;
+    try {
+      if (!api) {
+        const { networkStatus, config } = get();
+        const address = networkStatus.bestAddress;
+        const inviteText = [
+          `🚗 Entra na minha sala NoHesi (${config.serverConfig.name})!`,
+          `IP: ${address}`,
+          `No BeamNG: Mais... → Multiplayer → Direct Connect → Cola o IP e clica Connect`,
+        ].join('\n');
+        if (navigator.clipboard) {
+          await navigator.clipboard.writeText(inviteText).catch(() => {});
+        }
+        get().addToast({
+          kind: 'success',
+          title: 'Convite copiado! Cola no Discord ou WhatsApp do teu colega.',
+          message: address,
+        });
+        return true;
+      }
+
+      const res = await api.network.copyInvite();
+      if (res.ok) {
+        get().addToast({
+          kind: 'success',
+          title: 'Convite copiado! Cola no Discord ou WhatsApp do teu colega.',
+          message: res.address,
+        });
+        return true;
+      }
+
+      const fallbackAddr = get().networkStatus.bestAddress;
+      await api.util.copyText(fallbackAddr);
+      get().addToast({
+        kind: 'success',
+        title: 'Convite copiado! Cola no Discord ou WhatsApp do teu colega.',
+        message: fallbackAddr,
+      });
+      return true;
+    } catch (err) {
+      get().addToast({
+        kind: 'error',
+        title: 'Não foi possível copiar o convite',
+        message: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    }
+  },
 
   launchBeamMP: async (connectAddress) => {
     const api = window.nohesi;

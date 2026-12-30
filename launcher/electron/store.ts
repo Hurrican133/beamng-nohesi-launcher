@@ -40,6 +40,7 @@ export const DEFAULT_NOHESI_SETTINGS: NoHesiSettings = {
   closeCallDistanceM: 1.6,
   multiplierDecaySec: 5.0,
   crashResetsCombo: true,
+  autoSpawnTraffic: true,
 };
 
 export function createDefaultConfig(): PersistedAppConfig {

@@ -1,0 +1,1015 @@
+import { execFile } from 'child_process';
+import dgram from 'dgram';
+import { EventEmitter } from 'events';
+import fs from 'fs';
+import http from 'http';
+import https from 'https';
+import os from 'os';
+import type {
+  ActionResult,
+  InviteMethod,
+  NetworkStatus,
+  VpnInterface,
+} from '../../src/types/ipc';
+
+const VPN_ADAPTER_REGEX = /radmin|tailscale|zerotier|hamachi/i;
+
+function getLocalLanIp(): string {
+  const interfaces = os.networkInterfaces();
+  let bestIp = '';
+  let bestRank = -2;
+
+  for (const [adapterName, entries] of Object.entries(interfaces)) {
+    if (!entries) continue;
+    for (const iface of entries) {
+      const family = String(iface.family);
+      if ((family !== 'IPv4' && family !== '4') || iface.internal) continue;
+      if (iface.address.startsWith('169.254.')) continue;
+
+      let rank = 0;
+      if (VPN_ADAPTER_REGEX.test(adapterName)) {
+        rank = -1;
+      } else if (iface.address.startsWith('192.168.')) {
+        rank = 3;
+      } else if (iface.address.startsWith('10.')) {
+        rank = 2;
+      } else if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(iface.address)) {
+        rank = 1;
+      }
+
+      if (rank > bestRank) {
+        bestRank = rank;
+        bestIp = iface.address;
+      }
+    }
+  }
+
+  return bestIp || '127.0.0.1';
+}
+
+const SSDP_ADDRESS = '239.255.255.250';
+const SSDP_PORT = 1900;
+const SSDP_TIMEOUT_MS = 3000;
+const HTTP_TIMEOUT_MS = 3000;
+const UPNP_DESCRIPTION = 'BeamNG NoHesi Server';
+
+const SSDP_SEARCH_TARGETS = [
+  'urn:schemas-upnp-org:device:InternetGatewayDevice:1',
+  'urn:schemas-upnp-org:service:WANIPConnection:1',
+  'urn:schemas-upnp-org:device:InternetGatewayDevice:2',
+  'urn:schemas-upnp-org:service:WANPPPConnection:1',
+];
+
+export interface BestInviteTarget {
+  bestIp: string;
+  bestAddress: string;
+  bestMethod: InviteMethod;
+  bestMethodLabel: string;
+}
+
+export interface UpnpControlService {
+  controlUrl: string;
+  serviceType: string;
+}
+
+export interface UpnpMapResult {
+  ok: boolean;
+  publicIp: string;
+  message: string;
+}
+
+interface ActiveUpnpMapping {
+  port: number;
+  controlUrl: string;
+  serviceType: string;
+}
+
+const activeUpnpMappings = new Map<number, ActiveUpnpMapping>();
+
+function normalizePort(port: number): number {
+  const numeric = Math.round(Number(port) || 30814);
+  return Math.max(1024, Math.min(65535, numeric));
+}
+
+function isIpv4Address(ip: string): boolean {
+  const parts = String(ip ?? '').trim().split('.');
+  if (parts.length !== 4) return false;
+  return parts.every((part) => {
+    if (!/^\d{1,3}$/.test(part)) return false;
+    const n = Number(part);
+    return n >= 0 && n <= 255;
+  });
+}
+
+function isPrivateOrReservedIpv4(ip: string): boolean {
+  if (!isIpv4Address(ip)) return true;
+  if (ip === '0.0.0.0') return true;
+  if (ip.startsWith('10.')) return true;
+  if (ip.startsWith('127.')) return true;
+  if (ip.startsWith('169.254.')) return true;
+  if (ip.startsWith('192.168.')) return true;
+  if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(ip)) return true;
+  return false;
+}
+
+function isTailscaleCgnatIp(ip: string): boolean {
+  const match = ip.match(/^100\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/);
+  if (!match) return false;
+  const secondOctet = Number(match[1]);
+  return secondOctet >= 64 && secondOctet <= 127;
+}
+
+/**
+ * Pure testable helper: scans an `os.networkInterfaces()` map for common gaming/mesh
+ * VPN adapters (Radmin VPN, Tailscale, ZeroTier, Hamachi).
+ */
+export function detectVpnInterfaces(
+  networkInterfacesObj: NodeJS.Dict<os.NetworkInterfaceInfo[]> = os.networkInterfaces()
+): VpnInterface[] {
+  const detected: VpnInterface[] = [];
+  const seen = new Set<string>();
+
+  if (!networkInterfacesObj || typeof networkInterfacesObj !== 'object') {
+    return detected;
+  }
+
+  const addUnique = (entry: VpnInterface): void => {
+    const key = `${entry.provider}:${entry.ip}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    detected.push(entry);
+  };
+
+  for (const [name, entries] of Object.entries(networkInterfacesObj)) {
+    if (!Array.isArray(entries)) continue;
+    for (const iface of entries) {
+      if (!iface || iface.internal) continue;
+      const family = String(iface.family);
+      if (family !== 'IPv4' && family !== '4') continue;
+      const ip = String(iface.address ?? '').trim();
+      if (!isIpv4Address(ip) || ip.startsWith('169.254.')) continue;
+
+      // Match explicit adapter names first so custom subnets resolve accurately
+      if (/radmin/i.test(name)) {
+        addUnique({ provider: 'radmin', label: 'Radmin VPN', ip });
+        continue;
+      }
+      if (/tailscale/i.test(name)) {
+        addUnique({ provider: 'tailscale', label: 'Tailscale VPN', ip });
+        continue;
+      }
+      if (/zerotier/i.test(name)) {
+        addUnique({ provider: 'zerotier', label: 'ZeroTier VPN', ip });
+        continue;
+      }
+      if (/hamachi/i.test(name)) {
+        addUnique({ provider: 'hamachi', label: 'Hamachi VPN', ip });
+        continue;
+      }
+
+      // Fallback to well-known VPN IP ranges
+      if (ip.startsWith('26.')) {
+        addUnique({ provider: 'radmin', label: 'Radmin VPN', ip });
+      } else if (isTailscaleCgnatIp(ip)) {
+        addUnique({ provider: 'tailscale', label: 'Tailscale VPN', ip });
+      } else if (ip.startsWith('25.')) {
+        addUnique({ provider: 'hamachi', label: 'Hamachi VPN', ip });
+      }
+    }
+  }
+
+  return detected;
+}
+
+/**
+ * Pure testable helper: selects the best invite address and human-readable method label
+ * according to priority: UPnP Public -> Radmin VPN -> Tailscale -> ZeroTier -> LAN.
+ */
+export function pickBestInviteTarget(
+  lanIp: string,
+  publicIp: string,
+  upnpMapped: boolean,
+  vpnInterfaces: VpnInterface[],
+  port: number
+): BestInviteTarget {
+  const safePort = normalizePort(port);
+  const cleanPublic = String(publicIp ?? '').trim();
+  const cleanLan = String(lanIp ?? '').trim() || '127.0.0.1';
+  const vpns = Array.isArray(vpnInterfaces) ? vpnInterfaces : [];
+
+  if (upnpMapped && cleanPublic) {
+    return {
+      bestIp: cleanPublic,
+      bestAddress: `${cleanPublic}:${safePort}`,
+      bestMethod: 'upnp-public',
+      bestMethodLabel: 'Internet Direta (UPnP)',
+    };
+  }
+
+  const radmin = vpns.find((v) => v.provider === 'radmin' && v.ip);
+  if (radmin) {
+    return {
+      bestIp: radmin.ip,
+      bestAddress: `${radmin.ip}:${safePort}`,
+      bestMethod: 'radmin',
+      bestMethodLabel: 'Radmin VPN',
+    };
+  }
+
+  const tailscale = vpns.find((v) => v.provider === 'tailscale' && v.ip);
+  if (tailscale) {
+    return {
+      bestIp: tailscale.ip,
+      bestAddress: `${tailscale.ip}:${safePort}`,
+      bestMethod: 'tailscale',
+      bestMethodLabel: 'Tailscale VPN',
+    };
+  }
+
+  const zerotier = vpns.find((v) => v.provider === 'zerotier' && v.ip);
+  if (zerotier) {
+    return {
+      bestIp: zerotier.ip,
+      bestAddress: `${zerotier.ip}:${safePort}`,
+      bestMethod: 'zerotier',
+      bestMethodLabel: 'ZeroTier VPN',
+    };
+  }
+
+  return {
+    bestIp: cleanLan,
+    bestAddress: `${cleanLan}:${safePort}`,
+    bestMethod: 'lan',
+    bestMethodLabel: 'Rede Local (LAN)',
+  };
+}
+
+/**
+ * Pure testable helper: formats a clean Portuguese Discord/WhatsApp invite message
+ * containing the server name, exact `IP:Porta`, connection type, launcher link, and
+ * 1-line instructions for joining via the Launcher.
+ */
+export function buildFriendInviteMessage(
+  serverName: string,
+  address: string,
+  methodLabel: string,
+  repo?: string
+): string {
+  const cleanName = String(serverName ?? '').trim() || 'NoHesi Traffic Server';
+  const cleanAddress = String(address ?? '').trim();
+  const cleanMethod = String(methodLabel ?? '').trim();
+  const cleanRepo = String(repo ?? '')
+    .trim()
+    .replace(/^https?:\/\/(www\.)?github\.com\//i, '')
+    .replace(/\.git$/i, '')
+    .replace(/^\/+|\/+$/g, '');
+
+  const lines = [
+    `🏎️ Entra no meu servidor BeamNG NoHesi!`,
+    `Sala: ${cleanName}`,
+    cleanMethod ? `Endereço: ${cleanAddress} (${cleanMethod})` : `Endereço: ${cleanAddress}`,
+    `No Launcher: Entrar em Amigo -> cola esta mensagem!`,
+  ];
+
+  if (cleanRepo) {
+    lines.push(`Download do Launcher: https://github.com/${cleanRepo}/releases/latest`);
+  }
+
+  return lines.join('\n');
+}
+
+/**
+ * Pure testable helper: extracts the UPnP WANIPConnection / WANPPPConnection control URL
+ * from an IGD device description XML document.
+ */
+export function parseUpnpServiceFromXml(
+  xml: string,
+  locationUrl: string
+): UpnpControlService | null {
+  if (!xml || !locationUrl) return null;
+
+  const urlBaseMatch = xml.match(/<URLBase[^>]*>([^<]+)<\/URLBase>/i);
+  const baseUrl = urlBaseMatch?.[1]?.trim() || locationUrl;
+
+  const serviceBlocks = xml.match(/<service\b[^>]*>[\s\S]*?<\/service>/gi) || [];
+  let fallbackPpp: UpnpControlService | null = null;
+
+  for (const block of serviceBlocks) {
+    const typeMatch = block.match(/<serviceType[^>]*>([^<]+)<\/serviceType>/i);
+    const controlMatch = block.match(/<controlURL[^>]*>([^<]+)<\/controlURL>/i);
+    if (!typeMatch?.[1] || !controlMatch?.[1]) continue;
+
+    const serviceType = typeMatch[1].trim();
+    const rawControlUrl = controlMatch[1].trim();
+
+    let resolvedUrl: string;
+    try {
+      resolvedUrl = new URL(rawControlUrl, baseUrl).toString();
+    } catch {
+      continue;
+    }
+
+    if (/urn:schemas-upnp-org:service:WANIPConnection:\d+/i.test(serviceType)) {
+      return { controlUrl: resolvedUrl, serviceType };
+    }
+    if (!fallbackPpp && /urn:schemas-upnp-org:service:WANPPPConnection:\d+/i.test(serviceType)) {
+      fallbackPpp = { controlUrl: resolvedUrl, serviceType };
+    }
+  }
+
+  return fallbackPpp;
+}
+
+function httpGetText(urlStr: string, timeoutMs = HTTP_TIMEOUT_MS, depth = 0): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (depth > 3) {
+      reject(new Error('Demasiados redirecionamentos.'));
+      return;
+    }
+
+    let parsed: URL;
+    try {
+      parsed = new URL(urlStr);
+    } catch (err) {
+      reject(err);
+      return;
+    }
+
+    const client = parsed.protocol === 'https:' ? https : http;
+    const req = client.get(
+      parsed,
+      {
+        timeout: timeoutMs,
+        headers: {
+          'User-Agent': 'BeamNG-NoHesi-Launcher',
+          Connection: 'close',
+        },
+      },
+      (res) => {
+        const status = res.statusCode ?? 0;
+        if (status >= 300 && status < 400 && res.headers.location) {
+          res.resume();
+          try {
+            const nextUrl = new URL(res.headers.location, urlStr).toString();
+            httpGetText(nextUrl, timeoutMs, depth + 1).then(resolve, reject);
+          } catch (err) {
+            reject(err);
+          }
+          return;
+        }
+
+        if (status < 200 || status >= 300) {
+          res.resume();
+          reject(new Error(`HTTP ${status}`));
+          return;
+        }
+
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => resolve(Buffer.concat(chunks).toString('utf-8')));
+        res.on('error', reject);
+      }
+    );
+
+    req.on('timeout', () => req.destroy(new Error('Timeout HTTP')));
+    req.on('error', reject);
+  });
+}
+
+function sendSoapRequest(
+  controlUrl: string,
+  serviceType: string,
+  action: string,
+  innerXml: string,
+  timeoutMs = HTTP_TIMEOUT_MS
+): Promise<{ statusCode: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    let parsed: URL;
+    try {
+      parsed = new URL(controlUrl);
+    } catch (err) {
+      reject(err);
+      return;
+    }
+
+    const envelope = [
+      '<?xml version="1.0"?>',
+      '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">',
+      '<s:Body>',
+      `<u:${action} xmlns:u="${serviceType}">`,
+      innerXml,
+      `</u:${action}>`,
+      '</s:Body>',
+      '</s:Envelope>',
+    ].join('');
+
+    const payloadBuffer = Buffer.from(envelope, 'utf-8');
+    const client = parsed.protocol === 'https:' ? https : http;
+
+    const req = client.request(
+      parsed,
+      {
+        method: 'POST',
+        timeout: timeoutMs,
+        headers: {
+          'Content-Type': 'text/xml; charset="utf-8"',
+          'Content-Length': String(payloadBuffer.length),
+          SOAPAction: `"${serviceType}#${action}"`,
+          Connection: 'close',
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => {
+          resolve({
+            statusCode: res.statusCode ?? 0,
+            body: Buffer.concat(chunks).toString('utf-8'),
+          });
+        });
+        res.on('error', reject);
+      }
+    );
+
+    req.on('timeout', () => req.destroy(new Error('Timeout SOAP UPnP')));
+    req.on('error', reject);
+    req.write(payloadBuffer);
+    req.end();
+  });
+}
+
+function discoverUpnpLocations(timeoutMs = SSDP_TIMEOUT_MS): Promise<string[]> {
+  return new Promise((resolve) => {
+    const locations = new Set<string>();
+    let finished = false;
+    let hardTimer: NodeJS.Timeout | null = null;
+    let earlyTimer: NodeJS.Timeout | null = null;
+    let retryTimer: NodeJS.Timeout | null = null;
+
+    const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      if (hardTimer) clearTimeout(hardTimer);
+      if (earlyTimer) clearTimeout(earlyTimer);
+      if (retryTimer) clearTimeout(retryTimer);
+      try {
+        socket.close();
+      } catch {
+        // ignore close errors
+      }
+      resolve(Array.from(locations));
+    };
+
+    const sendSearchBurst = () => {
+      for (const st of SSDP_SEARCH_TARGETS) {
+        const msg = Buffer.from(
+          [
+            'M-SEARCH * HTTP/1.1',
+            `HOST: ${SSDP_ADDRESS}:${SSDP_PORT}`,
+            'MAN: "ssdp:discover"',
+            'MX: 2',
+            `ST: ${st}`,
+            '',
+            '',
+          ].join('\r\n'),
+          'utf-8'
+        );
+        try {
+          socket.send(msg, 0, msg.length, SSDP_PORT, SSDP_ADDRESS);
+        } catch {
+          // ignore send errors on restricted sockets
+        }
+      }
+    };
+
+    socket.on('error', () => {
+      done();
+    });
+
+    socket.on('message', (buf) => {
+      const text = buf.toString('utf-8');
+      const locMatch = text.match(/^location:\s*(.+)$/im);
+      if (locMatch?.[1]) {
+        const url = locMatch[1].trim();
+        if (/^https?:\/\//i.test(url)) {
+          locations.add(url);
+          if (!earlyTimer) {
+            earlyTimer = setTimeout(done, 750);
+          }
+        }
+      }
+    });
+
+    hardTimer = setTimeout(done, timeoutMs);
+
+    try {
+      socket.bind(0, () => {
+        sendSearchBurst();
+        retryTimer = setTimeout(() => {
+          if (!finished && locations.size === 0) {
+            sendSearchBurst();
+          }
+        }, 500);
+      });
+    } catch {
+      done();
+    }
+  });
+}
+
+async function discoverUpnpService(): Promise<UpnpControlService | null> {
+  const locations = await discoverUpnpLocations(SSDP_TIMEOUT_MS);
+  for (const location of locations) {
+    try {
+      const xml = await httpGetText(location, HTTP_TIMEOUT_MS);
+      const service = parseUpnpServiceFromXml(xml, location);
+      if (service) {
+        return service;
+      }
+    } catch {
+      // Try next discovered gateway
+    }
+  }
+  return null;
+}
+
+async function addSinglePortMapping(
+  service: UpnpControlService,
+  port: number,
+  internalIp: string,
+  protocol: 'TCP' | 'UDP'
+): Promise<{ ok: boolean; errorDetail?: string }> {
+  const leaseCandidates = [0, 3600];
+  let lastError = '';
+
+  for (const leaseDuration of leaseCandidates) {
+    const innerXml = [
+      '<NewRemoteHost></NewRemoteHost>',
+      `<NewExternalPort>${port}</NewExternalPort>`,
+      `<NewProtocol>${protocol}</NewProtocol>`,
+      `<NewInternalPort>${port}</NewInternalPort>`,
+      `<NewInternalClient>${internalIp}</NewInternalClient>`,
+      '<NewEnabled>1</NewEnabled>',
+      `<NewPortMappingDescription>${UPNP_DESCRIPTION}</NewPortMappingDescription>`,
+      `<NewLeaseDuration>${leaseDuration}</NewLeaseDuration>`,
+    ].join('');
+
+    try {
+      const res = await sendSoapRequest(
+        service.controlUrl,
+        service.serviceType,
+        'AddPortMapping',
+        innerXml,
+        HTTP_TIMEOUT_MS
+      );
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        return { ok: true };
+      }
+      const errMatch = res.body.match(/<errorDescription[^>]*>([^<]+)<\/errorDescription>/i);
+      lastError = errMatch?.[1]?.trim() || `HTTP ${res.statusCode}`;
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  return { ok: false, errorDetail: lastError };
+}
+
+async function deleteSinglePortMapping(
+  service: UpnpControlService,
+  port: number,
+  protocol: 'TCP' | 'UDP'
+): Promise<void> {
+  const innerXml = [
+    '<NewRemoteHost></NewRemoteHost>',
+    `<NewExternalPort>${port}</NewExternalPort>`,
+    `<NewProtocol>${protocol}</NewProtocol>`,
+  ].join('');
+
+  try {
+    await sendSoapRequest(
+      service.controlUrl,
+      service.serviceType,
+      'DeletePortMapping',
+      innerXml,
+      2000
+    );
+  } catch {
+    // Best-effort cleanup
+  }
+}
+
+async function fetchExternalIpFromUpnp(service: UpnpControlService): Promise<string> {
+  try {
+    const res = await sendSoapRequest(
+      service.controlUrl,
+      service.serviceType,
+      'GetExternalIPAddress',
+      '',
+      HTTP_TIMEOUT_MS
+    );
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      const match = res.body.match(/<NewExternalIPAddress[^>]*>([^<]+)<\/NewExternalIPAddress>/i);
+      const ip = match?.[1]?.trim() || '';
+      if (isIpv4Address(ip) && ip !== '0.0.0.0') {
+        return ip;
+      }
+    }
+  } catch {
+    // Fallback below
+  }
+  return '';
+}
+
+async function fetchPublicIpFallback(): Promise<string> {
+  try {
+    const raw = (await httpGetText('https://api.ipify.org?format=text', HTTP_TIMEOUT_MS)).trim();
+    if (isIpv4Address(raw) && raw !== '0.0.0.0') {
+      return raw;
+    }
+  } catch {
+    // Offline or blocked
+  }
+  return '';
+}
+
+/**
+ * Pure-Node zero-dependency UPnP IGD port mapper.
+ * Maps both TCP and UDP on `port` to `internalIp`, and fetches the external public IP.
+ * Never throws unhandled errors.
+ */
+export async function mapPortUpnp(port: number, internalIp?: string): Promise<UpnpMapResult> {
+  const safePort = normalizePort(port);
+  const targetInternalIp = (internalIp || getLocalLanIp()).trim();
+
+  if (!isIpv4Address(targetInternalIp) || targetInternalIp === '127.0.0.1') {
+    return {
+      ok: false,
+      publicIp: '',
+      message: 'Nenhum IP de rede local (LAN) válido foi encontrado para configurar UPnP.',
+    };
+  }
+
+  try {
+    const service = await discoverUpnpService();
+    if (!service) {
+      return {
+        ok: false,
+        publicIp: '',
+        message:
+          'Router não respondeu ao UPnP (pode estar desativado). Usa Radmin VPN ou Tailscale para jogar à distância!',
+      };
+    }
+
+    const tcpRes = await addSinglePortMapping(service, safePort, targetInternalIp, 'TCP');
+    const udpRes = await addSinglePortMapping(service, safePort, targetInternalIp, 'UDP');
+
+    if (!tcpRes.ok && !udpRes.ok) {
+      const detail = tcpRes.errorDetail || udpRes.errorDetail || 'recusado pelo router';
+      return {
+        ok: false,
+        publicIp: '',
+        message: `Router recusou abrir a porta ${safePort} via UPnP (${detail}). Usa Radmin VPN ou Tailscale!`,
+      };
+    }
+
+    activeUpnpMappings.set(safePort, {
+      port: safePort,
+      controlUrl: service.controlUrl,
+      serviceType: service.serviceType,
+    });
+
+    let publicIp = await fetchExternalIpFromUpnp(service);
+    if (!publicIp || isPrivateOrReservedIpv4(publicIp)) {
+      const fallbackIp = await fetchPublicIpFallback();
+      if (fallbackIp) {
+        publicIp = fallbackIp;
+      }
+    }
+
+    const mappedProto =
+      tcpRes.ok && udpRes.ok ? 'TCP/UDP' : tcpRes.ok ? 'TCP' : 'UDP';
+
+    if (!publicIp) {
+      return {
+        ok: true,
+        publicIp: '',
+        message: `Porta ${safePort} (${mappedProto}) aberta no router via UPnP, mas não foi possível detetar o IP público.`,
+      };
+    }
+
+    return {
+      ok: true,
+      publicIp,
+      message: `Porta ${safePort} (${mappedProto}) aberta automaticamente no router via UPnP.`,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      publicIp: '',
+      message: `Falha ao configurar UPnP: ${msg}`,
+    };
+  }
+}
+
+/**
+ * Cleanly removes a previously mapped UPnP TCP/UDP port mapping (best-effort).
+ * Never throws unhandled errors.
+ */
+export async function unmapPortUpnp(port?: number): Promise<ActionResult> {
+  try {
+    const entries: ActiveUpnpMapping[] = [];
+    if (typeof port === 'number') {
+      const safePort = normalizePort(port);
+      const existing = activeUpnpMappings.get(safePort);
+      if (existing) {
+        entries.push(existing);
+        activeUpnpMappings.delete(safePort);
+      }
+    } else {
+      for (const mapping of activeUpnpMappings.values()) {
+        entries.push(mapping);
+      }
+      activeUpnpMappings.clear();
+    }
+
+    if (entries.length === 0) {
+      return { ok: true };
+    }
+
+    await Promise.all(
+      entries.flatMap((entry) => {
+        const service: UpnpControlService = {
+          controlUrl: entry.controlUrl,
+          serviceType: entry.serviceType,
+        };
+        return [
+          deleteSinglePortMapping(service, entry.port, 'TCP'),
+          deleteSinglePortMapping(service, entry.port, 'UDP'),
+        ];
+      })
+    );
+
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+function escapePowerShellSingleQuoted(value: string): string {
+  return value.replace(/'/g, "''");
+}
+
+/**
+ * 1-click Windows Firewall helper: spawns an elevated PowerShell prompt (UAC)
+ * to add/update inbound TCP & UDP allow rules for `port` (and optionally `exePath`).
+ */
+export function openWindowsFirewallPort(
+  port: number,
+  exePath?: string
+): Promise<ActionResult> {
+  if (process.platform !== 'win32') {
+    return Promise.resolve({
+      ok: false,
+      error: 'A configuração automática da Firewall só está disponível no Windows.',
+    });
+  }
+
+  const safePort = normalizePort(port);
+  const cleanExe = typeof exePath === 'string' ? exePath.trim().replace(/["\r\n]/g, '') : '';
+  const hasValidExe = Boolean(cleanExe && fs.existsSync(cleanExe));
+
+  const innerLines = [
+    `$ErrorActionPreference = 'Continue'`,
+    `netsh advfirewall firewall delete rule name='BeamNG NoHesi Server TCP' | Out-Null`,
+    `netsh advfirewall firewall delete rule name='BeamNG NoHesi Server UDP' | Out-Null`,
+    `netsh advfirewall firewall add rule name='BeamNG NoHesi Server TCP' dir=in action=allow protocol=TCP localport=${safePort} profile=any | Out-Null`,
+    `$rcTcp = $LASTEXITCODE`,
+    `netsh advfirewall firewall add rule name='BeamNG NoHesi Server UDP' dir=in action=allow protocol=UDP localport=${safePort} profile=any | Out-Null`,
+    `$rcUdp = $LASTEXITCODE`,
+  ];
+
+  if (hasValidExe) {
+    const escapedExe = escapePowerShellSingleQuoted(cleanExe);
+    innerLines.push(
+      `netsh advfirewall firewall delete rule name='BeamNG NoHesi Server App' | Out-Null`,
+      `netsh advfirewall firewall add rule name='BeamNG NoHesi Server App' dir=in action=allow program='${escapedExe}' profile=any | Out-Null`
+    );
+  }
+
+  innerLines.push(`if ($rcTcp -ne 0 -or $rcUdp -ne 0) { exit 1 } else { exit 0 }`);
+
+  const innerScript = innerLines.join('; ');
+  const encodedInner = Buffer.from(innerScript, 'utf16le').toString('base64');
+
+  const outerCommand = [
+    `$ErrorActionPreference = 'Stop'`,
+    `try {`,
+    `  $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -PassThru -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand','${encodedInner}')`,
+    `  $p.WaitForExit()`,
+    `  exit $p.ExitCode`,
+    `} catch {`,
+    `  Write-Error $_.Exception.Message`,
+    `  exit 2`,
+    `}`,
+  ].join('; ');
+
+  return new Promise<ActionResult>((resolve) => {
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', outerCommand],
+      { windowsHide: true, timeout: 60_000 },
+      (err, _stdout, stderr) => {
+        if (!err) {
+          resolve({ ok: true });
+          return;
+        }
+        const detail = `${stderr || ''} ${err.message || ''}`;
+        if (/canceled by the user|cancelad|1223/i.test(detail)) {
+          resolve({
+            ok: false,
+            error: 'Permissão de administrador (UAC) cancelada pelo utilizador.',
+          });
+          return;
+        }
+        resolve({
+          ok: false,
+          error: `Não foi possível adicionar as regras da Firewall do Windows (${err.message}).`,
+        });
+      }
+    );
+  });
+}
+
+/**
+ * Stateful network coordinator used by Electron main process to expose live VPN,
+ * UPnP, firewall, and friend-invite status to the renderer.
+ */
+export class NetworkHelper extends EventEmitter {
+  private port: number;
+  private publicIp = '';
+  private upnpStatus: NetworkStatus['upnpStatus'] = 'idle';
+  private upnpMessage = '';
+  private firewallRuleAdded = false;
+  private mappedPort: number | null = null;
+  private activeUpnpPromise: Promise<NetworkStatus> | null = null;
+
+  constructor(initialPort = 30814) {
+    super();
+    this.port = normalizePort(initialPort);
+  }
+
+  public getStatus(portOverride?: number): NetworkStatus {
+    const effectivePort =
+      typeof portOverride === 'number' ? normalizePort(portOverride) : this.port;
+    const lanIp = getLocalLanIp();
+    const vpnInterfaces = detectVpnInterfaces();
+    const upnpMapped = this.upnpStatus === 'mapped' && Boolean(this.publicIp);
+
+    const best = pickBestInviteTarget(
+      lanIp,
+      this.publicIp,
+      upnpMapped,
+      vpnInterfaces,
+      effectivePort
+    );
+
+    return {
+      port: effectivePort,
+      lanIp,
+      publicIp: this.publicIp,
+      upnpStatus: this.upnpStatus,
+      upnpMessage: this.upnpMessage,
+      vpnInterfaces,
+      bestIp: best.bestIp,
+      bestAddress: best.bestAddress,
+      bestMethod: best.bestMethod,
+      bestMethodLabel: best.bestMethodLabel,
+      firewallRuleAdded: this.firewallRuleAdded,
+    };
+  }
+
+  private emitStatus(): NetworkStatus {
+    const status = this.getStatus();
+    this.emit('statusChanged', status);
+    return status;
+  }
+
+  public setPort(port: number): NetworkStatus {
+    const nextPort = normalizePort(port);
+    if (nextPort !== this.port) {
+      if (this.mappedPort !== null && this.mappedPort !== nextPort) {
+        const oldPort = this.mappedPort;
+        this.mappedPort = null;
+        this.upnpStatus = 'idle';
+        this.upnpMessage = '';
+        void unmapPortUpnp(oldPort);
+      }
+      this.port = nextPort;
+    }
+    return this.emitStatus();
+  }
+
+  public hasActiveUpnpMapping(): boolean {
+    return this.mappedPort !== null || activeUpnpMappings.size > 0;
+  }
+
+  public async setupUpnp(portOverride?: number): Promise<NetworkStatus> {
+    if (typeof portOverride === 'number') {
+      const nextPort = normalizePort(portOverride);
+      if (this.mappedPort !== null && this.mappedPort !== nextPort) {
+        const oldPort = this.mappedPort;
+        this.mappedPort = null;
+        void unmapPortUpnp(oldPort);
+      }
+      this.port = nextPort;
+    }
+
+    if (this.activeUpnpPromise) {
+      return this.activeUpnpPromise;
+    }
+
+    const targetPort = this.port;
+    const lanIp = getLocalLanIp();
+
+    this.upnpStatus = 'mapping';
+    this.upnpMessage = `A tentar abrir porta ${targetPort} automaticamente no router (UPnP)...`;
+    this.emitStatus();
+
+    const run = (async (): Promise<NetworkStatus> => {
+      try {
+        const res = await mapPortUpnp(targetPort, lanIp);
+        if (res.ok && res.publicIp) {
+          this.upnpStatus = 'mapped';
+          this.publicIp = res.publicIp;
+          this.upnpMessage = res.message;
+          this.mappedPort = targetPort;
+        } else {
+          this.upnpStatus = 'failed';
+          if (res.publicIp) {
+            this.publicIp = res.publicIp;
+          }
+          this.upnpMessage = res.message;
+          this.mappedPort = res.ok ? targetPort : null;
+        }
+        return this.emitStatus();
+      } finally {
+        this.activeUpnpPromise = null;
+      }
+    })();
+
+    this.activeUpnpPromise = run;
+    return run;
+  }
+
+  public async teardownUpnp(): Promise<void> {
+    const portToUnmap = this.mappedPort;
+    this.mappedPort = null;
+    if (this.upnpStatus === 'mapped') {
+      this.upnpStatus = 'idle';
+      this.upnpMessage = '';
+      this.emitStatus();
+    }
+    if (portToUnmap !== null) {
+      await unmapPortUpnp(portToUnmap);
+    } else if (activeUpnpMappings.size > 0) {
+      await unmapPortUpnp();
+    }
+  }
+
+  public async openFirewall(portOverride?: number, exePath?: string): Promise<ActionResult> {
+    const targetPort =
+      typeof portOverride === 'number' ? normalizePort(portOverride) : this.port;
+    const res = await openWindowsFirewallPort(targetPort, exePath);
+    if (res.ok) {
+      this.firewallRuleAdded = true;
+      this.emitStatus();
+    }
+    return res;
+  }
+
+  public buildInvite(
+    serverName: string,
+    repo?: string,
+    portOverride?: number
+  ): { ok: boolean; text: string; address: string } {
+    const status = this.getStatus(portOverride);
+    const text = buildFriendInviteMessage(
+      serverName,
+      status.bestAddress,
+      status.bestMethodLabel,
+      repo
+    );
+    return {
+      ok: true,
+      text,
+      address: status.bestAddress,
+    };
+  }
+}

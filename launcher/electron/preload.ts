@@ -10,6 +10,7 @@ import type {
   ModSyncResult,
   ModSyncStatus,
   NearMissEvent,
+  NetworkStatus,
   NoHesiAPI,
   NoHesiSettings,
   PersistedAppConfig,
@@ -89,6 +90,20 @@ const api: NoHesiAPI = {
       ipcRenderer.invoke('game:launchBeamMP', connectAddress),
     launchSolo: (): Promise<ActionResult> => ipcRenderer.invoke('game:launchSolo'),
     getLanIp: (): Promise<string> => ipcRenderer.invoke('game:getLanIp'),
+  },
+  network: {
+    getStatus: (): Promise<NetworkStatus> => ipcRenderer.invoke('network:getStatus'),
+    setupUpnp: (): Promise<NetworkStatus> => ipcRenderer.invoke('network:setupUpnp'),
+    openFirewall: (): Promise<ActionResult> => ipcRenderer.invoke('network:openFirewall'),
+    copyInvite: (): Promise<{ ok: boolean; text: string; address: string }> =>
+      ipcRenderer.invoke('network:copyInvite'),
+    onStatusChanged: (cb: (status: NetworkStatus) => void): (() => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, status: NetworkStatus) => cb(status);
+      ipcRenderer.on('network:statusChanged', listener);
+      return () => {
+        ipcRenderer.removeListener('network:statusChanged', listener);
+      };
+    },
   },
   updater: {
     getState: (): Promise<UpdateState> => ipcRenderer.invoke('updater:getState'),

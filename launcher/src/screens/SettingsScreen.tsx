@@ -304,6 +304,38 @@ export const SettingsScreen: React.FC = () => {
                     })}
                   </div>
                 </div>
+
+                {/* Auto Spawn Traffic Toggle */}
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-[#242C3D] bg-[#0B0D12]/80 px-3.5 py-3 transition-colors hover:border-[#00E5FF]/40">
+                  <div>
+                    <div className="text-xs font-bold text-slate-100">
+                      Gerar tráfego automaticamente ao entrar no mapa
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Nem tu nem os teus amigos precisam de clicar em nada dentro do BeamNG — o
+                      tráfego IA e o NoHesi arrancam sozinhos.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={nohesiDraft.autoSpawnTraffic}
+                    onClick={() =>
+                      setNohesiDraft((p) => ({ ...p, autoSpawnTraffic: !p.autoSpawnTraffic }))
+                    }
+                    className={`relative h-6 w-11 shrink-0 cursor-pointer rounded-full border transition-colors ${
+                      nohesiDraft.autoSpawnTraffic
+                        ? 'border-[#00E5FF] bg-[#00E5FF]'
+                        : 'border-[#242C3D] bg-[#191F2C]'
+                    }`}
+                  >
+                    <span
+                      className={`block h-4 w-4 rounded-full bg-[#0B0D12] transition-transform ${
+                        nohesiDraft.autoSpawnTraffic ? 'translate-x-5' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
               </div>
             </section>
 
