@@ -71,6 +71,7 @@ export const DEFAULT_LOCAL_PERFORMANCE: LocalPerformanceSettings = {
   perfProfile: 'auto',
   gfxBackend: 'auto',
   preOptimizeBeforeLaunch: true,
+  displayMonitor: '',
 };
 
 const VALID_PERF_PROFILES: ReadonlySet<PerfProfileId> = new Set([
@@ -378,6 +379,16 @@ export function normalizeLocalPerformance(
           ? raw.useVulkan
           : base.useVulkan;
 
+  let displayMonitor = '';
+  if (typeof raw.displayMonitor === 'string') {
+    const cleanedDisplay = raw.displayMonitor.replace(CONTROL_CHARS_RE, '').trim().replace(/\\/g, '/');
+    if (cleanedDisplay === 'primary') {
+      displayMonitor = 'primary';
+    } else if (/^\/\/\.\/DISPLAY\d+$/i.test(cleanedDisplay)) {
+      displayMonitor = cleanedDisplay.toUpperCase();
+    }
+  }
+
   return {
     useVulkan,
     adaptiveFpsEnabled:
@@ -394,6 +405,7 @@ export function normalizeLocalPerformance(
     perfProfile,
     gfxBackend,
     preOptimizeBeforeLaunch,
+    displayMonitor,
   };
 }
 

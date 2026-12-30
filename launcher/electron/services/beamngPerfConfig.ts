@@ -308,6 +308,50 @@ export function applyPreLaunchPerfProfile(
   }
 }
 
+/**
+ * Applies the selected target monitor (`GraphicDisplayDriver`) directly to
+ * `<BeamNGUserDir>/settings/settings.json` before launch so BeamNG opens on the right display.
+ */
+export function applyBeamngDisplayMonitor(
+  beamngUserDir: string,
+  displayMonitor: string | undefined,
+  hwInfo?: HardwareInfo | null
+): { ok: boolean; applied: boolean; displayId?: string } {
+  const userDir = (beamngUserDir || '').trim();
+  const rawChoice = (displayMonitor || '').trim();
+  if (!userDir || !rawChoice) {
+    return { ok: true, applied: false };
+  }
+
+  let resolvedDisplay = '';
+  if (rawChoice === 'primary') {
+    const primary = hwInfo?.displays?.find((d) => d.primary) || hwInfo?.displays?.[0];
+    resolvedDisplay = primary?.id || '';
+  } else if (/^\/\/\.\/DISPLAY\d+$/i.test(rawChoice)) {
+    resolvedDisplay = rawChoice.toUpperCase();
+  }
+
+  if (!resolvedDisplay) {
+    return { ok: true, applied: false };
+  }
+
+  try {
+    const localSettingsPath = path.join(userDir, 'settings', 'settings.json');
+    const currentLocal = readJsonObject(localSettingsPath);
+    if (String(currentLocal.GraphicDisplayDriver || '').toUpperCase() === resolvedDisplay) {
+      return { ok: true, applied: false, displayId: resolvedDisplay };
+    }
+    const merged: Record<string, unknown> = {
+      ...currentLocal,
+      GraphicDisplayDriver: resolvedDisplay,
+    };
+    writeTextAtomic(localSettingsPath, JSON.stringify(merged, null, 2) + '\n');
+    return { ok: true, applied: true, displayId: resolvedDisplay };
+  } catch {
+    return { ok: false, applied: false };
+  }
+}
+
 export function restoreBeamngGraphicsBackup(beamngUserDir: string): RestoreGraphicsBackupResult {
   const userDir = (beamngUserDir || '').trim();
   if (!userDir) {

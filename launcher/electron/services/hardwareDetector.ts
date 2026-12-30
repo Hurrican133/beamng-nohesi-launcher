@@ -1,6 +1,11 @@
 import { execFile } from 'child_process';
 import os from 'os';
-import type { GfxBackend, HardwareInfo, PerfProfileId } from '../../src/types/ipc';
+import type {
+  DisplayMonitorInfo,
+  GfxBackend,
+  HardwareInfo,
+  PerfProfileId,
+} from '../../src/types/ipc';
 
 interface RawWmiGpu {
   name?: string;
@@ -16,11 +21,19 @@ interface RawRegGpu {
   matchingDeviceId?: string;
 }
 
+interface RawDisplayScreen {
+  deviceName?: string;
+  primary?: boolean;
+  width?: number;
+  height?: number;
+}
+
 interface RawPowerShellHardware {
   cpuCores?: number;
   cpuName?: string;
   gpus?: RawWmiGpu[];
   regGpus?: RawRegGpu[];
+  displays?: RawDisplayScreen[];
 }
 
 const VIRTUAL_GPU_REGEX =
@@ -240,11 +253,24 @@ function buildPowerShellScript(): string {
     '    }',
     '  }',
     '}',
+    '$displayList = @()',
+    'try {',
+    '  Add-Type -AssemblyName System.Windows.Forms',
+    '  foreach ($s in [System.Windows.Forms.Screen]::AllScreens) {',
+    '    $displayList += [PSCustomObject]@{',
+    '      deviceName = [string]$s.DeviceName',
+    '      primary = [bool]$s.Primary',
+    '      width = [int]$s.Bounds.Width',
+    '      height = [int]$s.Bounds.Height',
+    '    }',
+    '  }',
+    '} catch {}',
     '$out = [PSCustomObject]@{',
     '  cpuCores = $cpuCores',
     '  cpuName = $cpuName',
     '  gpus = $gpuList',
     '  regGpus = $regList',
+    '  displays = $displayList',
     '}',
     '$out | ConvertTo-Json -Compress -Depth 4',
   ].join('\n');
@@ -290,6 +316,42 @@ function queryWindowsHardware(): Promise<RawPowerShellHardware | null> {
   });
 }
 
+function normalizeDisplays(rawDisplays: RawDisplayScreen[]): DisplayMonitorInfo[] {
+  const seen = new Set<string>();
+  const out: DisplayMonitorInfo[] = [];
+
+  for (const item of rawDisplays) {
+    if (!item || typeof item.deviceName !== 'string') continue;
+    const id = item.deviceName.trim().replace(/\\/g, '/');
+    if (!/^\/\/\.\/DISPLAY\d+$/i.test(id)) continue;
+    const upperId = id.toUpperCase();
+    if (seen.has(upperId)) continue;
+    seen.add(upperId);
+
+    const numMatch = /DISPLAY(\d+)/i.exec(upperId);
+    const num = numMatch ? numMatch[1] : String(out.length + 1);
+    const w = typeof item.width === 'number' && Number.isFinite(item.width) && item.width > 0 ? Math.round(item.width) : 0;
+    const h = typeof item.height === 'number' && Number.isFinite(item.height) && item.height > 0 ? Math.round(item.height) : 0;
+    const resText = w > 0 && h > 0 ? ` · ${w}×${h}` : '';
+    const primary = Boolean(item.primary);
+
+    out.push({
+      id: upperId,
+      label: `Monitor ${num}${resText}${primary ? ' (Principal)' : ''}`,
+      width: w,
+      height: h,
+      primary,
+    });
+  }
+
+  out.sort((a, b) => {
+    if (a.primary !== b.primary) return a.primary ? -1 : 1;
+    return a.id.localeCompare(b.id, undefined, { numeric: true });
+  });
+
+  return out;
+}
+
 async function runDetection(): Promise<HardwareInfo> {
   const cpus = os.cpus();
   const cpuThreads = Math.max(1, cpus.length);
@@ -300,6 +362,7 @@ async function runDetection(): Promise<HardwareInfo> {
   let cpuName = osCpuName;
   let gpuName = 'GPU Desconhecida';
   let gpuVramMB = 0;
+  let displays: DisplayMonitorInfo[] = [];
 
   try {
     const raw = await queryWindowsHardware();
@@ -315,6 +378,13 @@ async function runDetection(): Promise<HardwareInfo> {
       const picked = pickBestGpu(wmiGpus, regGpus);
       gpuName = picked.gpuName;
       gpuVramMB = picked.gpuVramMB;
+
+      const rawDisplays = Array.isArray(raw.displays)
+        ? raw.displays
+        : raw.displays
+          ? [raw.displays]
+          : [];
+      displays = normalizeDisplays(rawDisplays);
     }
   } catch {
     // Never throw — fall back safely to OS CPU/RAM defaults
@@ -333,6 +403,7 @@ async function runDetection(): Promise<HardwareInfo> {
     recommendedBackend: classification.recommendedBackend,
     recommendedTrafficCap: classification.recommendedTrafficCap,
     summary: buildSummary(gpuName, gpuVramMB, cpuCores, cpuThreads, ramGB),
+    displays,
   };
 }
 

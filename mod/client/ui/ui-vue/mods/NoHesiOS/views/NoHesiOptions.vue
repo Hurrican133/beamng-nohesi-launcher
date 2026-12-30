@@ -51,6 +51,22 @@
                 <h3>Ecrã &amp; Resolução</h3>
               </div>
 
+              <div v-if="displayList.length > 0" class="nho-field">
+                <span class="nho-label">Monitor (Ecrã)</span>
+                <div class="nho-pill-row">
+                  <button
+                    v-for="(disp, idx) in displayList"
+                    :key="disp.key"
+                    type="button"
+                    class="nho-pill"
+                    :class="{ 'is-active': form.GraphicDisplayDriver === disp.key }"
+                    @click="form.GraphicDisplayDriver = disp.key"
+                  >
+                    {{ formatDisplayLabel(disp, idx) }}
+                  </button>
+                </div>
+              </div>
+
               <div class="nho-field">
                 <span class="nho-label">Modo de Ecrã</span>
                 <div class="nho-seg">
@@ -131,7 +147,7 @@
                 :disabled="applyingDisplay"
                 @click="applyDisplay"
               >
-                {{ applyingDisplay ? "A aplicar ecrã..." : "Aplicar Ecrã & Resolução" }}
+                {{ applyingDisplay ? "A aplicar ecrã..." : "Aplicar Monitor & Resolução" }}
               </button>
             </div>
 
@@ -789,10 +805,12 @@ const applyingDisplay = ref(false)
 const statusMsg = ref("")
 let statusTimer = null
 
+const displayList = ref([])
 const resolutionList = ref([])
 const refreshRateList = ref([])
 
 const form = reactive({
+  GraphicDisplayDriver: "",
   GraphicDisplayModes: "Fullscreen",
   GraphicDisplayResolutions: "1920 1080",
   GraphicDisplayRefreshRates: "60",
@@ -857,6 +875,15 @@ function formatRes(raw) {
   return s.replace(/\s+/, " × ")
 }
 
+function formatDisplayLabel(disp, idx) {
+  const rawLabel = String(disp?.label || "").trim()
+  if (rawLabel && rawLabel !== disp?.key) {
+    return `Monitor ${idx + 1} · ${rawLabel}`
+  }
+  const numMatch = String(disp?.key || "").match(/DISPLAY(\d+)/i)
+  return numMatch ? `Monitor ${numMatch[1]}` : `Monitor ${idx + 1}`
+}
+
 function normalizeFsrQuality(raw) {
   if (typeof raw === "number" && Number.isFinite(raw)) return raw
   const s = String(raw || "").trim().toLowerCase()
@@ -887,6 +914,7 @@ async function loadOptions() {
           }
         })
       }
+      displayList.value = toLuaArray(snap.displays)
       resolutionList.value = toLuaArray(snap.resolutions)
       refreshRateList.value = toLuaArray(snap.refreshRates)
       if (snap.perf && typeof snap.perf === "object") {
@@ -979,9 +1007,11 @@ async function applyDisplay() {
       form.GraphicDisplayResolutions,
       form.GraphicDisplayRefreshRates,
       !!form.vsync,
+      form.GraphicDisplayDriver || "",
     )
     if (res !== false && res?.ok !== false) {
-      flashStatus(`Ecrã aplicado: ${formatRes(form.GraphicDisplayResolutions)}`)
+      flashStatus(`Monitor & ecrã aplicados (${formatRes(form.GraphicDisplayResolutions)})`)
+      await loadOptions()
     } else {
       flashStatus(res?.error || "Não foi possível aplicar o ecrã.")
     }

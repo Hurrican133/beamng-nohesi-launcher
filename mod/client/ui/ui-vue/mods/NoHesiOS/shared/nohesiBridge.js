@@ -138,8 +138,13 @@ export const nohesiOs = {
   openBeamngOptions: () => callNoHesiOs("openBeamngOptions"),
   getOptionsSnapshot: () => callLuaExtension("nohesi_os", "getOptionsSnapshot", [], HEAVY_TIMEOUT_MS),
   setOptionValue: (key, value) => callNoHesiOs("setOptionValue", key, value),
-  applyDisplaySettings: (mode, resolution, refreshRate, vsync) =>
-    callLuaExtension("nohesi_os", "applyDisplaySettings", [mode, resolution, refreshRate, vsync], HEAVY_TIMEOUT_MS),
+  applyDisplaySettings: (mode, resolution, refreshRate, vsync, displayDriver = "") =>
+    callLuaExtension(
+      "nohesi_os",
+      "applyDisplaySettings",
+      [mode, resolution, refreshRate, vsync, displayDriver],
+      HEAVY_TIMEOUT_MS,
+    ),
   openBeamMPMenu: (target = "") => callNoHesiOs("openBeamMPMenu", target),
   quitGame: () => callNoHesiOs("quitGame"),
   getBeamMPStatus: () => callNoHesiOs("getBeamMPStatus"),

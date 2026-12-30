@@ -1453,6 +1453,7 @@ local UPSCALING_LEGACY_MAP = {
 }
 
 local OPTION_SCHEMAS = {
+  GraphicDisplayDriver = { kind = "display" },
   GraphicDisplayModes = { kind = "enum", values = { Fullscreen = true, Borderless = true, Window = true } },
   GraphicDisplayResolutions = { kind = "resolution" },
   GraphicDisplayRefreshRates = { kind = "number", min = 24, max = 500, int = true },
@@ -1492,6 +1493,17 @@ local OPTION_SCHEMAS = {
   enableGasStationsInFreeroam = { kind = "boolean" },
   minimapMode = { kind = "enum", values = { circle = true, square = true, off = true, north = true, rotated = true, dynamic = true, static = true } },
 }
+
+local function parseValidDisplayDriver(raw)
+  local s = trim(stripControlChars(tostring(raw or ""))):gsub("\\", "/")
+  if s == "" or #s > 64 then
+    return nil
+  end
+  if s:match("^//%./DISPLAY%d+$") or s:match("^[%w%._/%-%s]+$") then
+    return s
+  end
+  return nil
+end
 
 local function parseValidResolution(raw)
   local s = trim(stripControlChars(tostring(raw or "")))
@@ -1562,6 +1574,12 @@ local function validateOptionValue(key, rawValue)
       return false, nil, "Resolução inválida (formato esperado: '1920 1080')"
     end
     return true, res, nil
+  elseif schema.kind == "display" then
+    local disp = parseValidDisplayDriver(rawValue)
+    if not disp then
+      return false, nil, "Identificador de monitor inválido"
+    end
+    return true, disp, nil
   end
 
   return false, nil, "Esquema desconhecido para " .. key
@@ -1607,6 +1625,7 @@ local function extractGraphicModes(optKey)
 end
 
 function M.getOptionsSnapshot()
+  local displays = extractGraphicModes("GraphicDisplayDriver")
   local resolutions = extractGraphicModes("GraphicDisplayResolutions")
   local refreshRates = extractGraphicModes("GraphicDisplayRefreshRates")
 
@@ -1616,7 +1635,13 @@ function M.getOptionsSnapshot()
   local rawRefl = tostring(safeGetSetting("GraphicDynReflectionQuality", "Low"))
   if rawRefl == "Off" then rawRefl = "Disabled" end
 
+  local rawDisplay = tostring(safeGetSetting("GraphicDisplayDriver", "")):gsub("\\", "/")
+  if rawDisplay == "" and #displays > 0 then
+    rawDisplay = displays[1].key
+  end
+
   local values = {
+    GraphicDisplayDriver = rawDisplay,
     GraphicDisplayModes = tostring(safeGetSetting("GraphicDisplayModes", "Fullscreen")),
     GraphicDisplayResolutions = tostring(safeGetSetting("GraphicDisplayResolutions", "1920 1080")),
     GraphicDisplayRefreshRates = tostring(safeGetSetting("GraphicDisplayRefreshRates", "60")),
@@ -1668,6 +1693,7 @@ function M.getOptionsSnapshot()
   return {
     inMission = isInMission(),
     values = values,
+    displays = displays,
     resolutions = resolutions,
     refreshRates = refreshRates,
     perf = perfData,
@@ -1694,12 +1720,21 @@ function M.setOptionValue(key, value)
   return { ok = true, key = k, value = normalizedVal }
 end
 
-function M.applyDisplaySettings(mode, resolution, refreshRate, vsync)
+function M.applyDisplaySettings(mode, resolution, refreshRate, vsync, displayDriver)
   if type(settings) ~= "table" then
     return { ok = false, error = "API settings indisponível." }
   end
   local state = {}
   local hasAny = false
+
+  if displayDriver ~= nil and trim(tostring(displayDriver)) ~= "" then
+    local okD, valD, errD = validateOptionValue("GraphicDisplayDriver", displayDriver)
+    if not okD then
+      return { ok = false, error = errD }
+    end
+    state.GraphicDisplayDriver = valD
+    hasAny = true
+  end
 
   if mode ~= nil and trim(tostring(mode)) ~= "" then
     local okM, valM, errM = validateOptionValue("GraphicDisplayModes", mode)

@@ -11,7 +11,7 @@ import type {
   PersistedAppConfig,
 } from '../../src/types/ipc';
 import { normalizeLocalPerformance } from '../store';
-import { applyPreLaunchPerfProfile } from './beamngPerfConfig';
+import { applyBeamngDisplayMonitor, applyPreLaunchPerfProfile } from './beamngPerfConfig';
 import { detectHardware } from './hardwareDetector';
 import { syncModAll } from './modSync';
 
@@ -174,6 +174,9 @@ export async function launchBeamMP(
     if (localPerf.preOptimizeBeforeLaunch !== false && hwInfo) {
       applyPreLaunchPerfProfile(beamngUserDir, localPerf, hwInfo);
     }
+    if (localPerf.displayMonitor) {
+      applyBeamngDisplayMonitor(beamngUserDir, localPerf.displayMonitor, hwInfo);
+    }
   }
 
   if (!exe || !fs.existsSync(exe)) {
@@ -261,6 +264,9 @@ export async function launchSolo(config: PersistedAppConfig): Promise<ActionResu
     writeLocalPerfFile(config.paths.beamngUserDir, localPerf);
     if (localPerf.preOptimizeBeforeLaunch !== false) {
       applyPreLaunchPerfProfile(config.paths.beamngUserDir, localPerf, hwInfo);
+    }
+    if (localPerf.displayMonitor) {
+      applyBeamngDisplayMonitor(config.paths.beamngUserDir, localPerf.displayMonitor, hwInfo);
     }
   }
 

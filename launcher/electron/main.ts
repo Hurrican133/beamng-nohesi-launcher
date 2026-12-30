@@ -19,6 +19,7 @@ import type {
 } from '../src/types/ipc';
 import { downloadBeamMPServer } from './services/beammpDownloader';
 import {
+  applyBeamngDisplayMonitor,
   applyPreLaunchPerfProfile,
   getPerfBackupStatus,
   restoreBeamngGraphicsBackup,
@@ -382,10 +383,18 @@ function registerIpcHandlers(): void {
     return store.saveNoHesiSettings(settings);
   });
 
-  ipcMain.handle('config:saveLocalPerformance', (_event, perf: LocalPerformanceSettings) => {
+  ipcMain.handle('config:saveLocalPerformance', async (_event, perf: LocalPerformanceSettings) => {
     const updated = store.saveLocalPerformance(perf);
     if (updated.paths.beamngUserDir) {
       writeLocalPerfFile(updated.paths.beamngUserDir, updated.localPerformance);
+      if (updated.localPerformance.displayMonitor) {
+        const hwInfo = await detectHardware().catch(() => null);
+        applyBeamngDisplayMonitor(
+          updated.paths.beamngUserDir,
+          updated.localPerformance.displayMonitor,
+          hwInfo
+        );
+      }
     }
     return updated;
   });

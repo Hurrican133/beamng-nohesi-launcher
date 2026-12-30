@@ -868,6 +868,76 @@ export const SettingsScreen: React.FC = () => {
                     </div>
                   </div>
 
+                  {/* Monitor Selector (Fixes Multi-Monitor Wrong-Screen Launch) */}
+                  <div className="border-t border-white/[0.08] pt-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-bold tracking-wider text-[#F4F6F8] uppercase">
+                        <Monitor className="h-3.5 w-3.5 text-[#E11D48]" />
+                        <span>Monitor do Jogo</span>
+                      </div>
+                      <span className="telemetry-num text-[11px] font-medium text-[#94A3B8]">
+                        {!perfDraft.displayMonitor
+                          ? 'Auto (do jogo)'
+                          : perfDraft.displayMonitor === 'primary'
+                            ? 'Monitor Principal'
+                            : perfDraft.displayMonitor.replace('//./', '')}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[11px] text-[#94A3B8]">
+                      Escolhe em que ecrã o BeamNG abre (útil se o jogo abrir no 2.º monitor).
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={savingPerf}
+                        onClick={() => void handleUpdatePerfImmediate({ displayMonitor: '' })}
+                        className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                          !perfDraft.displayMonitor
+                            ? 'border-white bg-white text-[#090B0E]'
+                            : 'border-white/[0.08] bg-[#090B0E] text-[#94A3B8] hover:border-white/[0.16] hover:text-[#F4F6F8]'
+                        }`}
+                      >
+                        Auto (do jogo)
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={savingPerf}
+                        onClick={() =>
+                          void handleUpdatePerfImmediate({ displayMonitor: 'primary' })
+                        }
+                        className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                          perfDraft.displayMonitor === 'primary'
+                            ? 'border-white bg-white text-[#090B0E]'
+                            : 'border-white/[0.08] bg-[#090B0E] text-[#94A3B8] hover:border-white/[0.16] hover:text-[#F4F6F8]'
+                        }`}
+                      >
+                        Monitor Principal
+                      </button>
+
+                      {(hardwareInfo?.displays || []).map((disp) => {
+                        const active = perfDraft.displayMonitor === disp.id;
+                        return (
+                          <button
+                            key={disp.id}
+                            type="button"
+                            disabled={savingPerf}
+                            onClick={() =>
+                              void handleUpdatePerfImmediate({ displayMonitor: disp.id })
+                            }
+                            className={`telemetry-num rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                              active
+                                ? 'border-white bg-white text-[#090B0E]'
+                                : 'border-white/[0.08] bg-[#090B0E] text-[#94A3B8] hover:border-white/[0.16] hover:text-[#F4F6F8]'
+                            }`}
+                          >
+                            {disp.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   <div className="flex items-center justify-between gap-3 rounded-lg border border-white/[0.08] bg-[#090B0E] px-3.5 py-3">
                     <div>
                       <div className="text-xs font-semibold text-[#F4F6F8]">

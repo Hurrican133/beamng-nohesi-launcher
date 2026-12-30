@@ -77,6 +77,14 @@ export type PerfProfileId = 'auto' | 'quality' | 'balanced_70' | 'ultra_fps';
 
 export type GfxBackend = 'auto' | 'd3d12' | 'vulkan' | 'dx11';
 
+export interface DisplayMonitorInfo {
+  id: string; // BeamNG format: '//./DISPLAY1'
+  label: string; // e.g. 'Monitor 1 · 1920×1080'
+  width: number;
+  height: number;
+  primary: boolean;
+}
+
 export interface HardwareInfo {
   cpuName: string;
   cpuCores: number;
@@ -88,6 +96,7 @@ export interface HardwareInfo {
   recommendedBackend: Exclude<GfxBackend, 'auto'>;
   recommendedTrafficCap: number;
   summary: string;
+  displays?: DisplayMonitorInfo[];
 }
 
 export interface PerfBackupStatus {
@@ -120,6 +129,7 @@ export interface LocalPerformanceSettings {
   perfProfile: PerfProfileId;
   gfxBackend: GfxBackend;
   preOptimizeBeforeLaunch: boolean;
+  displayMonitor?: string; // '' = auto, 'primary' = Windows primary, or '//./DISPLAY1'
 }
 
 export interface SpawnPointInfo {
