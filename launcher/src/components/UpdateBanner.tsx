@@ -1,7 +1,9 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDownToLine,
   ExternalLink,
+  FolderOpen,
   Loader2,
   RotateCw,
   Sparkles,
@@ -27,34 +29,130 @@ function getNotesPreview(notes?: string): string {
   return cleaned.length > 180 ? `${cleaned.slice(0, 177)}...` : cleaned;
 }
 
+function getParentDirectory(filePath: string): string {
+  const trimmed = filePath.trim().replace(/[\\/]+$/, '');
+  const lastSep = Math.max(trimmed.lastIndexOf('\\'), trimmed.lastIndexOf('/'));
+  if (lastSep <= 0) return trimmed;
+  // Preserve Windows drive root like "C:\"
+  if (lastSep === 2 && trimmed[1] === ':') {
+    return `${trimmed.slice(0, 2)}\\`;
+  }
+  return trimmed.slice(0, lastSep);
+}
+
 export const UpdateBanner: React.FC = () => {
   const updateState = useAppStore((s) => s.updateState);
   const dismissed = useAppStore((s) => s.updateBannerDismissed);
+  const checkForUpdates = useAppStore((s) => s.checkForUpdates);
   const downloadUpdate = useAppStore((s) => s.downloadUpdate);
   const installUpdateAndRestart = useAppStore((s) => s.installUpdateAndRestart);
   const dismissUpdateBanner = useAppStore((s) => s.dismissUpdateBanner);
   const openExternalUrl = useAppStore((s) => s.openExternalUrl);
 
+  const [installing, setInstalling] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+
+  useEffect(() => {
+    if (updateState.status !== 'ready') {
+      setInstalling(false);
+    }
+    if (updateState.status !== 'error') {
+      setRetrying(false);
+    }
+  }, [updateState.status]);
+
   const isVisibleStatus =
     updateState.status === 'available' ||
     updateState.status === 'downloading' ||
-    updateState.status === 'ready';
+    updateState.status === 'ready' ||
+    updateState.status === 'error';
 
   if (!isVisibleStatus) return null;
   if (dismissed && updateState.status !== 'downloading') return null;
 
   const isDownloading = updateState.status === 'downloading';
   const isReady = updateState.status === 'ready';
+  const isError = updateState.status === 'error';
   const versionLabel = updateState.latestVersion ? `v${updateState.latestVersion}` : 'Nova versão';
   const notesPreview = getNotesPreview(updateState.releaseNotes);
+  const canOpenManualFallback = Boolean(updateState.downloadedFilePath || updateState.releaseUrl);
+
+  const handleInstallAndRestart = async () => {
+    if (installing) return;
+    setInstalling(true);
+    try {
+      const result = (await installUpdateAndRestart()) as
+        | boolean
+        | { ok?: boolean }
+        | undefined;
+      const failed =
+        result === false ||
+        (typeof result === 'object' && result !== null && result.ok === false);
+      if (failed || !window.nohesi) {
+        setInstalling(false);
+      }
+    } catch {
+      setInstalling(false);
+    }
+  };
+
+  const handleRetryUpdate = async () => {
+    if (retrying) return;
+    setRetrying(true);
+    try {
+      if (updateState.downloadUrl) {
+        await downloadUpdate();
+      } else {
+        await checkForUpdates();
+      }
+    } finally {
+      setRetrying(false);
+    }
+  };
+
+  const handleOpenManualFile = async () => {
+    const filePath = updateState.downloadedFilePath?.trim();
+    const openPathApi = window.nohesi?.util?.openPath;
+
+    if (filePath && openPathApi) {
+      try {
+        const res = await openPathApi(filePath);
+        if (res?.ok) return;
+
+        const parentDir = getParentDirectory(filePath);
+        if (parentDir && parentDir !== filePath) {
+          const parentRes = await openPathApi(parentDir);
+          if (parentRes?.ok) return;
+        }
+      } catch {
+        // Fall through to releaseUrl fallback below
+      }
+    }
+
+    if (updateState.releaseUrl) {
+      await openExternalUrl(updateState.releaseUrl);
+    }
+  };
 
   return (
-    <div className="relative shrink-0 border-b border-white/[0.08] bg-[#0F1218] px-6 py-2.5 xl:px-8">
+    <div
+      className={`relative shrink-0 border-b bg-[#0F1218] px-6 py-2.5 xl:px-8 ${
+        isError ? 'border-[#E11D48]/30' : 'border-white/[0.08]'
+      }`}
+    >
       <div className="mx-auto flex w-full max-w-[1440px] flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-1 items-center gap-3">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-[#141821]">
+          <div
+            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${
+              isError
+                ? 'border-[#E11D48]/30 bg-[#E11D48]/10'
+                : 'border-white/[0.08] bg-[#141821]'
+            }`}
+          >
             {isDownloading ? (
               <Loader2 className="h-4 w-4 animate-spin text-[#F4F6F8]" />
+            ) : isError ? (
+              <AlertTriangle className="h-4 w-4 text-[#E11D48]" />
             ) : (
               <Sparkles className={`h-4 w-4 ${isReady ? 'text-[#10B981]' : 'text-[#F4F6F8]'}`} />
             )}
@@ -64,22 +162,26 @@ export const UpdateBanner: React.FC = () => {
             <div className="flex flex-wrap items-center gap-2">
               <span
                 className={`telemetry-num inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[10px] font-semibold tracking-wide uppercase ${
-                  isReady
-                    ? 'border-[#10B981]/30 bg-[#10B981]/10 text-[#10B981]'
-                    : 'border-white/[0.12] bg-[#141821] text-[#F4F6F8]'
+                  isError
+                    ? 'border-[#E11D48]/35 bg-[#E11D48]/10 text-[#E11D48]'
+                    : isReady
+                      ? 'border-[#10B981]/30 bg-[#10B981]/10 text-[#10B981]'
+                      : 'border-white/[0.12] bg-[#141821] text-[#F4F6F8]'
                 }`}
               >
                 <span
                   className={`h-1.5 w-1.5 rounded-full ${
-                    isReady ? 'bg-[#10B981]' : 'bg-[#E11D48]'
+                    isError ? 'bg-[#E11D48]' : isReady ? 'bg-[#10B981]' : 'bg-[#E11D48]'
                   }`}
                 />
                 <span>
-                  {isReady
-                    ? `Pronta a instalar · ${versionLabel}`
-                    : isDownloading
-                      ? `A transferir · ${versionLabel}`
-                      : `Atualização ${versionLabel}`}
+                  {isError
+                    ? 'Erro na atualização'
+                    : isReady
+                      ? `Pronta a instalar · ${versionLabel}`
+                      : isDownloading
+                        ? `A transferir · ${versionLabel}`
+                        : `Atualização ${versionLabel}`}
                 </span>
               </span>
 
@@ -87,7 +189,7 @@ export const UpdateBanner: React.FC = () => {
                 {updateState.isPortable ? 'Versão Portátil' : 'Instalador Windows'}
               </span>
 
-              {updateState.releaseUrl && (
+              {!isError && updateState.releaseUrl && (
                 <button
                   type="button"
                   onClick={() => openExternalUrl(updateState.releaseUrl!)}
@@ -119,6 +221,14 @@ export const UpdateBanner: React.FC = () => {
                   />
                 </div>
               </div>
+            ) : isError ? (
+              <p
+                title={updateState.error || undefined}
+                className="mt-0.5 line-clamp-2 text-xs text-[#CBD5E1]"
+              >
+                {updateState.error ||
+                  'Não foi possível concluir a atualização automática. Tenta novamente ou descarrega manualmente.'}
+              </p>
             ) : (
               <p className="mt-0.5 truncate text-xs text-[#94A3B8]">
                 {isReady
@@ -156,17 +266,78 @@ export const UpdateBanner: React.FC = () => {
           )}
 
           {isReady && (
-            <button
-              type="button"
-              onClick={() => installUpdateAndRestart()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#FFFFFF] px-3.5 py-1.5 text-xs font-bold text-[#090B0E] transition-colors hover:bg-[#E2E8F0]"
-            >
-              <RotateCw className="h-3.5 w-3.5" />
-              <span>Instalar & Reiniciar</span>
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={installing}
+                onClick={() => void handleInstallAndRestart()}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition-colors ${
+                  installing
+                    ? 'cursor-not-allowed border border-white/[0.12] bg-[#141821] text-[#F4F6F8]'
+                    : 'bg-[#FFFFFF] text-[#090B0E] hover:bg-[#E2E8F0]'
+                }`}
+              >
+                {installing ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>A reiniciar...</span>
+                  </>
+                ) : (
+                  <>
+                    <RotateCw className="h-3.5 w-3.5" />
+                    <span>Instalar & Reiniciar</span>
+                  </>
+                )}
+              </button>
+
+              {canOpenManualFallback && (
+                <button
+                  type="button"
+                  onClick={() => void handleOpenManualFile()}
+                  title="Se não reiniciar automaticamente, abre o ficheiro manualmente"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#141821] px-3 py-1.5 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-white/[0.24] hover:bg-[#1A202C] hover:text-[#FFFFFF]"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  <span>Abrir Ficheiro</span>
+                </button>
+              )}
+            </>
           )}
 
-          {!isDownloading && (
+          {isError && (
+            <>
+              <button
+                type="button"
+                disabled={retrying}
+                onClick={() => void handleRetryUpdate()}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition-colors ${
+                  retrying
+                    ? 'cursor-not-allowed border border-white/[0.12] bg-[#141821] text-[#F4F6F8]'
+                    : 'bg-[#FFFFFF] text-[#090B0E] hover:bg-[#E2E8F0]'
+                }`}
+              >
+                {retrying ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RotateCw className="h-3.5 w-3.5" />
+                )}
+                <span>Tentar Novamente</span>
+              </button>
+
+              {updateState.releaseUrl && (
+                <button
+                  type="button"
+                  onClick={() => void openExternalUrl(updateState.releaseUrl!)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#141821] px-3 py-1.5 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-white/[0.24] hover:bg-[#1A202C] hover:text-[#FFFFFF]"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>Baixar Manualmente</span>
+                </button>
+              )}
+            </>
+          )}
+
+          {!isDownloading && !installing && (
             <button
               type="button"
               onClick={() => dismissUpdateBanner()}

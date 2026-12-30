@@ -3,11 +3,14 @@ import type {
   ActionResult,
   AppPaths,
   ApplyPreLaunchPerfResult,
+  CarPackInstallState,
   DetectionResult,
   DownloadBeamMPServerResult,
   DownloadProgress,
   HardwareInfo,
+  ImportCarPackResult,
   ImportMapResult,
+  InstalledCarPackInfo,
   InstalledMapInfo,
   LaunchBeamMPResult,
   LocalPerformanceSettings,
@@ -23,6 +26,7 @@ import type {
   PerfBackupStatus,
   PersistedAppConfig,
   RecentServer,
+  RemoveCarPackResult,
   RestoreGraphicsBackupResult,
   ServerConfig,
   ServerState,
@@ -76,6 +80,28 @@ const api: NoHesiAPI = {
       ipcRenderer.on('maps:installStateChanged', listener);
       return () => {
         ipcRenderer.removeListener('maps:installStateChanged', listener);
+      };
+    },
+  },
+  carPacks: {
+    listInstalled: (): Promise<InstalledCarPackInfo[]> =>
+      ipcRenderer.invoke('carPacks:listInstalled'),
+    openHub: (url?: string): Promise<ActionResult> =>
+      ipcRenderer.invoke('carPacks:openHub', url),
+    browseAndImportZip: (): Promise<ImportCarPackResult> =>
+      ipcRenderer.invoke('carPacks:browseAndImportZip'),
+    remove: (zipName: string): Promise<RemoveCarPackResult> =>
+      ipcRenderer.invoke('carPacks:remove', zipName),
+    cancelInstall: (): Promise<ActionResult> =>
+      ipcRenderer.invoke('carPacks:cancelInstall'),
+    getInstallState: (): Promise<CarPackInstallState> =>
+      ipcRenderer.invoke('carPacks:getInstallState'),
+    onInstallStateChanged: (cb: (state: CarPackInstallState) => void): (() => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, state: CarPackInstallState) =>
+        cb(state);
+      ipcRenderer.on('carPacks:installStateChanged', listener);
+      return () => {
+        ipcRenderer.removeListener('carPacks:installStateChanged', listener);
       };
     },
   },

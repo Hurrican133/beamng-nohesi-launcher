@@ -21,6 +21,77 @@ local C = {
     midsize = true,
     miramar = true,
   },
+  JDM_BRANDS = {
+    nissan = true,
+    toyota = true,
+    honda = true,
+    mazda = true,
+    subaru = true,
+    mitsubishi = true,
+    lexus = true,
+    acura = true,
+    infiniti = true,
+    datsun = true,
+    suzuki = true,
+    daihatsu = true,
+    isuzu = true,
+    scion = true,
+    mitsuoka = true,
+    autozam = true,
+    efini = true,
+    eunos = true,
+    nismo = true,
+    spoon = true,
+    mugen = true,
+    tommykaira = true,
+    mazdaspeed = true,
+    ralliart = true,
+    trd = true,
+    ibishu = true,
+    hirochi = true,
+    autron = true,
+  },
+  JDM_MODEL_TOKENS = {
+    skyline = true,
+    silvia = true,
+    supra = true,
+    chaser = true,
+    trueno = true,
+    levin = true,
+    ae86 = true,
+    jzx90 = true,
+    jzx100 = true,
+    rx7 = true,
+    rx8 = true,
+    miata = true,
+    mx5 = true,
+    civic = true,
+    nsx = true,
+    s2000 = true,
+    impreza = true,
+    wrx = true,
+    fairlady = true,
+    celica = true,
+    soarer = true,
+    aristo = true,
+    altezza = true,
+    stagea = true,
+    cressida = true,
+    integra = true,
+    prelude = true,
+    lancer = true,
+    ["3000gt"] = true,
+    eclipse = true,
+    ["180sx"] = true,
+    ["240sx"] = true,
+    ["300zx"] = true,
+    ["350z"] = true,
+    ["370z"] = true,
+    gt86 = true,
+    gr86 = true,
+    brz = true,
+    lfa = true,
+  },
   SPORT_KEYS = {
     scintilla = true,
     bolide = true,
@@ -428,6 +499,56 @@ local function isShutokoMatch(levelLower, titleLower)
     or titleLower:find("c1 ", 1, true)
   then
     return true
+  end
+
+  return false
+end
+
+local function isJapaneseVehicle(keyLower, brandLower, countryLower, nameLower)
+  local lk = type(keyLower) == "string" and keyLower or ""
+  if lk ~= "" and C.JDM_KEYS[lk] then
+    return true
+  end
+
+  local country = type(countryLower) == "string" and countryLower or ""
+  if country ~= "" then
+    if country == "jp" or country == "jpn" or country:find("japan", 1, true) then
+      return true
+    end
+  end
+
+  local brand = type(brandLower) == "string" and brandLower or ""
+  if brand ~= "" then
+    if C.JDM_BRANDS[brand] then
+      return true
+    end
+    local brandCompact = brand:gsub("[%s_%-%./']+", "")
+    if brandCompact ~= "" and C.JDM_BRANDS[brandCompact] then
+      return true
+    end
+    for tok in brand:gmatch("[%a%d]+") do
+      if C.JDM_BRANDS[tok] then
+        return true
+      end
+    end
+  end
+
+  local name = type(nameLower) == "string" and nameLower or ""
+  if name ~= "" then
+    local nameNorm = name:gsub("%-", "")
+    for tok in nameNorm:gmatch("[%a%d]+") do
+      if C.JDM_BRANDS[tok] or C.JDM_MODEL_TOKENS[tok] then
+        return true
+      end
+    end
+  end
+
+  if lk ~= "" then
+    for tok in lk:gmatch("[%a%d]+") do
+      if C.JDM_BRANDS[tok] or C.JDM_MODEL_TOKENS[tok] then
+        return true
+      end
+    end
   end
 
   return false
@@ -1129,12 +1250,15 @@ function M.getVehicleCatalog()
         local brand = trim(tostring(m.Brand or ""))
         local country = trim(tostring(m.Country or ""))
         local srcAgg = type(m.aggregates) == "table" and m.aggregates.Source or nil
-        local isMod = (m.Source == "Mod") or (type(srcAgg) == "table" and not srcAgg["BeamNG - Official"])
+        local isMod = (m.Source == "Mod")
+          or (type(m.Source) == "string" and m.Source ~= "" and m.Source ~= "BeamNG - Official")
+          or (type(srcAgg) == "table" and not srcAgg["BeamNG - Official"])
+          or (m.modID ~= nil)
 
         local category = "other"
         if C.SPORT_KEYS[lk] then
           category = "sport"
-        elseif C.JDM_KEYS[lk] then
+        elseif (not C.NON_SPORT_KEYS[lk]) and isJapaneseVehicle(lk, brand:lower(), country:lower(), name:lower()) then
           category = "jdm"
         elseif m.Type == "Car" and not C.NON_SPORT_KEYS[lk] and hasSportBodyStyle(m) then
           category = "sport"

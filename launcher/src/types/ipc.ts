@@ -179,6 +179,58 @@ export interface MapInstallState {
   error?: string;
 }
 
+export interface CarPackVehicleInfo {
+  key: string;
+  name: string;
+  brand: string;
+}
+
+export interface InstalledCarPackInfo {
+  id: string;
+  title: string;
+  zipName: string;
+  sourcePath: string;
+  sizeBytes: number;
+  vehicleCount: number;
+  vehicles: CarPackVehicleInfo[];
+  inBeamngMods: boolean;
+  inServerClient: boolean;
+  isJapanCarPack: boolean;
+}
+
+export interface ImportCarPackResult {
+  ok: boolean;
+  packs: InstalledCarPackInfo[];
+  copiedTargets: string[];
+  warnings: string[];
+  error?: string;
+}
+
+export interface RemoveCarPackResult {
+  ok: boolean;
+  removedTargets: string[];
+  warnings: string[];
+  error?: string;
+}
+
+export type CarPackInstallStatus =
+  | 'idle'
+  | 'browsing-hub'
+  | 'downloading'
+  | 'installing'
+  | 'done'
+  | 'error';
+
+export interface CarPackInstallState {
+  status: CarPackInstallStatus;
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  message: string;
+  installedPacks?: InstalledCarPackInfo[];
+  error?: string;
+}
+
 export type InviteMethod = 'upnp-public' | 'radmin' | 'tailscale' | 'zerotier' | 'lan';
 
 export interface VpnInterface {
@@ -363,6 +415,15 @@ export interface NoHesiAPI {
     getInstallState: () => Promise<MapInstallState>;
     setShutokoDownloadUrl: (url: string) => Promise<{ ok: boolean; url: string; error?: string }>;
     onInstallStateChanged: (cb: (state: MapInstallState) => void) => () => void;
+  };
+  carPacks: {
+    listInstalled: () => Promise<InstalledCarPackInfo[]>;
+    openHub: (url?: string) => Promise<ActionResult>;
+    browseAndImportZip: () => Promise<ImportCarPackResult>;
+    remove: (zipName: string) => Promise<RemoveCarPackResult>;
+    cancelInstall: () => Promise<ActionResult>;
+    getInstallState: () => Promise<CarPackInstallState>;
+    onInstallStateChanged: (cb: (state: CarPackInstallState) => void) => () => void;
   };
   setup: {
     autoDetect: () => Promise<{ paths: AppPaths; status: DetectionResult }>;

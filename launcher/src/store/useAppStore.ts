@@ -1,10 +1,14 @@
 import { create } from 'zustand';
 import type {
+  ActionResult,
   AppPaths,
+  CarPackInstallState,
   DetectionResult,
   DownloadProgress,
   GameplayPresetId,
+  ImportCarPackResult,
   ImportMapResult,
+  InstalledCarPackInfo,
   InstalledMapInfo,
   InviteMethod,
   LocalPerformanceSettings,
@@ -17,6 +21,7 @@ import type {
   NoHesiSettings,
   PersistedAppConfig,
   RecentServer,
+  RemoveCarPackResult,
   ServerConfig,
   ServerState,
   SetUpdateRepoResult,
@@ -159,6 +164,14 @@ const DEFAULT_CONFIG: PersistedAppConfig = {
 };
 
 const DEFAULT_MAP_INSTALL_STATE: MapInstallState = {
+  status: 'idle',
+  percent: 0,
+  downloadedBytes: 0,
+  totalBytes: 0,
+  message: '',
+};
+
+const DEFAULT_CAR_PACK_INSTALL_STATE: CarPackInstallState = {
   status: 'idle',
   percent: 0,
   downloadedBytes: 0,
@@ -482,6 +495,8 @@ interface AppStoreState {
   toasts: ToastItem[];
   installedMaps: InstalledMapInfo[];
   mapInstallState: MapInstallState;
+  installedCarPacks: InstalledCarPackInfo[];
+  carPackInstallState: CarPackInstallState;
   importingMap: boolean;
   savingShutokoUrl: boolean;
   savingPerf: boolean;
@@ -528,6 +543,12 @@ interface AppStoreState {
   saveShutokoDownloadUrl: (
     url: string
   ) => Promise<{ ok: boolean; url: string; error?: string }>;
+
+  refreshInstalledCarPacks: () => Promise<InstalledCarPackInfo[]>;
+  openCarPackHub: (url?: string) => Promise<ActionResult>;
+  browseAndImportCarPack: () => Promise<ImportCarPackResult>;
+  removeCarPack: (zipName: string) => Promise<RemoveCarPackResult>;
+  cancelCarPackInstall: () => Promise<void>;
 
   startServer: (navigateToConsole?: boolean) => Promise<boolean>;
   stopServer: () => Promise<boolean>;
@@ -579,6 +600,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   toasts: [],
   installedMaps: [],
   mapInstallState: DEFAULT_MAP_INSTALL_STATE,
+  installedCarPacks: [],
+  carPackInstallState: DEFAULT_CAR_PACK_INSTALL_STATE,
   importingMap: false,
   savingShutokoUrl: false,
   savingPerf: false,
@@ -620,6 +643,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           nearMissFeed: PREVIEW_NEAR_MISSES,
           installedMaps: [],
           mapInstallState: DEFAULT_MAP_INSTALL_STATE,
+          installedCarPacks: [],
+          carPackInstallState: DEFAULT_CAR_PACK_INSTALL_STATE,
         });
       }
       return;
@@ -708,6 +733,47 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           })
         : () => {};
 
+      const unsubCarPackInstall = api.carPacks?.onInstallStateChanged
+        ? api.carPacks.onInstallStateChanged((nextState) => {
+            const prev = get().carPackInstallState;
+            set({ carPackInstallState: nextState });
+
+            if (nextState.status === 'done' && prev.status !== 'done') {
+              void (async () => {
+                try {
+                  const refreshedPacks = await api.carPacks.listInstalled();
+                  set({ installedCarPacks: refreshedPacks });
+                } catch {
+                  // Keep existing state if background refresh fails
+                }
+              })();
+
+              const packCount = nextState.installedPacks?.length ?? 0;
+              const vehicleTotal =
+                nextState.installedPacks?.reduce((acc, p) => acc + p.vehicleCount, 0) ?? 0;
+              get().addToast({
+                kind: 'success',
+                title: 'Car Pack instalado com sucesso!',
+                message:
+                  nextState.message ||
+                  (packCount > 0
+                    ? `${packCount} pack(s) · ${vehicleTotal} carro(s) prontos na Garagem.`
+                    : 'Pronto na Garagem (JDM & Mods).'),
+              });
+            } else if (
+              nextState.status === 'error' &&
+              nextState.error &&
+              (prev.status !== 'error' || prev.error !== nextState.error)
+            ) {
+              get().addToast({
+                kind: 'error',
+                title: 'Erro ao instalar Car Pack',
+                message: nextState.error,
+              });
+            }
+          })
+        : () => {};
+
       unsubscribeIPC = () => {
         unsubState();
         unsubLog();
@@ -716,6 +782,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         unsubUpdater();
         unsubNetwork();
         unsubMapInstall();
+        unsubCarPackInstall();
       };
     }
 
@@ -753,6 +820,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           networkStatus,
           installedMaps,
           mapInstallState,
+          installedCarPacks,
+          carPackInstallState,
         ] = await Promise.all([
           api.mod.getStatus(),
           api.server.getState(),
@@ -767,6 +836,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           api.maps?.getInstallState
             ? api.maps.getInstallState().catch(() => DEFAULT_MAP_INSTALL_STATE)
             : Promise.resolve(DEFAULT_MAP_INSTALL_STATE),
+          api.carPacks ? api.carPacks.listInstalled().catch(() => []) : Promise.resolve([]),
+          api.carPacks?.getInstallState
+            ? api.carPacks.getInstallState().catch(() => DEFAULT_CAR_PACK_INSTALL_STATE)
+            : Promise.resolve(DEFAULT_CAR_PACK_INSTALL_STATE),
         ]);
 
         set({
@@ -779,6 +852,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           networkStatus,
           installedMaps,
           mapInstallState,
+          installedCarPacks,
+          carPackInstallState,
           serverState: {
             ...serverState,
             lanAddress: serverState.lanAddress || lanIp || '127.0.0.1',
@@ -1769,6 +1844,248 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       return { ok: false, url: get().config.shutokoDownloadUrl, error };
     } finally {
       set({ savingShutokoUrl: false });
+    }
+  },
+
+  refreshInstalledCarPacks: async () => {
+    const api = window.nohesi;
+    if (!api || !api.carPacks) {
+      return get().installedCarPacks;
+    }
+    try {
+      const packs = await api.carPacks.listInstalled();
+      set({ installedCarPacks: packs });
+      return packs;
+    } catch {
+      return get().installedCarPacks;
+    }
+  },
+
+  openCarPackHub: async (url) => {
+    const api = window.nohesi;
+    if (!api || !api.carPacks) {
+      set({
+        carPackInstallState: {
+          status: 'browsing-hub',
+          percent: 0,
+          downloadedBytes: 0,
+          totalBytes: 0,
+          message: 'Clica no download na janela — instala sozinho no BeamNG + Servidor!',
+        },
+      });
+      get().addToast({
+        kind: 'info',
+        title: 'Centro de Car Packs aberto! (Preview)',
+        message: 'No Launcher desktop abre a página do Japan Car Pack integrada.',
+      });
+      return { ok: true };
+    }
+    try {
+      const res = await api.carPacks.openHub(url);
+      if (!res.ok) {
+        get().addToast({
+          kind: 'error',
+          title: 'Erro ao abrir Centro de Car Packs',
+          message: res.error || 'Não foi possível abrir a janela do Centro de Car Packs.',
+        });
+      } else {
+        get().addToast({
+          kind: 'info',
+          title: 'Centro de Car Packs aberto!',
+          message: 'Clica no download lá dentro — o Launcher instala sozinho.',
+        });
+      }
+      return res;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      get().addToast({
+        kind: 'error',
+        title: 'Erro ao abrir Centro de Car Packs',
+        message: msg,
+      });
+      return { ok: false, error: msg };
+    }
+  },
+
+  browseAndImportCarPack: async () => {
+    const api = window.nohesi;
+    if (!api || !api.carPacks) {
+      const mockPack: InstalledCarPackInfo = {
+        id: 'japan_car_pack_3',
+        title: 'Japan Car Pack 3 (JDM)',
+        zipName: 'japan_car_pack_3.zip',
+        sourcePath: 'C:\\Downloads\\japan_car_pack_3.zip',
+        sizeBytes: 642 * 1024 * 1024,
+        vehicleCount: 4,
+        vehicles: [
+          { key: 'r34_skyline', name: 'Skyline GT-R R34', brand: 'Nissan' },
+          { key: 'mk4_supra', name: 'Supra RZ MK4', brand: 'Toyota' },
+          { key: 'fd3s_rx7', name: 'RX-7 FD3S', brand: 'Mazda' },
+          { key: 's15_silvia', name: 'Silvia S15 Spec-R', brand: 'Nissan' },
+        ],
+        inBeamngMods: true,
+        inServerClient: true,
+        isJapanCarPack: true,
+      };
+      set((s) => ({
+        installedCarPacks: [
+          mockPack,
+          ...s.installedCarPacks.filter((p) => p.zipName !== mockPack.zipName),
+        ],
+      }));
+      get().addToast({
+        kind: 'success',
+        title: 'Car Pack importado! (Preview)',
+        message: `${mockPack.title} · ${mockPack.vehicleCount} carros prontos na Garagem.`,
+      });
+      return {
+        ok: true,
+        packs: [mockPack],
+        copiedTargets: ['mods/japan_car_pack_3.zip', 'Resources/Client/japan_car_pack_3.zip'],
+        warnings: [],
+      };
+    }
+
+    try {
+      const result = await api.carPacks.browseAndImportZip();
+      if (!result.ok) {
+        const isCancel = !result.error || /cancel/i.test(result.error);
+        if (!isCancel) {
+          get().addToast({
+            kind: 'error',
+            title: 'Falha ao importar Car Pack (.zip)',
+            message: result.error,
+          });
+        }
+        return result;
+      }
+
+      const refreshed = await api.carPacks
+        .listInstalled()
+        .catch(() => get().installedCarPacks);
+      set({ installedCarPacks: refreshed });
+
+      const totalVehicles = result.packs.reduce((sum, p) => sum + p.vehicleCount, 0);
+      const packLabel =
+        result.packs.length === 1
+          ? `"${result.packs[0].title}"`
+          : `${result.packs.length} Car Packs`;
+      get().addToast({
+        kind: result.warnings.length > 0 ? 'warning' : 'success',
+        title: `${packLabel} importado com sucesso!`,
+        message:
+          result.warnings.length > 0
+            ? `${totalVehicles} carro(s) · Aviso: ${result.warnings[0]}`
+            : `${totalVehicles} carro(s) instalados em ${result.copiedTargets.length} destino(s).`,
+      });
+      return result;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      get().addToast({
+        kind: 'error',
+        title: 'Erro ao importar Car Pack (.zip)',
+        message: msg,
+      });
+      return {
+        ok: false,
+        packs: [],
+        copiedTargets: [],
+        warnings: [],
+        error: msg,
+      };
+    }
+  },
+
+  removeCarPack: async (zipName) => {
+    const api = window.nohesi;
+    if (!api || !api.carPacks) {
+      set((s) => ({
+        installedCarPacks: s.installedCarPacks.filter((p) => p.zipName !== zipName),
+      }));
+      get().addToast({
+        kind: 'info',
+        title: 'Car Pack removido (Preview)',
+        message: zipName,
+      });
+      return {
+        ok: true,
+        removedTargets: [zipName],
+        warnings: [],
+      };
+    }
+
+    try {
+      const result = await api.carPacks.remove(zipName);
+      if (!result.ok) {
+        get().addToast({
+          kind: 'error',
+          title: 'Falha ao remover Car Pack',
+          message: result.error || `Não foi possível remover ${zipName}.`,
+        });
+        return result;
+      }
+
+      const refreshed = await api.carPacks
+        .listInstalled()
+        .catch(() =>
+          get().installedCarPacks.filter(
+            (p) => p.zipName.toLowerCase() !== zipName.toLowerCase()
+          )
+        );
+      set({ installedCarPacks: refreshed });
+
+      get().addToast({
+        kind: result.warnings.length > 0 ? 'warning' : 'success',
+        title: 'Car Pack removido',
+        message:
+          result.warnings.length > 0
+            ? `${zipName} · Aviso: ${result.warnings[0]}`
+            : `${zipName} removido de ${result.removedTargets.length} destino(s).`,
+      });
+      return result;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      get().addToast({
+        kind: 'error',
+        title: 'Erro ao remover Car Pack',
+        message: msg,
+      });
+      return {
+        ok: false,
+        removedTargets: [],
+        warnings: [],
+        error: msg,
+      };
+    }
+  },
+
+  cancelCarPackInstall: async () => {
+    const api = window.nohesi;
+    if (!api || !api.carPacks) {
+      set({ carPackInstallState: DEFAULT_CAR_PACK_INSTALL_STATE });
+      get().addToast({
+        kind: 'info',
+        title: 'Instalação do Car Pack cancelada (Preview)',
+      });
+      return;
+    }
+
+    try {
+      await api.carPacks.cancelInstall();
+      const nextState = await api.carPacks
+        .getInstallState()
+        .catch(() => DEFAULT_CAR_PACK_INSTALL_STATE);
+      set({ carPackInstallState: nextState });
+      get().addToast({
+        kind: 'info',
+        title: 'Instalação do Car Pack cancelada',
+      });
+    } catch (err) {
+      get().addToast({
+        kind: 'error',
+        title: 'Erro ao cancelar instalação do Car Pack',
+        message: err instanceof Error ? err.message : String(err),
+      });
     }
   },
 

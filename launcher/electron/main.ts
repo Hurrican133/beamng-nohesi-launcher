@@ -4,6 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import type {
   AppPaths,
+  CarPackInstallState,
   InstalledMapInfo,
   LocalPerformanceSettings,
   LogEntry,
@@ -24,6 +25,13 @@ import {
   getPerfBackupStatus,
   restoreBeamngGraphicsBackup,
 } from './services/beamngPerfConfig';
+import { CarPackHubWindowController } from './services/carPackHubWindow';
+import {
+  importCarPackZip,
+  JAPAN_CAR_PACK_URL,
+  removeCarPack,
+  scanInstalledCarPacks,
+} from './services/carPackManager';
 import { autoDetectPaths, checkPaths } from './services/detector';
 import {
   getLanIp,
@@ -55,6 +63,15 @@ const serverManager = new ServerManager();
 const networkHelper = new NetworkHelper();
 const shutokoInstaller = new ShutokoAutoInstaller();
 const mapHubWindow = new MapHubWindowController();
+const carPackHubWindow = new CarPackHubWindowController();
+const DEFAULT_CAR_PACK_INSTALL_STATE: CarPackInstallState = {
+  status: 'idle',
+  percent: 0,
+  downloadedBytes: 0,
+  totalBytes: 0,
+  message: '',
+};
+let carPackInstallState: CarPackInstallState = { ...DEFAULT_CAR_PACK_INSTALL_STATE };
 let isQuitting = false;
 let didInitialUpdateCheck = false;
 
@@ -248,6 +265,20 @@ function sendToRenderer(channel: string, payload: unknown): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(channel, payload);
   }
+}
+
+function updateCarPackInstallState(patch: Partial<CarPackInstallState>): void {
+  const nextStatus = patch.status ?? carPackInstallState.status;
+  carPackInstallState = {
+    ...carPackInstallState,
+    ...patch,
+    error: nextStatus === 'error' ? patch.error ?? carPackInstallState.error : undefined,
+    installedPacks:
+      nextStatus === 'done'
+        ? patch.installedPacks ?? carPackInstallState.installedPacks
+        : undefined,
+  };
+  sendToRenderer('carPacks:installStateChanged', { ...carPackInstallState });
 }
 
 function triggerAutoUpnp(port: number): void {
@@ -541,6 +572,109 @@ function registerIpcHandlers(): void {
     };
   });
 
+  // Car Packs Manager (Japan Car Pack / Community Vehicle Mods)
+  ipcMain.handle('carPacks:listInstalled', () => {
+    const cfg = store.get();
+    return scanInstalledCarPacks(cfg.paths);
+  });
+
+  ipcMain.handle('carPacks:getInstallState', () => ({ ...carPackInstallState }));
+
+  ipcMain.handle('carPacks:openHub', (_event, url?: string) => {
+    let initialUrl = JAPAN_CAR_PACK_URL;
+    if (url !== undefined && url !== null) {
+      if (typeof url !== 'string') {
+        return {
+          ok: false,
+          error: 'URL inválido. Apenas ligações HTTPS seguras são permitidas.',
+        };
+      }
+      const trimmed = url.trim();
+      if (trimmed) {
+        try {
+          const parsed = new URL(trimmed);
+          if (parsed.protocol !== 'https:' || !parsed.hostname) {
+            return {
+              ok: false,
+              error: 'URL inválido. Apenas ligações HTTPS seguras são permitidas.',
+            };
+          }
+          initialUrl = parsed.toString();
+        } catch {
+          return {
+            ok: false,
+            error: 'URL inválido. Apenas ligações HTTPS seguras são permitidas.',
+          };
+        }
+      }
+    }
+
+    if (carPackHubWindow.isOpen()) {
+      carPackHubWindow.focus();
+      return { ok: true };
+    }
+
+    const cfg = store.get();
+    carPackHubWindow.open({
+      parentWindow: mainWindow,
+      initialUrl,
+      paths: cfg.paths,
+      icon: resolveWindowIcon(),
+      onStateChange: updateCarPackInstallState,
+      onInstalled: () => {},
+    });
+    return { ok: true };
+  });
+
+  ipcMain.handle('carPacks:browseAndImportZip', async () => {
+    if (!mainWindow) {
+      return {
+        ok: false,
+        packs: [],
+        copiedTargets: [],
+        warnings: [],
+        error: 'Janela principal indisponível.',
+      };
+    }
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Importar Car Pack BeamNG (.zip) — Japan Car Pack / Mod de Carros',
+      properties: ['openFile'],
+      filters: [
+        { name: 'Car Packs BeamNG (.zip)', extensions: ['zip'] },
+        { name: 'Todos os Ficheiros', extensions: ['*'] },
+      ],
+    });
+    if (result.canceled || result.filePaths.length === 0) {
+      return {
+        ok: false,
+        packs: [],
+        copiedTargets: [],
+        warnings: [],
+      };
+    }
+    const cfg = store.get();
+    return importCarPackZip(result.filePaths[0], cfg.paths);
+  });
+
+  ipcMain.handle('carPacks:remove', (_event, zipName: string) => {
+    if (typeof zipName !== 'string' || !zipName.trim()) {
+      return {
+        ok: false,
+        removedTargets: [],
+        warnings: [],
+        error: 'Nome do ficheiro .zip do Car Pack inválido.',
+      };
+    }
+    const cfg = store.get();
+    return removeCarPack(zipName, cfg.paths);
+  });
+
+  ipcMain.handle('carPacks:cancelInstall', () => {
+    carPackHubWindow.closeAndCancel();
+    updateCarPackInstallState({ ...DEFAULT_CAR_PACK_INSTALL_STATE });
+    return { ok: true };
+  });
+
   // Setup & Detection
   ipcMain.handle('setup:autoDetect', () => {
     const current = store.get();
@@ -770,6 +904,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('updater:installAndRestart', async () => {
     mapHubWindow.closeAndCancel();
+    carPackHubWindow.closeAndCancel();
     shutokoInstaller.cancel();
     if (serverManager.getState().status !== 'stopped') {
       await serverManager.stop();
@@ -883,6 +1018,7 @@ if (!gotLock) {
 
   app.on('before-quit', (event) => {
     mapHubWindow.closeAndCancel();
+    carPackHubWindow.closeAndCancel();
     shutokoInstaller.cancel();
     if (isQuitting) return;
     const needsServerStop = serverManager.getState().status !== 'stopped';
