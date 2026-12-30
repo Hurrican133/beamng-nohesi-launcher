@@ -533,67 +533,469 @@ function safeUnlink(targetPath: string): void {
   }
 }
 
+function resolvePowerShellExe(): string {
+  const systemRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+  const absolutePs = path.join(
+    systemRoot,
+    'System32',
+    'WindowsPowerShell',
+    'v1.0',
+    'powershell.exe'
+  );
+  if (fs.existsSync(absolutePs)) {
+    return absolutePs;
+  }
+  return 'powershell.exe';
+}
+
+const STRIPPED_CHILD_ENV_KEYS = new Set([
+  'PORTABLE_EXECUTABLE_FILE',
+  'PORTABLE_EXECUTABLE_DIR',
+  'PORTABLE_EXECUTABLE_APP_FILENAME',
+  'ELECTRON_RUN_AS_NODE',
+]);
+
+export function buildCleanChildEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const clean: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (STRIPPED_CHILD_ENV_KEYS.has(key.toUpperCase())) {
+      continue;
+    }
+    clean[key] = value;
+  }
+  return clean;
+}
+
+function spawnDetachedAndVerify(
+  command: string,
+  args: string[],
+  options: {
+    cwd: string;
+    env?: NodeJS.ProcessEnv;
+    windowsHide?: boolean;
+  }
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const child = spawn(command, args, {
+      cwd: options.cwd,
+      env: options.env,
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: options.windowsHide ?? true,
+    });
+
+    const onError = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+
+    const onSpawn = () => {
+      if (settled) return;
+      settled = true;
+      child.off('error', onError);
+      child.unref();
+      resolve();
+    };
+
+    child.once('error', onError);
+    child.once('spawn', onSpawn);
+  });
+}
+
+export interface PortableUpdateScriptOptions {
+  parentPid?: number;
+  logFilePath?: string;
+}
+
 export function buildPortableUpdatePowerShellScript(
   pid: number,
   sourceExe: string,
   targetExe: string,
-  versionedAssetName: string
+  versionedAssetName: string,
+  options?: PortableUpdateScriptOptions
 ): string {
   const safeAssetName = sanitizeUpdateAssetName(versionedAssetName);
   const versionedPath = path.join(path.dirname(targetExe), safeAssetName);
+  const logFilePath =
+    options?.logFilePath || path.join(path.dirname(sourceExe), 'portable-update.log');
+  const safePid = Math.max(1, Math.floor(pid));
+  const safeParentPid =
+    typeof options?.parentPid === 'number' && Number.isFinite(options.parentPid) && options.parentPid > 0
+      ? Math.floor(options.parentPid)
+      : 0;
 
   const srcB64 = Buffer.from(sourceExe, 'utf8').toString('base64');
   const dstB64 = Buffer.from(targetExe, 'utf8').toString('base64');
   const fallbackDstB64 = Buffer.from(versionedPath, 'utf8').toString('base64');
+  const logPathB64 = Buffer.from(logFilePath, 'utf8').toString('base64');
 
   return [
-    '$ErrorActionPreference = "SilentlyContinue"',
-    `$targetPid = ${Math.max(1, Math.floor(pid))}`,
+    '$ErrorActionPreference = "Continue"',
+    `$targetPid = ${safePid}`,
+    `$parentPid = ${safeParentPid}`,
     `$src = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${srcB64}'))`,
     `$dst = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${dstB64}'))`,
     `$fallbackDst = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${fallbackDstB64}'))`,
+    `$logPath = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${logPathB64}'))`,
+    '$utf8NoBom = New-Object System.Text.UTF8Encoding($false)',
     '',
-    '# 1. Wait cleanly for Electron PID to exit (max ~10s, then force-stop to avoid hanging)',
-    'for ($i = 0; $i -lt 25; $i++) {',
-    '  $p = Get-Process -Id $targetPid -ErrorAction SilentlyContinue',
-    '  if (-not $p) { break }',
-    '  if ($i -eq 15) { Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue }',
-    '  Start-Sleep -Milliseconds 400',
+    'function Write-UpdateLog {',
+    '  param([string]$Message)',
+    '  try {',
+    '    $logDir = [System.IO.Path]::GetDirectoryName($logPath)',
+    '    if ($logDir -and -not (Test-Path -LiteralPath $logDir)) {',
+    '      New-Item -ItemType Directory -Path $logDir -Force | Out-Null',
+    '    }',
+    '    $ts = [DateTime]::Now.ToString("yyyy-MM-dd HH:mm:ss.fff")',
+    '    $line = "[$ts] $Message`r`n"',
+    '    [System.IO.File]::AppendAllText($logPath, $line, $utf8NoBom)',
+    '  } catch {',
+    '    # Logging must never abort the update',
+    '  }',
     '}',
     '',
-    '# Give NSIS portable wrapper a moment to release lock on the outer .exe',
-    'Start-Sleep -Milliseconds 1200',
-    '',
-    '# 2. Try replacing the original portable .exe in-place',
-    '$launchPath = $null',
-    'for ($attempt = 0; $attempt -lt 15; $attempt++) {',
+    'function Get-ProcessSnapshot {',
     '  try {',
-    '    Copy-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop',
+    '    return @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop)',
+    '  } catch {',
+    '    try {',
+    '      return @(Get-WmiObject -Class Win32_Process -ErrorAction Stop)',
+    '    } catch {',
+    '      return @()',
+    '    }',
+    '  }',
+    '}',
+    '',
+    'function Normalize-WinPath {',
+    '  param([string]$PathValue)',
+    '  if ([string]::IsNullOrWhiteSpace($PathValue)) { return "" }',
+    '  try {',
+    '    return [System.IO.Path]::GetFullPath($PathValue).TrimEnd("\\")',
+    '  } catch {',
+    '    return $PathValue.Trim().TrimEnd("\\")',
+    '  }',
+    '}',
+    '',
+    'function Copy-VerifiedExe {',
+    '  param([string]$FromPath, [string]$ToPath, [long]$ExpectedBytes)',
+    '  Copy-Item -LiteralPath $FromPath -Destination $ToPath -Force -ErrorAction Stop',
+    '  if (-not (Test-Path -LiteralPath $ToPath)) {',
+    '    throw "Destination missing after copy: $ToPath"',
+    '  }',
+    '  $actualLen = (Get-Item -LiteralPath $ToPath -ErrorAction Stop).Length',
+    '  if ($ExpectedBytes -gt 0 -and $actualLen -ne $ExpectedBytes) {',
+    '    throw "Destination size mismatch after copy (expected $ExpectedBytes, got $actualLen)"',
+    '  }',
+    '}',
+    '',
+    'function Invoke-LaunchPortableExe {',
+    '  param([string]$ExePath)',
+    '  if ([string]::IsNullOrWhiteSpace($ExePath) -or -not (Test-Path -LiteralPath $ExePath)) {',
+    '    Write-UpdateLog "Launch skipped: target does not exist: $ExePath"',
+    '    return $false',
+    '  }',
+    '  $launchDir = [System.IO.Path]::GetDirectoryName($ExePath)',
+    '  if (-not $launchDir -or -not (Test-Path -LiteralPath $launchDir)) {',
+    '    $launchDir = $safeCwd',
+    '  }',
+    '  try {',
+    '    Unblock-File -LiteralPath $ExePath -ErrorAction SilentlyContinue',
+    '  } catch {}',
+    '',
+    '  # Attempt 1: Start-Process with explicit WorkingDirectory',
+    '  try {',
+    '    Write-UpdateLog "Launch attempt 1 (Start-Process): $ExePath (cwd: $launchDir)"',
+    '    $proc = Start-Process -FilePath $ExePath -WorkingDirectory $launchDir -PassThru -ErrorAction Stop',
+    '    if ($null -ne $proc) {',
+    '      Start-Sleep -Milliseconds 300',
+    '      $launchOk = $true',
+    '      $exited = $false',
+    '      try {',
+    '        $exited = [bool]$proc.HasExited',
+    '        if ($exited -and $proc.ExitCode -ne 0) {',
+    '          Write-UpdateLog "Launch attempt 1 exited immediately with code $($proc.ExitCode)"',
+    '          $launchOk = $false',
+    '        }',
+    '      } catch {}',
+    '      if ($launchOk) {',
+    '        Write-UpdateLog "Launch attempt 1 succeeded (PID=$($proc.Id), HasExited=$exited)"',
+    '        return $true',
+    '      }',
+    '    } else {',
+    '      Write-UpdateLog "Launch attempt 1 returned null process"',
+    '    }',
+    '  } catch {',
+    '    Write-UpdateLog "Launch attempt 1 failed: $($_.Exception.Message)"',
+    '  }',
+    '',
+    '  # Attempt 2: Direct CreateProcess via ProcessStartInfo (UseShellExecute = false)',
+    '  try {',
+    '    Write-UpdateLog "Launch attempt 2 (Process.Start): $ExePath (cwd: $launchDir)"',
+    '    $psi = New-Object System.Diagnostics.ProcessStartInfo',
+    '    $psi.FileName = $ExePath',
+    '    $psi.WorkingDirectory = $launchDir',
+    '    $psi.UseShellExecute = $false',
+    '    $proc = [System.Diagnostics.Process]::Start($psi)',
+    '    if ($null -ne $proc) {',
+    '      Start-Sleep -Milliseconds 300',
+    '      $launchOk = $true',
+    '      $exited = $false',
+    '      try {',
+    '        $exited = [bool]$proc.HasExited',
+    '        if ($exited -and $proc.ExitCode -ne 0) {',
+    '          Write-UpdateLog "Launch attempt 2 exited immediately with code $($proc.ExitCode)"',
+    '          $launchOk = $false',
+    '        }',
+    '      } catch {}',
+    '      if ($launchOk) {',
+    '        Write-UpdateLog "Launch attempt 2 succeeded (PID=$($proc.Id), HasExited=$exited)"',
+    '        return $true',
+    '      }',
+    '    } else {',
+    '      Write-UpdateLog "Launch attempt 2 returned null process"',
+    '    }',
+    '  } catch {',
+    '    Write-UpdateLog "Launch attempt 2 failed: $($_.Exception.Message)"',
+    '  }',
+    '',
+    '  # Attempt 3: cmd.exe /d /c start "" /D "<dir>" "<exe>"',
+    '  try {',
+    '    $sysRoot = if ($env:SystemRoot) { $env:SystemRoot } else { "C:\\Windows" }',
+    '    $cmdExe = Join-Path $sysRoot "System32\\cmd.exe"',
+    '    if (-not (Test-Path -LiteralPath $cmdExe)) { $cmdExe = "cmd.exe" }',
+    '    Write-UpdateLog "Launch attempt 3 (cmd start): $ExePath (cwd: $launchDir)"',
+    `    $cmdArgs = '/d /c start "" /D "' + $launchDir + '" "' + $ExePath + '"'`,
+    '    $proc = Start-Process -FilePath $cmdExe -ArgumentList $cmdArgs -WorkingDirectory $launchDir -WindowStyle Hidden -PassThru -ErrorAction Stop',
+    '    if ($null -ne $proc) {',
+    '      Write-UpdateLog "Launch attempt 3 dispatched (cmd PID=$($proc.Id))"',
+    '      return $true',
+    '    }',
+    '  } catch {',
+    '    Write-UpdateLog "Launch attempt 3 failed: $($_.Exception.Message)"',
+    '  }',
+    '',
+    '  # Attempt 4: explorer.exe shell launch',
+    '  try {',
+    '    $sysRoot = if ($env:SystemRoot) { $env:SystemRoot } else { "C:\\Windows" }',
+    '    $explorerExe = Join-Path $sysRoot "explorer.exe"',
+    '    if (-not (Test-Path -LiteralPath $explorerExe)) { $explorerExe = "explorer.exe" }',
+    '    Write-UpdateLog "Launch attempt 4 (explorer.exe): $ExePath"',
+    `    Start-Process -FilePath $explorerExe -ArgumentList ('"' + $ExePath + '"') -WorkingDirectory $launchDir -ErrorAction Stop`,
+    '    Write-UpdateLog "Launch attempt 4 dispatched"',
+    '    return $true',
+    '  } catch {',
+    '    Write-UpdateLog "Launch attempt 4 failed: $($_.Exception.Message)"',
+    '  }',
+    '',
+    '  return $false',
+    '}',
+    '',
+    'Write-UpdateLog "=== Portable Update Start (HelperPID=$PID, TargetPID=$targetPid, ParentPID=$parentPid) ==="',
+    'Write-UpdateLog "Initial CWD: $((Get-Location).Path)"',
+    'Write-UpdateLog "Source: $src"',
+    'Write-UpdateLog "Target: $dst"',
+    'Write-UpdateLog "FallbackTarget: $fallbackDst"',
+    '',
+    '# Move CWD out of any NSIS temp extraction directory immediately so NSIS cleanup never stalls or invalidates CWD',
+    '$safeCwd = [System.IO.Path]::GetDirectoryName($src)',
+    'if (-not $safeCwd -or -not (Test-Path -LiteralPath $safeCwd)) {',
+    '  $safeCwd = $env:TEMP',
+    '}',
+    'if ($safeCwd -and (Test-Path -LiteralPath $safeCwd)) {',
+    '  try {',
+    '    Set-Location -LiteralPath $safeCwd -ErrorAction SilentlyContinue',
+    '    [System.Environment]::CurrentDirectory = $safeCwd',
+    '    Write-UpdateLog "Safe CWD set to: $safeCwd"',
+    '  } catch {',
+    '    Write-UpdateLog "Warning: failed to switch CWD: $($_.Exception.Message)"',
+    '  }',
+    '}',
+    '',
+    '$dstNorm = Normalize-WinPath $dst',
+    '$dstFileName = [System.IO.Path]::GetFileName($dst)',
+    '$innerExeNorm = ""',
+    '$wrapperPids = New-Object System.Collections.Generic.HashSet[int]',
+    '',
+    '# Inspect process tree before Electron exits so we know both inner exe and outer NSIS portable wrapper PID(s)',
+    '$initialProcs = Get-ProcessSnapshot',
+    '$targetProcInfo = $initialProcs | Where-Object { $_.ProcessId -eq $targetPid } | Select-Object -First 1',
+    'if ($null -ne $targetProcInfo) {',
+    '  $innerExeNorm = Normalize-WinPath $targetProcInfo.ExecutablePath',
+    '  if ($parentPid -le 0 -and $targetProcInfo.ParentProcessId -gt 0) {',
+    '    $parentPid = [int]$targetProcInfo.ParentProcessId',
+    '  }',
+    '  Write-UpdateLog "Detected inner exe: $innerExeNorm (ParentPID=$parentPid)"',
+    '}',
+    'foreach ($procInfo in $initialProcs) {',
+    '  $procId = [int]$procInfo.ProcessId',
+    '  if ($procId -eq $PID -or $procId -eq $targetPid) { continue }',
+    '  $exeNorm = Normalize-WinPath $procInfo.ExecutablePath',
+    '  if ($exeNorm -and $dstNorm -and ($exeNorm -ieq $dstNorm)) {',
+    '    [void]$wrapperPids.Add($procId)',
+    '  } elseif ($parentPid -gt 0 -and $procId -eq $parentPid) {',
+    '    if ($procInfo.Name -and $dstFileName -and ($procInfo.Name -ieq $dstFileName)) {',
+    '      [void]$wrapperPids.Add($procId)',
+    '    }',
+    '  }',
+    '}',
+    'if ($wrapperPids.Count -gt 0) {',
+    '  Write-UpdateLog ("Detected outer NSIS wrapper PID(s): " + (($wrapperPids | ForEach-Object { $_ }) -join ", "))',
+    '}',
+    '',
+    '# 1. Wait cleanly for Electron main PID to exit (max ~12s; force-stop after ~8s to avoid hanging)',
+    'for ($i = 0; $i -lt 30; $i++) {',
+    '  $p = Get-Process -Id $targetPid -ErrorAction SilentlyContinue',
+    '  if (-not $p) { break }',
+    '  if ($i -eq 20) {',
+    '    Write-UpdateLog "Electron PID $targetPid still alive after 8s; forcing exit"',
+    '    Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue',
+    '  }',
+    '  Start-Sleep -Milliseconds 400',
+    '}',
+    'Write-UpdateLog "Electron main PID $targetPid wait complete"',
+    '',
+    '# 2. Wait for remaining Electron child/renderer/GPU processes to exit so single-instance lock is 100% released',
+    '$tempNorm = Normalize-WinPath $env:TEMP',
+    '$matchInnerByPath = ($innerExeNorm -ne "" -and $innerExeNorm -ine $dstNorm -and (($tempNorm -ne "" -and $innerExeNorm.StartsWith($tempNorm, [System.StringComparison]::OrdinalIgnoreCase)) -or $innerExeNorm.ToLowerInvariant().Contains("\\temp\\")))',
+    'for ($i = 0; $i -lt 15; $i++) {',
+    '  $snap = Get-ProcessSnapshot',
+    '  $remainingChildren = @()',
+    '  foreach ($procInfo in $snap) {',
+    '    $procId = [int]$procInfo.ProcessId',
+    '    if ($procId -eq $PID) { continue }',
+    '    $isDirectChild = ([int]$procInfo.ParentProcessId -eq $targetPid)',
+    '    $exeNorm = Normalize-WinPath $procInfo.ExecutablePath',
+    '    $isSameTempExe = ($matchInnerByPath -and $exeNorm -ieq $innerExeNorm)',
+    '    if ($isDirectChild -or $isSameTempExe) {',
+    '      $remainingChildren += $procId',
+    '    }',
+    '  }',
+    '  if ($remainingChildren.Count -eq 0) { break }',
+    '  if ($i -eq 10) {',
+    '    Write-UpdateLog ("Force-stopping lingering Electron child PID(s): " + ($remainingChildren -join ", "))',
+    '    foreach ($childPid in $remainingChildren) {',
+    '      Stop-Process -Id $childPid -Force -ErrorAction SilentlyContinue',
+    '    }',
+    '  }',
+    '  Start-Sleep -Milliseconds 300',
+    '}',
+    '',
+    '# 3. Wait for outer NSIS portable wrapper to finish cleaning %TEMP% and release file lock on $dst (max ~20s)',
+    'for ($i = 0; $i -lt 40; $i++) {',
+    '  $aliveWrappers = @()',
+    '  foreach ($wPid in $wrapperPids) {',
+    '    if (Get-Process -Id $wPid -ErrorAction SilentlyContinue) {',
+    '      $aliveWrappers += $wPid',
+    '    }',
+    '  }',
+    '  if ($aliveWrappers.Count -eq 0 -and $dstNorm) {',
+    '    $snap = Get-ProcessSnapshot',
+    '    foreach ($procInfo in $snap) {',
+    '      $procId = [int]$procInfo.ProcessId',
+    '      if ($procId -eq $PID) { continue }',
+    '      $exeNorm = Normalize-WinPath $procInfo.ExecutablePath',
+    '      if ($exeNorm -and ($exeNorm -ieq $dstNorm)) {',
+    '        $aliveWrappers += $procId',
+    '      }',
+    '    }',
+    '  }',
+    '  if ($aliveWrappers.Count -eq 0) {',
+    '    Write-UpdateLog "Outer portable wrapper exited cleanly"',
+    '    break',
+    '  }',
+    '  if ($i -eq 39) {',
+    '    Write-UpdateLog ("Warning: outer wrapper PID(s) still alive after 20s: " + ($aliveWrappers -join ", "))',
+    '  }',
+    '  Start-Sleep -Milliseconds 500',
+    '}',
+    '',
+    '# Brief settle delay for Windows file locks and Chromium SingletonLock teardown',
+    'Start-Sleep -Milliseconds 500',
+    '',
+    'if (-not (Test-Path -LiteralPath $src)) {',
+    '  Write-UpdateLog "FATAL: Staged update file missing at $src"',
+    '  Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
+    '  exit 1',
+    '}',
+    '$srcBytes = (Get-Item -LiteralPath $src -ErrorAction Stop).Length',
+    'Write-UpdateLog "Verified source exists ($srcBytes bytes)"',
+    '',
+    '# 4. Try replacing the original portable .exe in-place',
+    '$launchPath = $null',
+    '$lastCopyErr = ""',
+    'for ($attempt = 1; $attempt -le 15; $attempt++) {',
+    '  try {',
+    '    Copy-VerifiedExe -FromPath $src -ToPath $dst -ExpectedBytes $srcBytes',
     '    $launchPath = $dst',
+    '    Write-UpdateLog "Replaced target in-place on attempt ${attempt}: $dst"',
     '    break',
     '  } catch {',
+    '    $lastCopyErr = $_.Exception.Message',
+    '    if ($attempt -eq 1 -or $attempt -eq 15) {',
+    '      Write-UpdateLog "In-place copy attempt $attempt failed: $lastCopyErr"',
+    '    }',
     '    Start-Sleep -Milliseconds 500',
     '  }',
     '}',
     '',
-    '# 3. Fallback if original .exe remained locked: place new versioned .exe beside it',
+    '# 5. Fallback if original .exe remained locked or protected: place versioned .exe beside it, else run from updates dir',
+    'if (-not $launchPath -and ($fallbackDst -ine $dst)) {',
+    '  for ($attempt = 1; $attempt -le 3; $attempt++) {',
+    '    try {',
+    '      Copy-VerifiedExe -FromPath $src -ToPath $fallbackDst -ExpectedBytes $srcBytes',
+    '      $launchPath = $fallbackDst',
+    '      Write-UpdateLog "Copied to versioned fallback path on attempt ${attempt}: $fallbackDst"',
+    '      break',
+    '    } catch {',
+    '      Write-UpdateLog "Fallback copy attempt $attempt failed: $($_.Exception.Message)"',
+    '      Start-Sleep -Milliseconds 500',
+    '    }',
+    '  }',
+    '}',
     'if (-not $launchPath) {',
-    '  try {',
-    '    Copy-Item -LiteralPath $src -Destination $fallbackDst -Force -ErrorAction Stop',
-    '    $launchPath = $fallbackDst',
-    '  } catch {',
-    '    $launchPath = $src',
+    '  Write-UpdateLog "Using staged source directly as launch fallback: $src"',
+    '  $launchPath = $src',
+    '}',
+    '',
+    '# 6. Clear inherited PORTABLE_EXECUTABLE_* and Electron env vars so the new portable .exe initializes cleanly',
+    'foreach ($varName in @("PORTABLE_EXECUTABLE_FILE", "PORTABLE_EXECUTABLE_DIR", "PORTABLE_EXECUTABLE_APP_FILENAME", "ELECTRON_RUN_AS_NODE")) {',
+    '  Remove-Item -Path ("Env:" + $varName) -ErrorAction SilentlyContinue',
+    '  [System.Environment]::SetEnvironmentVariable($varName, $null, "Process")',
+    '}',
+    'Write-UpdateLog "Cleared inherited PORTABLE_EXECUTABLE_* environment variables"',
+    '',
+    '# 7. Launch updated executable (keep $src intact until launch succeeds; fall back to $src if primary fails)',
+    '$launched = $false',
+    '$launchedFromSrc = $false',
+    'if ($launchPath -and (Test-Path -LiteralPath $launchPath)) {',
+    '  $launched = Invoke-LaunchPortableExe -ExePath $launchPath',
+    '  if ($launched -and ($launchPath -ieq $src)) {',
+    '    $launchedFromSrc = $true',
+    '  }',
+    '}',
+    'if (-not $launched -and ($launchPath -ine $src) -and (Test-Path -LiteralPath $src)) {',
+    '  Write-UpdateLog "Primary launch failed for $launchPath; retrying directly from staged source: $src"',
+    '  $launched = Invoke-LaunchPortableExe -ExePath $src',
+    '  if ($launched) {',
+    '    $launchedFromSrc = $true',
     '  }',
     '}',
     '',
-    'if ($launchPath -ne $src) {',
-    '  Remove-Item -LiteralPath $src -Force -ErrorAction SilentlyContinue',
+    '# 8. Only remove $src after a non-source target was successfully launched',
+    'if ($launched -and (-not $launchedFromSrc) -and ($launchPath -ine $src)) {',
+    '  try {',
+    '    Remove-Item -LiteralPath $src -Force -ErrorAction Stop',
+    '    Write-UpdateLog "Removed staged source file: $src"',
+    '  } catch {',
+    '    Write-UpdateLog "Non-fatal: failed to remove staged source file: $($_.Exception.Message)"',
+    '  }',
+    '} elseif (-not $launched) {',
+    '  Write-UpdateLog "ERROR: All launch attempts failed; staged file preserved at $src"',
     '}',
     '',
-    'if ($launchPath -and (Test-Path -LiteralPath $launchPath)) {',
-    '  Start-Process -FilePath $launchPath',
-    '}',
-    '',
+    'Write-UpdateLog "=== Portable Update End (Launched=$launched) ==="',
     'Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
     '',
   ].join('\r\n');
@@ -605,6 +1007,7 @@ export class AppUpdater extends EventEmitter {
   private readonly defaultRepo: string;
   private isDownloading = false;
   private isChecking = false;
+  private isInstalling = false;
   private activeCheckPromise: Promise<UpdateState> | null = null;
   private checksumAssetUrl: string | undefined;
   private downloadedFileSha256: string | undefined;
@@ -616,7 +1019,7 @@ export class AppUpdater extends EventEmitter {
     const pkg = readLauncherPackageJson();
     const currentVersion =
       (electronApp?.getVersion ? electronApp.getVersion() : pkg.version) || '1.0.0';
-    const isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
+    const isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE?.trim());
 
     this.defaultRepo = normalizeGitHubRepo(pkg.nohesiUpdateRepo || '') || '';
     this.configuredRepo = normalizeGitHubRepo(initialConfiguredRepo || '') || '';
@@ -972,6 +1375,10 @@ export class AppUpdater extends EventEmitter {
   }
 
   public async installUpdateAndRestart(): Promise<ActionResult> {
+    if (this.isInstalling) {
+      return { ok: true };
+    }
+
     const filePath = this.state.downloadedFilePath;
     if (this.state.status !== 'ready' || !filePath || !fs.existsSync(filePath)) {
       return {
@@ -979,6 +1386,8 @@ export class AppUpdater extends EventEmitter {
         error: 'O ficheiro de atualização ainda não foi transferido.',
       };
     }
+
+    this.isInstalling = true;
 
     // Re-verify SHA-256 right before spawning to protect against TOCTOU file tampering
     if (this.downloadedFileSha256) {
@@ -993,6 +1402,7 @@ export class AppUpdater extends EventEmitter {
             downloadedFilePath: undefined,
             error: errMsg,
           });
+          this.isInstalling = false;
           return { ok: false, error: errMsg };
         }
       } catch (err) {
@@ -1000,78 +1410,92 @@ export class AppUpdater extends EventEmitter {
           err instanceof Error ? err.message : String(err)
         }`;
         this.updateState({ status: 'error', error: errMsg });
+        this.isInstalling = false;
         return { ok: false, error: errMsg };
       }
     }
 
     const electronApp = getElectronApp();
-    const portableTarget = process.env.PORTABLE_EXECUTABLE_FILE;
+    const portableTargetRaw = process.env.PORTABLE_EXECUTABLE_FILE?.trim();
+    const portableTarget = portableTargetRaw ? path.resolve(portableTargetRaw) : '';
+    const updatesDir = getPrivateUpdatesDir();
+    fs.mkdirSync(updatesDir, { recursive: true });
+    const cleanEnv = buildCleanChildEnv();
 
     try {
       if (this.state.isPortable && portableTarget) {
-        const updatesDir = getPrivateUpdatesDir();
-        fs.mkdirSync(updatesDir, { recursive: true });
         const scriptPath = path.join(updatesDir, `apply-portable-update-${Date.now()}.ps1`);
+        const logFilePath = path.join(updatesDir, 'portable-update.log');
         const assetName = sanitizeUpdateAssetName(this.state.assetName || path.basename(filePath));
         const psScript = buildPortableUpdatePowerShellScript(
           process.pid,
           filePath,
           portableTarget,
-          assetName
-        );
-
-        fs.writeFileSync(scriptPath, psScript, 'utf-8');
-
-        const child = spawn(
-          'powershell.exe',
-          [
-            '-NoProfile',
-            '-NonInteractive',
-            '-WindowStyle',
-            'Hidden',
-            '-ExecutionPolicy',
-            'Bypass',
-            '-File',
-            scriptPath,
-          ],
+          assetName,
           {
-            detached: true,
-            stdio: 'ignore',
-            windowsHide: true,
+            parentPid: process.ppid,
+            logFilePath,
           }
         );
-        child.on('error', (spawnErr) => {
-          this.updateState({
-            status: 'error',
-            error: `Falha ao iniciar o script de atualização portátil: ${spawnErr.message}`,
+
+        // Write UTF-8 with BOM so Windows PowerShell 5.1 always decodes consistently
+        fs.writeFileSync(scriptPath, `\uFEFF${psScript}`, 'utf-8');
+
+        const psArgs = [
+          '-NoProfile',
+          '-NonInteractive',
+          '-WindowStyle',
+          'Hidden',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-File',
+          scriptPath,
+        ];
+
+        const psExe = resolvePowerShellExe();
+        try {
+          await spawnDetachedAndVerify(psExe, psArgs, {
+            cwd: updatesDir,
+            env: cleanEnv,
+            windowsHide: true,
           });
-        });
-        child.unref();
+        } catch (primaryErr) {
+          if (psExe !== 'powershell.exe') {
+            await spawnDetachedAndVerify('powershell.exe', psArgs, {
+              cwd: updatesDir,
+              env: cleanEnv,
+              windowsHide: true,
+            });
+          } else {
+            throw primaryErr;
+          }
+        }
       } else {
-        const child = spawn(filePath, [], {
-          detached: true,
-          stdio: 'ignore',
+        const installerCwd = fs.existsSync(updatesDir) ? updatesDir : path.dirname(filePath);
+        await spawnDetachedAndVerify(filePath, [], {
+          cwd: installerCwd,
+          env: cleanEnv,
+          windowsHide: false,
         });
-        child.on('error', (spawnErr) => {
-          this.updateState({
-            status: 'error',
-            error: `Falha ao iniciar o instalador da atualização: ${spawnErr.message}`,
-          });
-        });
-        child.unref();
       }
 
       if (electronApp?.quit) {
         setTimeout(() => {
+          try {
+            electronApp.releaseSingleInstanceLock?.();
+          } catch {
+            // ignore
+          }
           electronApp.quit();
           setTimeout(() => {
             electronApp.exit(0);
-          }, 1200);
-        }, 150);
+          }, 2500);
+        }, 400);
       }
 
       return { ok: true };
     } catch (err) {
+      this.isInstalling = false;
       const errorMsg = err instanceof Error ? err.message : String(err);
       this.updateState({
         status: 'error',

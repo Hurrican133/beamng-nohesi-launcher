@@ -1171,6 +1171,286 @@ function M.getVehicleCatalog()
   return out
 end
 
+local CONFIG_TYPE_MAP = {
+  factory = "Factory",
+  custom = "Custom",
+  police = "Police",
+  service = "Service",
+  race = "Race",
+  rally = "Rally",
+  drift = "Drift",
+  powerglow = "Powerglow",
+  drag = "Drag",
+  offroad = "Off-Road",
+  ["off-road"] = "Off-Road",
+  stunt = "Stunt",
+  track = "Track",
+}
+
+local function extractPositiveInt(raw)
+  local n = nil
+  if type(raw) == "number" then
+    n = raw
+  elseif type(raw) == "string" then
+    local s = trim(raw)
+    if s ~= "" then
+      n = tonumber(s) or tonumber(s:match("^(%d+%.?%d*)"))
+    end
+  end
+  if isFinite(n) and n > 0 then
+    return math.floor(n + 0.5)
+  end
+  return 0
+end
+
+local function extractSingleAggregateString(cfg, fieldKey)
+  local agg = type(cfg) == "table" and type(cfg.aggregates) == "table" and cfg.aggregates[fieldKey] or nil
+  if type(agg) == "string" then
+    return trim(agg)
+  end
+  if type(agg) ~= "table" then
+    return ""
+  end
+
+  local found = nil
+  for k, v in pairs(agg) do
+    if v then
+      local candidate = nil
+      if type(k) == "number" and type(v) == "string" then
+        candidate = trim(v)
+      elseif type(k) == "string" then
+        candidate = trim(k)
+      end
+      if candidate and candidate ~= "" then
+        if found ~= nil and found ~= candidate then
+          return ""
+        end
+        found = candidate
+      end
+    end
+  end
+  return found or ""
+end
+
+local function extractConfigPower(cfg)
+  if type(cfg) ~= "table" then
+    return 0
+  end
+
+  -- Direct BeamNG v0.41 field (already mechanical BHP/HP)
+  local p = extractPositiveInt(cfg.Power)
+  if p > 0 then
+    return p
+  end
+  p = extractPositiveInt(cfg.power)
+  if p > 0 then
+    return p
+  end
+
+  -- Fallback to cfg.aggregates.Power (number or { min, max } range)
+  local agg = type(cfg.aggregates) == "table" and (cfg.aggregates.Power or cfg.aggregates.power) or nil
+  if type(agg) == "table" then
+    p = extractPositiveInt(agg.max)
+    if p <= 0 then
+      p = extractPositiveInt(agg.min)
+    end
+    if p > 0 then
+      return p
+    end
+  elseif agg ~= nil then
+    p = extractPositiveInt(agg)
+    if p > 0 then
+      return p
+    end
+  end
+
+  -- Fallback to Performance Data.power.propulsionPowerCombined (Watts -> BHP)
+  local perf = cfg["Performance Data"]
+  if type(perf) == "table" and type(perf.power) == "table" then
+    local watts = tonumber(perf.power.propulsionPowerCombined)
+    if isFinite(watts) and watts > 0 then
+      return math.floor((watts / 745.699872) + 0.5)
+    end
+  end
+
+  return 0
+end
+
+local function extractConfigWeight(cfg)
+  if type(cfg) ~= "table" then
+    return 0
+  end
+
+  -- Direct BeamNG v0.41 field (kg)
+  local w = extractPositiveInt(cfg.Weight)
+  if w > 0 then
+    return w
+  end
+  w = extractPositiveInt(cfg.weight)
+  if w > 0 then
+    return w
+  end
+
+  -- Fallback to Performance Data.weight (kg)
+  local perf = cfg["Performance Data"]
+  if type(perf) == "table" then
+    w = extractPositiveInt(perf.weight)
+    if w > 0 then
+      return w
+    end
+  end
+
+  -- Fallback to cfg.aggregates.Weight (number or { min, max } range)
+  local agg = type(cfg.aggregates) == "table" and (cfg.aggregates.Weight or cfg.aggregates.weight) or nil
+  if type(agg) == "table" then
+    local mn = extractPositiveInt(agg.min)
+    local mx = extractPositiveInt(agg.max)
+    if mn > 0 and (mx <= 0 or mn == mx) then
+      return mn
+    elseif mx > 0 then
+      return mx
+    end
+  elseif agg ~= nil then
+    w = extractPositiveInt(agg)
+    if w > 0 then
+      return w
+    end
+  end
+
+  return 0
+end
+
+local function normalizeConfigDrivetrain(cfg)
+  if type(cfg) ~= "table" then
+    return ""
+  end
+
+  local raw = ""
+  if type(cfg.Drivetrain) == "string" then
+    raw = trim(cfg.Drivetrain)
+  elseif type(cfg.drivetrain) == "string" then
+    raw = trim(cfg.drivetrain)
+  end
+  if raw == "" then
+    raw = extractSingleAggregateString(cfg, "Drivetrain")
+  end
+  if raw == "" then
+    return ""
+  end
+
+  local low = stripControlChars(raw):lower()
+  if low == "awd" or low:find("awd", 1, true) or low:find("all%-wheel") or low:find("all wheel", 1, true) then
+    return "AWD"
+  elseif low == "4wd" or low == "4x4" or low:find("4wd", 1, true) or low:find("4x4", 1, true) or low:find("four%-wheel") or low:find("four wheel", 1, true) then
+    return "4WD"
+  elseif low == "rwd" or low:find("rwd", 1, true) or low:find("rear", 1, true) then
+    return "RWD"
+  elseif low == "fwd" or low:find("fwd", 1, true) or low:find("front", 1, true) then
+    return "FWD"
+  elseif low == "4x2" or low == "2wd" then
+    local perf = cfg["Performance Data"]
+    if type(perf) == "table" and type(perf.powertrainLayout) == "table" then
+      local pf = tonumber(perf.powertrainLayout.poweredWheelsFront) or 0
+      local pr = tonumber(perf.powertrainLayout.poweredWheelsRear) or 0
+      if pf > 0 and pr <= 0 then
+        return "FWD"
+      end
+    end
+    return "RWD"
+  elseif low:match("^%d+x%d+$") then
+    return low
+  end
+
+  return ""
+end
+
+local function normalizeConfigTransmission(cfg)
+  if type(cfg) ~= "table" then
+    return ""
+  end
+
+  local raw = ""
+  if type(cfg.Transmission) == "string" then
+    raw = trim(cfg.Transmission)
+  elseif type(cfg.transmission) == "string" then
+    raw = trim(cfg.transmission)
+  end
+  if raw == "" then
+    raw = extractSingleAggregateString(cfg, "Transmission")
+  end
+
+  local low = stripControlChars(raw):lower()
+  if low ~= "" and low ~= "other" and low ~= "unknown" and low ~= "none" then
+    if low == "dct" or low:find("dct", 1, true) or low:find("dual%-clutch") or low:find("dual clutch", 1, true) or low == "dsg" or low == "pdk" then
+      return "DCT"
+    elseif low == "cvt" or low:find("cvt", 1, true) or low:find("continuously variable", 1, true) then
+      return "CVT"
+    elseif low == "seq" or low:find("sequential", 1, true) then
+      return "Seq"
+    elseif low == "ev" or low:find("electric", 1, true) or low:find("single%-speed") or low:find("single speed", 1, true) or low:find("direct drive", 1, true) then
+      return "EV"
+    elseif low == "manual" or low == "mt" or low:find("manual", 1, true) or low:find("stick", 1, true) then
+      return "Manual"
+    elseif low == "auto" or low == "at" or low:find("auto", 1, true) then
+      return "Auto"
+    end
+  end
+
+  -- BeamNG v0.41 EV configs (e.g. e-Vivace, eSBR) use Transmission="Other" + Propulsion="Electric"
+  local prop = ""
+  if type(cfg.Propulsion) == "string" then
+    prop = trim(cfg.Propulsion)
+  elseif type(cfg.propulsion) == "string" then
+    prop = trim(cfg.propulsion)
+  end
+  if prop == "" then
+    prop = extractSingleAggregateString(cfg, "Propulsion")
+  end
+  if prop ~= "" and prop:lower():find("electric", 1, true) then
+    return "EV"
+  end
+
+  return ""
+end
+
+local function normalizeConfigType(cfg)
+  if type(cfg) ~= "table" then
+    return ""
+  end
+
+  local raw = ""
+  if type(cfg["Config Type"]) == "string" then
+    raw = trim(cfg["Config Type"])
+  elseif type(cfg.configType) == "string" then
+    raw = trim(cfg.configType)
+  end
+  if raw == "" then
+    raw = extractSingleAggregateString(cfg, "Config Type")
+  end
+  if raw == "" and cfg.Source == "Custom" then
+    return "Custom"
+  end
+  if raw == "" then
+    return ""
+  end
+
+  local clean = trim(stripControlChars(raw))
+  if clean == "" then
+    return ""
+  end
+  local low = clean:lower()
+  if low == "unknown" or low == "none" or low == "other" then
+    return ""
+  end
+  if CONFIG_TYPE_MAP[low] then
+    return CONFIG_TYPE_MAP[low]
+  end
+  if #clean > 24 then
+    clean = clean:sub(1, 24)
+  end
+  return clean:sub(1, 1):upper() .. clean:sub(2)
+end
+
 function M.getVehicleConfigs(modelKey)
   local key = trim(tostring(modelKey or ""))
   if key == "" then
@@ -1198,6 +1478,11 @@ function M.getVehicleConfigs(modelKey)
           name = cname,
           preview = normalizePreviewUrl(cfg.preview),
           isDefault = cfg.is_default_config == true,
+          power = extractConfigPower(cfg),
+          drivetrain = normalizeConfigDrivetrain(cfg),
+          transmission = normalizeConfigTransmission(cfg),
+          configType = normalizeConfigType(cfg),
+          weight = extractConfigWeight(cfg),
         }
       end
     end

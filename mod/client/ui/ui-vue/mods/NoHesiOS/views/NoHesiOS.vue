@@ -37,68 +37,69 @@
       <main class="nh-stage">
         <!-- TAB 1: GARAGEM -->
         <section v-if="activeTab === 'garage'" class="nh-panel nh-garage-panel">
-          <!-- Single Aligned Top Toolbar -->
-          <div class="nh-garage-toolbar">
-            <div class="nh-search-wrap">
-              <svg
-                class="nh-search-icon"
-                viewBox="0 0 24 24"
-                width="14"
-                height="14"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                aria-hidden="true"
-              >
-                <circle cx="11" cy="11" r="7" />
-                <line x1="20" y1="20" x2="16.2" y2="16.2" />
-              </svg>
-              <input
-                v-model="garageSearch"
-                type="text"
-                placeholder="Pesquisar modelo ou marca..."
-                autocomplete="off"
-                spellcheck="false"
-                @focus="setCEFTyping(true)"
-                @blur="setCEFTyping(false)"
-              />
+          <!-- VIEW A: CAR MODELS CATALOG -->
+          <template v-if="!selectedCar">
+            <!-- Single Aligned Top Toolbar -->
+            <div class="nh-garage-toolbar">
+              <div class="nh-search-wrap">
+                <svg
+                  class="nh-search-icon"
+                  viewBox="0 0 24 24"
+                  width="14"
+                  height="14"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  aria-hidden="true"
+                >
+                  <circle cx="11" cy="11" r="7" />
+                  <line x1="20" y1="20" x2="16.2" y2="16.2" />
+                </svg>
+                <input
+                  v-model="garageSearch"
+                  type="text"
+                  placeholder="Pesquisar modelo ou marca..."
+                  autocomplete="off"
+                  spellcheck="false"
+                  @focus="setCEFTyping(true)"
+                  @blur="setCEFTyping(false)"
+                />
+                <button
+                  v-if="garageSearch"
+                  type="button"
+                  class="nh-search-clear"
+                  aria-label="Limpar pesquisa"
+                  @click="garageSearch = ''"
+                >
+                  ×
+                </button>
+              </div>
+
+              <div class="nh-filter-group" role="tablist" aria-label="Filtros da garagem">
+                <button
+                  v-for="cat in GARAGE_CATEGORIES"
+                  :key="cat.id"
+                  type="button"
+                  class="nh-filter-pill"
+                  :class="{ 'is-active': garageCategory === cat.id }"
+                  @click="setGarageCategory(cat.id)"
+                >
+                  {{ cat.label }}
+                </button>
+              </div>
+
               <button
-                v-if="garageSearch"
                 type="button"
-                class="nh-search-clear"
-                aria-label="Limpar pesquisa"
-                @click="garageSearch = ''"
+                class="nh-refresh-btn"
+                :disabled="loadingVehicles"
+                title="Atualizar lista de veículos"
+                @click="loadVehicles(true)"
               >
-                ×
+                {{ loadingVehicles ? "A atualizar..." : "Atualizar" }}
               </button>
             </div>
 
-            <div class="nh-filter-group" role="tablist" aria-label="Filtros da garagem">
-              <button
-                v-for="cat in GARAGE_CATEGORIES"
-                :key="cat.id"
-                type="button"
-                class="nh-filter-pill"
-                :class="{ 'is-active': garageCategory === cat.id }"
-                @click="setGarageCategory(cat.id)"
-              >
-                {{ cat.label }}
-              </button>
-            </div>
-
-            <button
-              type="button"
-              class="nh-refresh-btn"
-              :disabled="loadingVehicles"
-              title="Atualizar lista de veículos"
-              @click="loadVehicles(true)"
-            >
-              {{ loadingVehicles ? "A atualizar..." : "Atualizar" }}
-            </button>
-          </div>
-
-          <!-- Grid + Right Config Drawer -->
-          <div class="nh-garage-split" :class="{ 'has-drawer': !!selectedCar }">
+            <!-- Full-Width 4-Column Car Grid -->
             <div class="nh-garage-scroll">
               <div v-if="loadingVehicles && vehicles.length === 0" class="nh-empty-box">
                 A carregar catálogo de veículos...
@@ -115,7 +116,6 @@
                     :key="car.key"
                     type="button"
                     class="nh-car-card"
-                    :class="{ 'is-selected': selectedCar?.key === car.key }"
                     @click="openCarConfigs(car)"
                   >
                     <div class="nh-car-thumb">
@@ -143,90 +143,155 @@
                 </div>
               </template>
             </div>
+          </template>
 
-            <!-- Right-Side Configurações Drawer (320px) -->
-            <aside v-if="selectedCar" class="nh-config-drawer">
-              <div class="nh-drawer-head">
-                <div class="nh-drawer-titles">
-                  <span class="nh-drawer-brand">{{ selectedCar.brand || "Veículo" }}</span>
-                  <h3 class="nh-drawer-name">{{ selectedCar.name }}</h3>
-                </div>
+          <!-- VIEW B: DEDICATED MODEL VARIANTS SHOWROOM (FULL-WIDTH) -->
+          <template v-else>
+            <!-- Compact Showroom Header Bar -->
+            <div class="nh-showroom-bar">
+              <div class="nh-showroom-left">
                 <button
                   type="button"
-                  class="nh-drawer-close"
-                  aria-label="Fechar configurações"
+                  class="nh-back-btn"
+                  title="Voltar ao catálogo de modelos (Backspace)"
                   @click="closeCarDrawer"
+                >
+                  <span aria-hidden="true">←</span>
+                  <span>Voltar</span>
+                </button>
+
+                <span class="nh-showroom-sep" aria-hidden="true" />
+
+                <div class="nh-showroom-identity">
+                  <span class="nh-showroom-brand">
+                    {{ selectedCar.brand || "Veículo" }}{{ selectedCar.isMod ? " · Mod" : "" }}
+                  </span>
+                  <h2 class="nh-showroom-name" :title="selectedCar.name">
+                    {{ selectedCar.name }}
+                  </h2>
+                </div>
+
+                <span
+                  class="nh-variant-count nh-num"
+                  title="Variantes visíveis / total"
+                >
+                  {{ loadingConfigs ? "..." : `${filteredConfigs.length} / ${carConfigs.length}` }}
+                </span>
+              </div>
+
+              <div class="nh-search-wrap nh-variant-search">
+                <svg
+                  class="nh-search-icon"
+                  viewBox="0 0 24 24"
+                  width="14"
+                  height="14"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  aria-hidden="true"
+                >
+                  <circle cx="11" cy="11" r="7" />
+                  <line x1="20" y1="20" x2="16.2" y2="16.2" />
+                </svg>
+                <input
+                  v-model="variantSearch"
+                  type="text"
+                  placeholder="Pesquisar variante (ex: Drift, Race, GT, Manual)..."
+                  autocomplete="off"
+                  spellcheck="false"
+                  @focus="setCEFTyping(true)"
+                  @blur="setCEFTyping(false)"
+                />
+                <button
+                  v-if="variantSearch"
+                  type="button"
+                  class="nh-search-clear"
+                  aria-label="Limpar pesquisa de variantes"
+                  @click="variantSearch = ''"
                 >
                   ×
                 </button>
               </div>
 
-              <div class="nh-drawer-hero">
-                <img
-                  :key="selectedCar.key"
-                  :src="selectedCar.preview || FALLBACK_IMG"
-                  :alt="selectedCar.name"
-                  decoding="async"
-                  @error="onImgError"
-                />
-              </div>
-
               <button
                 type="button"
-                class="nh-primary-btn nh-drawer-cta"
+                class="nh-primary-btn nh-showroom-cta"
                 :disabled="spawningVehicle"
                 @click="spawnVehicle(selectedCar.key, selectedCar.defaultPc || '')"
               >
-                {{ spawningVehicle ? "A carregar veículo..." : "Conduzir Padrão" }}
+                {{ spawningVehicle ? "A carregar..." : "Conduzir Padrão" }}
               </button>
+            </div>
 
-              <div class="nh-drawer-subhead">
-                <span>CONFIGURAÇÕES</span>
-                <span class="nh-num">{{ carConfigs.length }}</span>
+            <!-- Full-Width Large Variant Grid -->
+            <div class="nh-variant-scroll">
+              <div v-if="loadingConfigs" class="nh-empty-box">
+                A carregar variantes de {{ selectedCar.name }}...
               </div>
 
-              <div v-if="loadingConfigs" class="nh-drawer-empty">
-                A carregar configurações...
+              <div v-else-if="carConfigs.length === 0" class="nh-empty-box">
+                Sem variantes adicionais. Usa "Conduzir Padrão" acima para entrar na estrada.
               </div>
 
-              <div v-else-if="carConfigs.length === 0" class="nh-drawer-empty">
-                Sem configurações adicionais.
+              <div v-else-if="filteredConfigs.length === 0" class="nh-empty-box">
+                Nenhuma variante encontrada para "{{ variantSearch.trim() }}".
               </div>
 
-              <div v-else class="nh-config-list">
-                <button
-                  v-for="cfg in displayedConfigs"
-                  :key="cfg.key"
-                  type="button"
-                  class="nh-config-row"
-                  :disabled="spawningVehicle"
-                  @click="spawnVehicle(selectedCar.key, cfg.key)"
-                >
-                  <img
-                    :src="cfg.preview || selectedCar.preview || FALLBACK_IMG"
-                    :alt="cfg.name"
-                    loading="lazy"
-                    decoding="async"
-                    @error="onImgError"
-                  />
-                  <div class="nh-config-copy">
-                    <strong>{{ cfg.name }}</strong>
-                    <span v-if="cfg.isDefault">Padrão</span>
-                  </div>
-                  <span class="nh-config-go">Spawn</span>
-                </button>
+              <template v-else>
+                <div class="nh-variant-grid">
+                  <button
+                    v-for="item in displayedConfigItems"
+                    :key="item.cfg.key"
+                    type="button"
+                    class="nh-variant-card"
+                    :disabled="spawningVehicle"
+                    @click="spawnVehicle(selectedCar.key, item.cfg.key)"
+                  >
+                    <div class="nh-variant-thumb">
+                      <img
+                        :src="item.cfg.preview || selectedCar.preview || FALLBACK_IMG"
+                        :alt="item.cfg.name"
+                        loading="lazy"
+                        decoding="async"
+                        @error="onImgError"
+                      />
 
-                <button
-                  v-if="remainingConfigsCount > 0"
-                  type="button"
-                  class="nh-load-more-btn nh-load-more-compact"
-                  @click="showMoreConfigs"
-                >
-                  Mostrar mais (+{{ remainingConfigsCount }})
-                </button>
-              </div>
-            </aside>
-          </div>
+                      <div
+                        v-if="item.cfg.isDefault || item.isCustom || item.isPolice"
+                        class="nh-variant-badges"
+                        aria-hidden="true"
+                      >
+                        <span v-if="item.cfg.isDefault" class="nh-vbadge is-default">PADRÃO</span>
+                        <span v-if="item.isCustom" class="nh-vbadge is-custom">CUSTOM</span>
+                        <span v-if="item.isPolice" class="nh-vbadge is-police">POLÍCIA</span>
+                      </div>
+
+                      <span class="nh-variant-hover-pill" aria-hidden="true">Conduzir</span>
+                    </div>
+
+                    <div class="nh-variant-meta">
+                      <strong class="nh-variant-name" :title="item.cfg.name">
+                        {{ item.cfg.name }}
+                      </strong>
+                      <span
+                        v-if="item.specs"
+                        class="nh-variant-specs nh-num"
+                        :title="item.specs"
+                      >
+                        {{ item.specs }}
+                      </span>
+                    </div>
+                  </button>
+                </div>
+
+                <div v-if="remainingConfigsCount > 0" class="nh-load-more-wrap">
+                  <button type="button" class="nh-load-more-btn" @click="showMoreConfigs">
+                    Mostrar mais variantes (+{{ remainingConfigsCount }})
+                  </button>
+                </div>
+              </template>
+            </div>
+          </template>
 
           <!-- Slim Bottom Quick Action Bar -->
           <div class="nh-garage-dock">
@@ -804,8 +869,8 @@ const FALLBACK_IMG = "/ui/images/appDefault.png"
 const NOHESI_UPDATE_THROTTLE_MS = 400
 const INITIAL_VISIBLE_CARS = 20
 const VEHICLES_PAGE_STEP = 20
-const INITIAL_VISIBLE_CONFIGS = 20
-const CONFIGS_PAGE_STEP = 20
+const INITIAL_VISIBLE_CONFIGS = 32
+const CONFIGS_PAGE_STEP = 32
 
 const HIGHWAY_FALLBACK_KEYS = new Set([
   "etkc",
@@ -824,7 +889,10 @@ const HIGHWAY_FALLBACK_KEYS = new Set([
   "covet",
 ])
 
+const VEHICLE_CACHE_VERSION = 2
+
 const fallbackVehicleCache = {
+  version: VEHICLE_CACHE_VERSION,
   loaded: false,
   vehicles: [],
   configs: Object.create(null),
@@ -832,17 +900,26 @@ const fallbackVehicleCache = {
 
 function getVehicleCache() {
   if (typeof window !== "undefined") {
-    if (!window.__nohesiVehicleCache || typeof window.__nohesiVehicleCache !== "object") {
-      window.__nohesiVehicleCache = {
+    const existing = window.__nohesiVehicleCacheV2
+    if (
+      !existing ||
+      typeof existing !== "object" ||
+      existing.version !== VEHICLE_CACHE_VERSION
+    ) {
+      window.__nohesiVehicleCacheV2 = {
+        version: VEHICLE_CACHE_VERSION,
         loaded: false,
         vehicles: [],
         configs: Object.create(null),
       }
     }
-    if (!window.__nohesiVehicleCache.configs || typeof window.__nohesiVehicleCache.configs !== "object") {
-      window.__nohesiVehicleCache.configs = Object.create(null)
+    if (
+      !window.__nohesiVehicleCacheV2.configs ||
+      typeof window.__nohesiVehicleCacheV2.configs !== "object"
+    ) {
+      window.__nohesiVehicleCacheV2.configs = Object.create(null)
     }
-    return window.__nohesiVehicleCache
+    return window.__nohesiVehicleCacheV2
   }
   return fallbackVehicleCache
 }
@@ -1036,6 +1113,7 @@ const visibleCarLimit = ref(INITIAL_VISIBLE_CARS)
 
 const selectedCar = ref(null)
 const carConfigs = ref([])
+const variantSearch = ref("")
 const visibleConfigLimit = ref(INITIAL_VISIBLE_CONFIGS)
 const loadingConfigs = ref(false)
 const spawningVehicle = ref(false)
@@ -1199,14 +1277,61 @@ const remainingVehiclesCount = computed(() =>
   Math.max(0, filteredVehicles.value.length - displayedVehicles.value.length)
 )
 
-const displayedConfigs = computed(() => carConfigs.value.slice(0, visibleConfigLimit.value))
+function isCustomConfig(cfg) {
+  return String(cfg?.configType || "").trim().toLowerCase() === "custom"
+}
+
+function isPoliceConfig(cfg) {
+  return String(cfg?.configType || "").trim().toLowerCase() === "police"
+}
+
+function formatVariantSpecs(cfg) {
+  if (!cfg || typeof cfg !== "object") return ""
+  const parts = []
+  const power = Number(cfg.power)
+  if (Number.isFinite(power) && power > 0) {
+    parts.push(`${Math.round(power)} cv`)
+  }
+  const drivetrain = String(cfg.drivetrain || "").trim()
+  if (drivetrain) {
+    parts.push(drivetrain)
+  }
+  const transmission = String(cfg.transmission || "").trim()
+  if (transmission) {
+    parts.push(transmission)
+  }
+  return parts.join(" · ")
+}
+
+const filteredConfigs = computed(() => {
+  const q = variantSearch.value.trim().toLowerCase()
+  if (!q) return carConfigs.value
+  return carConfigs.value.filter(cfg => {
+    const powerLabel = Number(cfg?.power) > 0 ? `${Math.round(Number(cfg.power))} cv` : ""
+    const hay = `${cfg.name || ""} ${cfg.key || ""} ${cfg.drivetrain || ""} ${cfg.transmission || ""} ${cfg.configType || ""} ${powerLabel}`.toLowerCase()
+    return hay.includes(q)
+  })
+})
+
+const displayedConfigItems = computed(() =>
+  filteredConfigs.value.slice(0, visibleConfigLimit.value).map(cfg => ({
+    cfg,
+    specs: formatVariantSpecs(cfg),
+    isCustom: isCustomConfig(cfg),
+    isPolice: isPoliceConfig(cfg),
+  }))
+)
 
 const remainingConfigsCount = computed(() =>
-  Math.max(0, carConfigs.value.length - displayedConfigs.value.length)
+  Math.max(0, filteredConfigs.value.length - displayedConfigItems.value.length)
 )
 
 watch(garageSearch, () => {
   visibleCarLimit.value = INITIAL_VISIBLE_CARS
+})
+
+watch(variantSearch, () => {
+  visibleConfigLimit.value = INITIAL_VISIBLE_CONFIGS
 })
 
 function setGarageCategory(catId) {
@@ -1436,14 +1561,19 @@ async function loadVehicles(forceRefresh = false) {
 }
 
 function closeCarDrawer() {
+  setCEFTyping(false)
   selectedCar.value = null
   carConfigs.value = []
+  variantSearch.value = ""
   visibleConfigLimit.value = INITIAL_VISIBLE_CONFIGS
+  loadingConfigs.value = false
 }
 
 async function openCarConfigs(car) {
   if (!car) return
+  setCEFTyping(false)
   selectedCar.value = car
+  variantSearch.value = ""
   visibleConfigLimit.value = INITIAL_VISIBLE_CONFIGS
 
   const cache = getVehicleCache()
@@ -1480,10 +1610,10 @@ async function spawnVehicle(modelKey, configKey) {
   spawningVehicle.value = true
   try {
     const res = await nohesiOs.spawnVehicle(modelKey, configKey || "")
-    if (res === false || (res && res.ok === false)) {
-      showToast(res?.error || "Não foi possível trocar de veículo.", "error")
+    if (res !== false && (!res || res.ok !== false)) {
+      await closeHub()
     } else {
-      showToast("Veículo carregado na estrada.", "success")
+      showToast(res?.error || "Não foi possível trocar de veículo.", "error")
     }
   } catch (err) {
     showToast(err?.message || "Não foi possível trocar de veículo.", "error")
@@ -1973,10 +2103,21 @@ async function loadSnapshot() {
 }
 
 function onKeyDown(event) {
-  if (event.key !== "Escape") return
   const target = event.target
   const tag = String(target?.tagName || "").toUpperCase()
-  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) {
+  const isTypingTarget =
+    tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || !!target?.isContentEditable
+
+  if (event.key === "Backspace" && !isTypingTarget) {
+    if (activeTab.value === "garage" && selectedCar.value) {
+      event.preventDefault()
+      closeCarDrawer()
+    }
+    return
+  }
+
+  if (event.key !== "Escape") return
+  if (isTypingTarget) {
     event.preventDefault()
     target?.blur?.()
     setCEFTyping(false)
@@ -2440,16 +2581,9 @@ onUnmounted(() => {
   cursor: default;
 }
 
-.nh-garage-split {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  gap: 14px;
-  overflow: hidden;
-}
-
 .nh-garage-scroll {
   flex: 1;
+  min-height: 0;
   min-width: 0;
   overflow-y: auto;
   padding-right: 4px;
@@ -2459,10 +2593,6 @@ onUnmounted(() => {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
-}
-
-.nh-garage-split.has-drawer .nh-car-grid {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .nh-car-card {
@@ -2484,11 +2614,6 @@ onUnmounted(() => {
 .nh-car-card:hover {
   border-color: rgba(255, 255, 255, 0.32);
   background-color: #161b26;
-}
-
-.nh-car-card.is-selected {
-  border-color: #ffffff;
-  background-color: #171d29;
 }
 
 .nh-car-thumb {
@@ -2556,193 +2681,262 @@ onUnmounted(() => {
   background: #181e29;
 }
 
-.nh-load-more-compact {
-  width: 100%;
-  margin-top: 4px;
+/* Dedicated Model Variants Showroom (Full-Width) */
+.nh-showroom-bar {
+  min-height: 44px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
 }
 
-/* Right-Side Config Drawer (320px) */
-.nh-config-drawer {
-  width: 320px;
+.nh-showroom-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 0 1 auto;
+  max-width: 44%;
+}
+
+.nh-back-btn {
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: #131720;
+  color: #e2e8f0;
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
   flex-shrink: 0;
-  background: #10141c;
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  border-radius: 9px;
-  padding: 14px;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.nh-back-btn:hover {
+  border-color: rgba(255, 255, 255, 0.36);
+  background: #181e29;
+  color: #ffffff;
+}
+
+.nh-showroom-sep {
+  width: 1px;
+  height: 22px;
+  background: rgba(255, 255, 255, 0.09);
+  flex-shrink: 0;
+}
+
+.nh-showroom-identity {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  overflow: hidden;
-}
-
-.nh-drawer-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.nh-drawer-titles {
+  gap: 1px;
   min-width: 0;
 }
 
-.nh-drawer-brand {
-  display: block;
-  font-size: 10px;
+.nh-showroom-brand {
+  font-size: 9.5px;
   font-weight: 700;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.11em;
   text-transform: uppercase;
   color: #64748b;
-}
-
-.nh-drawer-name {
-  margin: 2px 0 0;
-  font-size: 15px;
-  font-weight: 700;
-  color: #f4f6f8;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.nh-drawer-close {
-  width: 26px;
-  height: 26px;
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  background: #151a23;
-  color: #94a3b8;
-  font-size: 16px;
-  line-height: 1;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: color 0.14s ease, border-color 0.14s ease;
-}
-
-.nh-drawer-close:hover {
+.nh-showroom-name {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
   color: #ffffff;
-  border-color: rgba(255, 255, 255, 0.3);
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.nh-drawer-hero {
+.nh-variant-count {
+  padding: 3px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #131720;
+  color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.nh-variant-search {
+  flex: 1 1 220px;
+  min-width: 180px;
+}
+
+.nh-showroom-cta {
+  height: 34px;
+  padding: 0 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.nh-variant-scroll {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.nh-variant-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.nh-variant-card {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  text-align: left;
+  background: #131720;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  overflow: hidden;
+  cursor: pointer;
+  contain: layout style paint;
+  content-visibility: auto;
+  contain-intrinsic-size: 255px 196px;
+  transition: border-color 0.14s ease, background-color 0.14s ease, opacity 0.14s ease;
+}
+
+.nh-variant-card:hover:not(:disabled),
+.nh-variant-card:focus-visible {
+  border-color: rgba(255, 255, 255, 0.38);
+  background-color: #171d29;
+  outline: none;
+}
+
+.nh-variant-card:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.nh-variant-thumb {
+  position: relative;
   width: 100%;
   aspect-ratio: 16 / 9;
-  border-radius: 7px;
+  background: #090b0e;
   overflow: hidden;
-  background: #090c11;
-  border: 1px solid rgba(255, 255, 255, 0.06);
-  flex-shrink: 0;
 }
 
-.nh-drawer-hero img {
+.nh-variant-thumb img {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
 }
 
-.nh-drawer-cta {
-  width: 100%;
-  flex-shrink: 0;
-}
-
-.nh-drawer-subhead {
+.nh-variant-badges {
+  position: absolute;
+  top: 7px;
+  left: 7px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.nh-vbadge {
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.09em;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 4px;
+  text-transform: uppercase;
+}
+
+.nh-vbadge.is-default {
+  background: #e11d48;
+  color: #ffffff;
+}
+
+.nh-vbadge.is-custom {
+  background: rgba(9, 11, 14, 0.9);
+  color: #f4f6f8;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+}
+
+.nh-vbadge.is-police {
+  background: rgba(9, 11, 14, 0.92);
+  color: #fda4af;
+  border: 1px solid rgba(225, 29, 72, 0.65);
+}
+
+.nh-variant-hover-pill {
+  position: absolute;
+  top: 7px;
+  right: 7px;
   font-size: 10.5px;
   font-weight: 700;
-  letter-spacing: 0.1em;
-  color: #64748b;
-  padding-top: 2px;
-  border-top: 1px solid rgba(255, 255, 255, 0.07);
-}
-
-.nh-drawer-empty {
-  padding: 20px 10px;
-  text-align: center;
-  font-size: 12px;
-  color: #64748b;
-}
-
-.nh-config-list {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-right: 2px;
-}
-
-.nh-config-row {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 6px 8px;
-  border-radius: 7px;
-  border: 1px solid rgba(255, 255, 255, 0.07);
-  background: #141923;
-  color: #f4f6f8;
-  text-align: left;
-  cursor: pointer;
-  contain: layout style paint;
-  content-visibility: auto;
-  contain-intrinsic-size: 280px 48px;
-  transition: border-color 0.14s ease, background-color 0.14s ease;
-}
-
-.nh-config-row:hover:not(:disabled) {
-  border-color: rgba(255, 255, 255, 0.3);
-  background: #19202c;
-}
-
-.nh-config-row:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.nh-config-row img {
-  width: 56px;
-  height: 32px;
-  object-fit: cover;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  padding: 4px 8px;
   border-radius: 4px;
-  background: #0a0d12;
-  flex-shrink: 0;
+  background: #ffffff;
+  color: #090b0e;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.14s ease;
 }
 
-.nh-config-copy {
-  flex: 1;
-  min-width: 0;
+.nh-variant-card:hover:not(:disabled) .nh-variant-hover-pill,
+.nh-variant-card:focus-visible .nh-variant-hover-pill {
+  opacity: 1;
+}
+
+.nh-variant-meta {
+  padding: 9px 11px 10px;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 3px;
+  min-width: 0;
 }
 
-.nh-config-copy strong {
-  font-size: 12px;
-  font-weight: 600;
+.nh-variant-name {
+  font-size: 12.5px;
+  font-weight: 700;
   color: #f4f6f8;
+  line-height: 1.25;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.nh-variant-specs {
+  font-size: 11px;
+  font-weight: 600;
+  color: #94a3b8;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.nh-config-copy span {
-  font-size: 10px;
-  color: #64748b;
-}
-
-.nh-config-go {
-  font-size: 11px;
-  font-weight: 600;
-  color: #94a3b8;
-  flex-shrink: 0;
-  transition: color 0.14s ease;
-}
-
-.nh-config-row:hover .nh-config-go {
-  color: #ffffff;
+@media (max-width: 980px) {
+  .nh-car-grid,
+  .nh-variant-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 /* Slim Garage Bottom Action Bar */
@@ -3832,21 +4026,21 @@ onUnmounted(() => {
 
 /* Custom Slim Scrollbars */
 .nh-garage-scroll::-webkit-scrollbar,
-.nh-config-list::-webkit-scrollbar,
+.nh-variant-scroll::-webkit-scrollbar,
 .nh-spawn-list::-webkit-scrollbar,
 .nh-scroll-panel::-webkit-scrollbar {
   width: 6px;
 }
 
 .nh-garage-scroll::-webkit-scrollbar-track,
-.nh-config-list::-webkit-scrollbar-track,
+.nh-variant-scroll::-webkit-scrollbar-track,
 .nh-spawn-list::-webkit-scrollbar-track,
 .nh-scroll-panel::-webkit-scrollbar-track {
   background: transparent;
 }
 
 .nh-garage-scroll::-webkit-scrollbar-thumb,
-.nh-config-list::-webkit-scrollbar-thumb,
+.nh-variant-scroll::-webkit-scrollbar-thumb,
 .nh-spawn-list::-webkit-scrollbar-thumb,
 .nh-scroll-panel::-webkit-scrollbar-thumb {
   background: rgba(255, 255, 255, 0.12);
@@ -3854,7 +4048,7 @@ onUnmounted(() => {
 }
 
 .nh-garage-scroll::-webkit-scrollbar-thumb:hover,
-.nh-config-list::-webkit-scrollbar-thumb:hover,
+.nh-variant-scroll::-webkit-scrollbar-thumb:hover,
 .nh-spawn-list::-webkit-scrollbar-thumb:hover,
 .nh-scroll-panel::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 255, 255, 0.24);
