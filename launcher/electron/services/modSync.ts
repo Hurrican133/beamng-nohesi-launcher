@@ -174,6 +174,65 @@ export function getModSyncStatus(paths: AppPaths, lastSyncedAt?: number): ModSyn
   };
 }
 
+function ensureModActiveInBeamngDb(
+  modsDir: string,
+  modKey: string,
+  zipFilename: string,
+  zipSizeBytes: number
+): void {
+  const dbPath = path.join(modsDir, 'db.json');
+  if (!safeExists(dbPath)) {
+    return;
+  }
+
+  try {
+    const raw = fs.readFileSync(dbPath, 'utf-8');
+    const parsed = JSON.parse(raw) as {
+      header?: Record<string, unknown>;
+      mods?: Record<string, Record<string, unknown>>;
+    };
+    if (!parsed || typeof parsed !== 'object' || !parsed.mods || typeof parsed.mods !== 'object') {
+      return;
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const existing = parsed.mods[modKey];
+    if (existing && typeof existing === 'object') {
+      existing.active = true;
+      if (existing.stat && typeof existing.stat === 'object') {
+        const stat = existing.stat as Record<string, unknown>;
+        stat.filesize = zipSizeBytes;
+        stat.modtime = nowSec;
+        stat.accesstime = nowSec;
+      }
+    } else {
+      parsed.mods[modKey] = {
+        active: true,
+        dateAdded: nowSec,
+        dirname: '/mods/',
+        filename: zipFilename,
+        fullpath: `/mods/${zipFilename}`,
+        modType: 'app',
+        modname: modKey,
+        stat: {
+          accesstime: nowSec,
+          createtime: nowSec,
+          filesize: zipSizeBytes,
+          filetype: 'file',
+          modtime: nowSec,
+          readonly: false,
+        },
+      };
+    }
+
+    const tmpPath = `${dbPath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(parsed, null, 2) + '\n', 'utf-8');
+    fs.renameSync(tmpPath, dbPath);
+  } catch {
+    // Non-fatal: BeamNG will regenerate db.json automatically if locked or malformed
+  }
+}
+
 export function syncModAll(paths: AppPaths, settings: NoHesiSettings): ModSyncResult {
   const syncedTargets: string[] = [];
   const warnings: string[] = [];
@@ -244,6 +303,8 @@ export function syncModAll(paths: AppPaths, settings: NoHesiSettings): ModSyncRe
       fs.mkdirSync(modsDir, { recursive: true });
       const soloZipPath = path.join(modsDir, 'NoHesi.zip');
       fs.writeFileSync(soloZipPath, zipBuffer);
+      // Ensure BeamNG doesn't leave NoHesi disabled after a previous BeamMP session
+      ensureModActiveInBeamngDb(modsDir, 'nohesi', 'NoHesi.zip', zipBuffer.length);
       syncedTargets.push(soloZipPath);
     } else {
       warnings.push(

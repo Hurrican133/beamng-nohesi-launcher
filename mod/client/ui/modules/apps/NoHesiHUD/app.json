@@ -2,12 +2,16 @@
   "name": "NoHesi HUD",
   "author": "NoHesi",
   "version": "2.0",
-  "description": "NoHesi v2.0 Night Highway Score, Multiplier, Combos, Leaderboard & Quick Panel HUD",
+  "description": "No Hesi (NoHesi) v2.0 Night Highway Score, Multiplier, Combos, Leaderboard & Quick Panel HUD",
   "directive": "noHesiHud",
   "domElement": "<no-hesi-hud></no-hesi-hud>",
   "types": [
     "ui.apps.categories.gameplay"
   ],
+  "category": "Gameplay",
+  "isAuxiliary": false,
+  "interactive": "yes",
+  "preserveAspectRatio": false,
   "css": {
     "width": "560px",
     "height": "230px",

@@ -1773,6 +1773,16 @@ end
 -- BeamNG Lifecycle Hooks
 -- ============================================================================
 
+local function refreshBeamngUiApps()
+  if type(guihooks) == "table" and type(guihooks.trigger) == "function" then
+    pcall(guihooks.trigger, "UiAppsChanged")
+    pcall(guihooks.trigger, "UiAppLayoutsChanged")
+  end
+  if type(extensions) == "table" and extensions.ui_apps and type(extensions.ui_apps.notifyLayoutsChanged) == "function" then
+    pcall(extensions.ui_apps.notifyLayoutsChanged)
+  end
+end
+
 function M.onExtensionLoaded()
   loadDefaultConfig()
   loadLocalSpawns()
@@ -1780,6 +1790,7 @@ function M.onExtensionLoaded()
   requestServerConfig()
   discoverNativeSpawnSpheres()
   rebuildSpawnZonesList()
+  refreshBeamngUiApps()
   logInfo("NoHesi v2.0 extension loaded (MP=" .. tostring(state.isMultiplayer) .. ", preset=" .. tostring(cfg.presetId) .. ").")
   pushHudUpdate()
 end
