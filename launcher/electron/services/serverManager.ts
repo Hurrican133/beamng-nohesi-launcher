@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import type {
   ActionResult,
+  BonusEventKind,
   LeaderboardEntry,
   LogEntry,
   NearMissEvent,
@@ -18,6 +19,22 @@ import { syncModAll } from './modSync';
 
 const MAX_LOG_ENTRIES = 500;
 const ANSI_REGEX = /\u001b\[[0-9;]*m/g;
+
+const VALID_BONUS_EVENT_KINDS = new Set<BonusEventKind>([
+  'near_miss',
+  'close_call',
+  'wrong_way',
+  'thread_needle',
+  'speed_demon',
+]);
+
+const BONUS_EVENT_LABELS: Record<BonusEventKind, string> = {
+  near_miss: 'NEAR MISS',
+  close_call: 'CLOSE CALL',
+  wrong_way: 'WRONG WAY',
+  thread_needle: 'THREAD THE NEEDLE',
+  speed_demon: 'SPEED DEMON',
+};
 
 export type ParsedServerLine =
   | { kind: 'players'; players: PlayerInfo[] }
@@ -115,11 +132,17 @@ export function parseServerLine(rawLine: string): ParsedServerLine | null {
       }
 
       if (payload.type === 'near_miss') {
+        const rawKind = typeof payload.kind === 'string' ? payload.kind.trim() : '';
+        const eventKind: BonusEventKind = VALID_BONUS_EVENT_KINDS.has(
+          rawKind as BonusEventKind
+        )
+          ? (rawKind as BonusEventKind)
+          : 'near_miss';
         return {
           kind: 'near_miss',
           event: {
             playerName: String(payload.playerName ?? 'Unknown'),
-            kind: payload.kind === 'close_call' ? 'close_call' : 'near_miss',
+            kind: eventKind,
             points: Math.round(Number(payload.points) || 0),
             multiplier: Number(payload.multiplier) || 1,
             speedKmh: Math.round(Number(payload.speedKmh) || 0),
@@ -261,7 +284,7 @@ export class ServerManager extends EventEmitter {
     // or show concise summary for near-miss events.
     if (clean.includes('[NOHESI_EVENT]')) {
       if (parsed?.kind === 'near_miss') {
-        const label = parsed.event.kind === 'close_call' ? 'CLOSE CALL' : 'NEAR MISS';
+        const label = BONUS_EVENT_LABELS[parsed.event.kind] || 'NEAR MISS';
         this.pushLog(
           'system',
           `[NoHesi] ${parsed.event.playerName}: ${label} +${parsed.event.points} (x${parsed.event.multiplier.toFixed(1)} @ ${parsed.event.speedKmh} km/h)`

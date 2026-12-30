@@ -1,462 +1,773 @@
-<div class="nohesi-hud" ng-class="{'is-paused': !state.active}">
+<div class="nh2-root" ng-class="{'is-paused': !state.active}">
   <style>
-    .nohesi-hud {
+    .nh2-root {
       width: 100%;
       height: 100%;
       box-sizing: border-box;
       display: flex;
       flex-direction: column;
-      justify-content: space-between;
-      padding: 10px 12px;
-      border-radius: 10px;
-      background: linear-gradient(155deg, rgba(11, 13, 18, 0.90) 0%, rgba(18, 22, 31, 0.86) 100%);
-      border: 1px solid rgba(36, 44, 61, 0.95);
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.05);
-      color: #E8EEF8;
+      align-items: center;
       font-family: 'Segoe UI', Roboto, Arial, sans-serif;
+      color: #EDF3FF;
       user-select: none;
+      background: transparent;
+      pointer-events: none;
+      overflow: hidden;
+    }
+
+    @keyframes nh2PulseWarn {
+      0%, 100% { box-shadow: 0 0 8px rgba(245, 158, 11, 0.45); opacity: 1; }
+      50% { box-shadow: 0 0 18px rgba(255, 46, 85, 0.85); opacity: 0.82; }
+    }
+
+    @keyframes nh2CrimsonGlow {
+      0%, 100% {
+        box-shadow: 0 0 14px rgba(255, 46, 85, 0.55), inset 0 0 10px rgba(255, 46, 85, 0.25);
+        transform: scale(1.03);
+      }
+      50% {
+        box-shadow: 0 0 24px rgba(255, 46, 85, 0.92), inset 0 0 16px rgba(255, 46, 85, 0.4);
+        transform: scale(1.07);
+      }
+    }
+
+    @keyframes nh2PopupIn {
+      0% { transform: translateY(-6px) scale(0.92); opacity: 0; }
+      100% { transform: translateY(0) scale(1); opacity: 1; }
+    }
+
+    /* Main Horizontal Glass Bar */
+    .nh2-bar {
+      width: 100%;
+      box-sizing: border-box;
+      pointer-events: auto;
+      border-radius: 11px;
+      background: linear-gradient(180deg, rgba(8, 11, 18, 0.88) 0%, rgba(12, 16, 26, 0.84) 100%);
+      border: 1px solid rgba(0, 229, 255, 0.28);
+      box-shadow: 0 8px 26px rgba(0, 0, 0, 0.62), 0 0 18px rgba(168, 85, 247, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.08);
       overflow: hidden;
       position: relative;
     }
 
-    .nohesi-hud.is-paused {
-      border-color: rgba(255, 184, 0, 0.45);
+    .nh2-root.is-paused .nh2-bar {
+      border-color: rgba(245, 158, 11, 0.5);
     }
 
-    .nohesi-hud .nh-header {
+    /* Top Status Strip */
+    .nh2-top-strip {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
-      padding-bottom: 6px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+      padding: 4px 10px 3px 10px;
+      background: rgba(255, 255, 255, 0.025);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+      gap: 6px;
     }
 
-    .nohesi-hud .nh-brand {
+    .nh2-badges-left {
       display: flex;
       align-items: center;
-      gap: 6px;
-      font-size: 11px;
-      font-weight: 800;
-      letter-spacing: 1.4px;
-      color: #00E5FF;
-      text-transform: uppercase;
+      gap: 5px;
+      min-width: 0;
+      overflow: hidden;
     }
 
-    .nohesi-hud .nh-dot {
-      width: 7px;
-      height: 7px;
+    .nh2-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 10px;
+      font-weight: 900;
+      letter-spacing: 1.5px;
+      color: #00E5FF;
+      text-shadow: 0 0 10px rgba(0, 229, 255, 0.55);
+    }
+
+    .nh2-dot {
+      width: 6px;
+      height: 6px;
       border-radius: 50%;
       background: #00E5FF;
       box-shadow: 0 0 8px #00E5FF;
     }
 
-    .nohesi-hud.is-paused .nh-dot {
-      background: #FFB800;
-      box-shadow: 0 0 6px #FFB800;
+    .nh2-root.is-paused .nh2-dot {
+      background: #F59E0B;
+      box-shadow: 0 0 8px #F59E0B;
     }
 
-    .nohesi-hud .nh-pill {
-      font-size: 9px;
-      font-weight: 700;
+    .nh2-pill {
+      font-size: 8.5px;
+      font-weight: 800;
       letter-spacing: 0.6px;
       padding: 1px 5px;
       border-radius: 4px;
-      background: rgba(0, 229, 255, 0.14);
-      border: 1px solid rgba(0, 229, 255, 0.35);
-      color: #7DF3FF;
-    }
-
-    .nohesi-hud .nh-header-stats {
-      display: flex;
-      align-items: baseline;
-      gap: 10px;
+      text-transform: uppercase;
+      white-space: nowrap;
       font-variant-numeric: tabular-nums;
     }
 
-    .nohesi-hud .nh-best {
-      font-size: 10px;
-      color: #8D9BB3;
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
+    .nh2-pill-mode {
+      background: rgba(0, 229, 255, 0.14);
+      border: 1px solid rgba(0, 229, 255, 0.35);
+      color: #8CF5FF;
     }
 
-    .nohesi-hud .nh-best strong {
-      color: #D6E1F5;
-      font-size: 11px;
-      margin-left: 3px;
-    }
-
-    .nohesi-hud .nh-speed {
-      font-size: 13px;
-      font-weight: 800;
-      color: #FFFFFF;
+    .nh2-pill-fps {
+      background: rgba(148, 163, 184, 0.12);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      color: #CBD5E1;
       font-family: Consolas, 'Courier New', monospace;
     }
 
-    .nohesi-hud .nh-speed.is-fast {
-      color: #00E5FF;
+    .nh2-pill-boost1 {
+      background: rgba(16, 185, 129, 0.18);
+      border: 1px solid rgba(16, 185, 129, 0.6);
+      color: #6EE7B7;
     }
 
-    .nohesi-hud .nh-speed span {
+    .nh2-pill-boost2 {
+      background: rgba(245, 158, 11, 0.2);
+      border: 1px solid rgba(245, 158, 11, 0.65);
+      color: #FDE68A;
+    }
+
+    .nh2-pill-wrongway {
+      background: rgba(245, 158, 11, 0.25);
+      border: 1px solid #F59E0B;
+      color: #FEF3C7;
+      animation: nh2PulseWarn 0.85s ease-in-out infinite;
+    }
+
+    .nh2-pill-demon {
+      background: linear-gradient(90deg, rgba(168, 85, 247, 0.35), rgba(255, 46, 85, 0.35));
+      border: 1px solid rgba(255, 46, 85, 0.85);
+      color: #FFE4EC;
+      box-shadow: 0 0 10px rgba(168, 85, 247, 0.5);
+    }
+
+    .nh2-drawer-toggles {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .nh2-toggle-pill {
+      height: 18px;
+      padding: 0 7px;
+      border-radius: 4px;
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      background: rgba(18, 24, 38, 0.85);
+      color: #B8C7E0;
       font-size: 9px;
-      font-weight: 600;
-      color: #7C8BA6;
-      margin-left: 2px;
+      font-weight: 800;
+      letter-spacing: 0.7px;
+      cursor: pointer;
+      transition: all 0.14s ease;
     }
 
-    .nohesi-hud .nh-score-row {
+    .nh2-toggle-pill:hover {
+      border-color: rgba(0, 229, 255, 0.65);
+      color: #FFFFFF;
+    }
+
+    .nh2-toggle-pill.is-open {
+      background: rgba(0, 229, 255, 0.2);
+      border-color: #00E5FF;
+      color: #00E5FF;
+      box-shadow: 0 0 8px rgba(0, 229, 255, 0.3);
+    }
+
+    /* Core Telemetry Row */
+    .nh2-core-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      margin-top: 6px;
+      padding: 5px 12px 6px 12px;
+      gap: 10px;
     }
 
-    .nohesi-hud .nh-score-block {
+    .nh2-meta-col {
       display: flex;
       flex-direction: column;
-      line-height: 1.05;
+      min-width: 96px;
+      gap: 2px;
+      font-variant-numeric: tabular-nums;
     }
 
-    .nohesi-hud .nh-score-label {
+    .nh2-meta-item {
       font-size: 9px;
       font-weight: 700;
-      letter-spacing: 1px;
-      color: #7C8BA6;
+      letter-spacing: 0.6px;
+      color: #7E8FA9;
       text-transform: uppercase;
     }
 
-    .nohesi-hud .nh-score-value {
-      font-size: 30px;
+    .nh2-meta-item strong {
+      color: #E2ECFF;
+      font-family: Consolas, 'Courier New', monospace;
+      font-size: 11px;
+      margin-left: 4px;
+    }
+
+    .nh2-score-center {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+    }
+
+    .nh2-score-val {
+      font-size: 32px;
+      line-height: 1;
       font-weight: 900;
       letter-spacing: -0.5px;
-      color: #FFFFFF;
-      font-variant-numeric: tabular-nums;
       font-family: Consolas, 'Courier New', monospace;
-      text-shadow: 0 2px 12px rgba(0, 229, 255, 0.25);
+      font-variant-numeric: tabular-nums;
+      color: #FFFFFF;
+      text-shadow: 0 0 18px rgba(0, 229, 255, 0.32);
     }
 
-    .nohesi-hud .nh-mult-badge {
-      padding: 4px 10px;
-      border-radius: 7px;
+    /* 4 Dynamic Multiplier Tiers */
+    .nh2-mult-pill {
+      padding: 4px 11px;
+      border-radius: 8px;
       font-size: 19px;
+      line-height: 1.05;
       font-weight: 900;
       font-family: Consolas, 'Courier New', monospace;
       font-variant-numeric: tabular-nums;
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      background: rgba(25, 31, 44, 0.9);
-      color: #9FB0CC;
-      transition: transform 0.15s ease, color 0.2s ease, border-color 0.2s ease;
+      transition: all 0.16s ease;
     }
 
-    .nohesi-hud .nh-mult-badge.tier-low {
+    .nh2-mult-pill.tier-cyan {
       color: #00E5FF;
-      border-color: rgba(0, 229, 255, 0.55);
-      background: rgba(0, 229, 255, 0.12);
-      box-shadow: 0 0 12px rgba(0, 229, 255, 0.22);
+      background: rgba(0, 229, 255, 0.13);
+      border: 1px solid rgba(0, 229, 255, 0.6);
+      box-shadow: 0 0 12px rgba(0, 229, 255, 0.25);
     }
 
-    .nohesi-hud .nh-mult-badge.tier-mid {
-      color: #FFB800;
-      border-color: rgba(255, 184, 0, 0.65);
-      background: rgba(255, 184, 0, 0.14);
-      box-shadow: 0 0 14px rgba(255, 184, 0, 0.26);
+    .nh2-mult-pill.tier-violet {
+      color: #C084FC;
+      background: rgba(168, 85, 247, 0.18);
+      border: 1px solid rgba(168, 85, 247, 0.75);
+      box-shadow: 0 0 15px rgba(168, 85, 247, 0.38);
     }
 
-    .nohesi-hud .nh-mult-badge.tier-max {
-      color: #FF2E55;
-      border-color: rgba(255, 46, 85, 0.75);
-      background: rgba(255, 46, 85, 0.16);
-      box-shadow: 0 0 16px rgba(255, 46, 85, 0.35);
-      transform: scale(1.04);
+    .nh2-mult-pill.tier-gold {
+      color: #FCD34D;
+      background: rgba(251, 191, 36, 0.18);
+      border: 1px solid rgba(251, 191, 36, 0.8);
+      box-shadow: 0 0 16px rgba(251, 191, 36, 0.42);
     }
 
-    .nohesi-hud .nh-combo-track {
+    .nh2-mult-pill.tier-crimson {
+      color: #FF4772;
+      background: rgba(255, 46, 85, 0.22);
+      border: 1px solid #FF2E55;
+      animation: nh2CrimsonGlow 1.0s ease-in-out infinite;
+    }
+
+    .nh2-speed-col {
+      min-width: 84px;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .nh2-speed-num {
+      font-size: 22px;
+      line-height: 1;
+      font-weight: 900;
+      font-family: Consolas, 'Courier New', monospace;
+      color: #E2E8F0;
+    }
+
+    .nh2-speed-num.is-active {
+      color: #00E5FF;
+      text-shadow: 0 0 10px rgba(0, 229, 255, 0.45);
+    }
+
+    .nh2-speed-num.is-demon {
+      color: #FF4772;
+      text-shadow: 0 0 14px rgba(255, 46, 85, 0.65);
+    }
+
+    .nh2-speed-unit {
+      font-size: 8.5px;
+      font-weight: 700;
+      letter-spacing: 0.9px;
+      color: #7E8FA9;
+      display: block;
+    }
+
+    /* Combo Decay Progress Bar */
+    .nh2-combo-track {
       width: 100%;
-      height: 5px;
-      margin-top: 5px;
-      border-radius: 99px;
-      background: rgba(255, 255, 255, 0.08);
+      height: 4px;
+      background: rgba(255, 255, 255, 0.07);
       overflow: hidden;
     }
 
-    .nohesi-hud .nh-combo-fill {
+    .nh2-combo-fill {
       height: 100%;
-      border-radius: 99px;
-      background: linear-gradient(90deg, #00E5FF 0%, #33F0FF 60%, #FF2E55 100%);
+      background: linear-gradient(90deg, #00E5FF 0%, #A855F7 55%, #FF2E55 100%);
+      box-shadow: 0 0 10px rgba(0, 229, 255, 0.65);
       transition: width 0.08s linear;
     }
 
-    .nohesi-hud .nh-toast {
-      position: absolute;
-      top: 42px;
-      left: 50%;
-      transform: translateX(-50%) translateY(-6px) scale(0.95);
-      opacity: 0;
-      pointer-events: none;
-      padding: 4px 12px;
-      border-radius: 6px;
-      font-size: 11px;
-      font-weight: 800;
-      letter-spacing: 0.8px;
-      white-space: nowrap;
-      transition: opacity 0.18s ease, transform 0.18s ease;
-      z-index: 5;
-    }
-
-    .nohesi-hud .nh-toast.is-visible {
-      opacity: 1;
-      transform: translateX(-50%) translateY(0) scale(1);
-    }
-
-    .nohesi-hud .nh-toast.kind-near_miss {
-      background: rgba(0, 229, 255, 0.22);
-      border: 1px solid #00E5FF;
-      color: #E0FBFF;
-      box-shadow: 0 0 14px rgba(0, 229, 255, 0.4);
-    }
-
-    .nohesi-hud .nh-toast.kind-close_call {
-      background: rgba(255, 184, 0, 0.25);
-      border: 1px solid #FFB800;
-      color: #FFF4D1;
-      box-shadow: 0 0 16px rgba(255, 184, 0, 0.45);
-    }
-
-    .nohesi-hud .nh-toast.kind-crash {
-      background: rgba(255, 46, 85, 0.28);
-      border: 1px solid #FF2E55;
-      color: #FFE0E6;
-      box-shadow: 0 0 16px rgba(255, 46, 85, 0.5);
-    }
-
-    .nohesi-hud .nh-toast.kind-info {
-      background: rgba(25, 31, 44, 0.92);
-      border: 1px solid rgba(141, 155, 179, 0.5);
-      color: #D6E1F5;
-    }
-
-    .nohesi-hud .nh-middle {
-      flex: 1;
-      margin: 6px 0;
-      padding: 5px 7px;
-      border-radius: 6px;
-      background: rgba(11, 13, 18, 0.55);
-      border: 1px solid rgba(255, 255, 255, 0.05);
-      overflow: hidden;
+    /* Below-Bar Event Popup & Rival Strip */
+    .nh2-below-stack {
+      margin-top: 5px;
       display: flex;
       flex-direction: column;
-      justify-content: center;
-    }
-
-    .nohesi-hud .nh-lb-title {
-      font-size: 9px;
-      font-weight: 700;
-      letter-spacing: 0.9px;
-      text-transform: uppercase;
-      color: #7C8BA6;
-      margin-bottom: 3px;
-      display: flex;
-      justify-content: space-between;
-    }
-
-    .nohesi-hud .nh-lb-row {
-      display: flex;
       align-items: center;
-      justify-content: space-between;
-      font-size: 10.5px;
-      line-height: 1.38;
+      gap: 4px;
+      width: 100%;
+    }
+
+    .nh2-popup {
+      padding: 4px 14px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 900;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+      white-space: nowrap;
+      animation: nh2PopupIn 0.16s ease-out;
       font-variant-numeric: tabular-nums;
     }
 
-    .nohesi-hud .nh-lb-left {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      min-width: 0;
-      overflow: hidden;
+    .nh2-popup.kind-near_miss {
+      background: rgba(0, 229, 255, 0.22);
+      border: 1px solid #00E5FF;
+      color: #E0FCFF;
+      box-shadow: 0 0 16px rgba(0, 229, 255, 0.45);
     }
 
-    .nohesi-hud .nh-lb-rank {
-      width: 14px;
+    .nh2-popup.kind-close_call {
+      background: rgba(255, 46, 85, 0.26);
+      border: 1px solid #FF2E55;
+      color: #FFE4EB;
+      box-shadow: 0 0 18px rgba(255, 46, 85, 0.55);
+    }
+
+    .nh2-popup.kind-wrong_way {
+      background: rgba(245, 158, 11, 0.28);
+      border: 1px solid #F59E0B;
+      color: #FEF3C7;
+      box-shadow: 0 0 18px rgba(245, 158, 11, 0.55);
+    }
+
+    .nh2-popup.kind-thread_needle {
+      background: rgba(168, 85, 247, 0.3);
+      border: 1px solid #C084FC;
+      color: #F5EBFF;
+      box-shadow: 0 0 20px rgba(168, 85, 247, 0.65);
+    }
+
+    .nh2-popup.kind-speed_demon {
+      background: linear-gradient(90deg, rgba(0, 229, 255, 0.28), rgba(168, 85, 247, 0.34));
+      border: 1px solid #00E5FF;
+      color: #FFFFFF;
+      box-shadow: 0 0 20px rgba(0, 229, 255, 0.55);
+    }
+
+    .nh2-popup.kind-crash {
+      background: rgba(239, 68, 68, 0.32);
+      border: 1px solid #EF4444;
+      color: #FEE2E2;
+      box-shadow: 0 0 18px rgba(239, 68, 68, 0.6);
+    }
+
+    .nh2-popup.kind-info {
+      background: rgba(15, 23, 42, 0.88);
+      border: 1px solid rgba(148, 163, 184, 0.45);
+      color: #E2E8F0;
+    }
+
+    .nh2-rival-pill {
+      padding: 2px 12px;
+      border-radius: 999px;
+      background: rgba(8, 11, 18, 0.78);
+      border: 1px solid rgba(168, 85, 247, 0.42);
+      font-size: 10px;
+      font-weight: 700;
+      color: #DDD6FE;
+      font-variant-numeric: tabular-nums;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+    }
+
+    .nh2-rival-pill strong {
+      color: #00E5FF;
+    }
+
+    /* Collapsible Drawers */
+    .nh2-drawer {
+      width: 100%;
+      box-sizing: border-box;
+      margin-top: 5px;
+      padding: 7px 10px;
+      border-radius: 10px;
+      pointer-events: auto;
+      background: rgba(8, 11, 18, 0.90);
+      border: 1px solid rgba(168, 85, 247, 0.34);
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.65);
+    }
+
+    .nh2-lb-head {
+      display: flex;
+      justify-content: space-between;
+      font-size: 9px;
       font-weight: 800;
+      letter-spacing: 0.9px;
+      text-transform: uppercase;
+      color: #7E8FA9;
+      margin-bottom: 4px;
+      padding-bottom: 3px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    }
+
+    .nh2-lb-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      line-height: 1.5;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .nh2-lb-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .nh2-lb-rank {
+      width: 18px;
+      font-weight: 900;
       color: #00E5FF;
       font-family: Consolas, 'Courier New', monospace;
     }
 
-    .nohesi-hud .nh-lb-name {
-      color: #DCE6F7;
+    .nh2-lb-name {
+      color: #E2ECFF;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      max-width: 155px;
+      max-width: 240px;
     }
 
-    .nohesi-hud .nh-lb-right {
+    .nh2-lb-right {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 12px;
       font-family: Consolas, 'Courier New', monospace;
     }
 
-    .nohesi-hud .nh-lb-mult {
-      font-size: 9.5px;
-      color: #FFB800;
-    }
+    .nh2-lb-nm { color: #94A3B8; font-size: 10px; }
+    .nh2-lb-mult { color: #FCD34D; font-size: 10px; font-weight: 700; }
+    .nh2-lb-score { color: #FFFFFF; font-weight: 800; }
 
-    .nohesi-hud .nh-lb-score {
-      font-weight: 700;
-      color: #FFFFFF;
-    }
-
-    .nohesi-hud .nh-solo-stats {
+    .nh2-empty-lb {
       display: flex;
       justify-content: space-around;
-      align-items: center;
-      gap: 8px;
+      padding: 6px 0;
+      font-size: 10px;
+      color: #94A3B8;
+    }
+
+    .nh2-empty-lb strong {
+      display: block;
+      font-size: 14px;
+      color: #FFFFFF;
+      font-family: Consolas, 'Courier New', monospace;
       text-align: center;
     }
 
-    .nohesi-hud .nh-stat-box {
+    /* Quick Panel Rows */
+    .nh2-menu-grid {
       display: flex;
       flex-direction: column;
-      gap: 2px;
-    }
-
-    .nohesi-hud .nh-stat-k {
-      font-size: 9px;
-      letter-spacing: 0.6px;
-      text-transform: uppercase;
-      color: #7C8BA6;
-    }
-
-    .nohesi-hud .nh-stat-v {
-      font-size: 13px;
-      font-weight: 800;
-      color: #E8EEF8;
-      font-family: Consolas, 'Courier New', monospace;
-    }
-
-    .nohesi-hud .nh-actions {
-      display: flex;
       gap: 5px;
     }
 
-    .nohesi-hud .nh-btn {
-      flex: 1;
-      height: 24px;
-      border-radius: 5px;
-      border: 1px solid rgba(52, 65, 89, 0.9);
-      background: rgba(25, 31, 44, 0.92);
-      color: #D6E1F5;
-      font-size: 10px;
-      font-weight: 700;
-      letter-spacing: 0.4px;
-      cursor: pointer;
-      transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
-      padding: 0 4px;
-      text-transform: uppercase;
+    .nh2-menu-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: nowrap;
     }
 
-    .nohesi-hud .nh-btn:hover {
+    .nh2-row-tag {
+      font-size: 8.5px;
+      font-weight: 800;
+      letter-spacing: 0.7px;
+      text-transform: uppercase;
+      color: #7E8FA9;
+      min-width: 50px;
+      flex-shrink: 0;
+    }
+
+    .nh2-btn {
+      height: 22px;
+      padding: 0 7px;
+      border-radius: 5px;
+      border: 1px solid rgba(71, 85, 105, 0.7);
+      background: rgba(20, 27, 42, 0.92);
+      color: #D8E4FA;
+      font-size: 9.5px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.12s ease;
+    }
+
+    .nh2-btn:hover {
+      border-color: rgba(0, 229, 255, 0.7);
       background: rgba(0, 229, 255, 0.16);
-      border-color: rgba(0, 229, 255, 0.6);
       color: #FFFFFF;
     }
 
-    .nohesi-hud .nh-btn.btn-primary {
-      border-color: rgba(0, 229, 255, 0.55);
+    .nh2-btn.is-active {
+      border-color: #00E5FF;
+      background: rgba(0, 229, 255, 0.22);
+      color: #00E5FF;
+      box-shadow: 0 0 8px rgba(0, 229, 255, 0.25);
+    }
+
+    .nh2-btn.is-violet {
+      border-color: rgba(168, 85, 247, 0.65);
+      color: #D8B4FE;
+    }
+
+    .nh2-btn.is-emerald {
+      border-color: rgba(16, 185, 129, 0.65);
+      background: rgba(16, 185, 129, 0.16);
+      color: #6EE7B7;
+    }
+
+    .nh2-btn.is-danger {
+      border-color: rgba(255, 46, 85, 0.55);
+      color: #FDA4AF;
+    }
+
+    .nh2-btn.is-danger:hover {
+      background: rgba(255, 46, 85, 0.22);
+      border-color: #FF2E55;
+      color: #FFFFFF;
+    }
+
+    .nh2-btn-flex { flex: 1; }
+
+    .nh2-stepper {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      background: rgba(12, 16, 26, 0.9);
+      border: 1px solid rgba(71, 85, 105, 0.55);
+      border-radius: 5px;
+      padding: 1px 3px;
+    }
+
+    .nh2-stepper-val {
+      font-family: Consolas, 'Courier New', monospace;
+      font-size: 10px;
+      font-weight: 800;
+      color: #FFFFFF;
+      min-width: 44px;
+      text-align: center;
+    }
+
+    .nh2-step-btn {
+      width: 18px;
+      height: 18px;
+      padding: 0;
+      border-radius: 3px;
+      border: 1px solid rgba(100, 116, 139, 0.5);
+      background: rgba(30, 41, 59, 0.9);
+      color: #E2E8F0;
+      font-size: 11px;
+      font-weight: 900;
+      line-height: 1;
+      cursor: pointer;
+    }
+
+    .nh2-step-btn:hover {
+      border-color: #00E5FF;
       color: #00E5FF;
     }
 
-    .nohesi-hud .nh-btn.btn-danger:hover {
-      background: rgba(255, 46, 85, 0.18);
-      border-color: rgba(255, 46, 85, 0.65);
-      color: #FF8AA0;
+    .nh2-select,
+    .nh2-input {
+      height: 22px;
+      box-sizing: border-box;
+      border-radius: 5px;
+      border: 1px solid rgba(71, 85, 105, 0.7);
+      background: rgba(12, 16, 26, 0.95);
+      color: #E2ECFF;
+      font-size: 9.5px;
+      padding: 0 5px;
+      outline: none;
+    }
+
+    .nh2-select {
+      flex: 1.2;
+      min-width: 115px;
+      max-width: 170px;
+    }
+
+    .nh2-input {
+      width: 82px;
+    }
+
+    .nh2-select:focus,
+    .nh2-input:focus {
+      border-color: #00E5FF;
     }
   </style>
 
-  <!-- Floating Event Toast -->
-  <div class="nh-toast" ng-class="{'is-visible': toast.visible, 'kind-near_miss': toast.kind === 'near_miss', 'kind-close_call': toast.kind === 'close_call', 'kind-crash': toast.kind === 'crash', 'kind-info': toast.kind === 'info'}">
-    <span>{{ toast.label }}</span>
-    <span ng-if="toast.points > 0"> +{{ formatNumber(toast.points) }}</span>
-  </div>
-
-  <!-- Header -->
-  <div class="nh-header">
-    <div class="nh-brand">
-      <span class="nh-dot"></span>
-      <span>NOHESI</span>
-      <span class="nh-pill">{{ state.isMultiplayer ? 'MP' : 'SOLO' }}</span>
-    </div>
-    <div class="nh-header-stats">
-      <span class="nh-best">BEST<strong>{{ formatNumber(state.bestScore) }}</strong></span>
-      <span class="nh-speed" ng-class="{'is-fast': state.speedKmh >= state.minScoreSpeedKmh}">
-        {{ state.speedKmh }}<span>KM/H</span>
-      </span>
-    </div>
-  </div>
-
-  <!-- Score & Multiplier -->
-  <div>
-    <div class="nh-score-row">
-      <div class="nh-score-block">
-        <span class="nh-score-label">{{ state.active ? 'SCORE' : 'PAUSED' }}</span>
-        <span class="nh-score-value">{{ formatNumber(state.score) }}</span>
+  <!-- Main Top-Center Night Highway Bar -->
+  <div class="nh2-bar">
+    <div class="nh2-top-strip">
+      <div class="nh2-badges-left">
+        <span class="nh2-brand"><span class="nh2-dot"></span>NOHESI</span>
+        <span class="nh2-pill nh2-pill-mode">{{ state.isMultiplayer ? 'MP' : 'SOLO' }}</span>
+        <span class="nh2-pill nh2-pill-wrongway" ng-if="state.isWrongWay">WRONG WAY</span>
+        <span class="nh2-pill nh2-pill-demon" ng-if="state.isSpeedDemon">SPEED DEMON</span>
+        <span class="nh2-pill nh2-pill-boost1" ng-if="state.perf.boostTier === 1">BOOST N1</span>
+        <span class="nh2-pill nh2-pill-boost2" ng-if="state.perf.boostTier >= 2">BOOST N2</span>
+        <span class="nh2-pill nh2-pill-fps" ng-if="state.perf.fps > 0">{{ state.perf.fps }} FPS</span>
       </div>
-      <div class="nh-mult-badge" ng-class="getMultTier()">
-        {{ formatMult(state.multiplier) }}
+      <div class="nh2-drawer-toggles">
+        <button type="button" class="nh2-toggle-pill" ng-class="{'is-open': ui.drawer === 'lb'}" ng-click="toggleDrawer('lb')">LB</button>
+        <button type="button" class="nh2-toggle-pill" ng-class="{'is-open': ui.drawer === 'menu'}" ng-click="toggleDrawer('menu')">MENU</button>
       </div>
     </div>
-    <div class="nh-combo-track">
-      <div class="nh-combo-fill" ng-style="{ width: state.comboPct + '%' }"></div>
+
+    <div class="nh2-core-row">
+      <div class="nh2-meta-col">
+        <span class="nh2-meta-item">BEST<strong>{{ formatNumber(state.bestScore) }}</strong></span>
+        <span class="nh2-meta-item">PASSES<strong>{{ state.nearMisses }} NM</strong></span>
+      </div>
+
+      <div class="nh2-score-center">
+        <span class="nh2-score-val">{{ formatNumber(state.score) }}</span>
+        <span class="nh2-mult-pill" ng-class="getMultTier()">{{ formatMult(state.multiplier) }}</span>
+      </div>
+
+      <div class="nh2-speed-col">
+        <span class="nh2-speed-num" ng-class="{'is-demon': state.speedKmh >= 200, 'is-active': state.speedKmh >= state.minScoreSpeedKmh && state.speedKmh < 200}">{{ state.speedKmh }}</span>
+        <span class="nh2-speed-unit">KM/H</span>
+      </div>
+    </div>
+
+    <div class="nh2-combo-track">
+      <div class="nh2-combo-fill" ng-style="{ width: state.comboPct + '%' }"></div>
     </div>
   </div>
 
-  <!-- Leaderboard (MP) or Run Telemetry (Solo) -->
-  <div class="nh-middle">
+  <!-- Transient Event Popup & Rival Delta (visible when no drawer covers it) -->
+  <div class="nh2-below-stack" ng-if="!ui.drawer">
+    <div class="nh2-popup" ng-if="toast.visible" ng-class="'kind-' + toast.kind">
+      <span>{{ toast.label }}</span>
+      <span ng-if="toast.points > 0"> +{{ formatNumber(toast.points) }}</span>
+    </div>
+    <div class="nh2-rival-pill" ng-if="state.rivalDelta && state.rivalDelta.gap > 0">
+      A <strong>{{ formatNumber(state.rivalDelta.gap) }} pts</strong> de passar <strong>{{ state.rivalDelta.targetName }}</strong>!
+    </div>
+  </div>
+
+  <!-- Collapsible Drawer 1: Top 5 Leaderboard -->
+  <div class="nh2-drawer" ng-if="ui.drawer === 'lb'">
+    <div class="nh2-lb-head">
+      <span>TOP 5 LEADERBOARD</span>
+      <span>TRÁFEGO: {{ state.trafficActive ? state.trafficCount : 'OFF' }} · SLOT #{{ state.spawnSlot + 1 }}</span>
+    </div>
     <div ng-if="topLeaderboard.length > 0">
-      <div class="nh-lb-title">
-        <span>TOP 5 LEADERBOARD</span>
-        <span>{{ state.nearMisses }} NM</span>
-      </div>
-      <div class="nh-lb-row" ng-repeat="entry in topLeaderboard track by $index">
-        <div class="nh-lb-left">
-          <span class="nh-lb-rank">#{{ $index + 1 }}</span>
-          <span class="nh-lb-name">{{ entry.name }}</span>
+      <div class="nh2-lb-row" ng-repeat="entry in topLeaderboard track by $index">
+        <div class="nh2-lb-left">
+          <span class="nh2-lb-rank">#{{ $index + 1 }}</span>
+          <span class="nh2-lb-name">{{ entry.name }}</span>
         </div>
-        <div class="nh-lb-right">
-          <span class="nh-lb-mult">{{ formatMult(entry.multiplier) }}</span>
-          <span class="nh-lb-score">{{ formatNumber(entry.bestScore || entry.score) }}</span>
+        <div class="nh2-lb-right">
+          <span class="nh2-lb-nm">{{ entry.nearMisses || 0 }} NM</span>
+          <span class="nh2-lb-mult">{{ formatMult(entry.multiplier) }}</span>
+          <span class="nh2-lb-score">{{ formatNumber(entry.bestScore || entry.score) }}</span>
         </div>
       </div>
     </div>
-
-    <div class="nh-solo-stats" ng-if="topLeaderboard.length === 0">
-      <div class="nh-stat-box">
-        <span class="nh-stat-k">Near Miss</span>
-        <span class="nh-stat-v">{{ state.nearMisses }}</span>
-      </div>
-      <div class="nh-stat-box">
-        <span class="nh-stat-k">Close Call</span>
-        <span class="nh-stat-v">{{ state.closeCalls }}</span>
-      </div>
-      <div class="nh-stat-box">
-        <span class="nh-stat-k">Traffic</span>
-        <span class="nh-stat-v">{{ state.trafficActive ? state.trafficCount : 'OFF' }}</span>
-      </div>
-      <div class="nh-stat-box">
-        <span class="nh-stat-k">Min Speed</span>
-        <span class="nh-stat-v">{{ state.minScoreSpeedKmh }}</span>
-      </div>
+    <div class="nh2-empty-lb" ng-if="topLeaderboard.length === 0">
+      <div><span>NEAR MISS</span><strong>{{ state.nearMisses }}</strong></div>
+      <div><span>CLOSE CALL</span><strong>{{ state.closeCalls }}</strong></div>
+      <div><span>TRÁFEGO</span><strong>{{ state.trafficActive ? state.trafficCount : 'OFF' }}</strong></div>
+      <div><span>VEL. MIN</span><strong>{{ state.minScoreSpeedKmh }} km/h</strong></div>
     </div>
   </div>
 
-  <!-- Controls -->
-  <div class="nh-actions">
-    <button type="button" class="nh-btn btn-primary" ng-click="spawnTraffic()">Traffic</button>
-    <button type="button" class="nh-btn btn-danger" ng-click="clearTraffic()">Clear</button>
-    <button type="button" class="nh-btn" ng-click="resetRun()">Reset</button>
-    <button type="button" class="nh-btn" ng-click="toggleActive()">{{ state.active ? 'Pause' : 'Resume' }}</button>
+  <!-- Collapsible Drawer 2: Painel Rápido NoHesi -->
+  <div class="nh2-drawer" ng-if="ui.drawer === 'menu'">
+    <div class="nh2-menu-grid">
+      <!-- Row 1: 4 Synchronized Presets -->
+      <div class="nh2-menu-row">
+        <span class="nh2-row-tag">PRESET</span>
+        <button type="button" class="nh2-btn nh2-btn-flex"
+                ng-repeat="p in presets"
+                ng-class="{'is-active': state.presetId === p.id}"
+                ng-click="applyPreset(p.id)">
+          {{ p.label }}
+        </button>
+      </div>
+
+      <!-- Row 2: Live Traffic Controls & Run Actions -->
+      <div class="nh2-menu-row">
+        <span class="nh2-row-tag">TRÁFEGO</span>
+        <div class="nh2-stepper">
+          <button type="button" class="nh2-step-btn" ng-click="adjustTrafficCount(-2)">-</button>
+          <span class="nh2-stepper-val">{{ state.configuredTrafficCount }} car</span>
+          <button type="button" class="nh2-step-btn" ng-click="adjustTrafficCount(2)">+</button>
+        </div>
+        <div class="nh2-stepper">
+          <button type="button" class="nh2-step-btn" ng-click="adjustTrafficSpeed(-10)">-</button>
+          <span class="nh2-stepper-val">{{ state.trafficSpeedKmh }} kmh</span>
+          <button type="button" class="nh2-step-btn" ng-click="adjustTrafficSpeed(10)">+</button>
+        </div>
+        <button type="button" class="nh2-btn is-active nh2-btn-flex" ng-click="spawnTraffic()">Tráfego</button>
+        <button type="button" class="nh2-btn is-danger" ng-click="clearTraffic()">Limpar</button>
+        <button type="button" class="nh2-btn" ng-click="resetRun()">Reset</button>
+      </div>
+
+      <!-- Row 3: Spawn Zones & Room Starter Car -->
+      <div class="nh2-menu-row">
+        <span class="nh2-row-tag">SPAWNS</span>
+        <select class="nh2-select" ng-model="ui.selectedSpawnId">
+          <option ng-repeat="z in state.spawnZones track by z.id" value="{{ z.id }}">{{ z.name }}</option>
+          <option ng-if="state.spawnZones.length === 0" value="default">Default</option>
+        </select>
+        <button type="button" class="nh2-btn is-violet" ng-click="teleportToSpawn()">Teleportar</button>
+        <input type="text" class="nh2-input" ng-model="ui.newSpawnName" placeholder="Nome spawn..." maxlength="32" />
+        <button type="button" class="nh2-btn" ng-click="saveCurrentSpawn()">Guardar Aqui</button>
+        <button type="button" class="nh2-btn is-active" ng-click="respawnStarterCar()" title="Carregar carro da sala">Carro da Sala</button>
+      </div>
+
+      <!-- Row 4: Local PC Performance (Per-Player Only) -->
+      <div class="nh2-menu-row">
+        <span class="nh2-row-tag">PERF PC</span>
+        <button type="button" class="nh2-btn"
+                ng-class="{'is-emerald': state.perf.adaptiveFpsEnabled}"
+                ng-click="toggleAdaptiveFps()">
+          Auto-FPS: {{ state.perf.adaptiveFpsEnabled ? 'ON' : 'OFF' }}
+        </button>
+        <button type="button" class="nh2-btn"
+                ng-repeat="c in trafficCaps"
+                ng-class="{'is-active': state.perf.localMaxTraffic === c.val}"
+                ng-click="setLocalTrafficCap(c.val)">
+          {{ c.label }}
+        </button>
+        <button type="button" class="nh2-btn is-danger nh2-btn-flex" ng-click="restoreOriginalGraphics()">Restaurar Gráficos</button>
+      </div>
+    </div>
   </div>
 </div>

@@ -2,10 +2,14 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Car,
+  Check,
   CheckCircle2,
   ChevronRight,
   Compass,
+  Cpu,
+  Download,
   ExternalLink,
+  FolderArchive,
   Gauge,
   Globe,
   KeyRound,
@@ -23,6 +27,7 @@ import {
   Star,
   Terminal,
   Trash2,
+  Trophy,
   UserPlus,
   Users,
   Wifi,
@@ -34,7 +39,17 @@ import {
   resolveMapDisplayName,
   useAppStore,
 } from '../store/useAppStore';
+import { HERO_BANNER } from '../assets/banners';
+import {
+  BUILTIN_MAPS,
+  detectActivePreset,
+  getGameplayPreset,
+  getStarterVehicleLabel,
+  SHUTOKO_OFFICIAL_URL,
+  STARTER_VEHICLES,
+} from '../constants/presets';
 import { StatusBadge } from '../components/StatusBadge';
+import { GameplayPresetBar } from '../components/GameplayPresetBar';
 
 const IPV4_PORT_RE = /\b(?:\d{1,3}\.){3}\d{1,3}:\d{2,5}\b/;
 const HOST_PORT_RE = /\b(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}:\d{2,5}\b/;
@@ -56,6 +71,9 @@ export const HomeScreen: React.FC = () => {
   const modStatus = useAppStore((s) => s.modStatus);
   const serverState = useAppStore((s) => s.serverState);
   const networkStatus = useAppStore((s) => s.networkStatus);
+  const installedMaps = useAppStore((s) => s.installedMaps);
+  const importingMap = useAppStore((s) => s.importingMap);
+  const savingPerf = useAppStore((s) => s.savingPerf);
   const upnpBusy = useAppStore((s) => s.upnpBusy);
   const firewallBusy = useAppStore((s) => s.firewallBusy);
   const isBusy = useAppStore((s) => s.isBusy);
@@ -67,6 +85,11 @@ export const HomeScreen: React.FC = () => {
   const launchSolo = useAppStore((s) => s.launchSolo);
   const syncMod = useAppStore((s) => s.syncMod);
   const downloadBeamMPServer = useAppStore((s) => s.downloadBeamMPServer);
+  const applyGameplayPreset = useAppStore((s) => s.applyGameplayPreset);
+  const selectMapPreset = useAppStore((s) => s.selectMapPreset);
+  const setStarterVehicle = useAppStore((s) => s.setStarterVehicle);
+  const saveLocalPerformance = useAppStore((s) => s.saveLocalPerformance);
+  const importMapZip = useAppStore((s) => s.importMapZip);
   const addRecentServer = useAppStore((s) => s.addRecentServer);
   const removeRecentServer = useAppStore((s) => s.removeRecentServer);
   const toggleFavoriteServer = useAppStore((s) => s.toggleFavoriteServer);
@@ -81,7 +104,24 @@ export const HomeScreen: React.FC = () => {
   const [friendLabel, setFriendLabel] = useState('');
   const [extractedNotice, setExtractedNotice] = useState<string | null>(null);
 
-  const mapName = resolveMapDisplayName(config.nohesiSettings);
+  const mapName = resolveMapDisplayName(config.nohesiSettings, installedMaps);
+  const activePresetId = detectActivePreset(config.nohesiSettings);
+  const activePreset = getGameplayPreset(activePresetId);
+  const localPerf = config.localPerformance;
+
+  const shutokoInstalled = useMemo(
+    () => installedMaps.find((m) => m.isShutoko) || installedMaps[0] || null,
+    [installedMaps]
+  );
+
+  const topScore = useMemo(() => {
+    if (serverState.leaderboard.length === 0) return 0;
+    return serverState.leaderboard.reduce(
+      (max, entry) => Math.max(max, entry.bestScore, entry.score),
+      0
+    );
+  }, [serverState.leaderboard]);
+
   const isServerRunning = serverState.status === 'running' || serverState.status === 'starting';
   const activePort = serverState.port || config.serverConfig.port;
   const inviteTone = getInviteMethodTone(networkStatus.bestMethod);
@@ -96,7 +136,8 @@ export const HomeScreen: React.FC = () => {
           : networkStatus.bestMethod === 'zerotier'
             ? 'ZeroTier VPN'
             : 'Apenas Rede Local (LAN)');
-  const inviteAddress = networkStatus.bestAddress || `${serverState.lanAddress || '127.0.0.1'}:${activePort}`;
+  const inviteAddress =
+    networkStatus.bestAddress || `${serverState.lanAddress || '127.0.0.1'}:${activePort}`;
 
   const sortedRecent = useMemo(() => {
     return [...config.recentServers].sort((a, b) => {
@@ -122,49 +163,33 @@ export const HomeScreen: React.FC = () => {
     !detection.beammpServerExe.found;
 
   const missingAlerts = useMemo(() => {
-    const list: Array<{ id: string; text: string; target: 'setup' | 'settings'; action: string }> = [];
-    if (!detection.beamngInstallDir.found) {
-      list.push({
-        id: 'beamng',
-        text: 'Instalação do BeamNG.drive não detetada',
-        target: 'setup',
-        action: 'Configurar em Setup',
-      });
-    }
-    if (!detection.beamngUserDir.found) {
-      list.push({
-        id: 'beamngUser',
-        text: 'Pasta de Utilizador BeamNG em falta',
-        target: 'setup',
-        action: 'Configurar em Setup',
-      });
-    }
-    if (!detection.beammpLauncherExe.found) {
-      list.push({
-        id: 'launcher',
-        text: 'BeamMP-Launcher.exe em falta',
-        target: 'setup',
-        action: 'Configurar em Setup',
-      });
-    }
-    if (!detection.beammpServerExe.found) {
-      list.push({
-        id: 'server',
-        text: 'BeamMP-Server.exe em falta (instala com 1 clique em Setup)',
-        target: 'setup',
-        action: 'Instalar em Setup',
-      });
-    }
-    if (!config.serverConfig.authKey.trim()) {
-      list.push({
-        id: 'authkey',
-        text: 'BeamMP AuthKey vazia (necessária apenas para alojar servidor)',
-        target: 'settings',
-        action: 'Definir AuthKey',
-      });
-    }
+    const list: Array<{ id: string; text: string }> = [];
+    if (!detection.beamngInstallDir.found) list.push({ id: 'beamng', text: 'BeamNG' });
+    if (!detection.beamngUserDir.found) list.push({ id: 'beamngUser', text: 'Pasta Utilizador' });
+    if (!detection.beammpLauncherExe.found) list.push({ id: 'launcher', text: 'BeamMP Client' });
+    if (!detection.beammpServerExe.found) list.push({ id: 'server', text: 'BeamMP Server' });
+    if (!config.serverConfig.authKey.trim()) list.push({ id: 'authkey', text: 'AuthKey' });
     return list;
   }, [detection, config.serverConfig.authKey]);
+
+  const isKnownStarterModel = STARTER_VEHICLES.some(
+    (v) => v.model === config.nohesiSettings.starterVehicleModel
+  );
+  const starterSelectValue = !config.nohesiSettings.starterVehicleEnabled
+    ? '__off__'
+    : config.nohesiSettings.starterVehicleModel || 'etkc';
+
+  const handleStarterSelectChange = (val: string) => {
+    if (val === '__off__') {
+      void setStarterVehicle(
+        config.nohesiSettings.starterVehicleModel || 'etkc',
+        config.nohesiSettings.starterVehicleConfig,
+        false
+      );
+      return;
+    }
+    void setStarterVehicle(val, '', true);
+  };
 
   const handleAddressPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
     const pasted = e.clipboardData.getData('text');
@@ -223,99 +248,411 @@ export const HomeScreen: React.FC = () => {
   };
 
   return (
-    <div className="mx-auto flex h-full max-w-[1320px] flex-col gap-5 overflow-y-auto px-6 py-5">
-      {/* Hero Telemetry Header */}
-      <section className="relative overflow-hidden rounded-2xl border border-[#242C3D] bg-gradient-to-r from-[#12161F] via-[#151B27] to-[#12161F] p-5 shadow-xl shadow-black/40">
-        <div className="pointer-events-none absolute -top-20 -right-12 h-56 w-56 rounded-full bg-[#00E5FF]/10 blur-3xl" />
-        <div className="pointer-events-none absolute -bottom-24 left-1/3 h-44 w-44 rounded-full bg-[#FF2E55]/10 blur-3xl" />
+    <div className="screen-enter mx-auto flex h-full max-w-[1340px] flex-col gap-4 overflow-y-auto px-6 py-4">
+      {/* 1. Cinematic Night Highway Hero (~165px) */}
+      <section className="relative min-h-[164px] shrink-0 overflow-hidden rounded-2xl border border-slate-400/20 bg-[#0A0D14] shadow-2xl shadow-black/60">
+        <img
+          src={HERO_BANNER}
+          alt="NoHesi Night Highway"
+          className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center opacity-75"
+        />
+        {/* High-contrast legibility scrim */}
+        <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#07090E]/96 via-[#0A0D14]/82 to-[#07090E]/45" />
+        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#07090E]/90 via-transparent to-transparent" />
+        {/* Animated highway light trail */}
+        <div className="speed-line-bar pointer-events-none absolute right-0 bottom-0 left-0 h-[2px]" />
 
-        <div className="relative flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="inline-flex items-center gap-1 rounded-md border border-[#00E5FF]/35 bg-[#00E5FF]/12 px-2 py-0.5 text-[10px] font-bold tracking-widest text-[#00E5FF] uppercase">
-                <Zap className="h-3 w-3" />
-                NoHesi Cockpit
-              </span>
-              <StatusBadge
-                label={
-                  serverState.status === 'running'
-                    ? 'Servidor Online'
-                    : serverState.status === 'starting'
-                      ? 'A Iniciar...'
-                      : 'Servidor Offline'
-                }
-                tone={
-                  serverState.status === 'running'
-                    ? 'emerald'
-                    : serverState.status === 'starting'
-                      ? 'amber'
-                      : 'slate'
-                }
-                pulse={serverState.status === 'running' || serverState.status === 'starting'}
-                size="xs"
-                onClick={() => setActiveTab('console')}
-              />
+        <div className="relative flex flex-col justify-between gap-4 p-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-[#00E5FF]/40 bg-[#00E5FF]/15 px-2.5 py-0.5 text-[10px] font-extrabold tracking-widest text-[#00E5FF] uppercase backdrop-blur-md">
+                  <Zap className="h-3 w-3" />
+                  NOHESI v2.0 · NIGHT HIGHWAY
+                </span>
+                <StatusBadge
+                  label={
+                    serverState.status === 'running'
+                      ? 'Servidor Online'
+                      : serverState.status === 'starting'
+                        ? 'A Iniciar...'
+                        : 'Servidor Offline'
+                  }
+                  tone={
+                    serverState.status === 'running'
+                      ? 'emerald'
+                      : serverState.status === 'starting'
+                        ? 'amber'
+                        : 'slate'
+                  }
+                  pulse={serverState.status === 'running' || serverState.status === 'starting'}
+                  size="xs"
+                  onClick={() => setActiveTab('console')}
+                  title="Abrir Consola do Servidor"
+                />
+              </div>
+
+              <h1 className="mt-2 text-2xl font-extrabold tracking-tight text-white drop-shadow-sm">
+                Cortar Tráfego.{' '}
+                <span className="bg-gradient-to-r from-[#00E5FF] via-[#A855F7] to-[#FF2E55] bg-clip-text text-transparent">
+                  Sem Hesitar.
+                </span>
+              </h1>
+              <p className="mt-0.5 max-w-2xl text-xs text-slate-300/90">
+                Escolhe o mapa e o preset abaixo, cria a tua sala com UPnP automático ou entra na
+                autoestrada com amigos em segundos.
+              </p>
             </div>
-            <h1 className="mt-2 text-2xl font-extrabold tracking-tight text-slate-50">
-              Cortar Tráfego. <span className="text-[#00E5FF]">Sem Hesitar.</span>
-            </h1>
-            <p className="mt-1 text-xs text-slate-400">
-              Aloja o teu servidor BeamMP com tráfego IA local, entra no servidor de um amigo ou
-              treina em Modo Solo com telemetria Near-Miss.
-            </p>
           </div>
 
-          {/* Live Telemetry Readout Pills */}
-          <div className="grid grid-cols-3 gap-2.5">
-            <div className="rounded-xl border border-[#242C3D] bg-[#0B0D12]/80 px-3.5 py-2.5">
+          {/* 4-Tile Live Session Stats Strip */}
+          <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+            <div className="rounded-xl border border-slate-400/15 bg-[#07090E]/75 px-3 py-2 backdrop-blur-md">
               <div className="flex items-center gap-1.5 text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
                 <MapPin className="h-3 w-3 text-[#00E5FF]" />
-                Mapa Atual
+                <span>Mapa Ativo</span>
               </div>
-              <div className="mt-1 truncate text-xs font-bold text-slate-100">{mapName}</div>
+              <div className="mt-0.5 truncate text-xs font-bold text-slate-100">{mapName}</div>
             </div>
 
-            <div className="rounded-xl border border-[#242C3D] bg-[#0B0D12]/80 px-3.5 py-2.5">
+            <div className="rounded-xl border border-slate-400/15 bg-[#07090E]/75 px-3 py-2 backdrop-blur-md">
               <div className="flex items-center gap-1.5 text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
-                <Car className="h-3 w-3 text-[#FF2E55]" />
-                Tráfego IA
+                <Car className="h-3 w-3 text-[#A855F7]" />
+                <span>Tráfego & Preset</span>
               </div>
-              <div className="telemetry-num mt-1 text-xs font-bold text-slate-100">
-                {config.nohesiSettings.trafficCount} carros{' '}
-                <span className="text-slate-400">@{config.nohesiSettings.trafficSpeedKmh} km/h</span>
+              <div className="telemetry-num mt-0.5 truncate text-xs font-bold text-slate-100">
+                {config.nohesiSettings.trafficCount}x @{config.nohesiSettings.trafficSpeedKmh}km/h{' '}
+                <span className="text-[#00E5FF]">
+                  · {activePreset ? activePreset.shortLabel : 'Custom'}
+                </span>
               </div>
             </div>
 
-            <div className="rounded-xl border border-[#242C3D] bg-[#0B0D12]/80 px-3.5 py-2.5">
+            <div className="rounded-xl border border-slate-400/15 bg-[#07090E]/75 px-3 py-2 backdrop-blur-md">
               <div className="flex items-center gap-1.5 text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
-                <Users className="h-3 w-3 text-emerald-400" />
-                Jogadores
+                {topScore > 0 ? (
+                  <Trophy className="h-3 w-3 text-amber-400" />
+                ) : (
+                  <Users className="h-3 w-3 text-emerald-400" />
+                )}
+                <span>Jogadores / Recorde</span>
               </div>
-              <div className="telemetry-num mt-1 text-xs font-bold text-slate-100">
-                {serverState.players.length}{' '}
-                <span className="text-slate-400">/ {config.serverConfig.maxPlayers}</span>
+              <div className="telemetry-num mt-0.5 truncate text-xs font-bold text-slate-100">
+                {serverState.players.length}/{config.serverConfig.maxPlayers} jog.
+                {topScore > 0 && (
+                  <span className="text-amber-300">
+                    {' '}
+                    · {Math.round(topScore).toLocaleString('pt-PT')} pts
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-400/15 bg-[#07090E]/75 px-3 py-2 backdrop-blur-md">
+              <div className="flex items-center justify-between gap-1 text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
+                <span className="inline-flex items-center gap-1.5">
+                  <Wifi
+                    className={`h-3 w-3 ${
+                      inviteTone === 'emerald'
+                        ? 'text-emerald-400'
+                        : inviteTone === 'cyan'
+                          ? 'text-[#00E5FF]'
+                          : 'text-amber-400'
+                    }`}
+                  />
+                  <span>Rede / Convite</span>
+                </span>
+              </div>
+              <div className="telemetry-num mt-0.5 truncate text-xs font-bold text-slate-100">
+                {inviteMethodLabel}
               </div>
             </div>
           </div>
         </div>
       </section>
 
-      {/* 3 Primary Interactive Mode Cards */}
+      {/* 2. Quick Highway Setup Deck */}
+      <section className="glass-card shrink-0 space-y-3.5 rounded-2xl p-4">
+        {/* 4 Visual Map Banner Cards */}
+        <div>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[10px] font-bold tracking-widest text-slate-400 uppercase">
+              Escolher Autoestrada / Mapa
+            </span>
+            <span className="text-[10px] text-slate-500">
+              West Coast · Itália · Circuito · Shutoko Tokyo C1 (.zip)
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5 xl:grid-cols-4">
+            {BUILTIN_MAPS.map((map) => {
+              const isSelected = config.nohesiSettings.mapId === map.id;
+              const isShutokoCard = map.id === 'custom';
+
+              const ringClass =
+                map.accent === 'cyan'
+                  ? 'border-[#00E5FF] glow-cyan'
+                  : map.accent === 'amber'
+                    ? 'border-amber-400 shadow-[0_0_22px_-6px_rgba(245,158,11,0.45)]'
+                    : map.accent === 'crimson'
+                      ? 'border-[#FF2E55] glow-crimson'
+                      : 'border-[#A855F7] glow-violet';
+
+              return (
+                <div
+                  key={map.id}
+                  onClick={() => {
+                    if (isShutokoCard && shutokoInstalled) {
+                      void selectMapPreset('custom', shutokoInstalled.levelPath);
+                    } else {
+                      void selectMapPreset(map.id);
+                    }
+                  }}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      if (isShutokoCard && shutokoInstalled) {
+                        void selectMapPreset('custom', shutokoInstalled.levelPath);
+                      } else {
+                        void selectMapPreset(map.id);
+                      }
+                    }
+                  }}
+                  className={`group relative flex min-h-[112px] cursor-pointer flex-col justify-between overflow-hidden rounded-xl border p-3 text-left transition-all ${
+                    isSelected
+                      ? ringClass
+                      : 'border-slate-400/15 hover:border-slate-300/35'
+                  }`}
+                >
+                  <img
+                    src={map.banner}
+                    alt={map.label}
+                    className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center transition-transform duration-300 group-hover:scale-105"
+                  />
+                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#07090E]/95 via-[#07090E]/55 to-[#07090E]/25" />
+
+                  {/* Top Row Badges */}
+                  <div className="relative flex items-center justify-between gap-1.5">
+                    {isShutokoCard && shutokoInstalled ? (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/50 bg-emerald-500/25 px-2 py-0.5 text-[9px] font-extrabold tracking-wider text-emerald-200 uppercase backdrop-blur-md">
+                        <CheckCircle2 className="h-2.5 w-2.5" />
+                        <span>{shutokoInstalled.isShutoko ? 'Shutoko Instalado' : 'Custom OK'}</span>
+                      </span>
+                    ) : (
+                      <span
+                        className={`rounded-full border px-2 py-0.5 text-[9px] font-extrabold tracking-wider uppercase backdrop-blur-md ${
+                          map.accent === 'cyan'
+                            ? 'border-[#00E5FF]/45 bg-[#00E5FF]/20 text-[#00E5FF]'
+                            : map.accent === 'amber'
+                              ? 'border-amber-400/45 bg-amber-500/20 text-amber-200'
+                              : map.accent === 'crimson'
+                                ? 'border-[#FF2E55]/45 bg-[#FF2E55]/20 text-[#FF8CA0]'
+                                : 'border-[#A855F7]/45 bg-[#A855F7]/25 text-[#E9D5FF]'
+                        }`}
+                      >
+                        {map.badge}
+                      </span>
+                    )}
+
+                    <div className="flex items-center gap-1">
+                      {isShutokoCard && shutokoInstalled && (
+                        <button
+                          type="button"
+                          disabled={importingMap}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void importMapZip();
+                          }}
+                          title="Importar outro ficheiro .zip de mapa"
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-300/25 bg-[#07090E]/80 px-1.5 py-0.5 text-[9px] font-bold text-slate-200 backdrop-blur-md transition-colors hover:border-[#A855F7] hover:text-[#C084FC]"
+                        >
+                          {importingMap ? (
+                            <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                          ) : (
+                            <FolderArchive className="h-2.5 w-2.5" />
+                          )}
+                          <span>+.zip</span>
+                        </button>
+                      )}
+                      {isSelected && (
+                        <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#00E5FF] text-[#07090E] shadow-md shadow-[#00E5FF]/50">
+                          <Check className="h-3 w-3 stroke-[3]" />
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Bottom Title / Shutoko Quick Actions */}
+                  <div className="relative mt-2">
+                    <div className="truncate text-xs font-extrabold text-white drop-shadow">
+                      {isShutokoCard && shutokoInstalled ? shutokoInstalled.title : map.label}
+                    </div>
+                    <div className="truncate text-[10px] text-slate-300/90">
+                      {isShutokoCard && shutokoInstalled
+                        ? shutokoInstalled.zipName
+                        : map.subtitle}
+                    </div>
+
+                    {isShutokoCard && !shutokoInstalled && (
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={importingMap}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void importMapZip();
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg bg-[#A855F7] px-2 py-1 text-[10px] font-bold text-white shadow-md shadow-[#A855F7]/30 transition-all hover:bg-[#9333EA] disabled:opacity-50"
+                        >
+                          {importingMap ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <FolderArchive className="h-3 w-3" />
+                          )}
+                          <span>{importingMap ? 'A importar...' : 'Importar Shutoko (.zip)'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void openExternalUrl(SHUTOKO_OFFICIAL_URL);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300/25 bg-[#07090E]/80 px-2 py-1 text-[10px] font-semibold text-slate-200 backdrop-blur-md transition-colors hover:border-[#00E5FF]/50 hover:text-[#00E5FF]"
+                        >
+                          <Download className="h-2.5 w-2.5" />
+                          <span>Download Oficial</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 4-Pill 1-Click Gameplay Preset Bar */}
+        <GameplayPresetBar
+          activePresetId={activePresetId}
+          onSelect={(presetId) => {
+            void applyGameplayPreset(presetId);
+          }}
+          disabled={isBusy.saving}
+          compact
+        />
+
+        {/* Compact Quick Bar: Starter Vehicle + Vulkan + Auto-FPS */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-slate-400/15 bg-[#07090E]/75 px-3 py-2">
+          {/* Starter Vehicle Quick Dropdown */}
+          <div className="flex min-w-[230px] flex-1 items-center gap-2">
+            <Car className="h-4 w-4 shrink-0 text-[#00E5FF]" />
+            <label
+              htmlFor="home-starter-car"
+              className="shrink-0 text-[11px] font-semibold text-slate-300"
+            >
+              Carro Inicial da Sala:
+            </label>
+            <select
+              id="home-starter-car"
+              value={starterSelectValue}
+              onChange={(e) => handleStarterSelectChange(e.target.value)}
+              className="max-w-[230px] flex-1 cursor-pointer rounded-lg border border-slate-400/20 bg-[#101521] px-2.5 py-1 text-xs font-semibold text-slate-100 outline-none focus:border-[#00E5FF]"
+            >
+              <option value="__off__">Desativado (Carro livre)</option>
+              {STARTER_VEHICLES.map((veh) => (
+                <option key={veh.model} value={veh.model}>
+                  {veh.label} ({veh.tag})
+                </option>
+              ))}
+              {config.nohesiSettings.starterVehicleEnabled && !isKnownStarterModel && (
+                <option value={config.nohesiSettings.starterVehicleModel}>
+                  {getStarterVehicleLabel(config.nohesiSettings.starterVehicleModel)}
+                </option>
+              )}
+            </select>
+          </div>
+
+          {/* Local Performance Quick Pills (Vulkan & Auto-FPS) */}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={savingPerf}
+              onClick={() => saveLocalPerformance({ useVulkan: !localPerf.useVulkan })}
+              title="Lançar BeamNG em modo Vulkan (-gfx vk) — reduz peso no CPU com tráfego denso"
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition-all disabled:opacity-50 ${
+                localPerf.useVulkan
+                  ? 'border-[#A855F7]/70 bg-[#A855F7]/20 text-[#E9D5FF] shadow-sm shadow-[#A855F7]/25'
+                  : 'border-slate-400/20 bg-[#101521] text-slate-300 hover:border-[#A855F7]/45 hover:text-[#C084FC]'
+              }`}
+            >
+              <Zap
+                className={`h-3.5 w-3.5 ${
+                  localPerf.useVulkan ? 'text-[#C084FC]' : 'text-slate-400'
+                }`}
+              />
+              <span>Vulkan (-gfx vk): {localPerf.useVulkan ? 'ON' : 'OFF'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={savingPerf}
+              onClick={() =>
+                saveLocalPerformance({ adaptiveFpsEnabled: !localPerf.adaptiveFpsEnabled })
+              }
+              title="Modo Adaptativo de FPS para PCs fracos (só no teu PC — nunca afeta amigos)"
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition-all disabled:opacity-50 ${
+                localPerf.adaptiveFpsEnabled
+                  ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                  : 'border-slate-400/20 bg-[#101521] text-slate-400 hover:border-emerald-500/40 hover:text-emerald-300'
+              }`}
+            >
+              <Cpu className="h-3.5 w-3.5" />
+              <span>
+                Auto-FPS PC Fraco:{' '}
+                {localPerf.adaptiveFpsEnabled ? `ON (${localPerf.targetFps} FPS)` : 'OFF'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('settings')}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-400/15 bg-[#101521]/80 px-2 py-1.5 text-[11px] font-medium text-slate-400 transition-colors hover:border-[#00E5FF]/40 hover:text-[#00E5FF]"
+              title="Abrir todas as definições de Performance & Mapas"
+            >
+              <span>Mais</span>
+              <ChevronRight className="h-3 w-3" />
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* 3. Three Glassmorphic Primary Interactive Mode Cards */}
       <section className="grid flex-1 grid-cols-1 gap-4 lg:grid-cols-3">
         {/* Card 1: Criar Sala & Convidar Amigos */}
         <article
-          className={`panel-card flex flex-col justify-between rounded-2xl p-5 transition-colors ${
+          className={`glass-card relative flex flex-col justify-between overflow-hidden rounded-2xl p-5 transition-all ${
             isServerRunning
-              ? 'border-emerald-500/45 shadow-lg shadow-emerald-500/10'
-              : 'hover:border-[#00E5FF]/40'
+              ? 'border-emerald-500/55 animate-border-glow-emerald'
+              : 'hover:border-[#00E5FF]/45'
           }`}
         >
+          <div
+            className={`pointer-events-none absolute top-0 right-0 left-0 h-[2px] ${
+              isServerRunning
+                ? 'bg-gradient-to-r from-emerald-400 via-[#00E5FF] to-emerald-400'
+                : 'bg-gradient-to-r from-transparent via-[#00E5FF]/75 to-transparent'
+            }`}
+          />
+
           <div>
             <div className="flex items-start justify-between gap-3">
               <div
                 className={`flex h-10 w-10 items-center justify-center rounded-xl border ${
                   isServerRunning
-                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
+                    ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-400'
                     : 'border-[#00E5FF]/35 bg-[#00E5FF]/12 text-[#00E5FF]'
                 }`}
               >
@@ -333,7 +670,7 @@ export const HomeScreen: React.FC = () => {
                     type="button"
                     onClick={() => setActiveTab('console')}
                     title="Abrir Consola & Ranking"
-                    className="inline-flex items-center gap-1 rounded-full border border-[#242C3D] bg-[#191F2C] px-2 py-0.5 text-[10px] font-semibold text-slate-300 transition-colors hover:border-[#00E5FF]/50 hover:text-[#00E5FF]"
+                    className="inline-flex items-center gap-1 rounded-full border border-slate-400/20 bg-[#171E2F] px-2 py-0.5 text-[10px] font-semibold text-slate-300 transition-colors hover:border-[#00E5FF]/50 hover:text-[#00E5FF]"
                   >
                     <Terminal className="h-3 w-3" />
                     <span>Consola</span>
@@ -356,7 +693,7 @@ export const HomeScreen: React.FC = () => {
                   type="button"
                   disabled={isBusy.serverAction}
                   onClick={() => startServer(false)}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#00E5FF] px-4 py-3 text-xs font-extrabold text-[#0B0D12] shadow-lg shadow-[#00E5FF]/25 transition-all hover:bg-[#33ECFF] disabled:cursor-not-allowed disabled:opacity-50"
+                  className="cta-shimmer flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#00E5FF] to-[#22D3EE] px-4 py-3 text-xs font-extrabold text-[#07090E] shadow-lg shadow-[#00E5FF]/25 transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {isBusy.serverAction ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
@@ -368,14 +705,15 @@ export const HomeScreen: React.FC = () => {
                   </span>
                 </button>
               ) : (
-                <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-2">
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/12 px-3 py-2">
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-300">
                       <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
                       <span className="truncate">{config.serverConfig.name}</span>
                     </div>
                     <div className="telemetry-num text-[10px] text-emerald-200/75">
-                      Porta {activePort} · {serverState.players.length}/{config.serverConfig.maxPlayers} jog.
+                      Porta {activePort} · {serverState.players.length}/
+                      {config.serverConfig.maxPlayers} jog.
                     </div>
                   </div>
                   <button
@@ -396,8 +734,8 @@ export const HomeScreen: React.FC = () => {
             <div
               className={`mt-3.5 rounded-xl border p-3 transition-all ${
                 isServerRunning
-                  ? 'border-[#00E5FF]/45 bg-[#0B0D12]/95 shadow-md shadow-[#00E5FF]/10'
-                  : 'border-[#242C3D] bg-[#0B0D12]/80'
+                  ? 'border-[#00E5FF]/45 bg-[#07090E]/90 shadow-md shadow-[#00E5FF]/10'
+                  : 'border-slate-400/15 bg-[#07090E]/75'
               }`}
             >
               <div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -412,7 +750,7 @@ export const HomeScreen: React.FC = () => {
                 />
               </div>
 
-              <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-[#242C3D] bg-[#12161F] px-2.5 py-2">
+              <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-slate-400/15 bg-[#101521] px-2.5 py-2">
                 <div className="telemetry-num selectable truncate text-xs font-bold text-slate-100">
                   {inviteAddress}
                 </div>
@@ -420,7 +758,7 @@ export const HomeScreen: React.FC = () => {
                   type="button"
                   onClick={() => refreshNetworkStatus()}
                   title="Atualizar deteção de rede (UPnP / VPN)"
-                  className="rounded p-1 text-slate-400 transition-colors hover:bg-[#191F2C] hover:text-[#00E5FF]"
+                  className="rounded p-1 text-slate-400 transition-colors hover:bg-[#171E2F] hover:text-[#00E5FF]"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${upnpBusy ? 'animate-spin' : ''}`} />
                 </button>
@@ -432,7 +770,7 @@ export const HomeScreen: React.FC = () => {
                   onClick={() => copyFriendInvite()}
                   className={`flex w-full items-center justify-center gap-2 rounded-xl px-3.5 py-2.5 text-xs font-bold transition-all ${
                     isServerRunning
-                      ? 'bg-emerald-400 text-[#0B0D12] shadow-lg shadow-emerald-400/20 hover:bg-emerald-300'
+                      ? 'cta-shimmer bg-emerald-400 text-[#07090E] shadow-lg shadow-emerald-400/20 hover:bg-emerald-300'
                       : 'border border-[#00E5FF]/45 bg-[#00E5FF]/15 text-[#00E5FF] hover:bg-[#00E5FF]/25'
                   }`}
                 >
@@ -444,10 +782,12 @@ export const HomeScreen: React.FC = () => {
                   type="button"
                   disabled={isBusy.launchingGame}
                   onClick={() => launchBeamMP(`127.0.0.1:${activePort}`)}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#242C3D] bg-[#191F2C] px-3.5 py-2 text-xs font-semibold text-slate-100 transition-colors hover:border-[#00E5FF]/45 hover:text-[#00E5FF] disabled:opacity-50"
+                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-400/20 bg-[#171E2F]/90 px-3.5 py-2 text-xs font-semibold text-slate-100 transition-colors hover:border-[#00E5FF]/45 hover:text-[#00E5FF] disabled:opacity-50"
                 >
                   <Play className="h-3.5 w-3.5 fill-current" />
-                  <span>Entrar no Jogo (BeamMP)</span>
+                  <span>
+                    Entrar no Jogo (BeamMP{localPerf.useVulkan ? ' · Vulkan' : ''})
+                  </span>
                 </button>
               </div>
 
@@ -482,7 +822,7 @@ export const HomeScreen: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => openExternalUrl('https://www.radmin-vpn.com/')}
-                        className="sm:col-span-3 inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#242C3D] bg-[#191F2C] px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 transition-colors hover:border-[#00E5FF]/45 hover:text-[#00E5FF]"
+                        className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-400/20 bg-[#171E2F] px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 transition-colors hover:border-[#00E5FF]/45 hover:text-[#00E5FF] sm:col-span-3"
                       >
                         <span>Instalar Radmin VPN (Mais Fácil)</span>
                         <ExternalLink className="h-3 w-3 shrink-0" />
@@ -492,10 +832,10 @@ export const HomeScreen: React.FC = () => {
                         type="button"
                         disabled={firewallBusy}
                         onClick={() => openFirewall()}
-                        className={`sm:col-span-2 inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition-colors disabled:opacity-50 ${
+                        className={`inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition-colors disabled:opacity-50 sm:col-span-2 ${
                           networkStatus.firewallRuleAdded
                             ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300'
-                            : 'border-[#242C3D] bg-[#191F2C] text-slate-300 hover:border-amber-400/45 hover:text-amber-200'
+                            : 'border-slate-400/20 bg-[#171E2F] text-slate-300 hover:border-amber-400/45 hover:text-amber-200'
                         }`}
                       >
                         {firewallBusy ? (
@@ -516,7 +856,7 @@ export const HomeScreen: React.FC = () => {
                 </div>
               ) : (
                 !networkStatus.firewallRuleAdded && (
-                  <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-[#242C3D] bg-[#12161F]/90 px-2.5 py-1.5">
+                  <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-slate-400/15 bg-[#101521]/90 px-2.5 py-1.5">
                     <span className="text-[10px] text-slate-400">
                       Colega não consegue ligar?
                     </span>
@@ -541,10 +881,12 @@ export const HomeScreen: React.FC = () => {
         </article>
 
         {/* Card 2: Entrar na Sala do Amigo (Join Friend) */}
-        <article className="panel-card flex flex-col justify-between rounded-2xl p-5 transition-colors hover:border-[#00E5FF]/40">
+        <article className="glass-card relative flex flex-col justify-between overflow-hidden rounded-2xl p-5 transition-colors hover:border-[#FF2E55]/45">
+          <div className="pointer-events-none absolute top-0 right-0 left-0 h-[2px] bg-gradient-to-r from-transparent via-[#FF2E55]/80 to-transparent" />
+
           <div>
             <div className="flex items-start justify-between gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#FF2E55]/35 bg-[#FF2E55]/12 text-[#FF5C7A]">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#FF2E55]/40 bg-[#FF2E55]/15 text-[#FF5C7A]">
                 <UserPlus className="h-5 w-5" />
               </div>
               <StatusBadge label="Direct Connect" tone="crimson" size="xs" />
@@ -570,14 +912,14 @@ export const HomeScreen: React.FC = () => {
                   onPaste={handleAddressPaste}
                   onChange={(e) => handleAddressChange(e.target.value)}
                   placeholder="Cola o convite ou IP:Porta..."
-                  className="telemetry-num sm:col-span-3 rounded-lg border border-[#242C3D] bg-[#0B0D12] px-3 py-2 text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-[#00E5FF]"
+                  className="telemetry-num rounded-lg border border-slate-400/20 bg-[#07090E]/90 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-[#00E5FF] sm:col-span-3"
                 />
                 <input
                   type="text"
                   value={friendLabel}
                   onChange={(e) => setFriendLabel(e.target.value)}
                   placeholder="Nome (opcional)"
-                  className="sm:col-span-2 rounded-lg border border-[#242C3D] bg-[#0B0D12] px-3 py-2 text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-[#00E5FF]"
+                  className="rounded-lg border border-slate-400/20 bg-[#07090E]/90 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-[#00E5FF] sm:col-span-2"
                 />
               </div>
 
@@ -591,7 +933,7 @@ export const HomeScreen: React.FC = () => {
               <button
                 type="submit"
                 disabled={isBusy.launchingGame}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#FF2E55] px-4 py-2.5 text-xs font-bold text-white shadow-lg shadow-[#FF2E55]/20 transition-all hover:bg-[#ff476a] disabled:opacity-50"
+                className="cta-shimmer flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#FF2E55] to-[#E11D48] px-4 py-2.5 text-xs font-bold text-white shadow-lg shadow-[#FF2E55]/25 transition-all hover:brightness-110 disabled:opacity-50"
               >
                 <Globe className="h-4 w-4" />
                 <span>Copiar IP &amp; Abrir BeamMP</span>
@@ -599,7 +941,7 @@ export const HomeScreen: React.FC = () => {
             </form>
 
             {/* Micro-guide matching BeamNG v0.41 Portuguese menus */}
-            <div className="mt-3 rounded-lg border border-[#242C3D] bg-[#0B0D12]/70 px-3 py-2 text-[11px] leading-relaxed text-slate-400">
+            <div className="mt-3 rounded-lg border border-slate-400/15 bg-[#07090E]/75 px-3 py-2 text-[11px] leading-relaxed text-slate-400">
               <span className="font-semibold text-[#00E5FF]">No BeamNG:</span>{' '}
               <span className="font-medium text-slate-200">
                 Mais... → Multiplayer → Direct Connect → Cola e clica Connect
@@ -610,12 +952,12 @@ export const HomeScreen: React.FC = () => {
           {/* Recent / Favorite Friend Servers */}
           <div className="mt-4">
             <div className="mb-2 flex items-center justify-between text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
-              <span>Servidores Recentes & Favoritos</span>
+              <span>Servidores Recentes &amp; Favoritos</span>
               <span className="telemetry-num text-slate-500">{sortedRecent.length}</span>
             </div>
 
             {sortedRecent.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-[#242C3D] bg-[#0B0D12]/50 px-3 py-4 text-center text-[11px] text-slate-500">
+              <div className="rounded-xl border border-dashed border-slate-400/20 bg-[#07090E]/55 px-3 py-4 text-center text-[11px] text-slate-500">
                 Ainda sem servidores guardados. Introduz um IP acima para guardar automaticamente.
               </div>
             ) : (
@@ -623,7 +965,7 @@ export const HomeScreen: React.FC = () => {
                 {sortedRecent.map((srv) => (
                   <div
                     key={srv.id}
-                    className="group flex items-center justify-between gap-2 rounded-lg border border-[#242C3D] bg-[#0B0D12]/80 px-2.5 py-2 transition-colors hover:border-[#00E5FF]/40"
+                    className="group flex items-center justify-between gap-2 rounded-lg border border-slate-400/15 bg-[#07090E]/80 px-2.5 py-2 transition-colors hover:border-[#00E5FF]/45"
                   >
                     <button
                       type="button"
@@ -647,7 +989,7 @@ export const HomeScreen: React.FC = () => {
                         className={`rounded p-1 transition-colors ${
                           srv.favorite
                             ? 'text-amber-400 hover:bg-amber-500/15'
-                            : 'text-slate-500 hover:bg-[#191F2C] hover:text-amber-300'
+                            : 'text-slate-500 hover:bg-[#171E2F] hover:text-amber-300'
                         }`}
                       >
                         <Star className={`h-3.5 w-3.5 ${srv.favorite ? 'fill-amber-400' : ''}`} />
@@ -669,7 +1011,9 @@ export const HomeScreen: React.FC = () => {
         </article>
 
         {/* Card 3: Modo Solo (Treino) */}
-        <article className="panel-card flex flex-col justify-between rounded-2xl p-5 transition-colors hover:border-[#00E5FF]/40">
+        <article className="glass-card relative flex flex-col justify-between overflow-hidden rounded-2xl p-5 transition-colors hover:border-emerald-400/45">
+          <div className="pointer-events-none absolute top-0 right-0 left-0 h-[2px] bg-gradient-to-r from-transparent via-emerald-400/80 to-transparent" />
+
           <div>
             <div className="flex items-start justify-between gap-3">
               <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-500/35 bg-emerald-500/12 text-emerald-400">
@@ -682,13 +1026,13 @@ export const HomeScreen: React.FC = () => {
               />
             </div>
 
-            <h2 className="mt-4 text-base font-bold text-slate-50">Modo Solo (Treino)</h2>
+            <h2 className="mt-3.5 text-base font-bold text-slate-50">Modo Solo (Treino)</h2>
             <p className="mt-1 text-xs leading-relaxed text-slate-400">
               Sincroniza automaticamente o <code className="text-slate-300">NoHesi.zip</code> para a
               pasta de mods do BeamNG e abre o jogo diretamente para treinar combos.
             </p>
 
-            <div className="mt-4 space-y-2 rounded-xl border border-[#242C3D] bg-[#0B0D12]/80 p-3 text-xs">
+            <div className="mt-4 space-y-2 rounded-xl border border-slate-400/15 bg-[#07090E]/75 p-3 text-xs">
               <div className="flex items-center justify-between">
                 <span className="text-slate-400">Vel. Mínima Pontuação</span>
                 <span className="telemetry-num font-semibold text-slate-100">
@@ -718,6 +1062,16 @@ export const HomeScreen: React.FC = () => {
                   {config.nohesiSettings.crashResetsCombo ? 'Sim' : 'Não'}
                 </span>
               </div>
+              <div className="flex items-center justify-between border-t border-slate-400/10 pt-2">
+                <span className="text-slate-400">Motor Gráfico Local</span>
+                <span
+                  className={`telemetry-num font-semibold ${
+                    localPerf.useVulkan ? 'text-[#C084FC]' : 'text-slate-300'
+                  }`}
+                >
+                  {localPerf.useVulkan ? 'Vulkan (-gfx vk)' : 'DirectX 11'}
+                </span>
+              </div>
             </div>
           </div>
 
@@ -726,7 +1080,7 @@ export const HomeScreen: React.FC = () => {
               type="button"
               disabled={isBusy.launchingGame}
               onClick={() => launchSolo()}
-              className="flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/45 bg-emerald-500/15 px-4 py-2.5 text-xs font-bold text-emerald-300 transition-all hover:bg-emerald-500/25 disabled:opacity-50"
+              className="cta-shimmer flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-400/50 bg-emerald-500/18 px-4 py-2.5 text-xs font-bold text-emerald-300 shadow-lg shadow-emerald-500/15 transition-all hover:bg-emerald-500/28 disabled:opacity-50"
             >
               <Gauge className="h-4 w-4" />
               <span>
@@ -737,18 +1091,18 @@ export const HomeScreen: React.FC = () => {
             <button
               type="button"
               onClick={() => setActiveTab('settings')}
-              className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-[#242C3D] bg-[#191F2C]/80 px-4 py-2 text-xs font-semibold text-slate-300 transition-colors hover:border-[#00E5FF]/40 hover:text-[#00E5FF]"
+              className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-400/20 bg-[#171E2F]/80 px-4 py-2 text-xs font-semibold text-slate-300 transition-colors hover:border-[#00E5FF]/45 hover:text-[#00E5FF]"
             >
-              <span>Ajustar Tráfego & Regras</span>
+              <span>Ajustar Tráfego, Carros &amp; FPS</span>
               <ChevronRight className="h-3.5 w-3.5" />
             </button>
           </div>
         </article>
       </section>
 
-      {/* Bottom Guided Onboarding & Readiness Strip */}
+      {/* 4. Upgraded Glass Onboarding / System Ready Strip */}
       {showOnboarding ? (
-        <section className="rounded-2xl border border-amber-500/35 bg-gradient-to-r from-amber-500/10 via-[#12161F] to-[#12161F] p-4 shadow-lg shadow-black/25">
+        <section className="glass-card rounded-2xl border-amber-500/35 bg-gradient-to-r from-amber-500/10 via-[#101521]/85 to-[#101521]/85 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
@@ -768,8 +1122,8 @@ export const HomeScreen: React.FC = () => {
             <div
               className={`flex flex-col justify-between rounded-xl border p-3 ${
                 pathsReady
-                  ? 'border-emerald-500/30 bg-emerald-500/6'
-                  : 'border-amber-400/35 bg-[#0B0D12]/80'
+                  ? 'border-emerald-500/30 bg-emerald-500/8'
+                  : 'border-amber-400/35 bg-[#07090E]/80'
               }`}
             >
               <div>
@@ -806,7 +1160,7 @@ export const HomeScreen: React.FC = () => {
                       type="button"
                       disabled={isBusy.downloadingBeamMP}
                       onClick={() => downloadBeamMPServer()}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#00E5FF] px-2.5 py-1.5 text-[11px] font-bold text-[#0B0D12] transition-colors hover:bg-[#33ECFF] disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#00E5FF] px-2.5 py-1.5 text-[11px] font-bold text-[#07090E] transition-colors hover:bg-[#33ECFF] disabled:opacity-50"
                     >
                       {isBusy.downloadingBeamMP ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -824,7 +1178,7 @@ export const HomeScreen: React.FC = () => {
                     className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/20 px-2.5 py-1.5 text-[11px] font-semibold text-amber-100 transition-colors hover:bg-amber-500/30"
                   >
                     <Wrench className="h-3 w-3" />
-                    <span>Abrir Setup & Mod</span>
+                    <span>Abrir Setup &amp; Mod</span>
                   </button>
                 </div>
               )}
@@ -834,8 +1188,8 @@ export const HomeScreen: React.FC = () => {
             <div
               className={`flex flex-col justify-between rounded-xl border p-3 ${
                 modReady
-                  ? 'border-emerald-500/30 bg-emerald-500/6'
-                  : 'border-[#242C3D] bg-[#0B0D12]/80'
+                  ? 'border-emerald-500/30 bg-emerald-500/8'
+                  : 'border-slate-400/15 bg-[#07090E]/80'
               }`}
             >
               <div>
@@ -857,7 +1211,7 @@ export const HomeScreen: React.FC = () => {
                 <p className="mt-1.5 text-[11px] leading-relaxed text-slate-400">
                   {modReady
                     ? 'NoHesi.zip e plugin do servidor prontos e sincronizados.'
-                    : 'Instala automaticamente o HUD, pontuação Near-Miss e tráfego no jogo e servidor.'}
+                    : 'Instala automaticamente o HUD, Speedo, pontuação Near-Miss e tráfego no jogo e servidor.'}
                 </p>
               </div>
 
@@ -880,8 +1234,8 @@ export const HomeScreen: React.FC = () => {
             <div
               className={`flex flex-col justify-between rounded-xl border p-3 ${
                 pathsReady && modReady && authKeyReady
-                  ? 'border-emerald-500/30 bg-emerald-500/6'
-                  : 'border-[#242C3D] bg-[#0B0D12]/80'
+                  ? 'border-emerald-500/30 bg-emerald-500/8'
+                  : 'border-slate-400/15 bg-[#07090E]/80'
               }`}
             >
               <div>
@@ -925,11 +1279,11 @@ export const HomeScreen: React.FC = () => {
           </div>
         </section>
       ) : (
-        <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-500/25 bg-emerald-500/6 px-4 py-2.5 text-xs text-emerald-300">
+        <section className="glass-card flex flex-wrap items-center justify-between gap-3 rounded-xl border-emerald-500/30 bg-emerald-500/[0.07] px-4 py-2.5 text-xs text-emerald-300">
           <div className="flex items-center gap-2">
-            <span className="h-2 w-2 rounded-full bg-emerald-400" />
+            <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-sm shadow-emerald-400/80" />
             <span className="font-medium">
-              Sistema pronto: BeamNG, BeamMP Cliente/Servidor e AuthKey configurados.
+              Sistema pronto: BeamNG, BeamMP Cliente/Servidor, Mod v2.0 e AuthKey configurados.
             </span>
           </div>
           <button

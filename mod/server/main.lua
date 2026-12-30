@@ -1,17 +1,23 @@
--- NoHesi Gamemode - BeamMP Server Plugin (Lua 5.3)
--- Manages shared NoHesi config sync, live leaderboard, chat commands,
--- and emits structured single-line [NOHESI_EVENT] telemetry to stdout.
+-- NoHesi v2.0 Gamemode - BeamMP Server Plugin (Lua 5.3)
+-- Manages shared v2 NoHesi config sync, spawn slot allocation (anti-overlap),
+-- persistent custom spawn zones (spawns.json), live leaderboard, 5 bonus event kinds,
+-- chat commands, and structured single-line [NOHESI_EVENT] stdout telemetry.
 
 local CONFIG_PATHS = {
   "Resources/Server/NoHesi/config.json",
   "config.json",
 }
 
+local SPAWNS_PATHS = {
+  "Resources/Server/NoHesi/spawns.json",
+  "spawns.json",
+}
+
 local DEFAULT_CONFIG = {
+  presetId = "nohesi_classic",
   mapId = "west_coast_usa",
   customMapPath = "",
   trafficCount = 12,
-  autoSpawnTraffic = true,
   trafficSpeedKmh = 110,
   trafficRisk = 0.6,
   trafficAiMode = "traffic",
@@ -20,13 +26,35 @@ local DEFAULT_CONFIG = {
   closeCallDistanceM = 1.6,
   multiplierDecaySec = 5.0,
   crashResetsCombo = true,
+  autoSpawnTraffic = true,
+  smartTrafficVariance = true,
+  smartTrafficRecycle = true,
+  simpleTrafficVehicles = false,
+  starterVehicleEnabled = true,
+  starterVehicleModel = "etkc",
+  starterVehicleConfig = "",
+  activeSpawnZoneId = "default",
+}
+
+local VALID_BONUS_KINDS = {
+  near_miss = true,
+  close_call = true,
+  wrong_way = true,
+  thread_needle = true,
+  speed_demon = true,
 }
 
 local LEADERBOARD_THROTTLE_SEC = 1.0
+local MAX_SAVED_SPAWNS = 30
 
 local config = {}
-local onlinePlayers = {}  -- [player_id] = { id, name }
-local scoresByName = {}   -- [playerName] = { id, name, score, bestScore, multiplier, nearMisses, speedKmh }
+local onlinePlayers = {}   -- [player_id] = { id, name }
+local scoresByName = {}    -- [playerName] = { id, name, score, bestScore, multiplier, nearMisses, speedKmh }
+local playerSlots = {}     -- [player_id] = slot (0..N)
+local usedSlots = {}       -- [slot] = player_id
+local customSpawns = {}    -- array of { id, name, map, pos, rot, forward?, up?, createdBy }
+local activeSpawnZoneId = "default"
+local activeSpawnsFilePath = SPAWNS_PATHS[1]
 local lastLeaderboardBroadcast = -10.0
 local initialized = false
 
@@ -342,8 +370,8 @@ local function clamp(val, minVal, maxVal)
   return val
 end
 
-local function round1(val)
-  return math.floor(val * 10 + 0.5) / 10
+local function round2(val)
+  return math.floor(val * 100 + 0.5) / 100
 end
 
 local function trim(s)
@@ -351,9 +379,34 @@ local function trim(s)
   return (s:gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
+local function slugify(s)
+  local out = tostring(s or ""):lower():gsub("[^a-z0-9]+", "_"):gsub("^_+", ""):gsub("_+$", "")
+  if out == "" then
+    out = "spawn_" .. tostring(#customSpawns + 1)
+  end
+  return out:sub(1, 32)
+end
+
 local function emitEvent(payloadTable)
   print("[NOHESI_EVENT]" .. jsonEncode(payloadTable))
 end
+
+local function sendChat(player_id, message)
+  if type(MP) == "table" and type(MP.SendChatMessage) == "function" then
+    pcall(MP.SendChatMessage, player_id, message)
+  end
+end
+
+local function triggerClient(player_id, eventName, payloadTable)
+  if type(MP) == "table" and type(MP.TriggerClientEvent) == "function" then
+    local data = type(payloadTable) == "string" and payloadTable or jsonEncode(payloadTable)
+    pcall(MP.TriggerClientEvent, player_id, eventName, data)
+  end
+end
+
+-- ============================================================================
+-- Config & Persistent Spawns Storage
+-- ============================================================================
 
 local function loadConfig()
   for k, v in pairs(DEFAULT_CONFIG) do
@@ -372,13 +425,19 @@ local function loadConfig()
     end
   end
 
+  if loadedPath == CONFIG_PATHS[2] then
+    activeSpawnsFilePath = SPAWNS_PATHS[2]
+  else
+    activeSpawnsFilePath = SPAWNS_PATHS[1]
+  end
+
   if content and content ~= "" then
     local parsed = jsonDecode(content)
     if type(parsed) == "table" then
+      if type(parsed.presetId) == "string" and parsed.presetId ~= "" then config.presetId = parsed.presetId end
       if type(parsed.mapId) == "string" and parsed.mapId ~= "" then config.mapId = parsed.mapId end
       if type(parsed.customMapPath) == "string" then config.customMapPath = parsed.customMapPath end
       if tonumber(parsed.trafficCount) then config.trafficCount = math.floor(clamp(tonumber(parsed.trafficCount), 0, 40)) end
-      if type(parsed.autoSpawnTraffic) == "boolean" then config.autoSpawnTraffic = parsed.autoSpawnTraffic end
       if tonumber(parsed.trafficSpeedKmh) then config.trafficSpeedKmh = clamp(tonumber(parsed.trafficSpeedKmh), 30, 300) end
       if tonumber(parsed.trafficRisk) then config.trafficRisk = clamp(tonumber(parsed.trafficRisk), 0.05, 1.5) end
       if parsed.trafficAiMode == "traffic" or parsed.trafficAiMode == "random" then config.trafficAiMode = parsed.trafficAiMode end
@@ -388,13 +447,194 @@ local function loadConfig()
       if config.closeCallDistanceM > config.nearMissDistanceM then config.closeCallDistanceM = config.nearMissDistanceM end
       if tonumber(parsed.multiplierDecaySec) then config.multiplierDecaySec = clamp(tonumber(parsed.multiplierDecaySec), 1.0, 30.0) end
       if type(parsed.crashResetsCombo) == "boolean" then config.crashResetsCombo = parsed.crashResetsCombo end
-      print("[NoHesi] Loaded server config from " .. tostring(loadedPath))
+      if type(parsed.autoSpawnTraffic) == "boolean" then config.autoSpawnTraffic = parsed.autoSpawnTraffic end
+      if type(parsed.smartTrafficVariance) == "boolean" then config.smartTrafficVariance = parsed.smartTrafficVariance end
+      if type(parsed.smartTrafficRecycle) == "boolean" then config.smartTrafficRecycle = parsed.smartTrafficRecycle end
+      if type(parsed.simpleTrafficVehicles) == "boolean" then config.simpleTrafficVehicles = parsed.simpleTrafficVehicles end
+      if type(parsed.starterVehicleEnabled) == "boolean" then config.starterVehicleEnabled = parsed.starterVehicleEnabled end
+      if type(parsed.starterVehicleModel) == "string" then config.starterVehicleModel = parsed.starterVehicleModel end
+      if type(parsed.starterVehicleConfig) == "string" then config.starterVehicleConfig = parsed.starterVehicleConfig end
+      if type(parsed.activeSpawnZoneId) == "string" and parsed.activeSpawnZoneId ~= "" then
+        config.activeSpawnZoneId = parsed.activeSpawnZoneId
+      end
+      print("[NoHesi] Loaded v2 server config from " .. tostring(loadedPath))
+      activeSpawnZoneId = config.activeSpawnZoneId or "default"
       return
     end
   end
 
-  print("[NoHesi] Using default NoHesi server config.")
+  activeSpawnZoneId = config.activeSpawnZoneId or "default"
+  print("[NoHesi] Using default NoHesi v2 server config.")
 end
+
+local function sanitizeZone(raw, fallbackCreator)
+  if type(raw) ~= "table" or type(raw.pos) ~= "table" then
+    return nil
+  end
+  local px = tonumber(raw.pos.x)
+  local py = tonumber(raw.pos.y)
+  local pz = tonumber(raw.pos.z)
+  if not px or not py or not pz then
+    return nil
+  end
+
+  local rot = type(raw.rot) == "table" and raw.rot or {}
+  local rx = tonumber(rot.x) or 0
+  local ry = tonumber(rot.y) or 0
+  local rz = tonumber(rot.z) or 0
+  local rw = tonumber(rot.w) or 1
+
+  local name = trim(tostring(raw.name or ""))
+  if name == "" then
+    name = "Spawn #" .. tostring(#customSpawns + 1)
+  end
+  name = name:sub(1, 40)
+
+  local id = trim(tostring(raw.id or ""))
+  if id == "" then
+    id = slugify(name)
+  else
+    id = slugify(id)
+  end
+
+  local zone = {
+    id = id,
+    name = name,
+    map = type(raw.map) == "string" and raw.map or (config.mapId or ""),
+    pos = { x = px, y = py, z = pz },
+    rot = { x = rx, y = ry, z = rz, w = rw },
+    createdBy = type(raw.createdBy) == "string" and raw.createdBy ~= "" and raw.createdBy or (fallbackCreator or "Server"),
+  }
+
+  if type(raw.forward) == "table" and tonumber(raw.forward.x) then
+    zone.forward = {
+      x = tonumber(raw.forward.x),
+      y = tonumber(raw.forward.y) or 1,
+      z = tonumber(raw.forward.z) or 0,
+    }
+  end
+  if type(raw.up) == "table" and tonumber(raw.up.x) then
+    zone.up = {
+      x = tonumber(raw.up.x),
+      y = tonumber(raw.up.y) or 0,
+      z = tonumber(raw.up.z) or 1,
+    }
+  end
+
+  return zone
+end
+
+local function loadSpawns()
+  customSpawns = {}
+  local content = nil
+  local loadedPath = nil
+  for i = 1, #SPAWNS_PATHS do
+    local f = io.open(SPAWNS_PATHS[i], "r")
+    if f then
+      content = f:read("*a")
+      f:close()
+      loadedPath = SPAWNS_PATHS[i]
+      break
+    end
+  end
+
+  if loadedPath then
+    activeSpawnsFilePath = loadedPath
+  end
+
+  if content and content ~= "" then
+    local parsed = jsonDecode(content)
+    if type(parsed) == "table" then
+      if type(parsed.activeZoneId) == "string" and parsed.activeZoneId ~= "" then
+        activeSpawnZoneId = parsed.activeZoneId
+        config.activeSpawnZoneId = activeSpawnZoneId
+      end
+      local list = type(parsed.zones) == "table" and parsed.zones or {}
+      for i = 1, #list do
+        local z = sanitizeZone(list[i], "Server")
+        if z then
+          customSpawns[#customSpawns + 1] = z
+        end
+      end
+      print("[NoHesi] Loaded " .. tostring(#customSpawns) .. " custom spawn zone(s) from " .. tostring(loadedPath))
+    end
+  end
+end
+
+local function saveSpawns()
+  local payload = {
+    activeZoneId = activeSpawnZoneId,
+    zones = markArray(customSpawns),
+  }
+  local encoded = pureJsonEncode(payload)
+
+  local candidates = { activeSpawnsFilePath, SPAWNS_PATHS[1], SPAWNS_PATHS[2] }
+  for i = 1, #candidates do
+    local p = candidates[i]
+    if type(p) == "string" and p ~= "" then
+      local f = io.open(p, "w")
+      if f then
+        f:write(encoded .. "\n")
+        f:close()
+        activeSpawnsFilePath = p
+        return true
+      end
+    end
+  end
+  print("[NoHesi] Warning: could not persist spawns.json")
+  return false
+end
+
+local function findCustomZone(query)
+  if type(query) ~= "string" or query == "" then
+    return nil
+  end
+  local q = query:lower()
+  -- Exact id or name match first
+  for i = 1, #customSpawns do
+    local z = customSpawns[i]
+    if z.id:lower() == q or z.name:lower() == q then
+      return z
+    end
+  end
+  -- Partial substring match
+  for i = 1, #customSpawns do
+    local z = customSpawns[i]
+    if z.id:lower():find(q, 1, true) or z.name:lower():find(q, 1, true) then
+      return z
+    end
+  end
+  return nil
+end
+
+-- ============================================================================
+-- Spawn Slot Allocator (Anti-Overlap Formation Grid)
+-- ============================================================================
+
+local function allocateSlot(pid)
+  if playerSlots[pid] ~= nil then
+    return playerSlots[pid]
+  end
+  local slot = 0
+  while usedSlots[slot] ~= nil do
+    slot = slot + 1
+  end
+  usedSlots[slot] = pid
+  playerSlots[pid] = slot
+  return slot
+end
+
+local function releaseSlot(pid)
+  local slot = playerSlots[pid]
+  if slot ~= nil then
+    usedSlots[slot] = nil
+    playerSlots[pid] = nil
+  end
+end
+
+-- ============================================================================
+-- Player Tracking & Broadcasts
+-- ============================================================================
 
 local function safeGetPlayerName(player_id)
   if type(MP) == "table" and type(MP.GetPlayerName) == "function" then
@@ -417,6 +657,8 @@ local function ensurePlayerTracked(player_id)
     id = pid,
     name = name,
   }
+
+  allocateSlot(pid)
 
   local entry = scoresByName[name]
   if not entry then
@@ -461,7 +703,7 @@ local function buildSortedLeaderboard()
         name = entry.name,
         score = math.floor(entry.score or 0),
         bestScore = math.floor(entry.bestScore or 0),
-        multiplier = round1(entry.multiplier or 1.0),
+        multiplier = round2(entry.multiplier or 1.0),
         nearMisses = math.floor(entry.nearMisses or 0),
         speedKmh = math.floor(entry.speedKmh or 0),
       }
@@ -482,9 +724,30 @@ local function buildSortedLeaderboard()
 end
 
 local function sendConfigToClient(player_id)
-  if type(MP) == "table" and type(MP.TriggerClientEvent) == "function" then
-    pcall(MP.TriggerClientEvent, player_id, "NoHesi_ConfigSync", jsonEncode(config))
-  end
+  triggerClient(player_id, "NoHesi_ConfigSync", config)
+end
+
+local function sendSpawnAssign(player_id, zoneOverride, shouldTeleport)
+  local pid = tonumber(player_id) or 0
+  local slot = allocateSlot(pid)
+  local name = safeGetPlayerName(pid)
+  local targetZone = zoneOverride or findCustomZone(activeSpawnZoneId)
+
+  triggerClient(pid, "NoHesi_SpawnAssign", {
+    slot = slot,
+    playerName = name,
+    activeZoneId = activeSpawnZoneId,
+    zone = targetZone,
+    zones = markArray(customSpawns),
+    teleport = shouldTeleport == true,
+  })
+end
+
+local function broadcastSpawnsSync()
+  triggerClient(-1, "NoHesi_SpawnsSync", {
+    activeZoneId = activeSpawnZoneId,
+    zones = markArray(customSpawns),
+  })
 end
 
 local function broadcastLeaderboard(force)
@@ -495,9 +758,7 @@ local function broadcastLeaderboard(force)
   lastLeaderboardBroadcast = now
 
   local entries = buildSortedLeaderboard()
-  if type(MP) == "table" and type(MP.TriggerClientEvent) == "function" then
-    pcall(MP.TriggerClientEvent, -1, "NoHesi_Leaderboard", jsonEncode(entries))
-  end
+  triggerClient(-1, "NoHesi_Leaderboard", entries)
   emitEvent({
     type = "leaderboard",
     entries = entries,
@@ -511,25 +772,23 @@ local function broadcastPlayers()
   })
 end
 
-local function sendChat(player_id, message)
-  if type(MP) == "table" and type(MP.SendChatMessage) == "function" then
-    pcall(MP.SendChatMessage, player_id, message)
-  end
-end
-
 -- ============================================================================
 -- Global BeamMP Event Handlers
 -- ============================================================================
 
 function nohesi_onPlayerJoin(player_id)
-  ensurePlayerTracked(player_id)
-  sendConfigToClient(player_id)
+  local pid = tonumber(player_id) or 0
+  ensurePlayerTracked(pid)
+  sendConfigToClient(pid)
+  sendSpawnAssign(pid, nil, false)
   broadcastPlayers()
   broadcastLeaderboard(true)
+
   sendChat(
-    player_id,
+    pid,
     string.format(
-      "[NoHesi] Bem-vindo! O tráfego arranca sozinho — acelera >%d km/h e passa rente aos carros! (/lb para ver a Leaderboard)",
+      "[NoHesi v2] Bem-vindo! Slot #%d pronto. Tráfego arranca sozinho — acelera >%d km/h! (/nohesi para comandos)",
+      (playerSlots[pid] or 0) + 1,
       math.floor(config.minScoreSpeedKmh)
     )
   )
@@ -548,18 +807,19 @@ function nohesi_onPlayerDisconnect(player_id)
     end
     onlinePlayers[pid] = nil
   end
+  releaseSlot(pid)
   broadcastPlayers()
   broadcastLeaderboard(true)
 end
 
 function nohesi_onRequestConfig(player_id, data)
-  ensurePlayerTracked(player_id)
-  sendConfigToClient(player_id)
+  local pid = tonumber(player_id) or 0
+  ensurePlayerTracked(pid)
+  sendConfigToClient(pid)
+  sendSpawnAssign(pid, nil, false)
 
   local entries = buildSortedLeaderboard()
-  if type(MP) == "table" and type(MP.TriggerClientEvent) == "function" then
-    pcall(MP.TriggerClientEvent, player_id, "NoHesi_Leaderboard", jsonEncode(entries))
-  end
+  triggerClient(pid, "NoHesi_Leaderboard", entries)
 end
 
 function nohesi_onScoreUpdate(player_id, data)
@@ -571,7 +831,7 @@ function nohesi_onScoreUpdate(player_id, data)
 
   local newScore = math.max(0, math.floor(tonumber(parsed.score) or 0))
   local newBest = math.max(0, math.floor(tonumber(parsed.bestScore) or 0))
-  local newMult = round1(clamp(tonumber(parsed.multiplier) or 1.0, 1.0, 10.0))
+  local newMult = round2(clamp(tonumber(parsed.multiplier) or 1.0, 1.0, 10.0))
   local newNearMisses = math.max(0, math.floor(tonumber(parsed.nearMisses) or 0))
   local newSpeed = math.max(0, math.floor(tonumber(parsed.speedKmh) or 0))
 
@@ -591,9 +851,11 @@ function nohesi_onNearMiss(player_id, data)
     return
   end
 
-  local kind = parsed.kind == "close_call" and "close_call" or "near_miss"
+  local kind = (type(parsed.kind) == "string" and VALID_BONUS_KINDS[parsed.kind])
+    and parsed.kind
+    or "near_miss"
   local pts = math.max(0, math.floor(tonumber(parsed.points) or 0))
-  local mult = round1(clamp(tonumber(parsed.multiplier) or entry.multiplier or 1.0, 1.0, 10.0))
+  local mult = round2(clamp(tonumber(parsed.multiplier) or entry.multiplier or 1.0, 1.0, 10.0))
   local spd = math.max(0, math.floor(tonumber(parsed.speedKmh) or entry.speedKmh or 0))
 
   emitEvent({
@@ -606,25 +868,70 @@ function nohesi_onNearMiss(player_id, data)
   })
 end
 
+function nohesi_onSaveSpawn(player_id, data)
+  local entry = ensurePlayerTracked(player_id)
+  local parsed = jsonDecode(data)
+  if type(parsed) ~= "table" then
+    return
+  end
+
+  local zone = sanitizeZone(parsed, entry.name)
+  if not zone then
+    sendChat(player_id, "[NoHesi] Coordenadas de spawn inválidas.")
+    return
+  end
+
+  -- Upsert custom zone by id
+  local replaced = false
+  for i = 1, #customSpawns do
+    if customSpawns[i].id == zone.id then
+      customSpawns[i] = zone
+      replaced = true
+      break
+    end
+  end
+  if not replaced then
+    if #customSpawns >= MAX_SAVED_SPAWNS then
+      table.remove(customSpawns, 1)
+    end
+    customSpawns[#customSpawns + 1] = zone
+  end
+
+  activeSpawnZoneId = zone.id
+  config.activeSpawnZoneId = zone.id
+  saveSpawns()
+  broadcastSpawnsSync()
+
+  sendChat(
+    -1,
+    string.format("[NoHesi] %s guardou novo Spawn '%s'! Usa /tp %s ou o Painel HUD.", entry.name, zone.name, zone.name)
+  )
+  print(string.format("[NoHesi] Custom spawn '%s' (%s) saved by %s", zone.name, zone.id, entry.name))
+end
+
 function nohesi_onChatMessage(player_id, player_name, message)
   local msg = trim(message)
   if msg == "" or msg:sub(1, 1) ~= "/" then
     return 0
   end
 
-  local cmd = msg:match("^(/[%w_]+)")
+  local cmd, rest = msg:match("^(/[%w_]+)%s*(.*)$")
   if not cmd then
     return 0
   end
   cmd = cmd:lower()
+  rest = trim(rest or "")
 
   if cmd == "/nohesi" then
-    sendChat(player_id, "[NoHesi] Comandos: /lb (Top 5 Leaderboard) | /traffic (Config trafego) | O tráfego arranca sozinho! Adiciona 'NoHesi HUD' em ESC > Aplicações de Interface para HUD completa.")
+    sendChat(
+      player_id,
+      "[NoHesi v2] Comandos: /lb (Leaderboard) | /spawns | /setspawn <nome> | /tp <nome> | /car (Carro da Sala) | /traffic"
+    )
     return 1
   elseif cmd == "/leaderboard" or cmd == "/lb" then
     local entries = buildSortedLeaderboard()
     if #entries == 0 then
-      sendChat(player_id, "[NoHesi] Ainda sem pontuacoes registadas.")
+      sendChat(player_id, "[NoHesi] Ainda sem pontuações registadas.")
     else
       sendChat(player_id, "[NoHesi] --- TOP 5 LEADERBOARD ---")
       local limit = math.min(5, #entries)
@@ -637,15 +944,65 @@ function nohesi_onChatMessage(player_id, player_name, message)
       end
     end
     return 1
+  elseif cmd == "/spawns" then
+    if #customSpawns == 0 then
+      sendChat(
+        player_id,
+        "[NoHesi] Sem spawns custom guardados (ativo: default). Usa /setspawn <nome> ou 'Guardar Spawn' no HUD!"
+      )
+    else
+      local names = {}
+      for i = 1, #customSpawns do
+        local marker = (customSpawns[i].id == activeSpawnZoneId) and "*" or ""
+        names[#names + 1] = marker .. customSpawns[i].name
+      end
+      sendChat(
+        player_id,
+        "[NoHesi] Spawns da sala (*=ativo): " .. table.concat(names, ", ") .. " | Usa /tp <nome>"
+      )
+    end
+    return 1
+  elseif cmd == "/setspawn" then
+    local spotName = rest ~= "" and rest:sub(1, 36) or ("Highway Spot #" .. tostring(#customSpawns + 1))
+    triggerClient(player_id, "NoHesi_RequestSaveSpawn", { name = spotName })
+    sendChat(player_id, "[NoHesi] A guardar posição atual como spawn '" .. spotName .. "'...")
+    return 1
+  elseif cmd == "/tp" then
+    if rest == "" or rest:lower() == "default" then
+      local zone = (rest:lower() == "default") and { id = "default", name = "Default" } or findCustomZone(activeSpawnZoneId)
+      sendSpawnAssign(player_id, zone or { id = "default", name = "Default" }, true)
+      sendChat(player_id, "[NoHesi] A teleportar em formação (Slot #" .. tostring((playerSlots[tonumber(player_id) or 0] or 0) + 1) .. ")...")
+    else
+      local zone = findCustomZone(rest)
+      if zone then
+        sendSpawnAssign(player_id, zone, true)
+        sendChat(player_id, "[NoHesi] A teleportar para '" .. zone.name .. "' em formação!")
+      else
+        -- Allow teleporting to native map SpawnSphere by name
+        sendSpawnAssign(player_id, { id = rest, name = rest, objectname = rest }, true)
+        sendChat(player_id, "[NoHesi] A procurar spawn '" .. rest .. "' no mapa...")
+      end
+    end
+    return 1
+  elseif cmd == "/car" then
+    triggerClient(player_id, "NoHesi_RespawnCar", "")
+    sendChat(
+      player_id,
+      "[NoHesi] A carregar carro da sala (" .. tostring(config.starterVehicleModel or "etkc") .. ")..."
+    )
+    return 1
   elseif cmd == "/traffic" then
     sendChat(
       player_id,
       string.format(
-        "[NoHesi] Trafego: %d carros | Alvo: %d km/h | Risco: %.2f | Modo: %s | Vel. Min: %d km/h",
+        "[NoHesi v2] Preset: %s | Tráfego: %d carros @ %d km/h (Risco %.2f, Modo %s) | Variance: %s | Recycle: %s | Vel. Min: %d km/h",
+        tostring(config.presetId or "nohesi_classic"),
         config.trafficCount,
         math.floor(config.trafficSpeedKmh),
         config.trafficRisk,
         tostring(config.trafficAiMode),
+        config.smartTrafficVariance and "ON" or "OFF",
+        config.smartTrafficRecycle and "ON" or "OFF",
         math.floor(config.minScoreSpeedKmh)
       )
     )
@@ -662,6 +1019,7 @@ function onInit()
   initialized = true
 
   loadConfig()
+  loadSpawns()
 
   if type(MP) == "table" and type(MP.RegisterEvent) == "function" then
     MP.RegisterEvent("onPlayerJoin", "nohesi_onPlayerJoin")
@@ -670,6 +1028,7 @@ function onInit()
     MP.RegisterEvent("NoHesi_RequestConfig", "nohesi_onRequestConfig")
     MP.RegisterEvent("NoHesi_ScoreUpdate", "nohesi_onScoreUpdate")
     MP.RegisterEvent("NoHesi_NearMiss", "nohesi_onNearMiss")
+    MP.RegisterEvent("NoHesi_SaveSpawn", "nohesi_onSaveSpawn")
 
     if type(MP.GetPlayers) == "function" then
       local ok, current = pcall(MP.GetPlayers)
@@ -677,6 +1036,7 @@ function onInit()
         for pid, _ in pairs(current) do
           ensurePlayerTracked(pid)
           sendConfigToClient(pid)
+          sendSpawnAssign(pid, nil, false)
         end
       end
     end
@@ -684,5 +1044,5 @@ function onInit()
 
   broadcastPlayers()
   broadcastLeaderboard(true)
-  print("[NoHesi] BeamMP Server plugin initialized.")
+  print("[NoHesi] BeamMP v2.0 Server plugin initialized.")
 end

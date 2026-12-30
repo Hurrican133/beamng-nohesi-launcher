@@ -1,6 +1,7 @@
 import React from 'react';
-import { Gauge, Minus, Square, Users, X } from 'lucide-react';
+import { Flame, Gauge, Minus, Square, Users, X, Zap } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
+import { detectActivePreset, getGameplayPreset } from '../constants/presets';
 import { StatusBadge, type BadgeTone } from './StatusBadge';
 
 const SERVER_STATUS_META: Record<
@@ -16,9 +17,16 @@ const SERVER_STATUS_META: Record<
 export const TitleBar: React.FC = () => {
   const serverState = useAppStore((s) => s.serverState);
   const isPreviewMode = useAppStore((s) => s.isPreviewMode);
+  const nohesiSettings = useAppStore((s) => s.config.nohesiSettings);
+  const localPerf = useAppStore((s) => s.config.localPerformance);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
 
   const meta = SERVER_STATUS_META[serverState.status];
+  const activePresetId = detectActivePreset(nohesiSettings);
+  const activePreset = getGameplayPreset(activePresetId);
+
+  const presetTone: BadgeTone = activePreset ? activePreset.accent : 'slate';
+  const presetLabel = activePreset ? activePreset.label : 'Personalizado';
 
   const handleMinimize = () => {
     window.nohesi?.window.minimize();
@@ -33,18 +41,24 @@ export const TitleBar: React.FC = () => {
   };
 
   return (
-    <header className="app-drag flex h-11 shrink-0 items-center justify-between border-b border-[#242C3D] bg-[#0B0D12]/95 px-3 select-none">
+    <header className="app-drag glass-chrome relative z-20 flex h-11 shrink-0 items-center justify-between border-b border-slate-400/15 px-3 select-none">
+      {/* Subtle neon hairline highlight at very bottom */}
+      <div className="pointer-events-none absolute right-0 bottom-0 left-0 h-px bg-gradient-to-r from-transparent via-[#00E5FF]/35 to-transparent" />
+
       {/* Brand mark */}
       <div className="flex items-center gap-2.5">
-        <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#00E5FF]/40 bg-gradient-to-br from-[#00E5FF]/20 via-[#12161F] to-[#FF2E55]/20 shadow-sm shadow-[#00E5FF]/15">
+        <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#00E5FF]/40 bg-gradient-to-br from-[#00E5FF]/25 via-[#A855F7]/15 to-[#FF2E55]/25 shadow-sm shadow-[#00E5FF]/20">
           <Gauge className="h-4 w-4 text-[#00E5FF]" />
         </div>
         <div className="flex items-baseline gap-2">
-          <span className="text-sm font-bold tracking-tight text-slate-100">
+          <span className="text-sm font-extrabold tracking-tight text-slate-100">
             NO<span className="text-[#00E5FF]">HESI</span>
           </span>
-          <span className="hidden text-[10px] font-semibold tracking-widest text-slate-400 uppercase sm:inline">
-            BeamNG Multiplayer Launcher
+          <span className="telemetry-num rounded border border-[#A855F7]/35 bg-[#A855F7]/14 px-1.5 py-0.5 text-[9px] font-bold tracking-wider text-[#C084FC]">
+            v2.0
+          </span>
+          <span className="hidden text-[10px] font-semibold tracking-widest text-slate-400 uppercase md:inline">
+            Night Highway · BeamNG Launcher
           </span>
         </div>
 
@@ -55,9 +69,32 @@ export const TitleBar: React.FC = () => {
         )}
       </div>
 
-      {/* Center / right telemetry pill + Windows controls */}
+      {/* Center / right telemetry pills + Windows controls */}
       <div className="app-no-drag flex items-center gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
+          {localPerf.useVulkan && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('settings')}
+              title="Modo Vulkan (-gfx vk) ativo — clicar para ajustar Performance"
+              className="hidden items-center gap-1 rounded-full border border-[#A855F7]/40 bg-[#A855F7]/15 px-2 py-0.5 text-[10px] font-bold tracking-wide text-[#C084FC] transition-colors hover:brightness-125 lg:inline-flex"
+            >
+              <Zap className="h-2.5 w-2.5" />
+              <span>VULKAN</span>
+            </button>
+          )}
+
+          <div className="hidden sm:block">
+            <StatusBadge
+              label={presetLabel}
+              tone={presetTone}
+              size="xs"
+              icon={<Flame className="h-3 w-3" />}
+              onClick={() => setActiveTab('settings')}
+              title="Preset de Tráfego ativo — clicar para personalizar"
+            />
+          </div>
+
           <StatusBadge
             label={meta.label}
             tone={meta.tone}
@@ -71,7 +108,7 @@ export const TitleBar: React.FC = () => {
             <button
               type="button"
               onClick={() => setActiveTab('console')}
-              className="telemetry-num hidden items-center gap-1 rounded-full border border-[#242C3D] bg-[#12161F] px-2 py-0.5 text-[11px] text-slate-300 transition-colors hover:border-[#00E5FF]/40 hover:text-[#00E5FF] sm:inline-flex"
+              className="telemetry-num hidden items-center gap-1 rounded-full border border-slate-400/20 bg-[#101521]/90 px-2 py-0.5 text-[11px] text-slate-300 transition-colors hover:border-[#00E5FF]/45 hover:text-[#00E5FF] sm:inline-flex"
               title="Jogadores ativos no servidor"
             >
               <Users className="h-3 w-3 text-[#00E5FF]" />
@@ -80,7 +117,7 @@ export const TitleBar: React.FC = () => {
           )}
         </div>
 
-        <div className="mx-1 h-4 w-px bg-[#242C3D]" />
+        <div className="mx-1 h-4 w-px bg-slate-400/20" />
 
         {/* Native-style Windows caption controls */}
         <div className="flex items-center">
@@ -88,7 +125,7 @@ export const TitleBar: React.FC = () => {
             type="button"
             onClick={handleMinimize}
             aria-label="Minimizar"
-            className="flex h-8 w-9 items-center justify-center rounded text-slate-400 transition-colors hover:bg-[#191F2C] hover:text-slate-100"
+            className="flex h-8 w-9 items-center justify-center rounded text-slate-400 transition-colors hover:bg-[#171E2F] hover:text-slate-100"
           >
             <Minus className="h-3.5 w-3.5" />
           </button>
@@ -96,7 +133,7 @@ export const TitleBar: React.FC = () => {
             type="button"
             onClick={handleMaximize}
             aria-label="Maximizar ou Restaurar"
-            className="flex h-8 w-9 items-center justify-center rounded text-slate-400 transition-colors hover:bg-[#191F2C] hover:text-slate-100"
+            className="flex h-8 w-9 items-center justify-center rounded text-slate-400 transition-colors hover:bg-[#171E2F] hover:text-slate-100"
           >
             <Square className="h-3 w-3" />
           </button>

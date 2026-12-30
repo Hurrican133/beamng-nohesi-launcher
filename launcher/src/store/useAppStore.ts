@@ -3,7 +3,11 @@ import type {
   AppPaths,
   DetectionResult,
   DownloadProgress,
+  GameplayPresetId,
+  ImportMapResult,
+  InstalledMapInfo,
   InviteMethod,
+  LocalPerformanceSettings,
   LogEntry,
   ModSyncResult,
   ModSyncStatus,
@@ -17,6 +21,14 @@ import type {
   SetUpdateRepoResult,
   UpdateState,
 } from '../types/ipc';
+import {
+  BUILTIN_MAPS,
+  DEFAULT_LOCAL_PERFORMANCE,
+  DEFAULT_NOHESI_SETTINGS,
+  detectActivePreset,
+  getGameplayPreset,
+  getStarterVehicleLabel,
+} from '../constants/presets';
 
 export type NavTab = 'home' | 'console' | 'settings' | 'setup';
 
@@ -27,49 +39,32 @@ export interface ToastItem {
   message?: string;
 }
 
-export const MAP_PRESETS = [
-  {
-    id: 'west_coast_usa',
-    label: 'West Coast USA',
-    subtitle: 'Autoestrada + Cidade · Recomendado',
-    mapPath: '/levels/west_coast_usa/info.json',
-    badge: 'Recomendado',
-    accent: 'cyan' as const,
-  },
-  {
-    id: 'italy',
-    label: 'Italy',
-    subtitle: 'Autoestrada Costeira & Túneis',
-    mapPath: '/levels/italy/info.json',
-    badge: 'Costeira',
-    accent: 'amber' as const,
-  },
-  {
-    id: 'hirochi_raceway',
-    label: 'Hirochi Raceway',
-    subtitle: 'Circuito Rápido & Treino Técnico',
-    mapPath: '/levels/hirochi_raceway/info.json',
-    badge: 'Pista',
-    accent: 'crimson' as const,
-  },
-  {
-    id: 'custom',
-    label: 'Mapa Custom',
-    subtitle: 'Shutoko / C1 / Mod personalizado',
-    mapPath: '',
-    badge: 'Custom',
-    accent: 'slate' as const,
-  },
-];
+export const MAP_PRESETS = BUILTIN_MAPS;
 
-export function resolveMapDisplayName(settings: NoHesiSettings): string {
+export function resolveMapDisplayName(
+  settings: NoHesiSettings,
+  installedMaps: InstalledMapInfo[] = []
+): string {
   if (settings.mapId === 'custom') {
     const trimmed = settings.customMapPath.trim();
-    if (!trimmed) return 'Mapa Custom';
+    if (!trimmed) return 'Shutoko / Mapa Custom';
+    const matchedInstalled = installedMaps.find(
+      (m) => m.levelPath.toLowerCase() === trimmed.toLowerCase()
+    );
+    if (matchedInstalled) {
+      return matchedInstalled.title;
+    }
     const match = trimmed.match(/\/levels\/([^/]+)\//i);
-    return match ? `Custom · ${match[1]}` : `Custom · ${trimmed}`;
+    if (match) {
+      const slug = match[1];
+      if (/shuto|shutoko|c1|tokyo|wangan|srp/i.test(slug)) {
+        return `Shutoko · ${slug}`;
+      }
+      return `Custom · ${slug}`;
+    }
+    return `Custom · ${trimmed}`;
   }
-  const found = MAP_PRESETS.find((p) => p.id === settings.mapId);
+  const found = BUILTIN_MAPS.find((p) => p.id === settings.mapId);
   return found ? found.label : settings.mapId;
 }
 
@@ -86,6 +81,33 @@ export function getInviteMethodTone(
   if (method === 'upnp-public') return 'emerald';
   if (method === 'radmin' || method === 'tailscale' || method === 'zerotier') return 'cyan';
   return 'amber';
+}
+
+function normalizeConfig(raw: PersistedAppConfig): PersistedAppConfig {
+  const mergedNoHesi: NoHesiSettings = {
+    ...DEFAULT_NOHESI_SETTINGS,
+    ...raw.nohesiSettings,
+    autoSpawnTraffic: raw.nohesiSettings?.autoSpawnTraffic ?? true,
+    smartTrafficVariance: raw.nohesiSettings?.smartTrafficVariance ?? true,
+    smartTrafficRecycle: raw.nohesiSettings?.smartTrafficRecycle ?? true,
+    simpleTrafficVehicles: raw.nohesiSettings?.simpleTrafficVehicles ?? false,
+    starterVehicleEnabled: raw.nohesiSettings?.starterVehicleEnabled ?? true,
+    starterVehicleModel: raw.nohesiSettings?.starterVehicleModel || 'etkc',
+    starterVehicleConfig: raw.nohesiSettings?.starterVehicleConfig ?? '',
+    activeSpawnZoneId: raw.nohesiSettings?.activeSpawnZoneId || 'default',
+  };
+  mergedNoHesi.presetId = detectActivePreset(mergedNoHesi);
+
+  const mergedPerf: LocalPerformanceSettings = {
+    ...DEFAULT_LOCAL_PERFORMANCE,
+    ...(raw.localPerformance ?? {}),
+  };
+
+  return {
+    ...raw,
+    nohesiSettings: mergedNoHesi,
+    localPerformance: mergedPerf,
+  };
 }
 
 const DEFAULT_CONFIG: PersistedAppConfig = {
@@ -106,20 +128,8 @@ const DEFAULT_CONFIG: PersistedAppConfig = {
     isPrivate: true,
     debug: false,
   },
-  nohesiSettings: {
-    mapId: 'west_coast_usa',
-    customMapPath: '/levels/shutoko_revival_project/info.json',
-    trafficCount: 12,
-    trafficSpeedKmh: 110,
-    trafficRisk: 0.55,
-    trafficAiMode: 'traffic',
-    autoSpawnTraffic: true,
-    minScoreSpeedKmh: 80,
-    nearMissDistanceM: 2.6,
-    closeCallDistanceM: 1.6,
-    multiplierDecaySec: 5.0,
-    crashResetsCombo: true,
-  },
+  nohesiSettings: { ...DEFAULT_NOHESI_SETTINGS },
+  localPerformance: { ...DEFAULT_LOCAL_PERFORMANCE },
   recentServers: [],
   updateRepo: '',
 };
@@ -183,7 +193,7 @@ const PREVIEW_NETWORK_STATUS: NetworkStatus = {
 const DEFAULT_UPDATE_STATE: UpdateState = {
   status: 'not-configured',
   repo: '',
-  currentVersion: '1.0.0',
+  currentVersion: '2.0.0',
   downloadPercent: 0,
   downloadedBytes: 0,
   totalBytes: 0,
@@ -194,7 +204,7 @@ const DEFAULT_UPDATE_STATE: UpdateState = {
 const PREVIEW_CONFIG: PersistedAppConfig = {
   paths: {
     beamngInstallDir: 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\BeamNG.drive',
-    beamngUserDir: 'C:\\Users\\Jogador\\AppData\\Local\\BeamNG.drive\\0.34',
+    beamngUserDir: 'C:\\Users\\Jogador\\AppData\\Local\\BeamNG.drive\\0.41',
     beammpLauncherExe: 'C:\\Users\\Jogador\\AppData\\Roaming\\BeamMP-Launcher\\BeamMP-Launcher.exe',
     beammpServerExe: 'C:\\BeamMP-Server\\BeamMP-Server.exe',
   },
@@ -209,7 +219,8 @@ const PREVIEW_CONFIG: PersistedAppConfig = {
     isPrivate: true,
     debug: false,
   },
-  nohesiSettings: { ...DEFAULT_CONFIG.nohesiSettings },
+  nohesiSettings: { ...DEFAULT_NOHESI_SETTINGS },
+  localPerformance: { ...DEFAULT_LOCAL_PERFORMANCE },
   recentServers: [
     {
       id: 'srv-1',
@@ -227,7 +238,7 @@ const PREVIEW_CONFIG: PersistedAppConfig = {
     },
   ],
   lastModSyncAt: Date.now() - 1000 * 60 * 8,
-  updateRepo: '',
+  updateRepo: 'Hurrican133/beamng-nohesi-launcher',
 };
 
 const PREVIEW_DETECTION: DetectionResult = {
@@ -239,7 +250,7 @@ const PREVIEW_DETECTION: DetectionResult = {
   beamngUserDir: {
     found: true,
     path: PREVIEW_CONFIG.paths.beamngUserDir,
-    detail: 'Versão 0.34',
+    detail: 'Versão 0.41',
   },
   beammpLauncherExe: {
     found: true,
@@ -264,7 +275,7 @@ const PREVIEW_MOD_STATUS: ModSyncStatus = {
   },
   beamngSoloZip: {
     exists: true,
-    path: 'C:\\Users\\Jogador\\AppData\\Local\\BeamNG.drive\\0.34\\mods\\NoHesi.zip',
+    path: 'C:\\Users\\Jogador\\AppData\\Local\\BeamNG.drive\\0.41\\mods\\NoHesi.zip',
   },
   inSync: true,
   lastSyncedAt: Date.now() - 1000 * 60 * 8,
@@ -317,44 +328,62 @@ const PREVIEW_LOGS: LogEntry[] = [
     id: 1,
     ts: Date.now() - 60000,
     stream: 'system',
-    line: '[Launcher] Modo Preview ativo (fora do Electron) — dados demonstrativos carregados.',
+    line: '[Launcher] Modo Preview v2.0 ativo (fora do Electron) — dados demonstrativos carregados.',
   },
   {
     id: 2,
     ts: Date.now() - 54000,
     stream: 'stdout',
-    line: '[INFO] BeamMP Server v3.4.0 iniciado na porta 30814 (UDP/TCP).',
+    line: '[INFO] BeamMP Server v3.5.0 iniciado na porta 30814 (UDP/TCP).',
   },
   {
     id: 3,
     ts: Date.now() - 48000,
     stream: 'stdout',
-    line: '[NoHesi] Plugin carregado: mapa=/levels/west_coast_usa/info.json | tráfego=12 carros @ 110 km/h',
+    line: '[NoHesi] Plugin v2.0 carregado: preset=nohesi_classic | mapa=/levels/west_coast_usa/info.json | tráfego=12 carros @ 110 km/h',
   },
   {
     id: 4,
     ts: Date.now() - 32000,
     stream: 'stdout',
-    line: '[INFO] David_PT conectou-se ao servidor.',
+    line: '[INFO] David_PT conectou-se ao servidor (Slot #0 · etkc).',
   },
   {
     id: 5,
     ts: Date.now() - 18000,
     stream: 'stdout',
-    line: '[INFO] TiagoM3 conectou-se ao servidor.',
+    line: '[NoHesi] THREAD THE NEEDLE! TiagoM3 +3.100 pts (x4.2 @ 205 km/h)',
   },
   {
     id: 6,
     ts: Date.now() - 7000,
     stream: 'stdout',
-    line: '[NoHesi] CLOSE CALL! David_PT +2.450 pts (x4.8 @ 214 km/h)',
+    line: '[NoHesi] SPEED DEMON! David_PT +4.850 pts (x6.4 @ 248 km/h)',
   },
 ];
 
 const PREVIEW_NEAR_MISSES: NearMissEvent[] = [
   {
+    id: 105,
+    ts: Date.now() - 5000,
+    playerName: 'David_PT',
+    kind: 'speed_demon',
+    points: 4850,
+    multiplier: 6.4,
+    speedKmh: 248,
+  },
+  {
+    id: 104,
+    ts: Date.now() - 12000,
+    playerName: 'TiagoM3',
+    kind: 'thread_needle',
+    points: 3100,
+    multiplier: 4.2,
+    speedKmh: 205,
+  },
+  {
     id: 103,
-    ts: Date.now() - 7000,
+    ts: Date.now() - 21000,
     playerName: 'David_PT',
     kind: 'close_call',
     points: 2450,
@@ -363,20 +392,20 @@ const PREVIEW_NEAR_MISSES: NearMissEvent[] = [
   },
   {
     id: 102,
-    ts: Date.now() - 19000,
-    playerName: 'TiagoM3',
-    kind: 'near_miss',
-    points: 1180,
-    multiplier: 3.4,
-    speedKmh: 189,
+    ts: Date.now() - 33000,
+    playerName: 'KikoGT3',
+    kind: 'wrong_way',
+    points: 1840,
+    multiplier: 3.1,
+    speedKmh: 176,
   },
   {
     id: 101,
-    ts: Date.now() - 34000,
-    playerName: 'KikoGT3',
+    ts: Date.now() - 47000,
+    playerName: 'TiagoM3',
     kind: 'near_miss',
-    points: 720,
-    multiplier: 2.1,
+    points: 980,
+    multiplier: 2.4,
     speedKmh: 162,
   },
 ];
@@ -409,6 +438,9 @@ interface AppStoreState {
   logs: LogEntry[];
   nearMissFeed: NearMissEvent[];
   toasts: ToastItem[];
+  installedMaps: InstalledMapInfo[];
+  importingMap: boolean;
+  savingPerf: boolean;
 
   setActiveTab: (tab: NavTab) => void;
   addToast: (toast: Omit<ToastItem, 'id'>) => void;
@@ -435,6 +467,18 @@ interface AppStoreState {
     syncAfter?: boolean
   ) => Promise<boolean>;
   syncMod: () => Promise<ModSyncResult | null>;
+
+  // v2.0 Quick Presets, Maps, Starter Car & Local Performance
+  applyGameplayPreset: (presetId: GameplayPresetId, syncAfter?: boolean) => Promise<boolean>;
+  selectMapPreset: (mapId: string, customLevelPath?: string) => Promise<boolean>;
+  setStarterVehicle: (
+    model: string,
+    configName?: string,
+    enabled?: boolean
+  ) => Promise<boolean>;
+  saveLocalPerformance: (patch: Partial<LocalPerformanceSettings>) => Promise<boolean>;
+  refreshInstalledMaps: () => Promise<InstalledMapInfo[]>;
+  importMapZip: (zipPath?: string) => Promise<ImportMapResult | null>;
 
   startServer: (navigateToConsole?: boolean) => Promise<boolean>;
   stopServer: () => Promise<boolean>;
@@ -484,6 +528,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   logs: [],
   nearMissFeed: [],
   toasts: [],
+  installedMaps: [],
+  importingMap: false,
+  savingPerf: false,
 
   setActiveTab: (tab) => set({ activeTab: tab }),
 
@@ -511,7 +558,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       set({
         isInitialized: true,
         isPreviewMode: true,
-        config: PREVIEW_CONFIG,
+        config: normalizeConfig(PREVIEW_CONFIG),
         detection: PREVIEW_DETECTION,
         modStatus: PREVIEW_MOD_STATUS,
         serverState: PREVIEW_SERVER_STATE,
@@ -519,6 +566,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         updateState: DEFAULT_UPDATE_STATE,
         logs: PREVIEW_LOGS,
         nearMissFeed: PREVIEW_NEAR_MISSES,
+        installedMaps: [],
       });
       return;
     }
@@ -540,7 +588,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     const unsubNearMiss = api.server.onNearMiss((ev) => {
       set((state) => ({
-        nearMissFeed: [ev, ...state.nearMissFeed].slice(0, 30),
+        nearMissFeed: [ev, ...state.nearMissFeed].slice(0, 35),
       }));
     });
 
@@ -573,15 +621,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     };
 
     try {
-      let config = await api.config.get();
-      config = {
-        ...config,
-        nohesiSettings: {
-          ...DEFAULT_CONFIG.nohesiSettings,
-          ...config.nohesiSettings,
-          autoSpawnTraffic: config.nohesiSettings.autoSpawnTraffic ?? true,
-        },
-      };
+      let config = normalizeConfig(await api.config.get());
       const allPathsEmpty =
         !config.paths.beamngInstallDir &&
         !config.paths.beamngUserDir &&
@@ -591,23 +631,25 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       let detection: DetectionResult;
       if (allPathsEmpty) {
         const detected = await api.setup.autoDetect();
-        config = await api.config.savePaths(detected.paths);
+        config = normalizeConfig(await api.config.savePaths(detected.paths));
         detection = detected.status;
       } else {
         detection = await api.setup.checkPaths(config.paths);
       }
 
-      const [modStatus, serverState, logs, lanIp, updateState, networkStatus] = await Promise.all([
-        api.mod.getStatus(),
-        api.server.getState(),
-        api.server.getLogs(),
-        api.game.getLanIp(),
-        api.updater.getState(),
-        api.network.getStatus().catch(() => ({
-          ...EMPTY_NETWORK_STATUS,
-          port: config.serverConfig.port,
-        })),
-      ]);
+      const [modStatus, serverState, logs, lanIp, updateState, networkStatus, installedMaps] =
+        await Promise.all([
+          api.mod.getStatus(),
+          api.server.getState(),
+          api.server.getLogs(),
+          api.game.getLanIp(),
+          api.updater.getState(),
+          api.network.getStatus().catch(() => ({
+            ...EMPTY_NETWORK_STATUS,
+            port: config.serverConfig.port,
+          })),
+          api.maps ? api.maps.listInstalled().catch(() => []) : Promise.resolve([]),
+        ]);
 
       set({
         isInitialized: true,
@@ -617,6 +659,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         modStatus,
         updateState,
         networkStatus,
+        installedMaps,
         serverState: {
           ...serverState,
           lanAddress: serverState.lanAddress || lanIp || '127.0.0.1',
@@ -652,9 +695,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }
 
       const { paths, status } = await api.setup.autoDetect();
-      const updated = await api.config.savePaths(paths);
-      const modStatus = await api.mod.getStatus();
-      set({ config: updated, detection: status, modStatus });
+      const updated = normalizeConfig(await api.config.savePaths(paths));
+      const [modStatus, installedMaps] = await Promise.all([
+        api.mod.getStatus(),
+        api.maps ? api.maps.listInstalled().catch(() => get().installedMaps) : Promise.resolve(get().installedMaps),
+      ]);
+      set({ config: updated, detection: status, modStatus, installedMaps });
 
       const foundCount = Object.values(status).filter((item) => item.found).length;
       get().addToast({
@@ -688,12 +734,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       return;
     }
 
-    const updated = await api.config.savePaths(paths);
-    const [detection, modStatus] = await Promise.all([
+    const updated = normalizeConfig(await api.config.savePaths(paths));
+    const [detection, modStatus, installedMaps] = await Promise.all([
       api.setup.checkPaths(updated.paths),
       api.mod.getStatus(),
+      api.maps ? api.maps.listInstalled().catch(() => get().installedMaps) : Promise.resolve(get().installedMaps),
     ]);
-    set({ config: updated, detection, modStatus });
+    set({ config: updated, detection, modStatus, installedMaps });
   },
 
   browseAndSetPath: async (field, kind, title) => {
@@ -772,12 +819,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           ...get().config.paths,
           beammpServerExe: res.path,
         };
-        const updated = await api.config.savePaths(nextPaths);
-        const [detection, modStatus] = await Promise.all([
+        const updated = normalizeConfig(await api.config.savePaths(nextPaths));
+        const [detection, modStatus, installedMaps] = await Promise.all([
           api.setup.checkPaths(updated.paths),
           api.mod.getStatus(),
+          api.maps ? api.maps.listInstalled().catch(() => get().installedMaps) : Promise.resolve(get().installedMaps),
         ]);
-        set({ config: updated, detection, modStatus });
+        set({ config: updated, detection, modStatus, installedMaps });
         get().addToast({
           kind: 'success',
           title: 'BeamMP-Server.exe instalado com sucesso!',
@@ -816,9 +864,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   saveAllSettings: async (serverConfig, nohesiSettings, syncAfter = false) => {
     const api = window.nohesi;
+    const normalizedSettings: NoHesiSettings = {
+      ...nohesiSettings,
+      presetId: detectActivePreset(nohesiSettings),
+    };
     const syncedServerConfig: ServerConfig = {
       ...serverConfig,
-      map: resolveMapJsonPath(nohesiSettings),
+      map: resolveMapJsonPath(normalizedSettings),
     };
 
     set((s) => ({ isBusy: { ...s.isBusy, saving: true } }));
@@ -828,7 +880,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           config: {
             ...s.config,
             serverConfig: syncedServerConfig,
-            nohesiSettings,
+            nohesiSettings: normalizedSettings,
           },
           serverState: {
             ...s.serverState,
@@ -852,7 +904,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }
 
       await api.config.saveServerConfig(syncedServerConfig);
-      const updated = await api.config.saveNoHesiSettings(nohesiSettings);
+      const updated = normalizeConfig(
+        await api.config.saveNoHesiSettings(normalizedSettings)
+      );
       const latestNetwork = await api.network.getStatus().catch(() => get().networkStatus);
       set((s) => ({
         config: updated,
@@ -883,6 +937,336 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       return false;
     } finally {
       set((s) => ({ isBusy: { ...s.isBusy, saving: false } }));
+    }
+  },
+
+  applyGameplayPreset: async (presetId, syncAfter = false) => {
+    const preset = getGameplayPreset(presetId);
+    if (!preset) return false;
+
+    const current = get().config;
+    const nextSettings: NoHesiSettings = {
+      ...current.nohesiSettings,
+      ...preset.values,
+      presetId: preset.id,
+    };
+
+    const api = window.nohesi;
+    set((s) => ({ isBusy: { ...s.isBusy, saving: true } }));
+    try {
+      if (!api) {
+        set((s) => ({
+          config: {
+            ...s.config,
+            nohesiSettings: nextSettings,
+          },
+        }));
+        if (syncAfter) {
+          await get().syncMod();
+        } else {
+          get().addToast({
+            kind: 'success',
+            title: `Preset ${preset.label} aplicado`,
+            message: `${preset.values.trafficCount} carros @ ${preset.values.trafficSpeedKmh} km/h · Risco ${preset.values.trafficRisk.toFixed(2)}`,
+          });
+        }
+        return true;
+      }
+
+      const updated = normalizeConfig(await api.config.saveNoHesiSettings(nextSettings));
+      set({ config: updated });
+
+      if (syncAfter) {
+        await get().syncMod();
+      } else {
+        get().addToast({
+          kind: 'success',
+          title: `Preset ${preset.label} aplicado`,
+          message: `${preset.values.trafficCount} carros @ ${preset.values.trafficSpeedKmh} km/h · Sincroniza ao iniciar a sala.`,
+        });
+      }
+      return true;
+    } catch (err) {
+      get().addToast({
+        kind: 'error',
+        title: 'Erro ao aplicar preset',
+        message: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    } finally {
+      set((s) => ({ isBusy: { ...s.isBusy, saving: false } }));
+    }
+  },
+
+  selectMapPreset: async (mapId, customLevelPath) => {
+    const current = get().config;
+    const nextSettings: NoHesiSettings = {
+      ...current.nohesiSettings,
+      mapId,
+      customMapPath:
+        customLevelPath !== undefined ? customLevelPath : current.nohesiSettings.customMapPath,
+      activeSpawnZoneId: 'default',
+    };
+    const nextServerConfig: ServerConfig = {
+      ...current.serverConfig,
+      map: resolveMapJsonPath(nextSettings),
+    };
+
+    const api = window.nohesi;
+    try {
+      if (!api) {
+        set((s) => ({
+          config: {
+            ...s.config,
+            nohesiSettings: nextSettings,
+            serverConfig: nextServerConfig,
+          },
+        }));
+        get().addToast({
+          kind: 'success',
+          title: `Mapa selecionado: ${resolveMapDisplayName(nextSettings, get().installedMaps)}`,
+          message: nextServerConfig.map,
+        });
+        return true;
+      }
+
+      await api.config.saveServerConfig(nextServerConfig);
+      const updated = normalizeConfig(await api.config.saveNoHesiSettings(nextSettings));
+      set({ config: updated });
+      get().addToast({
+        kind: 'success',
+        title: `Mapa selecionado: ${resolveMapDisplayName(updated.nohesiSettings, get().installedMaps)}`,
+        message: updated.serverConfig.map,
+      });
+      return true;
+    } catch (err) {
+      get().addToast({
+        kind: 'error',
+        title: 'Erro ao selecionar mapa',
+        message: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    }
+  },
+
+  setStarterVehicle: async (model, configName, enabled) => {
+    const current = get().config;
+    const nextSettings: NoHesiSettings = {
+      ...current.nohesiSettings,
+      starterVehicleModel: model,
+      starterVehicleConfig:
+        configName !== undefined ? configName : current.nohesiSettings.starterVehicleConfig,
+      starterVehicleEnabled:
+        enabled !== undefined ? enabled : current.nohesiSettings.starterVehicleEnabled,
+    };
+
+    const api = window.nohesi;
+    try {
+      if (!api) {
+        set((s) => ({
+          config: {
+            ...s.config,
+            nohesiSettings: nextSettings,
+          },
+        }));
+        get().addToast({
+          kind: 'success',
+          title: nextSettings.starterVehicleEnabled
+            ? `Carro inicial: ${getStarterVehicleLabel(nextSettings.starterVehicleModel)}`
+            : 'Carro inicial automático desativado',
+        });
+        return true;
+      }
+
+      const updated = normalizeConfig(await api.config.saveNoHesiSettings(nextSettings));
+      set({ config: updated });
+      get().addToast({
+        kind: 'success',
+        title: updated.nohesiSettings.starterVehicleEnabled
+          ? `Carro inicial: ${getStarterVehicleLabel(updated.nohesiSettings.starterVehicleModel)}`
+          : 'Carro inicial automático desativado',
+      });
+      return true;
+    } catch (err) {
+      get().addToast({
+        kind: 'error',
+        title: 'Erro ao guardar carro inicial',
+        message: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    }
+  },
+
+  saveLocalPerformance: async (patch) => {
+    const current = get().config.localPerformance;
+    const merged: LocalPerformanceSettings = {
+      ...current,
+      ...patch,
+      targetFps: Math.min(60, Math.max(25, Math.round(patch.targetFps ?? current.targetFps))),
+      localMaxTraffic:
+        (patch.localMaxTraffic ?? current.localMaxTraffic) <= 0
+          ? 0
+          : Math.min(24, Math.max(4, Math.round(patch.localMaxTraffic ?? current.localMaxTraffic))),
+    };
+
+    const api = window.nohesi;
+    set({ savingPerf: true });
+    try {
+      if (!api) {
+        set((s) => ({
+          config: {
+            ...s.config,
+            localPerformance: merged,
+          },
+        }));
+        get().addToast({
+          kind: 'success',
+          title: 'Performance local atualizada (Preview)',
+          message: merged.useVulkan
+            ? `Vulkan ON · Auto-FPS ${merged.adaptiveFpsEnabled ? `${merged.targetFps} FPS` : 'OFF'}`
+            : `DirectX11 · Auto-FPS ${merged.adaptiveFpsEnabled ? `${merged.targetFps} FPS` : 'OFF'}`,
+        });
+        return true;
+      }
+
+      const updated = normalizeConfig(await api.config.saveLocalPerformance(merged));
+      set({ config: updated });
+      get().addToast({
+        kind: 'success',
+        title: 'Performance local guardada',
+        message: 'Aplicada apenas no teu PC (sem afetar a sala dos teus amigos).',
+      });
+      return true;
+    } catch (err) {
+      get().addToast({
+        kind: 'error',
+        title: 'Erro ao guardar performance local',
+        message: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    } finally {
+      set({ savingPerf: false });
+    }
+  },
+
+  refreshInstalledMaps: async () => {
+    const api = window.nohesi;
+    if (!api || !api.maps) {
+      return get().installedMaps;
+    }
+    try {
+      const maps = await api.maps.listInstalled();
+      set({ installedMaps: maps });
+      return maps;
+    } catch {
+      return get().installedMaps;
+    }
+  },
+
+  importMapZip: async (zipPath) => {
+    const api = window.nohesi;
+    if (get().importingMap) return null;
+
+    set({ importingMap: true });
+    try {
+      if (!api || !api.maps) {
+        await new Promise((r) => window.setTimeout(r, 420));
+        const mockMap: InstalledMapInfo = {
+          id: 'shutoko_revival_project',
+          title: 'Shuto Expressway (C1 / Wangan)',
+          levelPath: '/levels/shutoko_revival_project/info.json',
+          zipName: 'shutoko_revival_project.zip',
+          sourcePath: 'C:\\Downloads\\shutoko_revival_project.zip',
+          inServerClient: true,
+          inBeamngMods: true,
+          isShutoko: true,
+          spawnPoints: [
+            { objectname: 'tatsumi_pa', title: 'Tatsumi PA' },
+            { objectname: 'shibaura_pa', title: 'Shibaura PA' },
+            { objectname: 'daikoku_pa', title: 'Daikoku PA' },
+          ],
+        };
+        set((s) => ({
+          installedMaps: [
+            mockMap,
+            ...s.installedMaps.filter((m) => m.levelPath !== mockMap.levelPath),
+          ],
+        }));
+        await get().selectMapPreset('custom', mockMap.levelPath);
+        get().addToast({
+          kind: 'success',
+          title: 'Mapa Shutoko importado! (Preview)',
+          message: 'Instalado em Resources/Client e BeamNG/mods — pronto a jogar.',
+        });
+        return {
+          ok: true,
+          map: mockMap,
+          copiedTargets: ['Resources/Client/shutoko_revival_project.zip', 'mods/shutoko_revival_project.zip'],
+          warnings: [],
+        };
+      }
+
+      const result = zipPath
+        ? await api.maps.importZipPath(zipPath)
+        : await api.maps.browseAndImportZip();
+
+      if (!result.ok) {
+        const isCancel =
+          !result.error || /cancel/i.test(result.error);
+        if (!isCancel) {
+          get().addToast({
+            kind: 'error',
+            title: 'Falha ao importar mapa (.zip)',
+            message: result.error,
+          });
+        }
+        return result;
+      }
+
+      const refreshedMaps = await api.maps.listInstalled().catch(() => {
+        const existing = get().installedMaps;
+        return result.map
+          ? [result.map, ...existing.filter((m) => m.levelPath !== result.map!.levelPath)]
+          : existing;
+      });
+      set({ installedMaps: refreshedMaps });
+
+      if (result.map) {
+        const current = get().config;
+        const nextSettings: NoHesiSettings = {
+          ...current.nohesiSettings,
+          mapId: 'custom',
+          customMapPath: result.map.levelPath,
+          activeSpawnZoneId: 'default',
+        };
+        const nextServer: ServerConfig = {
+          ...current.serverConfig,
+          map: result.map.levelPath,
+        };
+        await api.config.saveServerConfig(nextServer);
+        const updated = normalizeConfig(await api.config.saveNoHesiSettings(nextSettings));
+        set({ config: updated });
+
+        get().addToast({
+          kind: result.warnings.length > 0 ? 'warning' : 'success',
+          title: `Mapa "${result.map.title}" importado e selecionado!`,
+          message:
+            result.warnings.length > 0
+              ? `${result.copiedTargets.length} destino(s) instalado(s). Aviso: ${result.warnings[0]}`
+              : `Instalado em ${result.copiedTargets.length} destino(s) (${result.map.levelPath}).`,
+        });
+      }
+
+      return result;
+    } catch (err) {
+      get().addToast({
+        kind: 'error',
+        title: 'Erro ao importar mapa (.zip)',
+        message: err instanceof Error ? err.message : String(err),
+      });
+      return null;
+    } finally {
+      set({ importingMap: false });
     }
   },
 
@@ -918,8 +1302,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       set({ modStatus: result.status });
 
       if (result.ok) {
-        const refreshed = await api.config.get();
-        set({ config: refreshed });
+        const [refreshed, installedMaps] = await Promise.all([
+          api.config.get(),
+          api.maps ? api.maps.listInstalled().catch(() => get().installedMaps) : Promise.resolve(get().installedMaps),
+        ]);
+        set({ config: normalizeConfig(refreshed), installedMaps });
         get().addToast({
           kind: result.warnings.length > 0 ? 'warning' : 'success',
           title: 'Mod sincronizado!',
@@ -1327,6 +1714,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const api = window.nohesi;
     set((s) => ({ isBusy: { ...s.isBusy, launchingGame: true } }));
     try {
+      const useVulkan = get().config.localPerformance.useVulkan;
       if (!api) {
         if (connectAddress && navigator.clipboard) {
           await navigator.clipboard.writeText(connectAddress).catch(() => {});
@@ -1335,8 +1723,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           kind: 'success',
           title: connectAddress ? 'IP copiado & BeamMP simulado' : 'BeamMP simulado (Preview)',
           message: connectAddress
-            ? `Cola ${connectAddress} no Direct Connect do BeamMP.`
-            : 'BeamMP-Launcher.exe seria iniciado aqui.',
+            ? `Cola ${connectAddress} no Direct Connect do BeamMP${useVulkan ? ' (Modo Vulkan -gfx vk)' : ''}.`
+            : `BeamMP-Launcher.exe seria iniciado aqui${useVulkan ? ' com Vulkan (-gfx vk)' : ''}.`,
         });
         return;
       }
@@ -1350,8 +1738,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             : 'BeamMP-Launcher iniciado!',
           message:
             res.copiedToClipboard && connectAddress
-              ? `Cola ${connectAddress} em Multiplayer → Direct Connect (Ctrl+V).`
-              : undefined,
+              ? `Cola ${connectAddress} em Multiplayer → Direct Connect (Ctrl+V).${useVulkan ? ' · Vulkan ativo' : ''}`
+              : useVulkan
+                ? 'Modo Vulkan (-gfx vk) ativado.'
+                : undefined,
         });
       } else {
         get().addToast({
@@ -1369,11 +1759,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const api = window.nohesi;
     set((s) => ({ isBusy: { ...s.isBusy, launchingGame: true } }));
     try {
+      const useVulkan = get().config.localPerformance.useVulkan;
       if (!api) {
         get().addToast({
           kind: 'success',
           title: 'Modo Solo iniciado (Preview)',
-          message: 'NoHesi.zip sincronizado para BeamNG/mods e jogo lançado.',
+          message: `NoHesi.zip sincronizado para BeamNG/mods${useVulkan ? ' · Vulkan (-gfx vk)' : ''}.`,
         });
         return;
       }
@@ -1384,7 +1775,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         set({ modStatus });
         get().addToast({
           kind: 'success',
-          title: 'BeamNG.drive iniciado (Modo Solo)',
+          title: `BeamNG.drive iniciado (Modo Solo${useVulkan ? ' · Vulkan' : ''})`,
           message: 'NoHesi.zip sincronizado automaticamente na pasta mods.',
         });
       } else {
@@ -1432,7 +1823,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       set((s) => ({ config: { ...s.config, recentServers: next } }));
       return;
     }
-    const updated = await api.config.saveRecentServers(next);
+    const updated = normalizeConfig(await api.config.saveRecentServers(next));
     set({ config: updated });
   },
 
@@ -1443,7 +1834,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       set((s) => ({ config: { ...s.config, recentServers: next } }));
       return;
     }
-    const updated = await api.config.saveRecentServers(next);
+    const updated = normalizeConfig(await api.config.saveRecentServers(next));
     set({ config: updated });
   },
 
@@ -1456,7 +1847,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       set((s) => ({ config: { ...s.config, recentServers: next } }));
       return;
     }
-    const updated = await api.config.saveRecentServers(next);
+    const updated = normalizeConfig(await api.config.saveRecentServers(next));
     set({ config: updated });
   },
 
@@ -1550,7 +1941,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         api.config.get(),
         api.updater.getState(),
       ]);
-      set({ config, updateState });
+      set({ config: normalizeConfig(config), updateState });
     } else {
       get().addToast({
         kind: 'error',

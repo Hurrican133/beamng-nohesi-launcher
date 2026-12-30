@@ -30,7 +30,21 @@ export interface ServerConfig {
   debug: boolean;
 }
 
+export type GameplayPresetId =
+  | 'chill_cruise'
+  | 'nohesi_classic'
+  | 'insane_traffic'
+  | 'wrong_way_chaos';
+
+export type BonusEventKind =
+  | 'near_miss'
+  | 'close_call'
+  | 'wrong_way'
+  | 'thread_needle'
+  | 'speed_demon';
+
 export interface NoHesiSettings {
+  presetId?: GameplayPresetId | 'custom';
   mapId: string;
   customMapPath: string;
   trafficCount: number;
@@ -43,6 +57,47 @@ export interface NoHesiSettings {
   multiplierDecaySec: number;
   crashResetsCombo: boolean;
   autoSpawnTraffic: boolean;
+  smartTrafficVariance: boolean;
+  smartTrafficRecycle: boolean;
+  simpleTrafficVehicles: boolean;
+  starterVehicleEnabled: boolean;
+  starterVehicleModel: string;
+  starterVehicleConfig: string;
+  activeSpawnZoneId: string;
+}
+
+export interface LocalPerformanceSettings {
+  useVulkan: boolean;
+  adaptiveFpsEnabled: boolean;
+  targetFps: number;
+  localMaxTraffic: number; // 0 = use server setting, 6..20 = local PC cap
+  forceSimpleTraffic: boolean;
+  lightHudMode: boolean;
+}
+
+export interface SpawnPointInfo {
+  objectname: string;
+  title: string;
+}
+
+export interface InstalledMapInfo {
+  id: string; // e.g. 'c1' or 'shuto_expressway'
+  title: string; // from info.json or formatted id
+  levelPath: string; // e.g. '/levels/c1/info.json'
+  zipName: string; // e.g. 'shutoko_expressway.zip'
+  sourcePath: string;
+  inServerClient: boolean;
+  inBeamngMods: boolean;
+  isShutoko: boolean;
+  spawnPoints: SpawnPointInfo[];
+}
+
+export interface ImportMapResult {
+  ok: boolean;
+  map?: InstalledMapInfo;
+  copiedTargets: string[];
+  warnings: string[];
+  error?: string;
 }
 
 export type InviteMethod = 'upnp-public' | 'radmin' | 'tailscale' | 'zerotier' | 'lan';
@@ -79,6 +134,7 @@ export interface PersistedAppConfig {
   paths: AppPaths;
   serverConfig: ServerConfig;
   nohesiSettings: NoHesiSettings;
+  localPerformance: LocalPerformanceSettings;
   recentServers: RecentServer[];
   lastModSyncAt?: number;
   updateRepo: string;
@@ -119,7 +175,7 @@ export interface NearMissEvent {
   id: number;
   ts: number;
   playerName: string;
-  kind: 'near_miss' | 'close_call';
+  kind: BonusEventKind;
   points: number;
   multiplier: number;
   speedKmh: number;
@@ -207,7 +263,13 @@ export interface NoHesiAPI {
     savePaths: (paths: AppPaths) => Promise<PersistedAppConfig>;
     saveServerConfig: (cfg: ServerConfig) => Promise<PersistedAppConfig>;
     saveNoHesiSettings: (settings: NoHesiSettings) => Promise<PersistedAppConfig>;
+    saveLocalPerformance: (perf: LocalPerformanceSettings) => Promise<PersistedAppConfig>;
     saveRecentServers: (servers: RecentServer[]) => Promise<PersistedAppConfig>;
+  };
+  maps: {
+    listInstalled: () => Promise<InstalledMapInfo[]>;
+    browseAndImportZip: () => Promise<ImportMapResult>;
+    importZipPath: (zipPath: string) => Promise<ImportMapResult>;
   };
   setup: {
     autoDetect: () => Promise<{ paths: AppPaths; status: DetectionResult }>;

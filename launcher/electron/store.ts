@@ -3,6 +3,7 @@ import os from 'os';
 import path from 'path';
 import type {
   AppPaths,
+  LocalPerformanceSettings,
   NoHesiSettings,
   PersistedAppConfig,
   RecentServer,
@@ -29,6 +30,7 @@ export const DEFAULT_SERVER_CONFIG: ServerConfig = {
 };
 
 export const DEFAULT_NOHESI_SETTINGS: NoHesiSettings = {
+  presetId: 'nohesi_classic',
   mapId: 'west_coast_usa',
   customMapPath: '',
   trafficCount: 12,
@@ -41,13 +43,65 @@ export const DEFAULT_NOHESI_SETTINGS: NoHesiSettings = {
   multiplierDecaySec: 5.0,
   crashResetsCombo: true,
   autoSpawnTraffic: true,
+  smartTrafficVariance: true,
+  smartTrafficRecycle: true,
+  simpleTrafficVehicles: false,
+  starterVehicleEnabled: true,
+  starterVehicleModel: 'etkc',
+  starterVehicleConfig: '',
+  activeSpawnZoneId: 'default',
 };
+
+export const DEFAULT_LOCAL_PERFORMANCE: LocalPerformanceSettings = {
+  useVulkan: false,
+  adaptiveFpsEnabled: true,
+  targetFps: 40,
+  localMaxTraffic: 0,
+  forceSimpleTraffic: false,
+  lightHudMode: false,
+};
+
+export function normalizeLocalPerformance(
+  raw?: Partial<LocalPerformanceSettings> | null
+): LocalPerformanceSettings {
+  const base = DEFAULT_LOCAL_PERFORMANCE;
+  if (!raw || typeof raw !== 'object') {
+    return { ...base };
+  }
+
+  const rawTargetFps = Number(raw.targetFps);
+  const targetFps = Number.isFinite(rawTargetFps)
+    ? Math.max(25, Math.min(60, Math.round(rawTargetFps)))
+    : base.targetFps;
+
+  const rawLocalMax = Number(raw.localMaxTraffic);
+  let localMaxTraffic = base.localMaxTraffic;
+  if (Number.isFinite(rawLocalMax)) {
+    localMaxTraffic = rawLocalMax <= 0 ? 0 : Math.max(4, Math.min(24, Math.round(rawLocalMax)));
+  }
+
+  return {
+    useVulkan: typeof raw.useVulkan === 'boolean' ? raw.useVulkan : base.useVulkan,
+    adaptiveFpsEnabled:
+      typeof raw.adaptiveFpsEnabled === 'boolean'
+        ? raw.adaptiveFpsEnabled
+        : base.adaptiveFpsEnabled,
+    targetFps,
+    localMaxTraffic,
+    forceSimpleTraffic:
+      typeof raw.forceSimpleTraffic === 'boolean'
+        ? raw.forceSimpleTraffic
+        : base.forceSimpleTraffic,
+    lightHudMode: typeof raw.lightHudMode === 'boolean' ? raw.lightHudMode : base.lightHudMode,
+  };
+}
 
 export function createDefaultConfig(): PersistedAppConfig {
   return {
     paths: { ...DEFAULT_PATHS },
     serverConfig: { ...DEFAULT_SERVER_CONFIG },
     nohesiSettings: { ...DEFAULT_NOHESI_SETTINGS },
+    localPerformance: { ...DEFAULT_LOCAL_PERFORMANCE },
     recentServers: [],
     lastModSyncAt: undefined,
     updateRepo: '',
@@ -102,6 +156,10 @@ function mergeConfig(raw: Partial<PersistedAppConfig> | null | undefined): Persi
     ...(raw.nohesiSettings || {}),
   };
 
+  const mergedLocalPerf: LocalPerformanceSettings = normalizeLocalPerformance(
+    raw.localPerformance
+  );
+
   const mergedServer: ServerConfig = {
     ...defaults.serverConfig,
     ...(raw.serverConfig || {}),
@@ -128,6 +186,7 @@ function mergeConfig(raw: Partial<PersistedAppConfig> | null | undefined): Persi
     paths: mergedPaths,
     serverConfig: mergedServer,
     nohesiSettings: mergedNoHesi,
+    localPerformance: mergedLocalPerf,
     recentServers,
     lastModSyncAt: typeof raw.lastModSyncAt === 'number' ? raw.lastModSyncAt : undefined,
     updateRepo: typeof raw.updateRepo === 'string' ? raw.updateRepo.trim() : '',
@@ -210,17 +269,33 @@ export class ConfigStore {
 
   public saveNoHesiSettings(settings: NoHesiSettings): PersistedAppConfig {
     const current = this.get();
-    const resolvedMap = resolveMapPathFromSettings(settings, current.serverConfig.map);
+    const nextSettings: NoHesiSettings = {
+      ...current.nohesiSettings,
+      ...settings,
+      starterVehicleModel: (settings.starterVehicleModel ?? current.nohesiSettings.starterVehicleModel ?? 'etkc').trim() || 'etkc',
+      starterVehicleConfig: (settings.starterVehicleConfig ?? current.nohesiSettings.starterVehicleConfig ?? '').trim(),
+      activeSpawnZoneId: (settings.activeSpawnZoneId ?? current.nohesiSettings.activeSpawnZoneId ?? 'default').trim() || 'default',
+    };
+    const resolvedMap = resolveMapPathFromSettings(nextSettings, current.serverConfig.map);
     return this.save({
       ...current,
-      nohesiSettings: {
-        ...current.nohesiSettings,
-        ...settings,
-      },
+      nohesiSettings: nextSettings,
       serverConfig: {
         ...current.serverConfig,
         map: resolvedMap,
       },
+    });
+  }
+
+  public saveLocalPerformance(perf: LocalPerformanceSettings): PersistedAppConfig {
+    const current = this.get();
+    const normalized = normalizeLocalPerformance({
+      ...current.localPerformance,
+      ...perf,
+    });
+    return this.save({
+      ...current,
+      localPerformance: normalized,
     });
   }
 

@@ -38,14 +38,16 @@ const PATH_CARDS: PathCardDef[] = [
   {
     field: 'beamngInstallDir',
     title: 'BeamNG.drive (Instalação)',
-    description: 'Pasta raiz onde se encontra o BeamNG.drive.exe (ex: Steam/steamapps/common/BeamNG.drive).',
+    description:
+      'Pasta raiz onde se encontra o BeamNG.drive.exe (ex: Steam/steamapps/common/BeamNG.drive).',
     kind: 'folder',
     dialogTitle: 'Selecionar pasta de instalação do BeamNG.drive',
   },
   {
     field: 'beamngUserDir',
     title: 'Pasta de Utilizador BeamNG',
-    description: 'Pasta de perfil com a subpasta mods/ (ex: %LOCALAPPDATA%\\BeamNG.drive\\0.34).',
+    description:
+      'Pasta de perfil com a subpasta mods/ (ex: %LOCALAPPDATA%\\BeamNG.drive\\0.41).',
     kind: 'folder',
     dialogTitle: 'Selecionar Pasta de Utilizador do BeamNG.drive',
   },
@@ -123,7 +125,7 @@ function getUpdateStatusBadge(
         pulse: true,
       };
     case 'downloading':
-      return { label: 'A transferir...', tone: 'cyan', pulse: true };
+      return { label: 'A transferir...', tone: 'violet', pulse: true };
     case 'ready':
       return { label: 'Pronta a instalar', tone: 'emerald', pulse: true };
     case 'error':
@@ -184,7 +186,6 @@ export const SetupScreen: React.FC = () => {
   };
 
   const updateBadge = getUpdateStatusBadge(updateState.status, updateState.latestVersion);
-
   const foundCount = Object.values(detection).filter((item) => item.found).length;
 
   const deployTargets = [
@@ -195,7 +196,7 @@ export const SetupScreen: React.FC = () => {
     },
     {
       label: 'Resources/Server/NoHesi/',
-      desc: 'Plugin Lua do servidor (leaderboard, eventos Near-Miss e sincronização de regras).',
+      desc: 'Plugin Lua do servidor (leaderboard, eventos Near-Miss, spawns e sincronização).',
       target: modStatus.serverPlugin,
     },
     {
@@ -206,14 +207,14 @@ export const SetupScreen: React.FC = () => {
   ];
 
   return (
-    <div className="h-full overflow-y-auto px-6 py-5">
-      <div className="mx-auto max-w-[1180px] space-y-5 pb-6">
+    <div className="screen-enter h-full overflow-y-auto px-6 py-5">
+      <div className="mx-auto max-w-[1200px] space-y-5 pb-6">
         {/* Header with Auto-Detect */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-xl font-extrabold tracking-tight text-slate-50">
-                Setup & Deploy do Mod
+                Setup &amp; Deploy do Mod
               </h1>
               <StatusBadge
                 label={`${foundCount}/4 Detetados`}
@@ -223,7 +224,7 @@ export const SetupScreen: React.FC = () => {
             </div>
             <p className="mt-1 text-xs text-slate-400">
               Verifica os caminhos locais do BeamNG.drive e BeamMP e compila/sincroniza o mod
-              NoHesi com um clique.
+              NoHesi v2.0 com um clique.
             </p>
           </div>
 
@@ -231,7 +232,7 @@ export const SetupScreen: React.FC = () => {
             type="button"
             disabled={isBusy.detecting}
             onClick={() => autoDetectPaths()}
-            className="inline-flex items-center gap-2 rounded-xl bg-[#00E5FF] px-4 py-2.5 text-xs font-bold text-[#0B0D12] shadow-lg shadow-[#00E5FF]/20 transition-all hover:bg-[#33ECFF] disabled:opacity-50"
+            className="cta-shimmer inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#00E5FF] to-[#38BDF8] px-4 py-2.5 text-xs font-bold text-[#07090E] shadow-lg shadow-[#00E5FF]/25 transition-all hover:brightness-110 disabled:opacity-50"
           >
             <ScanSearch className={`h-4 w-4 ${isBusy.detecting ? 'animate-pulse' : ''}`} />
             <span>{isBusy.detecting ? 'A analisar discos...' : 'Auto-Detetar Caminhos'}</span>
@@ -247,10 +248,10 @@ export const SetupScreen: React.FC = () => {
             return (
               <article
                 key={card.field}
-                className={`panel-card flex flex-col justify-between rounded-2xl p-4 transition-colors ${
+                className={`glass-card flex flex-col justify-between rounded-2xl p-4 transition-colors ${
                   status.found
                     ? 'hover:border-emerald-500/40'
-                    : 'border-amber-500/30 hover:border-amber-400/50'
+                    : 'border-amber-500/35 hover:border-amber-400/55'
                 }`}
               >
                 <div>
@@ -275,8 +276,8 @@ export const SetupScreen: React.FC = () => {
                     {card.description}
                   </p>
 
-                  <div className="mt-3 rounded-lg border border-[#242C3D] bg-[#0B0D12]/90 px-3 py-2">
-                    <div className="telemetry-num break-all text-[11px] text-slate-200 selectable">
+                  <div className="mt-3 rounded-xl border border-slate-400/15 bg-[#07090E]/85 px-3 py-2">
+                    <div className="telemetry-num selectable break-all text-[11px] text-slate-200">
                       {currentVal || 'Nenhum caminho configurado'}
                     </div>
                     {status.detail && (
@@ -286,7 +287,7 @@ export const SetupScreen: React.FC = () => {
 
                   {card.field === 'beammpServerExe' &&
                     (isBusy.downloadingBeamMP || beammpDownloadProgress) && (
-                      <div className="mt-3 rounded-xl border border-[#242C3D] bg-[#0B0D12]/95 p-3">
+                      <div className="mt-3 rounded-xl border border-slate-400/15 bg-[#07090E]/90 p-3">
                         <div className="flex items-center justify-between gap-2 text-[11px]">
                           <span
                             className={`truncate font-semibold ${
@@ -306,7 +307,7 @@ export const SetupScreen: React.FC = () => {
                           </span>
                         </div>
 
-                        <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[#191F2C]">
+                        <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[#171E2F]">
                           <div
                             className={`h-full rounded-full transition-all duration-200 ${
                               beammpDownloadProgress?.stage === 'error'
@@ -314,13 +315,15 @@ export const SetupScreen: React.FC = () => {
                                 : beammpDownloadProgress?.stage === 'done'
                                   ? 'bg-emerald-400'
                                   : beammpDownloadProgress?.stage === 'resolving'
-                                    ? 'w-1/3 animate-pulse bg-[#00E5FF]'
-                                    : 'bg-gradient-to-r from-[#00E5FF] to-[#33ECFF]'
+                                    ? 'w-1/3 animate-pulse bg-gradient-to-r from-[#00E5FF] to-[#A855F7]'
+                                    : 'bg-gradient-to-r from-[#00E5FF] via-[#A855F7] to-[#FF2E55]'
                             }`}
                             style={
                               beammpDownloadProgress?.stage === 'resolving'
                                 ? undefined
-                                : { width: `${Math.max(0, Math.min(100, beammpDownloadProgress?.percent ?? 0))}%` }
+                                : {
+                                    width: `${Math.max(0, Math.min(100, beammpDownloadProgress?.percent ?? 0))}%`,
+                                  }
                             }
                           />
                         </div>
@@ -351,7 +354,7 @@ export const SetupScreen: React.FC = () => {
                       className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-all disabled:opacity-50 ${
                         status.found
                           ? 'border border-emerald-500/40 bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/22'
-                          : 'bg-[#00E5FF] text-[#0B0D12] shadow-md shadow-[#00E5FF]/20 hover:bg-[#33ECFF]'
+                          : 'cta-shimmer bg-[#00E5FF] text-[#07090E] shadow-md shadow-[#00E5FF]/20 hover:bg-[#33ECFF]'
                       }`}
                     >
                       {isBusy.downloadingBeamMP ? (
@@ -373,7 +376,7 @@ export const SetupScreen: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => openLocalPath(currentVal)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#242C3D] bg-[#191F2C] px-3 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:border-[#00E5FF]/40 hover:text-[#00E5FF]"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-400/20 bg-[#171E2F] px-3 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:border-[#00E5FF]/40 hover:text-[#00E5FF]"
                     >
                       <FolderOpen className="h-3.5 w-3.5" />
                       <span>Abrir</span>
@@ -396,7 +399,7 @@ export const SetupScreen: React.FC = () => {
         </section>
 
         {/* Rede & Firewall Quick Action Strip */}
-        <section className="panel-card rounded-2xl p-4">
+        <section className="glass-card rounded-2xl p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
@@ -409,7 +412,7 @@ export const SetupScreen: React.FC = () => {
                   tone={getInviteMethodTone(networkStatus.bestMethod)}
                   size="xs"
                 />
-                <span className="telemetry-num rounded-md border border-[#242C3D] bg-[#0B0D12] px-2 py-0.5 text-[11px] font-semibold text-slate-200">
+                <span className="telemetry-num rounded-md border border-slate-400/20 bg-[#07090E] px-2 py-0.5 text-[11px] font-semibold text-slate-200">
                   {networkStatus.bestAddress}
                 </span>
               </div>
@@ -452,7 +455,7 @@ export const SetupScreen: React.FC = () => {
                 className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold transition-colors disabled:opacity-50 ${
                   networkStatus.firewallRuleAdded
                     ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/22'
-                    : 'border-[#242C3D] bg-[#191F2C] text-slate-100 hover:border-amber-400/45 hover:text-amber-200'
+                    : 'border-slate-400/20 bg-[#171E2F] text-slate-100 hover:border-amber-400/45 hover:text-amber-200'
                 }`}
               >
                 {firewallBusy ? (
@@ -470,7 +473,7 @@ export const SetupScreen: React.FC = () => {
               <button
                 type="button"
                 onClick={() => copyFriendInvite()}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[#242C3D] bg-[#191F2C] px-3 py-2 text-xs font-semibold text-slate-200 transition-colors hover:border-[#00E5FF]/45 hover:text-[#00E5FF]"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-400/20 bg-[#171E2F] px-3 py-2 text-xs font-semibold text-slate-200 transition-colors hover:border-[#00E5FF]/45 hover:text-[#00E5FF]"
               >
                 <Share2 className="h-3.5 w-3.5" />
                 <span>Copiar Convite</span>
@@ -480,7 +483,7 @@ export const SetupScreen: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => openExternalUrl('https://www.radmin-vpn.com/')}
-                  className="inline-flex items-center gap-1 rounded-xl border border-[#242C3D] bg-[#0B0D12] px-3 py-2 text-xs font-semibold text-slate-300 transition-colors hover:border-[#00E5FF]/45 hover:text-[#00E5FF]"
+                  className="inline-flex items-center gap-1 rounded-xl border border-slate-400/20 bg-[#07090E] px-3 py-2 text-xs font-semibold text-slate-300 transition-colors hover:border-[#00E5FF]/45 hover:text-[#00E5FF]"
                 >
                   <span>Radmin VPN</span>
                   <ExternalLink className="h-3 w-3" />
@@ -491,7 +494,7 @@ export const SetupScreen: React.FC = () => {
         </section>
 
         {/* Mod Deployment Panel */}
-        <section className="panel-card rounded-2xl p-5">
+        <section className="glass-card rounded-2xl p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="flex items-center gap-2">
@@ -506,8 +509,9 @@ export const SetupScreen: React.FC = () => {
                 />
               </div>
               <p className="mt-1 text-xs text-slate-400">
-                Empacota o cliente Lua + HUD NoHesi em <code className="text-slate-300">NoHesi.zip</code>{' '}
-                com a tua configuração atual e instala o plugin do servidor.
+                Empacota o cliente Lua + HUD + Speedo NoHesi v2.0 em{' '}
+                <code className="text-slate-300">NoHesi.zip</code> com a tua configuração atual e
+                instala o plugin do servidor.
               </p>
             </div>
 
@@ -515,7 +519,7 @@ export const SetupScreen: React.FC = () => {
               type="button"
               disabled={isBusy.syncing}
               onClick={() => syncMod()}
-              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#00E5FF] to-[#00B8D4] px-4 py-2.5 text-xs font-bold text-[#0B0D12] shadow-lg shadow-[#00E5FF]/20 transition-all hover:brightness-110 disabled:opacity-50"
+              className="cta-shimmer inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#00E5FF] via-[#38BDF8] to-[#A855F7] px-4 py-2.5 text-xs font-bold text-[#07090E] shadow-lg shadow-[#00E5FF]/25 transition-all hover:brightness-110 disabled:opacity-50"
             >
               <RefreshCw className={`h-4 w-4 ${isBusy.syncing ? 'animate-spin' : ''}`} />
               <span>
@@ -528,7 +532,7 @@ export const SetupScreen: React.FC = () => {
             {deployTargets.map((item) => (
               <div
                 key={item.label}
-                className="rounded-xl border border-[#242C3D] bg-[#0B0D12]/85 p-3.5"
+                className="rounded-xl border border-slate-400/15 bg-[#07090E]/80 p-3.5"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="telemetry-num truncate text-xs font-bold text-slate-100">
@@ -560,7 +564,7 @@ export const SetupScreen: React.FC = () => {
         </section>
 
         {/* Auto-Updates Card (GitHub Releases) */}
-        <section className="panel-card rounded-2xl p-5">
+        <section className="glass-card rounded-2xl p-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <div className="flex flex-wrap items-center gap-2">
@@ -569,8 +573,8 @@ export const SetupScreen: React.FC = () => {
                   Atualizações Automáticas (GitHub Releases)
                 </h2>
                 <StatusBadge
-                  label={`v${updateState.currentVersion || '1.0.0'}`}
-                  tone="slate"
+                  label={`v${updateState.currentVersion || '2.0.0'}`}
+                  tone="violet"
                   size="xs"
                 />
                 <StatusBadge
@@ -595,7 +599,7 @@ export const SetupScreen: React.FC = () => {
               <button
                 type="button"
                 onClick={() => downloadUpdate()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#00E5FF] px-4 py-2 text-xs font-bold text-[#0B0D12] shadow-lg shadow-[#00E5FF]/20 transition-all hover:bg-[#33ECFF]"
+                className="cta-shimmer inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#00E5FF] to-[#38BDF8] px-4 py-2 text-xs font-bold text-[#07090E] shadow-lg shadow-[#00E5FF]/20 transition-all hover:brightness-110"
               >
                 <ArrowDownToLine className="h-4 w-4" />
                 <span>Descarregar v{updateState.latestVersion}</span>
@@ -606,10 +610,10 @@ export const SetupScreen: React.FC = () => {
               <button
                 type="button"
                 onClick={() => installUpdateAndRestart()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-400 px-4 py-2 text-xs font-bold text-[#0B0D12] shadow-lg shadow-emerald-400/20 transition-all hover:bg-emerald-300"
+                className="cta-shimmer inline-flex items-center gap-1.5 rounded-xl bg-emerald-400 px-4 py-2 text-xs font-bold text-[#07090E] shadow-lg shadow-emerald-400/20 transition-all hover:bg-emerald-300"
               >
                 <RotateCw className="h-4 w-4" />
-                <span>Instalar & Reiniciar</span>
+                <span>Instalar &amp; Reiniciar</span>
               </button>
             )}
           </div>
@@ -624,7 +628,7 @@ export const SetupScreen: React.FC = () => {
                 value={repoInput}
                 onChange={(e) => setRepoInput(e.target.value)}
                 placeholder="utilizador/repositorio ou https://github.com/utilizador/repositorio"
-                className="telemetry-num w-full rounded-xl border border-[#242C3D] bg-[#0B0D12]/90 px-3.5 py-2.5 text-xs text-slate-100 placeholder-slate-500 outline-none transition-colors focus:border-[#00E5FF]/60"
+                className="telemetry-num w-full rounded-xl border border-slate-400/20 bg-[#07090E]/90 px-3.5 py-2.5 text-xs text-slate-100 placeholder-slate-500 outline-none transition-colors focus:border-[#00E5FF]/60"
               />
             </div>
 
@@ -649,7 +653,7 @@ export const SetupScreen: React.FC = () => {
           </form>
 
           {updateState.status === 'downloading' && (
-            <div className="mt-3 rounded-xl border border-[#242C3D] bg-[#0B0D12]/90 p-3">
+            <div className="mt-3 rounded-xl border border-slate-400/15 bg-[#07090E]/90 p-3">
               <div className="flex items-center justify-between text-[11px]">
                 <span className="truncate font-semibold text-[#00E5FF]">
                   A transferir {updateState.assetName || 'atualização'}...
@@ -658,9 +662,9 @@ export const SetupScreen: React.FC = () => {
                   {updateState.downloadPercent}%
                 </span>
               </div>
-              <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[#191F2C]">
+              <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[#171E2F]">
                 <div
-                  className="h-full rounded-full bg-gradient-to-r from-[#00E5FF] to-[#33ECFF] transition-all duration-150"
+                  className="h-full rounded-full bg-gradient-to-r from-[#00E5FF] via-[#A855F7] to-[#FF2E55] transition-all duration-150"
                   style={{ width: `${Math.max(2, Math.min(100, updateState.downloadPercent))}%` }}
                 />
               </div>
@@ -681,8 +685,9 @@ export const SetupScreen: React.FC = () => {
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
             <span>
               Os teus amigos recebem automaticamente um aviso no topo do Launcher sempre que
-              publicares uma nova versão com <code className="text-slate-300">Publicar Atualizacao.bat</code>{' '}
-              (funciona em versão Instalada e Portátil).
+              publicares uma nova versão com{' '}
+              <code className="text-slate-300">Publicar Atualizacao.bat</code> (funciona em versão
+              Instalada e Portátil).
             </span>
             {updateState.checkedAt && (
               <span className="telemetry-num shrink-0 text-[10px] text-slate-500">
@@ -693,7 +698,7 @@ export const SetupScreen: React.FC = () => {
         </section>
 
         {/* Official Downloads */}
-        <section className="panel-card rounded-2xl p-5">
+        <section className="glass-card rounded-2xl p-5">
           <div className="flex items-center gap-2">
             <Download className="h-4 w-4 text-[#FF2E55]" />
             <h2 className="text-sm font-bold tracking-wide text-slate-100 uppercase">
@@ -709,11 +714,11 @@ export const SetupScreen: React.FC = () => {
             {OFFICIAL_DOWNLOADS.map(({ title, description, url, cta, Icon }) => (
               <div
                 key={title}
-                className="flex flex-col justify-between rounded-xl border border-[#242C3D] bg-[#0B0D12]/80 p-4 transition-colors hover:border-[#00E5FF]/40"
+                className="flex flex-col justify-between rounded-xl border border-slate-400/15 bg-[#07090E]/80 p-4 transition-colors hover:border-[#00E5FF]/45"
               >
                 <div>
                   <div className="flex items-center gap-2">
-                    <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#242C3D] bg-[#191F2C] text-[#00E5FF]">
+                    <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-400/20 bg-[#171E2F] text-[#00E5FF]">
                       <Icon className="h-4 w-4" />
                     </div>
                     <h3 className="text-xs font-bold text-slate-100">{title}</h3>
@@ -724,7 +729,7 @@ export const SetupScreen: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => openExternalUrl(url)}
-                  className="mt-4 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#242C3D] bg-[#191F2C] px-3 py-2 text-xs font-semibold text-slate-200 transition-colors hover:border-[#00E5FF]/45 hover:text-[#00E5FF]"
+                  className="mt-4 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-400/20 bg-[#171E2F] px-3 py-2 text-xs font-semibold text-slate-200 transition-colors hover:border-[#00E5FF]/45 hover:text-[#00E5FF]"
                 >
                   <span>{cta}</span>
                   <ExternalLink className="h-3.5 w-3.5" />
