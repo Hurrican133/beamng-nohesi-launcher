@@ -1,6 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { execFileSync } from 'child_process';
 import AdmZip from 'adm-zip';
 import type {
   AppPaths,
@@ -16,6 +17,41 @@ function safeExists(targetPath: string): boolean {
   } catch {
     return false;
   }
+}
+
+function isBeamNGRunning(): boolean {
+  if (process.platform !== 'win32') return false;
+  try {
+    const out = execFileSync(
+      'tasklist',
+      ['/FI', 'IMAGENAME eq BeamNG.drive.x64.exe', '/NH'],
+      { encoding: 'utf-8', timeout: 2500, windowsHide: true }
+    );
+    return out.toLowerCase().includes('beamng.drive.x64.exe');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Writes a buffer atomically via `.tmp` + rename, skipping the write completely
+ * if the existing file is already byte-identical (prevents unnecessary BeamNG VFS reloads).
+ */
+function writeBufferAtomicIfChanged(targetPath: string, data: Buffer): boolean {
+  try {
+    if (safeExists(targetPath)) {
+      const existing = fs.readFileSync(targetPath);
+      if (existing.length === data.length && Buffer.compare(existing, data) === 0) {
+        return false;
+      }
+    }
+  } catch {
+    // Proceed with atomic write
+  }
+  const tmpPath = `${targetPath}.tmp`;
+  fs.writeFileSync(tmpPath, data);
+  fs.renameSync(tmpPath, targetPath);
+  return true;
 }
 
 function isElectronPackaged(): boolean {
@@ -260,7 +296,7 @@ export function syncModAll(paths: AppPaths, settings: NoHesiSettings): ModSyncRe
       const distModDir = resolveDistModDir(modRoot);
       fs.mkdirSync(distModDir, { recursive: true });
       const distZipPath = path.join(distModDir, 'NoHesi.zip');
-      fs.writeFileSync(distZipPath, zipBuffer);
+      writeBufferAtomicIfChanged(distZipPath, zipBuffer);
       syncedTargets.push(distZipPath);
     } catch (err) {
       warnings.push(
@@ -278,7 +314,7 @@ export function syncModAll(paths: AppPaths, settings: NoHesiSettings): ModSyncRe
 
       fs.mkdirSync(clientResDir, { recursive: true });
       const serverClientZip = path.join(clientResDir, 'NoHesi.zip');
-      fs.writeFileSync(serverClientZip, zipBuffer);
+      writeBufferAtomicIfChanged(serverClientZip, zipBuffer);
       syncedTargets.push(serverClientZip);
 
       fs.mkdirSync(serverPluginDir, { recursive: true });
@@ -297,15 +333,34 @@ export function syncModAll(paths: AppPaths, settings: NoHesiSettings): ModSyncRe
       );
     }
 
-    // 2. BeamNG Solo mods target
+    // 2. BeamNG Solo mods target (guard against hot-overwriting mounted zip while BeamNG runs)
     if (paths.beamngUserDir) {
       const modsDir = path.join(paths.beamngUserDir, 'mods');
       fs.mkdirSync(modsDir, { recursive: true });
       const soloZipPath = path.join(modsDir, 'NoHesi.zip');
-      fs.writeFileSync(soloZipPath, zipBuffer);
-      // Ensure BeamNG doesn't leave NoHesi disabled after a previous BeamMP session
-      ensureModActiveInBeamngDb(modsDir, 'nohesi', 'NoHesi.zip', zipBuffer.length);
-      syncedTargets.push(soloZipPath);
+      const alreadyExists = safeExists(soloZipPath);
+      let isIdentical = false;
+      if (alreadyExists) {
+        try {
+          const existing = fs.readFileSync(soloZipPath);
+          isIdentical = existing.length === zipBuffer.length && Buffer.compare(existing, zipBuffer) === 0;
+        } catch {
+          isIdentical = false;
+        }
+      }
+
+      if (alreadyExists && !isIdentical && isBeamNGRunning()) {
+        warnings.push(
+          'BeamNG.drive está aberto — fecha o jogo antes de sincronizar o NoHesi.zip para evitar Fatal Lua Error ao recarregar o mod em tempo real.'
+        );
+      } else {
+        if (!isIdentical) {
+          writeBufferAtomicIfChanged(soloZipPath, zipBuffer);
+        }
+        // Ensure BeamNG doesn't leave NoHesi disabled after a previous BeamMP session
+        ensureModActiveInBeamngDb(modsDir, 'nohesi', 'NoHesi.zip', zipBuffer.length);
+        syncedTargets.push(soloZipPath);
+      }
     } else {
       warnings.push(
         'Pasta de utilizador do BeamNG não configurada — sincronização para Modo Solo ignorada.'
