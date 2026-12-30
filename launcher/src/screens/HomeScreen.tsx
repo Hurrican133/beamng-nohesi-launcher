@@ -388,7 +388,12 @@ export const HomeScreen: React.FC = () => {
             {activePreset ? activePreset.label : 'Personalizado'}
           </span>
           <span className="text-slate-600">·</span>
-          <span className="telemetry-num">{config.nohesiSettings.trafficCount} carros</span>
+          <span className="telemetry-num">
+            {localPerf.localMaxTraffic > 0 &&
+            localPerf.localMaxTraffic < config.nohesiSettings.trafficCount
+              ? `${localPerf.localMaxTraffic} carros (máx. PC)`
+              : `${config.nohesiSettings.trafficCount} carros`}
+          </span>
           <span className="text-slate-600">·</span>
           <span className="telemetry-num">{config.nohesiSettings.trafficSpeedKmh} km/h</span>
           <span className="text-slate-600">·</span>
@@ -1054,8 +1059,11 @@ export const HomeScreen: React.FC = () => {
                 <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
                   <span className="text-slate-400">Tráfego</span>
                   <span className="telemetry-num font-medium text-[#F4F6F8]">
-                    {config.nohesiSettings.trafficCount} carros ·{' '}
-                    {config.nohesiSettings.trafficSpeedKmh} km/h
+                    {localPerf.localMaxTraffic > 0 &&
+                    localPerf.localMaxTraffic < config.nohesiSettings.trafficCount
+                      ? `${localPerf.localMaxTraffic} carros (máx. PC)`
+                      : `${config.nohesiSettings.trafficCount} carros`}{' '}
+                    · {config.nohesiSettings.trafficSpeedKmh} km/h
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
@@ -1067,7 +1075,7 @@ export const HomeScreen: React.FC = () => {
                 <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
                   <span className="text-slate-400">Motor Gráfico / Perfil</span>
                   <span className="telemetry-num truncate font-medium text-[#F4F6F8]">
-                    {getPerfProfileShortLabel(localPerf.perfProfile)} ·{' '}
+                    {getPerfProfileShortLabel(localPerf.perfProfile)} · {localPerf.targetFps} FPS ·{' '}
                     {getGfxBackendShortLabel(localPerf.gfxBackend, localPerf.useVulkan)}
                   </span>
                 </div>
