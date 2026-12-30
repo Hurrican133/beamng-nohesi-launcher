@@ -392,8 +392,72 @@ function safeUnlink(targetPath: string): void {
   }
 }
 
-function escapeBatchPath(filePath: string): string {
-  return filePath.replace(/%/g, '%%');
+function escapePowerShellSingleQuoted(value: string): string {
+  return value.replace(/'/g, "''");
+}
+
+export function buildPortableUpdatePowerShellScript(
+  pid: number,
+  sourceExe: string,
+  targetExe: string,
+  versionedAssetName: string
+): string {
+  const safeSrc = escapePowerShellSingleQuoted(sourceExe);
+  const safeDst = escapePowerShellSingleQuoted(targetExe);
+  const safeAssetName = escapePowerShellSingleQuoted(path.basename(versionedAssetName));
+
+  return [
+    '$ErrorActionPreference = "SilentlyContinue"',
+    `$targetPid = ${Math.max(1, Math.floor(pid))}`,
+    `$src = '${safeSrc}'`,
+    `$dst = '${safeDst}'`,
+    `$dstDir = Split-Path -Parent $dst`,
+    `$fallbackDst = Join-Path $dstDir '${safeAssetName}'`,
+    '',
+    '# 1. Wait cleanly for Electron PID to exit (max ~10s, then force-stop to avoid hanging)',
+    'for ($i = 0; $i -lt 25; $i++) {',
+    '  $p = Get-Process -Id $targetPid -ErrorAction SilentlyContinue',
+    '  if (-not $p) { break }',
+    '  if ($i -eq 15) { Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue }',
+    '  Start-Sleep -Milliseconds 400',
+    '}',
+    '',
+    '# Give NSIS portable wrapper a moment to release lock on the outer .exe',
+    'Start-Sleep -Milliseconds 1200',
+    '',
+    '# 2. Try replacing the original portable .exe in-place',
+    '$launchPath = $null',
+    'for ($attempt = 0; $attempt -lt 15; $attempt++) {',
+    '  try {',
+    '    Copy-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop',
+    '    $launchPath = $dst',
+    '    break',
+    '  } catch {',
+    '    Start-Sleep -Milliseconds 500',
+    '  }',
+    '}',
+    '',
+    '# 3. Fallback if original .exe remained locked: place new versioned .exe beside it',
+    'if (-not $launchPath) {',
+    '  try {',
+    '    Copy-Item -LiteralPath $src -Destination $fallbackDst -Force -ErrorAction Stop',
+    '    $launchPath = $fallbackDst',
+    '  } catch {',
+    '    $launchPath = $src',
+    '  }',
+    '}',
+    '',
+    'if ($launchPath -ne $src) {',
+    '  Remove-Item -LiteralPath $src -Force -ErrorAction SilentlyContinue',
+    '}',
+    '',
+    'if ($launchPath -and (Test-Path -LiteralPath $launchPath)) {',
+    '  Start-Process -FilePath $launchPath',
+    '}',
+    '',
+    'Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
+    '',
+  ].join('\r\n');
 }
 
 export class AppUpdater extends EventEmitter {
@@ -720,53 +784,35 @@ export class AppUpdater extends EventEmitter {
       if (this.state.isPortable && portableTarget) {
         const updatesDir = path.join(os.tmpdir(), 'nohesi-updates');
         fs.mkdirSync(updatesDir, { recursive: true });
-        const scriptPath = path.join(updatesDir, 'apply-portable-update.cmd');
+        const scriptPath = path.join(updatesDir, `apply-portable-update-${Date.now()}.ps1`);
+        const assetName = this.state.assetName || path.basename(filePath);
+        const psScript = buildPortableUpdatePowerShellScript(
+          process.pid,
+          filePath,
+          portableTarget,
+          assetName
+        );
 
-        const safeSource = escapeBatchPath(filePath);
-        const safeTarget = escapeBatchPath(portableTarget);
-        const pid = process.pid;
+        fs.writeFileSync(scriptPath, psScript, 'utf-8');
 
-        const scriptLines = [
-          '@echo off',
-          'setlocal EnableExtensions',
-          `set "PID=${pid}"`,
-          `set "SRC=${safeSource}"`,
-          `set "DST=${safeTarget}"`,
-          'set /a WAIT_TRIES=0',
-          ':wait_exit',
-          'tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul',
-          'if not errorlevel 1 (',
-          '  set /a WAIT_TRIES+=1',
-          '  if %WAIT_TRIES% LSS 20 (',
-          '    ping 127.0.0.1 -n 2 >nul',
-          '    goto wait_exit',
-          '  )',
-          ')',
-          'ping 127.0.0.1 -n 2 >nul',
-          'set /a COPY_TRIES=0',
-          ':copy_retry',
-          'copy /Y "%SRC%" "%DST%" >nul 2>&1',
-          'if errorlevel 1 (',
-          '  set /a COPY_TRIES+=1',
-          '  if %COPY_TRIES% LSS 15 (',
-          '    ping 127.0.0.1 -n 2 >nul',
-          '    goto copy_retry',
-          '  )',
-          '  exit /b 1',
-          ')',
-          'del /F /Q "%SRC%" >nul 2>&1',
-          'start "" "%DST%"',
-          '(goto) 2>nul & del /F /Q "%~f0"',
-          '',
-        ];
-
-        fs.writeFileSync(scriptPath, scriptLines.join('\r\n'), 'utf-8');
-
-        const child = spawn('cmd.exe', ['/c', scriptPath], {
-          detached: true,
-          stdio: 'ignore',
-          windowsHide: true,
-        });
+        const child = spawn(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-WindowStyle',
+            'Hidden',
+            '-ExecutionPolicy',
+            'Bypass',
+            '-File',
+            scriptPath,
+          ],
+          {
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: true,
+          }
+        );
         child.unref();
       } else {
         const child = spawn(filePath, [], {
@@ -779,6 +825,9 @@ export class AppUpdater extends EventEmitter {
       if (electronApp?.quit) {
         setTimeout(() => {
           electronApp.quit();
+          setTimeout(() => {
+            electronApp.exit(0);
+          }, 1200);
         }, 150);
       }
 
