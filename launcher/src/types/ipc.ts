@@ -42,6 +42,29 @@ export interface NoHesiSettings {
   closeCallDistanceM: number;
   multiplierDecaySec: number;
   crashResetsCombo: boolean;
+  autoSpawnTraffic: boolean;
+}
+
+export type InviteMethod = 'upnp-public' | 'radmin' | 'tailscale' | 'zerotier' | 'lan';
+
+export interface VpnInterface {
+  provider: 'radmin' | 'tailscale' | 'zerotier' | 'hamachi';
+  label: string;
+  ip: string;
+}
+
+export interface NetworkStatus {
+  port: number;
+  lanIp: string;
+  publicIp: string;
+  upnpStatus: 'idle' | 'mapping' | 'mapped' | 'failed';
+  upnpMessage: string;
+  vpnInterfaces: VpnInterface[];
+  bestIp: string;
+  bestAddress: string; // bestIp:port
+  bestMethod: InviteMethod;
+  bestMethodLabel: string;
+  firewallRuleAdded: boolean;
 }
 
 export interface RecentServer {
@@ -212,6 +235,13 @@ export interface NoHesiAPI {
     launchBeamMP: (connectAddress?: string) => Promise<LaunchBeamMPResult>;
     launchSolo: () => Promise<ActionResult>;
     getLanIp: () => Promise<string>;
+  };
+  network: {
+    getStatus: () => Promise<NetworkStatus>;
+    setupUpnp: () => Promise<NetworkStatus>;
+    openFirewall: () => Promise<ActionResult>;
+    copyInvite: () => Promise<{ ok: boolean; text: string; address: string }>;
+    onStatusChanged: (cb: (status: NetworkStatus) => void) => () => void;
   };
   updater: {
     getState: () => Promise<UpdateState>;

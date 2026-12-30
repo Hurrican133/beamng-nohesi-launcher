@@ -2,6 +2,7 @@
   "mapId": "west_coast_usa",
   "customMapPath": "",
   "trafficCount": 12,
+  "autoSpawnTraffic": true,
   "trafficSpeedKmh": 110,
   "trafficRisk": 0.6,
   "trafficAiMode": "traffic",

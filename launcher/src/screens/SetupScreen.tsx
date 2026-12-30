@@ -13,13 +13,17 @@ import {
   PackageCheck,
   RefreshCw,
   RotateCw,
+  Router,
   ScanSearch,
   Server,
+  Share2,
+  ShieldCheck,
   Sparkles,
+  Wifi,
   XCircle,
 } from 'lucide-react';
 import type { AppPaths, UpdateStatus } from '../types/ipc';
-import { useAppStore } from '../store/useAppStore';
+import { getInviteMethodTone, useAppStore } from '../store/useAppStore';
 import { StatusBadge, type BadgeTone } from '../components/StatusBadge';
 
 interface PathCardDef {
@@ -135,6 +139,9 @@ export const SetupScreen: React.FC = () => {
   const config = useAppStore((s) => s.config);
   const detection = useAppStore((s) => s.detection);
   const modStatus = useAppStore((s) => s.modStatus);
+  const networkStatus = useAppStore((s) => s.networkStatus);
+  const upnpBusy = useAppStore((s) => s.upnpBusy);
+  const firewallBusy = useAppStore((s) => s.firewallBusy);
   const isBusy = useAppStore((s) => s.isBusy);
   const beammpDownloadProgress = useAppStore((s) => s.beammpDownloadProgress);
   const updateState = useAppStore((s) => s.updateState);
@@ -143,6 +150,9 @@ export const SetupScreen: React.FC = () => {
   const browseAndSetPath = useAppStore((s) => s.browseAndSetPath);
   const downloadBeamMPServer = useAppStore((s) => s.downloadBeamMPServer);
   const syncMod = useAppStore((s) => s.syncMod);
+  const setupUpnp = useAppStore((s) => s.setupUpnp);
+  const openFirewall = useAppStore((s) => s.openFirewall);
+  const copyFriendInvite = useAppStore((s) => s.copyFriendInvite);
   const openExternalUrl = useAppStore((s) => s.openExternalUrl);
   const openLocalPath = useAppStore((s) => s.openLocalPath);
   const setUpdateRepo = useAppStore((s) => s.setUpdateRepo);
@@ -383,6 +393,101 @@ export const SetupScreen: React.FC = () => {
               </article>
             );
           })}
+        </section>
+
+        {/* Rede & Firewall Quick Action Strip */}
+        <section className="panel-card rounded-2xl p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <Wifi className="h-4 w-4 text-[#00E5FF]" />
+                <h2 className="text-sm font-bold tracking-wide text-slate-100 uppercase">
+                  Rede &amp; Firewall
+                </h2>
+                <StatusBadge
+                  label={networkStatus.bestMethodLabel || 'Apenas Rede Local (LAN)'}
+                  tone={getInviteMethodTone(networkStatus.bestMethod)}
+                  size="xs"
+                />
+                <span className="telemetry-num rounded-md border border-[#242C3D] bg-[#0B0D12] px-2 py-0.5 text-[11px] font-semibold text-slate-200">
+                  {networkStatus.bestAddress}
+                </span>
+              </div>
+              <p className="mt-1 text-xs text-slate-400">
+                {networkStatus.upnpMessage
+                  ? networkStatus.upnpMessage
+                  : 'Testa a abertura automática da porta (UPnP) e autoriza o BeamMP-Server na Firewall do Windows com 1 clique.'}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={upnpBusy}
+                onClick={() => setupUpnp(false)}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold transition-colors disabled:opacity-50 ${
+                  networkStatus.upnpStatus === 'mapped'
+                    ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/22'
+                    : 'border-[#00E5FF]/45 bg-[#00E5FF]/14 text-[#00E5FF] hover:bg-[#00E5FF]/24'
+                }`}
+              >
+                {upnpBusy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Router className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {upnpBusy
+                    ? 'A testar UPnP...'
+                    : networkStatus.upnpStatus === 'mapped'
+                      ? 'UPnP Ativo (Re-testar)'
+                      : 'Testar / Abrir Porta (UPnP)'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={firewallBusy}
+                onClick={() => openFirewall()}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold transition-colors disabled:opacity-50 ${
+                  networkStatus.firewallRuleAdded
+                    ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/22'
+                    : 'border-[#242C3D] bg-[#191F2C] text-slate-100 hover:border-amber-400/45 hover:text-amber-200'
+                }`}
+              >
+                {firewallBusy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {networkStatus.firewallRuleAdded
+                    ? 'Firewall Liberada'
+                    : 'Liberar Firewall do Windows'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => copyFriendInvite()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#242C3D] bg-[#191F2C] px-3 py-2 text-xs font-semibold text-slate-200 transition-colors hover:border-[#00E5FF]/45 hover:text-[#00E5FF]"
+              >
+                <Share2 className="h-3.5 w-3.5" />
+                <span>Copiar Convite</span>
+              </button>
+
+              {networkStatus.bestMethod === 'lan' && (
+                <button
+                  type="button"
+                  onClick={() => openExternalUrl('https://www.radmin-vpn.com/')}
+                  className="inline-flex items-center gap-1 rounded-xl border border-[#242C3D] bg-[#0B0D12] px-3 py-2 text-xs font-semibold text-slate-300 transition-colors hover:border-[#00E5FF]/45 hover:text-[#00E5FF]"
+                >
+                  <span>Radmin VPN</span>
+                  <ExternalLink className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          </div>
         </section>
 
         {/* Mod Deployment Panel */}

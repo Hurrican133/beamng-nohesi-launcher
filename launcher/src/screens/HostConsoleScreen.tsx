@@ -3,11 +3,17 @@ import {
   Activity,
   ArrowDownToLine,
   Eraser,
+  ExternalLink,
   Flame,
+  Gamepad2,
   Info,
+  Loader2,
   Play,
   RotateCw,
+  Router,
   Send,
+  Share2,
+  ShieldCheck,
   Square,
   Terminal,
   Trophy,
@@ -15,7 +21,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { LogEntry } from '../types/ipc';
-import { useAppStore } from '../store/useAppStore';
+import { getInviteMethodTone, useAppStore } from '../store/useAppStore';
 import { CopyField } from '../components/CopyField';
 import { StatusBadge, type BadgeTone } from '../components/StatusBadge';
 
@@ -48,6 +54,9 @@ function formatScore(val: number): string {
 export const HostConsoleScreen: React.FC = () => {
   const config = useAppStore((s) => s.config);
   const serverState = useAppStore((s) => s.serverState);
+  const networkStatus = useAppStore((s) => s.networkStatus);
+  const upnpBusy = useAppStore((s) => s.upnpBusy);
+  const firewallBusy = useAppStore((s) => s.firewallBusy);
   const logs = useAppStore((s) => s.logs);
   const nearMissFeed = useAppStore((s) => s.nearMissFeed);
   const isBusy = useAppStore((s) => s.isBusy);
@@ -57,6 +66,11 @@ export const HostConsoleScreen: React.FC = () => {
   const restartServer = useAppStore((s) => s.restartServer);
   const sendServerCommand = useAppStore((s) => s.sendServerCommand);
   const clearLogs = useAppStore((s) => s.clearLogs);
+  const launchBeamMP = useAppStore((s) => s.launchBeamMP);
+  const setupUpnp = useAppStore((s) => s.setupUpnp);
+  const openFirewall = useAppStore((s) => s.openFirewall);
+  const copyFriendInvite = useAppStore((s) => s.copyFriendInvite);
+  const openExternalUrl = useAppStore((s) => s.openExternalUrl);
 
   const [streamFilter, setStreamFilter] = useState<StreamFilter>('all');
   const [autoScroll, setAutoScroll] = useState(true);
@@ -83,8 +97,10 @@ export const HostConsoleScreen: React.FC = () => {
   }, [filteredLogs, autoScroll]);
 
   const activePort = serverState.port || config.serverConfig.port;
-  const lanEndpoint = `${serverState.lanAddress || '127.0.0.1'}:${activePort}`;
+  const bestEndpoint =
+    networkStatus.bestAddress || `${serverState.lanAddress || '127.0.0.1'}:${activePort}`;
   const localEndpoint = `127.0.0.1:${activePort}`;
+  const inviteTone = getInviteMethodTone(networkStatus.bestMethod);
   const isRunning = serverState.status === 'running' || serverState.status === 'starting';
   const meta = STATUS_META[serverState.status];
 
@@ -149,11 +165,105 @@ export const HostConsoleScreen: React.FC = () => {
             </button>
           </div>
 
-          {/* Copyable LAN & Localhost endpoints */}
-          <div className="grid w-full grid-cols-1 gap-2 sm:w-auto sm:grid-cols-2">
-            <CopyField label="LAN IP:Porta" value={lanEndpoint} toastLabel="LAN IP" compact />
+          {/* Quick Host Connection Actions */}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => copyFriendInvite()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-400 px-3 py-1.5 text-xs font-bold text-[#0B0D12] shadow-md shadow-emerald-400/15 transition-all hover:bg-emerald-300"
+            >
+              <Share2 className="h-3.5 w-3.5" />
+              <span>Copiar Convite</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={upnpBusy}
+              onClick={() => setupUpnp(false)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50 ${
+                networkStatus.upnpStatus === 'mapped'
+                  ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/20'
+                  : 'border-[#00E5FF]/40 bg-[#00E5FF]/12 text-[#00E5FF] hover:bg-[#00E5FF]/22'
+              }`}
+            >
+              {upnpBusy ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Router className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {upnpBusy
+                  ? 'A abrir UPnP...'
+                  : networkStatus.upnpStatus === 'mapped'
+                    ? 'UPnP Ativo'
+                    : 'Abrir Porta (UPnP)'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={firewallBusy}
+              onClick={() => openFirewall()}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50 ${
+                networkStatus.firewallRuleAdded
+                  ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/20'
+                  : 'border-[#242C3D] bg-[#191F2C] text-slate-200 hover:border-amber-400/45 hover:text-amber-200'
+              }`}
+            >
+              {firewallBusy ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <ShieldCheck className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {networkStatus.firewallRuleAdded ? 'Firewall Liberada' : 'Liberar Firewall'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={isBusy.launchingGame}
+              onClick={() => launchBeamMP(localEndpoint)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#242C3D] bg-[#191F2C] px-3 py-1.5 text-xs font-semibold text-slate-100 transition-colors hover:border-[#00E5FF]/50 hover:text-[#00E5FF] disabled:opacity-50"
+            >
+              <Gamepad2 className="h-3.5 w-3.5" />
+              <span>Abrir BeamMP</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Smart Connection Address + Localhost Row */}
+        <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-12">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#242C3D] bg-[#0B0D12]/90 px-3 py-2 md:col-span-7">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
+                  Endereço para Amigos
+                </span>
+                <StatusBadge
+                  label={networkStatus.bestMethodLabel || 'Apenas Rede Local (LAN)'}
+                  tone={inviteTone}
+                  pulse={isRunning && inviteTone !== 'amber'}
+                  size="xs"
+                />
+              </div>
+              <div className="telemetry-num selectable mt-0.5 truncate text-xs font-bold text-[#00E5FF]">
+                {bestEndpoint}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => copyFriendInvite()}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#00E5FF]/40 bg-[#00E5FF]/12 px-2.5 py-1 text-[11px] font-semibold text-[#00E5FF] transition-colors hover:bg-[#00E5FF]/22"
+            >
+              <Share2 className="h-3 w-3" />
+              <span>Copiar Convite</span>
+            </button>
+          </div>
+
+          <div className="md:col-span-5">
             <CopyField
-              label="Localhost"
+              label="Localhost (Tu próprio)"
               value={localEndpoint}
               toastLabel="Localhost"
               compact
@@ -168,13 +278,39 @@ export const HostConsoleScreen: React.FC = () => {
           </div>
         )}
 
-        <div className="mt-3 flex items-center gap-2 rounded-lg border border-[#242C3D]/80 bg-[#0B0D12]/70 px-3 py-1.5 text-[11px] text-slate-400">
-          <Info className="h-3.5 w-3.5 shrink-0 text-[#00E5FF]" />
-          <span>
-            Para jogar com amigos fora da tua rede local, partilha o teu IP do{' '}
-            <strong className="text-slate-200">Radmin VPN / Tailscale</strong> ou faz Port Forward
-            de <span className="telemetry-num text-[#00E5FF]">UDP/TCP {activePort}</span>.
-          </span>
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#242C3D]/80 bg-[#0B0D12]/70 px-3 py-1.5 text-[11px] text-slate-400">
+          <div className="flex items-center gap-2">
+            <Info className="h-3.5 w-3.5 shrink-0 text-[#00E5FF]" />
+            {networkStatus.bestMethod === 'upnp-public' ? (
+              <span>
+                <strong className="text-emerald-300">Ligação Direta pronta!</strong> Clica em{' '}
+                <strong className="text-slate-200">Copiar Convite</strong> e envia ao teu colega no
+                Discord/WhatsApp.
+              </span>
+            ) : networkStatus.bestMethod !== 'lan' ? (
+              <span>
+                <strong className="text-[#00E5FF]">{networkStatus.bestMethodLabel} detetado!</strong>{' '}
+                Certifica-te que o teu colega está na mesma sala VPN e envia o convite acima.
+              </span>
+            ) : (
+              <span>
+                Só rede local detetada. Tenta{' '}
+                <strong className="text-[#00E5FF]">Abrir Porta (UPnP)</strong> acima ou usa{' '}
+                <strong className="text-slate-200">Radmin VPN</strong> (sem mexer no router).
+              </span>
+            )}
+          </div>
+
+          {networkStatus.bestMethod === 'lan' && (
+            <button
+              type="button"
+              onClick={() => openExternalUrl('https://www.radmin-vpn.com/')}
+              className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-[#00E5FF] hover:underline"
+            >
+              <span>Instalar Radmin VPN</span>
+              <ExternalLink className="h-3 w-3" />
+            </button>
+          )}
         </div>
       </section>
 
@@ -428,7 +564,7 @@ export const HostConsoleScreen: React.FC = () => {
                       Nenhum jogador conectado
                     </div>
                     <p className="mt-1 text-[11px] text-slate-500">
-                      Partilha o endereço <span className="telemetry-num">{lanEndpoint}</span>.
+                      Partilha o endereço <span className="telemetry-num">{bestEndpoint}</span>.
                     </p>
                   </div>
                 ) : (

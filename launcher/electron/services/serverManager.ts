@@ -208,6 +208,12 @@ export class ServerManager extends EventEmitter {
     this.emitState();
   }
 
+  public appendSystemLog(line: string): void {
+    if (line && line.trim()) {
+      this.pushLog('system', line.trim());
+    }
+  }
+
   private emitState(): void {
     this.emit('state', this.getState());
   }

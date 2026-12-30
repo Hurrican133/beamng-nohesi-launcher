@@ -14,28 +14,55 @@ import {
   Play,
   Radio,
   RefreshCw,
+  Router,
   Server,
+  Share2,
+  ShieldCheck,
   Sparkles,
+  Square,
   Star,
   Terminal,
   Trash2,
   UserPlus,
   Users,
+  Wifi,
   Wrench,
   Zap,
 } from 'lucide-react';
-import { resolveMapDisplayName, useAppStore } from '../store/useAppStore';
+import {
+  getInviteMethodTone,
+  resolveMapDisplayName,
+  useAppStore,
+} from '../store/useAppStore';
 import { StatusBadge } from '../components/StatusBadge';
+
+const IPV4_PORT_RE = /\b(?:\d{1,3}\.){3}\d{1,3}:\d{2,5}\b/;
+const HOST_PORT_RE = /\b(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}:\d{2,5}\b/;
+
+function extractAddressFromText(raw: string): string | null {
+  const ipMatch = raw.match(IPV4_PORT_RE);
+  if (ipMatch) return ipMatch[0];
+
+  const strippedUrls = raw.replace(/https?:\/\/\S+/gi, ' ');
+  const hostMatch = strippedUrls.match(HOST_PORT_RE);
+  if (hostMatch) return hostMatch[0];
+
+  return null;
+}
 
 export const HomeScreen: React.FC = () => {
   const config = useAppStore((s) => s.config);
   const detection = useAppStore((s) => s.detection);
   const modStatus = useAppStore((s) => s.modStatus);
   const serverState = useAppStore((s) => s.serverState);
+  const networkStatus = useAppStore((s) => s.networkStatus);
+  const upnpBusy = useAppStore((s) => s.upnpBusy);
+  const firewallBusy = useAppStore((s) => s.firewallBusy);
   const isBusy = useAppStore((s) => s.isBusy);
 
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const startServer = useAppStore((s) => s.startServer);
+  const stopServer = useAppStore((s) => s.stopServer);
   const launchBeamMP = useAppStore((s) => s.launchBeamMP);
   const launchSolo = useAppStore((s) => s.launchSolo);
   const syncMod = useAppStore((s) => s.syncMod);
@@ -43,13 +70,33 @@ export const HomeScreen: React.FC = () => {
   const addRecentServer = useAppStore((s) => s.addRecentServer);
   const removeRecentServer = useAppStore((s) => s.removeRecentServer);
   const toggleFavoriteServer = useAppStore((s) => s.toggleFavoriteServer);
+  const refreshNetworkStatus = useAppStore((s) => s.refreshNetworkStatus);
+  const setupUpnp = useAppStore((s) => s.setupUpnp);
+  const openFirewall = useAppStore((s) => s.openFirewall);
+  const copyFriendInvite = useAppStore((s) => s.copyFriendInvite);
+  const openExternalUrl = useAppStore((s) => s.openExternalUrl);
   const addToast = useAppStore((s) => s.addToast);
 
   const [friendAddress, setFriendAddress] = useState('');
   const [friendLabel, setFriendLabel] = useState('');
+  const [extractedNotice, setExtractedNotice] = useState<string | null>(null);
 
   const mapName = resolveMapDisplayName(config.nohesiSettings);
   const isServerRunning = serverState.status === 'running' || serverState.status === 'starting';
+  const activePort = serverState.port || config.serverConfig.port;
+  const inviteTone = getInviteMethodTone(networkStatus.bestMethod);
+  const inviteMethodLabel =
+    networkStatus.bestMethodLabel ||
+    (networkStatus.bestMethod === 'upnp-public'
+      ? 'Internet Direta (UPnP)'
+      : networkStatus.bestMethod === 'radmin'
+        ? 'Radmin VPN'
+        : networkStatus.bestMethod === 'tailscale'
+          ? 'Tailscale VPN'
+          : networkStatus.bestMethod === 'zerotier'
+            ? 'ZeroTier VPN'
+            : 'Apenas Rede Local (LAN)');
+  const inviteAddress = networkStatus.bestAddress || `${serverState.lanAddress || '127.0.0.1'}:${activePort}`;
 
   const sortedRecent = useMemo(() => {
     return [...config.recentServers].sort((a, b) => {
@@ -119,18 +166,51 @@ export const HomeScreen: React.FC = () => {
     return list;
   }, [detection, config.serverConfig.authKey]);
 
+  const handleAddressPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const pasted = e.clipboardData.getData('text');
+    if (!pasted) return;
+    const extracted = extractAddressFromText(pasted);
+    if (extracted && pasted.trim() !== extracted) {
+      e.preventDefault();
+      setFriendAddress(extracted);
+      setExtractedNotice(`IP extraído do convite: ${extracted}`);
+    } else {
+      setExtractedNotice(null);
+    }
+  };
+
+  const handleAddressChange = (val: string) => {
+    if (val.includes('\n') || val.trim().includes(' ')) {
+      const extracted = extractAddressFromText(val);
+      if (extracted) {
+        setFriendAddress(extracted);
+        setExtractedNotice(`IP extraído do convite: ${extracted}`);
+        return;
+      }
+    }
+    setFriendAddress(val);
+    if (extractedNotice && val.trim() !== extractedNotice.replace('IP extraído do convite: ', '')) {
+      setExtractedNotice(null);
+    }
+  };
+
   const handleJoinFriend = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = friendAddress.trim();
-    if (!cleaned) {
+    const raw = friendAddress.trim();
+    if (!raw) {
       addToast({
         kind: 'warning',
-        title: 'Indica um endereço IP:Porta',
-        message: 'Exemplo: 26.114.82.19:30814 ou 192.168.1.24:30814',
+        title: 'Cola o convite ou indica IP:Porta',
+        message: 'Podes colar a mensagem inteira do Discord/WhatsApp ou ex: 26.114.82.19:30814',
       });
       return;
     }
-    const normalized = cleaned.includes(':') ? cleaned : `${cleaned}:30814`;
+    const extracted = extractAddressFromText(raw) || raw;
+    if (extracted !== raw) {
+      setFriendAddress(extracted);
+      setExtractedNotice(`IP extraído do convite: ${extracted}`);
+    }
+    const normalized = extracted.includes(':') ? extracted : `${extracted}:30814`;
     await addRecentServer(friendLabel.trim() || normalized, normalized);
     await launchBeamMP(normalized);
   };
@@ -222,94 +302,245 @@ export const HomeScreen: React.FC = () => {
 
       {/* 3 Primary Interactive Mode Cards */}
       <section className="grid flex-1 grid-cols-1 gap-4 lg:grid-cols-3">
-        {/* Card 1: Host Servidor NoHesi */}
-        <article className="panel-card flex flex-col justify-between rounded-2xl p-5 transition-colors hover:border-[#00E5FF]/40">
+        {/* Card 1: Criar Sala & Convidar Amigos */}
+        <article
+          className={`panel-card flex flex-col justify-between rounded-2xl p-5 transition-colors ${
+            isServerRunning
+              ? 'border-emerald-500/45 shadow-lg shadow-emerald-500/10'
+              : 'hover:border-[#00E5FF]/40'
+          }`}
+        >
           <div>
             <div className="flex items-start justify-between gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#00E5FF]/35 bg-[#00E5FF]/12 text-[#00E5FF]">
+              <div
+                className={`flex h-10 w-10 items-center justify-center rounded-xl border ${
+                  isServerRunning
+                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
+                    : 'border-[#00E5FF]/35 bg-[#00E5FF]/12 text-[#00E5FF]'
+                }`}
+              >
                 <Server className="h-5 w-5" />
               </div>
-              <StatusBadge
-                label={isServerRunning ? 'Ativo' : 'Local Host'}
-                tone={isServerRunning ? 'emerald' : 'cyan'}
-                size="xs"
-                pulse={isServerRunning}
-              />
+              <div className="flex items-center gap-1.5">
+                <StatusBadge
+                  label={isServerRunning ? 'Sala Online' : '1-Clique'}
+                  tone={isServerRunning ? 'emerald' : 'cyan'}
+                  size="xs"
+                  pulse={isServerRunning}
+                />
+                {isServerRunning && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('console')}
+                    title="Abrir Consola & Ranking"
+                    className="inline-flex items-center gap-1 rounded-full border border-[#242C3D] bg-[#191F2C] px-2 py-0.5 text-[10px] font-semibold text-slate-300 transition-colors hover:border-[#00E5FF]/50 hover:text-[#00E5FF]"
+                  >
+                    <Terminal className="h-3 w-3" />
+                    <span>Consola</span>
+                  </button>
+                )}
+              </div>
             </div>
 
-            <h2 className="mt-4 text-base font-bold text-slate-50">Host Servidor NoHesi</h2>
+            <h2 className="mt-3.5 text-base font-bold text-slate-50">
+              Criar Sala &amp; Convidar Amigos
+            </h2>
             <p className="mt-1 text-xs leading-relaxed text-slate-400">
-              Gera o <code className="text-slate-300">ServerConfig.toml</code>, sincroniza o mod e
-              inicia o teu servidor BeamMP com leaderboard sincronizado.
+              Cria a sala com 1 clique — o mod sincroniza e a porta abre automaticamente via UPnP.
             </p>
 
-            <div className="mt-4 grid grid-cols-2 gap-2 rounded-xl border border-[#242C3D] bg-[#0B0D12]/80 p-3 text-xs">
-              <div>
-                <div className="text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
-                  Porta
+            {/* Primary 1-Click Start / Active Status */}
+            <div className="mt-3.5">
+              {!isServerRunning ? (
+                <button
+                  type="button"
+                  disabled={isBusy.serverAction}
+                  onClick={() => startServer(false)}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#00E5FF] px-4 py-3 text-xs font-extrabold text-[#0B0D12] shadow-lg shadow-[#00E5FF]/25 transition-all hover:bg-[#33ECFF] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {isBusy.serverAction ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Radio className="h-4 w-4" />
+                  )}
+                  <span>
+                    {isBusy.serverAction ? 'A criar sala NoHesi...' : 'Criar Sala NoHesi'}
+                  </span>
+                </button>
+              ) : (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-300">
+                      <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
+                      <span className="truncate">{config.serverConfig.name}</span>
+                    </div>
+                    <div className="telemetry-num text-[10px] text-emerald-200/75">
+                      Porta {activePort} · {serverState.players.length}/{config.serverConfig.maxPlayers} jog.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isBusy.serverAction}
+                    onClick={() => stopServer()}
+                    title="Parar servidor"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#FF2E55]/45 bg-[#FF2E55]/15 px-2.5 py-1.5 text-[11px] font-bold text-[#FF5C7A] transition-colors hover:bg-[#FF2E55]/25 disabled:opacity-50"
+                  >
+                    <Square className="h-3 w-3 fill-current" />
+                    <span>Parar</span>
+                  </button>
                 </div>
-                <div className="telemetry-num mt-0.5 font-semibold text-[#00E5FF]">
-                  {config.serverConfig.port}
-                </div>
-              </div>
-              <div>
-                <div className="text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
-                  Capacidade
-                </div>
-                <div className="telemetry-num mt-0.5 font-semibold text-slate-200">
-                  {config.serverConfig.maxPlayers} jog. · {config.serverConfig.maxCars} carros
-                </div>
-              </div>
-              <div className="col-span-2 border-t border-[#242C3D]/70 pt-2">
-                <div className="text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
-                  Servidor
-                </div>
-                <div className="mt-0.5 truncate font-medium text-slate-200">
-                  {config.serverConfig.name}
-                </div>
-              </div>
+              )}
             </div>
-          </div>
 
-          <div className="mt-5 space-y-2">
-            {isServerRunning ? (
-              <button
-                type="button"
-                onClick={() => setActiveTab('console')}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-bold text-[#0B0D12] shadow-lg shadow-emerald-500/20 transition-all hover:bg-emerald-400"
-              >
-                <Terminal className="h-4 w-4" />
-                <span>Abrir Consola (Servidor Online)</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={isBusy.serverAction}
-                onClick={() => startServer(true)}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#00E5FF] px-4 py-2.5 text-xs font-bold text-[#0B0D12] shadow-lg shadow-[#00E5FF]/20 transition-all hover:bg-[#33ECFF] disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <Radio className="h-4 w-4" />
-                <span>
-                  {isBusy.serverAction
-                    ? 'A iniciar servidor...'
-                    : 'Iniciar Servidor & Abrir Consola'}
-                </span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              disabled={isBusy.launchingGame}
-              onClick={() => launchBeamMP(`127.0.0.1:${config.serverConfig.port}`)}
-              className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#242C3D] bg-[#191F2C] px-4 py-2 text-xs font-semibold text-slate-200 transition-colors hover:border-[#00E5FF]/45 hover:text-[#00E5FF] disabled:opacity-50"
+            {/* Convidar Amigo Box */}
+            <div
+              className={`mt-3.5 rounded-xl border p-3 transition-all ${
+                isServerRunning
+                  ? 'border-[#00E5FF]/45 bg-[#0B0D12]/95 shadow-md shadow-[#00E5FF]/10'
+                  : 'border-[#242C3D] bg-[#0B0D12]/80'
+              }`}
             >
-              <Play className="h-3.5 w-3.5" />
-              <span className="telemetry-num">Abrir BeamMP (127.0.0.1:{config.serverConfig.port})</span>
-            </button>
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <span className="text-[10px] font-bold tracking-wider text-slate-400 uppercase">
+                  Convidar Amigo
+                </span>
+                <StatusBadge
+                  label={upnpBusy ? 'A abrir UPnP...' : inviteMethodLabel}
+                  tone={upnpBusy ? 'cyan' : inviteTone}
+                  pulse={upnpBusy || (isServerRunning && inviteTone !== 'amber')}
+                  size="xs"
+                />
+              </div>
+
+              <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-[#242C3D] bg-[#12161F] px-2.5 py-2">
+                <div className="telemetry-num selectable truncate text-xs font-bold text-slate-100">
+                  {inviteAddress}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => refreshNetworkStatus()}
+                  title="Atualizar deteção de rede (UPnP / VPN)"
+                  className="rounded p-1 text-slate-400 transition-colors hover:bg-[#191F2C] hover:text-[#00E5FF]"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${upnpBusy ? 'animate-spin' : ''}`} />
+                </button>
+              </div>
+
+              <div className="mt-2.5 space-y-2">
+                <button
+                  type="button"
+                  onClick={() => copyFriendInvite()}
+                  className={`flex w-full items-center justify-center gap-2 rounded-xl px-3.5 py-2.5 text-xs font-bold transition-all ${
+                    isServerRunning
+                      ? 'bg-emerald-400 text-[#0B0D12] shadow-lg shadow-emerald-400/20 hover:bg-emerald-300'
+                      : 'border border-[#00E5FF]/45 bg-[#00E5FF]/15 text-[#00E5FF] hover:bg-[#00E5FF]/25'
+                  }`}
+                >
+                  <Share2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>Copiar Convite para o Colega (Discord/WhatsApp)</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isBusy.launchingGame}
+                  onClick={() => launchBeamMP(`127.0.0.1:${activePort}`)}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#242C3D] bg-[#191F2C] px-3.5 py-2 text-xs font-semibold text-slate-100 transition-colors hover:border-[#00E5FF]/45 hover:text-[#00E5FF] disabled:opacity-50"
+                >
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                  <span>Entrar no Jogo (BeamMP)</span>
+                </button>
+              </div>
+
+              {/* Compact helper if only LAN is detected */}
+              {networkStatus.bestMethod === 'lan' ? (
+                <div className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/8 p-2.5">
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-200">
+                    <Wifi className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                    <span>Queres que o teu colega entre de fora de casa?</span>
+                  </div>
+
+                  <div className="mt-2 space-y-1.5">
+                    <button
+                      type="button"
+                      disabled={upnpBusy}
+                      onClick={() => setupUpnp(false)}
+                      className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#00E5FF]/40 bg-[#00E5FF]/14 px-2.5 py-1.5 text-[11px] font-bold text-[#00E5FF] transition-colors hover:bg-[#00E5FF]/24 disabled:opacity-50"
+                    >
+                      {upnpBusy ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Router className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {upnpBusy
+                          ? 'A abrir porta no router...'
+                          : 'Abrir Porta Automaticamente (UPnP)'}
+                      </span>
+                    </button>
+
+                    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-5">
+                      <button
+                        type="button"
+                        onClick={() => openExternalUrl('https://www.radmin-vpn.com/')}
+                        className="sm:col-span-3 inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#242C3D] bg-[#191F2C] px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 transition-colors hover:border-[#00E5FF]/45 hover:text-[#00E5FF]"
+                      >
+                        <span>Instalar Radmin VPN (Mais Fácil)</span>
+                        <ExternalLink className="h-3 w-3 shrink-0" />
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={firewallBusy}
+                        onClick={() => openFirewall()}
+                        className={`sm:col-span-2 inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition-colors disabled:opacity-50 ${
+                          networkStatus.firewallRuleAdded
+                            ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300'
+                            : 'border-[#242C3D] bg-[#191F2C] text-slate-300 hover:border-amber-400/45 hover:text-amber-200'
+                        }`}
+                      >
+                        {firewallBusy ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <ShieldCheck className="h-3 w-3 shrink-0" />
+                        )}
+                        <span>
+                          {networkStatus.firewallRuleAdded ? 'Firewall OK' : 'Liberar Firewall'}
+                        </span>
+                      </button>
+                    </div>
+
+                    <p className="text-[10px] leading-snug text-amber-100/75">
+                      Entrem na mesma sala do Radmin VPN e o IP aparece aqui sozinho!
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                !networkStatus.firewallRuleAdded && (
+                  <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-[#242C3D] bg-[#12161F]/90 px-2.5 py-1.5">
+                    <span className="text-[10px] text-slate-400">
+                      Colega não consegue ligar?
+                    </span>
+                    <button
+                      type="button"
+                      disabled={firewallBusy}
+                      onClick={() => openFirewall()}
+                      className="inline-flex items-center gap-1 rounded-md border border-[#00E5FF]/35 bg-[#00E5FF]/12 px-2 py-1 text-[10px] font-semibold text-[#00E5FF] transition-colors hover:bg-[#00E5FF]/22 disabled:opacity-50"
+                    >
+                      {firewallBusy ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <ShieldCheck className="h-3 w-3" />
+                      )}
+                      <span>Liberar Firewall</span>
+                    </button>
+                  </div>
+                )
+              )}
+            </div>
           </div>
         </article>
 
-        {/* Card 2: Entrar em Amigo (Join Friend) */}
+        {/* Card 2: Entrar na Sala do Amigo (Join Friend) */}
         <article className="panel-card flex flex-col justify-between rounded-2xl p-5 transition-colors hover:border-[#00E5FF]/40">
           <div>
             <div className="flex items-start justify-between gap-3">
@@ -319,19 +550,26 @@ export const HomeScreen: React.FC = () => {
               <StatusBadge label="Direct Connect" tone="crimson" size="xs" />
             </div>
 
-            <h2 className="mt-4 text-base font-bold text-slate-50">Entrar em Amigo</h2>
+            <h2 className="mt-3.5 text-base font-bold text-slate-50">Entrar na Sala do Amigo</h2>
             <p className="mt-1 text-xs leading-relaxed text-slate-400">
-              Introduz o IP do anfitrião (LAN, Radmin VPN ou Tailscale) para copiar e abrir o
-              BeamMP imediatamente.
+              Cola a mensagem inteira do convite (Discord/WhatsApp) ou o IP:Porta — o endereço é
+              extraído sozinho!
             </p>
 
-            <form onSubmit={handleJoinFriend} className="mt-4 space-y-2">
+            {/* Reassurance Badge */}
+            <div className="mt-3 flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-300">
+              <Sparkles className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+              <span>O tráfego e o Mod NoHesi arrancam sozinhos ao entrar!</span>
+            </div>
+
+            <form onSubmit={handleJoinFriend} className="mt-3.5 space-y-2">
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-5">
                 <input
                   type="text"
                   value={friendAddress}
-                  onChange={(e) => setFriendAddress(e.target.value)}
-                  placeholder="IP:Porta (ex: 26.114.82.19:30814)"
+                  onPaste={handleAddressPaste}
+                  onChange={(e) => handleAddressChange(e.target.value)}
+                  placeholder="Cola o convite ou IP:Porta..."
                   className="telemetry-num sm:col-span-3 rounded-lg border border-[#242C3D] bg-[#0B0D12] px-3 py-2 text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-[#00E5FF]"
                 />
                 <input
@@ -343,24 +581,29 @@ export const HomeScreen: React.FC = () => {
                 />
               </div>
 
+              {extractedNotice && (
+                <div className="flex items-center gap-1.5 rounded-lg border border-[#00E5FF]/35 bg-[#00E5FF]/10 px-2.5 py-1.5 text-[11px] font-medium text-[#00E5FF]">
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                  <span className="telemetry-num truncate">{extractedNotice}</span>
+                </div>
+              )}
+
               <button
                 type="submit"
                 disabled={isBusy.launchingGame}
                 className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#FF2E55] px-4 py-2.5 text-xs font-bold text-white shadow-lg shadow-[#FF2E55]/20 transition-all hover:bg-[#ff476a] disabled:opacity-50"
               >
                 <Globe className="h-4 w-4" />
-                <span>Copiar IP & Abrir BeamMP</span>
+                <span>Copiar IP &amp; Abrir BeamMP</span>
               </button>
             </form>
 
-            {/* Micro-guide */}
-            <div className="mt-3 rounded-lg border border-[#242C3D] bg-[#0B0D12]/70 px-3 py-2 text-[11px] text-slate-400">
-              <span className="font-semibold text-[#00E5FF]">Dica:</span> No BeamMP →{' '}
-              <span className="text-slate-200">Multiplayer</span> →{' '}
-              <span className="text-slate-200">Direct Connect</span> → Cola com{' '}
-              <kbd className="rounded border border-[#242C3D] bg-[#191F2C] px-1 py-0.5 text-[10px] text-slate-200">
-                Ctrl+V
-              </kbd>
+            {/* Micro-guide matching BeamNG v0.41 Portuguese menus */}
+            <div className="mt-3 rounded-lg border border-[#242C3D] bg-[#0B0D12]/70 px-3 py-2 text-[11px] leading-relaxed text-slate-400">
+              <span className="font-semibold text-[#00E5FF]">No BeamNG:</span>{' '}
+              <span className="font-medium text-slate-200">
+                Mais... → Multiplayer → Direct Connect → Cola e clica Connect
+              </span>
             </div>
           </div>
 
