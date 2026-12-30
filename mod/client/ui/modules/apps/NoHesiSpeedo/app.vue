@@ -1,94 +1,74 @@
 <template>
-  <div class="nh-speedo" :class="['aura-' + gauge.auraClass, { 'is-redline': gauge.isRedline }]">
-    <div class="nh-speedo-shell">
-      <svg class="nh-speedo-svg" viewBox="0 0 240 240">
-        <defs>
-          <linearGradient :id="gradId" x1="0%" y1="100%" x2="100%" y2="0%">
-            <stop offset="0%" stop-color="#00E5FF" />
-            <stop offset="58%" stop-color="#A855F7" />
-            <stop offset="100%" stop-color="#FF2E55" />
-          </linearGradient>
-        </defs>
-
-        <circle class="nh-inner-ring" cx="120" cy="120" r="78" />
-
-        <g transform="rotate(150 120 120)">
-          <circle
-            class="nh-arc-track"
-            cx="120"
-            cy="120"
-            r="94"
-            :stroke-dasharray="arcTrackDash"
-          />
-          <circle
-            class="nh-arc-redline"
-            cx="120"
-            cy="120"
-            r="94"
-            :stroke-dasharray="redlineDash"
-            :stroke-dashoffset="redlineOffset"
-          />
-          <circle
-            class="nh-arc-active"
-            cx="120"
-            cy="120"
-            r="94"
-            :style="{ stroke: `url(#${gradId})` }"
-            :stroke-dasharray="arcTrackDash"
-            :stroke-dashoffset="gauge.arcDashOffset"
-          />
-        </g>
-      </svg>
-
-      <div class="nh-center-readout">
-        <span class="nh-brand-mini">NOHESI</span>
-        <span class="nh-speed-big">{{ gauge.speedKmh }}</span>
-        <span class="nh-speed-lbl">KM/H</span>
-        <div class="nh-gear-row">
-          <span class="nh-gear-badge">{{ gauge.gear }}</span>
-          <span class="nh-rpm-mini">{{ gauge.rpmText }}<span>RPM</span></span>
+  <div class="nhc-root" :class="{ 'is-redline': gauge.isRedline, 'is-highspeed': gauge.speedKmh >= 200 }">
+    <div class="nhc-plate">
+      <!-- Top Segmented LED RPM Rev-Bar (GT7 / AC EVO style) -->
+      <div class="nhc-rpm-section">
+        <div class="nhc-led-strip">
+          <span
+            v-for="seg in segments"
+            :key="seg.idx"
+            class="nhc-led"
+            :class="[seg.zone, { 'is-lit': seg.idx <= litCount }]"
+          ></span>
+        </div>
+        <div class="nhc-rpm-scale">
+          <div class="nhc-ticks">
+            <span v-for="t in rpmTicks" :key="t">{{ t }}</span>
+          </div>
+          <span class="nhc-rpm-readout">{{ gauge.rpmText }} <em>RPM</em></span>
         </div>
       </div>
 
-      <div class="nh-bars-dock">
-        <div class="nh-bar-line">
-          <span class="nh-bar-k">THR</span>
-          <div class="nh-bar-track">
-            <div class="nh-bar-fill nh-fill-thr" :style="{ width: gauge.throttlePct + '%' }"></div>
+      <!-- Main Digital Cluster Row: Gear + Speed + Vertical Pedals -->
+      <div class="nhc-main-row">
+        <div class="nhc-gear-box" :class="{ 'is-shift': gauge.isRedline }">
+          <span class="nhc-gear-lbl">GEAR</span>
+          <span class="nhc-gear-val">{{ gauge.gear }}</span>
+        </div>
+
+        <div class="nhc-speed-block">
+          <span class="nhc-speed-val">{{ gauge.speedKmh }}</span>
+          <span class="nhc-speed-unit">KM/H</span>
+        </div>
+
+        <div class="nhc-pedals">
+          <div class="nhc-pedal-col">
+            <div class="nhc-pedal-track">
+              <div class="nhc-pedal-fill nhc-fill-brk" :style="{ height: gauge.brakePct + '%' }"></div>
+            </div>
+            <span class="nhc-pedal-lbl">B</span>
+          </div>
+          <div class="nhc-pedal-col">
+            <div class="nhc-pedal-track">
+              <div class="nhc-pedal-fill nhc-fill-thr" :style="{ height: gauge.throttlePct + '%' }"></div>
+            </div>
+            <span class="nhc-pedal-lbl">T</span>
           </div>
         </div>
-        <div class="nh-bar-line">
-          <span class="nh-bar-k">BRK</span>
-          <div class="nh-bar-track">
-            <div class="nh-bar-fill nh-fill-brk" :style="{ width: gauge.brakePct + '%' }"></div>
-          </div>
+      </div>
+
+      <!-- Conditional Slim Turbo Boost Telemetry (Turbo cars only) -->
+      <div v-if="gauge.hasTurbo" class="nhc-turbo-row">
+        <span class="nhc-turbo-lbl">BOOST</span>
+        <div class="nhc-turbo-track">
+          <div
+            class="nhc-turbo-fill"
+            :class="{ 'is-overboost': gauge.turboPct >= 82 }"
+            :style="{ width: gauge.turboPct + '%' }"
+          ></div>
         </div>
-        <div v-if="gauge.hasTurbo" class="nh-bar-line">
-          <span class="nh-bar-k">BST</span>
-          <div class="nh-bar-track">
-            <div class="nh-bar-fill nh-fill-bst" :style="{ width: gauge.turboPct + '%' }"></div>
-          </div>
-          <span class="nh-boost-val">{{ gauge.turboBarText }}</span>
-        </div>
+        <span class="nhc-turbo-val">{{ gauge.turboBarText }} <em>BAR</em></span>
       </div>
     </div>
   </div>
 </template>
 
 <script setup>
-import { reactive, ref } from "vue"
+import { computed, reactive } from "vue"
 import { useStreams } from "@/services/events"
 
-const RADIUS = 94
-const CIRCUMFERENCE = 2 * Math.PI * RADIUS
-const SWEEP_FRACTION = 240 / 360
-const ARC_LEN = CIRCUMFERENCE * SWEEP_FRACTION
+const SEGMENT_COUNT = 28
 const PSI_PER_BAR = 14.5038
-const gradId = `nhSpeedoGrad-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
-
-const arcTrackDash = `${ARC_LEN.toFixed(2)} ${CIRCUMFERENCE.toFixed(2)}`
-const redlineDash = ref(`${(ARC_LEN * 0.14).toFixed(2)} ${CIRCUMFERENCE.toFixed(2)}`)
-const redlineOffset = ref((-ARC_LEN * 0.86).toFixed(2))
 
 const gauge = reactive({
   speedKmh: 0,
@@ -96,16 +76,44 @@ const gauge = reactive({
   rpmText: "0",
   maxRpm: 8000,
   redline: 7000,
+  rpmRatio: 0,
+  redlineRatio: 0.87,
   gear: "N",
   throttlePct: 0,
   brakePct: 0,
   hasTurbo: false,
-  turboBar: 0,
   turboBarText: "0.00",
   turboPct: 0,
-  auraClass: "normal",
   isRedline: false,
-  arcDashOffset: ARC_LEN.toFixed(2),
+})
+
+const segments = computed(() => {
+  const redIdx = Math.max(20, Math.min(SEGMENT_COUNT - 2, Math.round(gauge.redlineRatio * SEGMENT_COUNT)))
+  const warnIdx = Math.max(14, redIdx - 4)
+  const list = []
+  for (let i = 1; i <= SEGMENT_COUNT; i++) {
+    let zone = "zone-base"
+    if (i >= redIdx) zone = "zone-red"
+    else if (i >= warnIdx) zone = "zone-amber"
+    list.push({ idx: i, zone })
+  }
+  return list
+})
+
+const litCount = computed(() => {
+  if (gauge.rpmRatio <= 0.01) return 0
+  return Math.max(1, Math.min(SEGMENT_COUNT, Math.round(gauge.rpmRatio * SEGMENT_COUNT)))
+})
+
+const rpmTicks = computed(() => {
+  const maxK = Math.max(4, Math.min(18, Math.round(gauge.maxRpm / 1000)))
+  const step = maxK > 10 ? 2 : 1
+  const out = []
+  for (let k = 0; k <= maxK; k += step) {
+    out.push(k)
+  }
+  if (out[out.length - 1] !== maxK) out.push(maxK)
+  return out
 })
 
 function safeNum(val, fallback) {
@@ -136,7 +144,7 @@ function formatGear(electrics, engineInfo) {
     const str = String(raw).trim().toUpperCase()
     if (str === "-1") return "R"
     if (str === "0") return "N"
-    if (str !== "") return str.slice(0, 3)
+    if (str !== "") return str.slice(0, 2)
   }
 
   let idx = safeNum(electrics && electrics.gearIndex, NaN)
@@ -165,17 +173,12 @@ useStreams(["electrics", "engineInfo"], streams => {
   const rawShiftUp = eng ? safeNum(eng[2], NaN) : NaN
   const redline = Number.isFinite(rawShiftUp) && rawShiftUp > 1000 && rawShiftUp < maxRpm
     ? rawShiftUp
-    : Math.round(maxRpm * 0.87)
+    : Math.round(maxRpm * 0.86)
 
   let rawRpm = e ? safeNum(e.rpmTacho, NaN) : NaN
   if (!Number.isFinite(rawRpm) && e) rawRpm = safeNum(e.rpm, NaN)
   if (!Number.isFinite(rawRpm) && eng) rawRpm = safeNum(eng[4], 0)
-  const rpm = clamp(Number.isFinite(rawRpm) ? rawRpm : 0, 0, maxRpm * 1.05)
-  const rpmRatio = clamp(rpm / maxRpm, 0, 1)
-
-  const redlineFrac = clamp(1 - redline / maxRpm, 0.08, 0.25)
-  const redlineLen = ARC_LEN * redlineFrac
-  const redlineStart = ARC_LEN - redlineLen
+  const rpm = clamp(Number.isFinite(rawRpm) ? rawRpm : 0, 0, maxRpm * 1.04)
 
   let rawSpeedMs = e ? safeNum(e.wheelspeed, NaN) : NaN
   if (!Number.isFinite(rawSpeedMs) && e) rawSpeedMs = safeNum(e.airspeed, NaN)
@@ -184,305 +187,325 @@ useStreams(["electrics", "engineInfo"], streams => {
 
   const rawBoostPsi = e ? safeNum(e.turboBoost, NaN) : NaN
   const rawMaxPsi = e ? safeNum(e.boostMax, NaN) : NaN
-  const hasTurbo =
-    (Number.isFinite(rawMaxPsi) && rawMaxPsi > 0.5) ||
-    (Number.isFinite(rawBoostPsi) && Math.abs(rawBoostPsi) > 0.05)
+  const hasTurbo = (Number.isFinite(rawMaxPsi) && rawMaxPsi > 1.0)
+    || (Number.isFinite(rawBoostPsi) && rawBoostPsi > 0.15)
   let turboBar = 0
   let turboPct = 0
   if (hasTurbo) {
-    const boostPsi = Number.isFinite(rawBoostPsi) ? rawBoostPsi : 0
-    turboBar = boostPsi / PSI_PER_BAR
+    turboBar = Number.isFinite(rawBoostPsi) ? rawBoostPsi / PSI_PER_BAR : 0
     const maxBar = Number.isFinite(rawMaxPsi) && rawMaxPsi > 2 ? rawMaxPsi / PSI_PER_BAR : 2.0
     turboPct = Math.round(clamp(Math.max(0, turboBar) / Math.max(0.5, maxBar), 0, 1) * 100)
   }
 
-  const dashOffset = ARC_LEN * (1 - rpmRatio)
-
   gauge.speedKmh = speedKmh
   gauge.rpm = Math.round(rpm)
-  gauge.rpmText = String(Math.round(rpm))
+  gauge.rpmText = String(Math.round(rpm)).replace(/\B(?=(\d{3})+(?!\d))/g, ",")
   gauge.maxRpm = Math.round(maxRpm)
   gauge.redline = Math.round(redline)
+  gauge.rpmRatio = clamp(rpm / maxRpm, 0, 1)
+  gauge.redlineRatio = clamp(redline / maxRpm, 0.72, 0.94)
   gauge.gear = formatGear(e, eng)
   gauge.throttlePct = Math.round(clamp(e ? safeNum(e.throttle, 0) : 0, 0, 1) * 100)
   gauge.brakePct = Math.round(clamp(e ? safeNum(e.brake, 0) : 0, 0, 1) * 100)
   gauge.hasTurbo = hasTurbo
-  gauge.turboBar = turboBar
-  gauge.turboBarText = turboBar.toFixed(2)
+  gauge.turboBarText = (turboBar >= 0 ? "+" : "") + turboBar.toFixed(2)
   gauge.turboPct = turboPct
-  gauge.auraClass = speedKmh >= 200 ? "demon" : speedKmh >= 80 ? "active" : "normal"
   gauge.isRedline = rpm >= redline
-  gauge.arcDashOffset = (Number.isFinite(dashOffset) ? dashOffset : ARC_LEN).toFixed(2)
-  redlineDash.value = `${redlineLen.toFixed(2)} ${CIRCUMFERENCE.toFixed(2)}`
-  redlineOffset.value = (-redlineStart).toFixed(2)
 })
 </script>
 
 <style scoped>
-.nh-speedo {
+.nhc-root {
   width: 100%;
   height: 100%;
-  padding: 2%;
   box-sizing: border-box;
-  position: relative;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  container-type: size;
-  font-family: 'Segoe UI', Roboto, Arial, sans-serif;
-  color: #EDF3FF;
+  align-items: flex-end;
+  justify-content: flex-end;
+  font-family: 'Segoe UI', Inter, Roboto, Arial, sans-serif;
+  color: #F4F6F8;
   user-select: none;
   pointer-events: none;
+  contain: layout style paint;
 }
 
-@keyframes nhSpeedoRedline {
-  0%, 100% { filter: drop-shadow(0 0 8px rgba(255, 46, 85, 0.7)); }
-  50% { filter: drop-shadow(0 0 18px rgba(255, 46, 85, 1)); }
+@keyframes nhcShiftFlash {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
 }
 
-.nh-speedo-shell {
+.nhc-plate {
   width: 100%;
-  height: 100%;
-  max-width: 100%;
-  max-height: 100%;
-  max-width: 100cqmin;
-  max-height: 100cqmin;
-  aspect-ratio: 1 / 1;
   box-sizing: border-box;
-  container-type: size;
-  border-radius: 50%;
-  position: relative;
-  background: radial-gradient(circle at 50% 42%, rgba(16, 22, 36, 0.92) 0%, rgba(7, 10, 18, 0.94) 68%, rgba(5, 7, 13, 0.96) 100%);
-  border: 1.5px solid rgba(0, 229, 255, 0.22);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.7), inset 0 0 24px rgba(0, 229, 255, 0.08);
-  transition: border-color 0.25s ease, box-shadow 0.25s ease;
-}
-
-.nh-speedo.aura-active .nh-speedo-shell {
-  border-color: rgba(0, 229, 255, 0.58);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.72), 0 0 22px rgba(0, 229, 255, 0.26), inset 0 0 26px rgba(0, 229, 255, 0.14);
-}
-
-.nh-speedo.aura-demon .nh-speedo-shell {
-  border-color: rgba(255, 46, 85, 0.8);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.75), 0 0 28px rgba(168, 85, 247, 0.45), inset 0 0 30px rgba(255, 46, 85, 0.2);
-}
-
-.nh-speedo.is-redline .nh-speedo-svg {
-  animation: nhSpeedoRedline 0.45s ease-in-out infinite;
-}
-
-.nh-speedo-svg {
-  width: 100%;
-  height: 100%;
-  display: block;
-}
-
-.nh-arc-track {
-  fill: none;
-  stroke: rgba(255, 255, 255, 0.09);
-  stroke-width: 12;
-  stroke-linecap: round;
-}
-
-.nh-arc-redline {
-  fill: none;
-  stroke: rgba(255, 46, 85, 0.36);
-  stroke-width: 12;
-  stroke-linecap: butt;
-}
-
-.nh-arc-active {
-  fill: none;
-  stroke-width: 12;
-  stroke-linecap: round;
-  transition: stroke-dashoffset 0.045s linear;
-}
-
-.nh-inner-ring {
-  fill: none;
-  stroke: rgba(255, 255, 255, 0.06);
-  stroke-width: 1;
-  stroke-dasharray: 3 7;
-}
-
-.nh-center-readout {
-  position: absolute;
-  inset: 0;
-  box-sizing: border-box;
+  padding: 12px 14px 11px 14px;
+  border-radius: 8px;
+  background: linear-gradient(180deg, rgba(11, 13, 18, 0.86) 0%, rgba(8, 10, 14, 0.92) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-left: 2px solid rgba(255, 255, 255, 0.22);
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding-top: 10px;
-  padding-top: 4.17cqmin;
+  gap: 8px;
+  transition: border-color 0.14s ease;
 }
 
-.nh-brand-mini {
-  font-size: 8px;
-  font-size: 3.33cqmin;
-  font-weight: 900;
-  letter-spacing: 2px;
-  letter-spacing: 0.83cqmin;
-  color: rgba(0, 229, 255, 0.72);
-  margin-bottom: 2px;
-  margin-bottom: 0.83cqmin;
+.nhc-root.is-redline .nhc-plate {
+  border-left-color: #E11D48;
+  border-color: rgba(225, 29, 72, 0.45);
 }
 
-.nh-speed-big {
-  font-size: 50px;
-  font-size: 20.83cqmin;
-  line-height: 0.94;
-  font-weight: 900;
-  letter-spacing: -1.5px;
-  letter-spacing: -0.625cqmin;
-  font-family: Consolas, 'Courier New', monospace;
-  font-variant-numeric: tabular-nums;
-  color: #FFFFFF;
-  text-shadow: 0 0 18px rgba(0, 229, 255, 0.35);
+/* Top Segmented LED RPM Bar */
+.nhc-rpm-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
-.nh-speedo.aura-demon .nh-speed-big {
-  color: #FFF0F5;
-  text-shadow: 0 0 22px rgba(255, 46, 85, 0.75);
+.nhc-led-strip {
+  display: grid;
+  grid-template-columns: repeat(28, 1fr);
+  gap: 2px;
+  height: 11px;
+  padding: 0 2px;
 }
 
-.nh-speed-lbl {
-  font-size: 9px;
-  font-size: 3.75cqmin;
-  font-weight: 800;
-  letter-spacing: 2px;
-  letter-spacing: 0.83cqmin;
-  color: #7E8FA9;
-  margin-top: 2px;
-  margin-top: 0.83cqmin;
+.nhc-led {
+  height: 100%;
+  border-radius: 1px;
+  transform: skewX(-14deg);
+  background: rgba(255, 255, 255, 0.08);
 }
 
-.nh-gear-row {
+.nhc-led.zone-red {
+  background: rgba(225, 29, 72, 0.18);
+}
+
+.nhc-led.is-lit.zone-base {
+  background: #F4F6F8;
+}
+
+.nhc-led.is-lit.zone-amber {
+  background: #F59E0B;
+}
+
+.nhc-led.is-lit.zone-red {
+  background: #E11D48;
+}
+
+.nhc-root.is-redline .nhc-led.is-lit.zone-red {
+  animation: nhcShiftFlash 0.24s step-end infinite;
+}
+
+.nhc-rpm-scale {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  gap: 3.33cqmin;
-  margin-top: 6px;
-  margin-top: 2.5cqmin;
+  padding-top: 1px;
 }
 
-.nh-gear-badge {
-  min-width: 28px;
-  min-width: 11.67cqmin;
-  height: 24px;
-  height: 10cqmin;
-  padding: 0 7px;
-  padding: 0 2.92cqmin;
-  border-radius: 6px;
-  border-radius: 2.5cqmin;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 15px;
-  font-size: 6.25cqmin;
-  font-weight: 900;
+.nhc-ticks {
+  flex: 1;
+  display: flex;
+  justify-content: space-between;
+  font-size: 9px;
+  font-weight: 600;
   font-family: Consolas, 'Courier New', monospace;
-  background: rgba(0, 229, 255, 0.14);
-  border: 1px solid rgba(0, 229, 255, 0.65);
-  color: #00E5FF;
-  box-shadow: 0 0 12px rgba(0, 229, 255, 0.25);
+  font-variant-numeric: tabular-nums;
+  color: #64748B;
 }
 
-.nh-speedo.is-redline .nh-gear-badge {
-  background: rgba(255, 46, 85, 0.25);
-  border-color: #FF2E55;
-  color: #FFE4EB;
-  box-shadow: 0 0 14px rgba(255, 46, 85, 0.6);
-}
-
-.nh-rpm-mini {
+.nhc-rpm-readout {
   font-size: 10px;
-  font-size: 4.17cqmin;
   font-weight: 700;
   font-family: Consolas, 'Courier New', monospace;
   font-variant-numeric: tabular-nums;
   color: #94A3B8;
+  white-space: nowrap;
 }
 
-.nh-rpm-mini span {
+.nhc-rpm-readout em {
+  font-style: normal;
   font-size: 8px;
-  font-size: 3.33cqmin;
+  letter-spacing: 0.08em;
   color: #64748B;
-  margin-left: 2px;
-  margin-left: 0.83cqmin;
 }
 
-.nh-bars-dock {
-  position: absolute;
-  bottom: 22px;
-  bottom: 9.17cqmin;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 124px;
-  width: 51.67cqmin;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  gap: 1.67cqmin;
-}
-
-.nh-bar-line {
+/* Main Telemetry Row */
+.nhc-main-row {
   display: flex;
   align-items: center;
-  gap: 5px;
-  gap: 2.08cqmin;
+  justify-content: space-between;
+  gap: 12px;
 }
 
-.nh-bar-k {
-  width: 22px;
-  width: 9.17cqmin;
+.nhc-gear-box {
+  width: 52px;
+  height: 54px;
+  border-radius: 6px;
+  background: #141821;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.nhc-gear-box.is-shift {
+  background: #E11D48;
+  border-color: #FB7185;
+}
+
+.nhc-gear-lbl {
   font-size: 7.5px;
-  font-size: 3.125cqmin;
-  font-weight: 800;
-  letter-spacing: 0.5px;
-  letter-spacing: 0.21cqmin;
-  color: #7E8FA9;
-  text-align: right;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #64748B;
+  line-height: 1;
+  margin-bottom: 2px;
 }
 
-.nh-bar-track {
+.nhc-gear-box.is-shift .nhc-gear-lbl {
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.nhc-gear-val {
+  font-size: 30px;
+  line-height: 1;
+  font-weight: 900;
+  font-family: Consolas, 'Courier New', monospace;
+  font-variant-numeric: tabular-nums;
+  color: #FFFFFF;
+}
+
+.nhc-speed-block {
   flex: 1;
-  height: 4px;
-  height: 1.67cqmin;
-  border-radius: 99px;
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-right: 4px;
+}
+
+.nhc-speed-val {
+  font-size: 52px;
+  line-height: 0.9;
+  font-weight: 800;
+  letter-spacing: -2px;
+  font-family: Consolas, 'Courier New', monospace;
+  font-variant-numeric: tabular-nums;
+  color: #FFFFFF;
+}
+
+.nhc-root.is-highspeed .nhc-speed-val {
+  color: #F8FAFC;
+}
+
+.nhc-speed-unit {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: #64748B;
+}
+
+/* Vertical GT7-Style Pedal Bars */
+.nhc-pedals {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  padding-left: 10px;
+  border-left: 1px solid rgba(255, 255, 255, 0.08);
+  flex-shrink: 0;
+}
+
+.nhc-pedal-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+
+.nhc-pedal-track {
+  width: 6px;
+  height: 44px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.09);
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+}
+
+.nhc-pedal-fill {
+  width: 100%;
+  border-radius: 2px;
+  transition: height 0.04s linear;
+}
+
+.nhc-fill-brk {
+  background: #E11D48;
+}
+
+.nhc-fill-thr {
+  background: #22C55E;
+}
+
+.nhc-pedal-lbl {
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #64748B;
+  line-height: 1;
+}
+
+/* Conditional Slim Turbo Strip */
+.nhc-turbo-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.nhc-turbo-lbl {
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #64748B;
+  flex-shrink: 0;
+}
+
+.nhc-turbo-track {
+  flex: 1;
+  height: 3px;
+  border-radius: 2px;
   background: rgba(255, 255, 255, 0.09);
   overflow: hidden;
 }
 
-.nh-bar-fill {
+.nhc-turbo-fill {
   height: 100%;
-  border-radius: 99px;
+  background: #E2E8F0;
   transition: width 0.05s linear;
 }
 
-.nh-fill-thr {
-  background: linear-gradient(90deg, #00E5FF, #10B981);
-  box-shadow: 0 0 6px rgba(0, 229, 255, 0.65);
+.nhc-turbo-fill.is-overboost {
+  background: #E11D48;
 }
 
-.nh-fill-brk {
-  background: linear-gradient(90deg, #F59E0B, #FF2E55);
-  box-shadow: 0 0 6px rgba(255, 46, 85, 0.65);
-}
-
-.nh-fill-bst {
-  background: linear-gradient(90deg, #A855F7, #00E5FF);
-  box-shadow: 0 0 6px rgba(168, 85, 247, 0.7);
-}
-
-.nh-boost-val {
-  font-size: 7.5px;
-  font-size: 3.125cqmin;
+.nhc-turbo-val {
+  font-size: 10px;
+  font-weight: 700;
   font-family: Consolas, 'Courier New', monospace;
-  color: #C084FC;
-  min-width: 26px;
-  min-width: 10.83cqmin;
+  font-variant-numeric: tabular-nums;
+  color: #CBD5E1;
+  min-width: 58px;
   text-align: right;
+}
+
+.nhc-turbo-val em {
+  font-style: normal;
+  font-size: 8px;
+  color: #64748B;
 }
 </style>

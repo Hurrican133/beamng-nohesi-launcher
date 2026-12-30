@@ -1,8 +1,8 @@
 {
   "name": "NoHesi Speedo",
   "author": "NoHesi",
-  "version": "3.0",
-  "description": "No Hesi (NoHesi) Night Highway Neon SVG Tachometer, Speedometer & Boost Gauge",
+  "version": "3.1",
+  "description": "NoHesi Motorsport Minimalista Digital RPM Bar, Speedometer, Gear & Pedal Telemetry Cluster",
   "directive": "noHesiSpeedo",
   "domElement": "<no-hesi-speedo></no-hesi-speedo>",
   "vue": true,
@@ -13,11 +13,11 @@
   "category": "Dashboard",
   "isAuxiliary": false,
   "interactive": "no",
-  "preserveAspectRatio": true,
+  "preserveAspectRatio": false,
   "css": {
-    "width": "250px",
-    "height": "250px",
-    "bottom": "24px",
-    "right": "24px"
+    "width": "336px",
+    "height": "148px",
+    "bottom": "20px",
+    "right": "22px"
   }
 }

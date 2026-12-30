@@ -1,8 +1,8 @@
 {
   "name": "NoHesi HUD",
   "author": "NoHesi",
-  "version": "3.0",
-  "description": "No Hesi (NoHesi) v3.0 Night Highway Score, Multiplier, Combos, Leaderboard & Quick Panel HUD",
+  "version": "3.1",
+  "description": "NoHesi Pro Minimalista Floating Score, Combo Multiplier, Callouts & Hover Quick Panel",
   "directive": "noHesiHud",
   "domElement": "<no-hesi-hud></no-hesi-hud>",
   "vue": true,
@@ -14,9 +14,9 @@
   "interactive": "yes",
   "preserveAspectRatio": false,
   "css": {
-    "width": "560px",
-    "height": "230px",
-    "top": "14px",
+    "width": "520px",
+    "height": "220px",
+    "top": "16px",
     "left": "50%"
   }
 }

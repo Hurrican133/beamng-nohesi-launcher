@@ -1,96 +1,126 @@
 <template>
-  <div class="nh2-root" :class="{ 'is-paused': !state.active }">
-    <div class="nh2-bar">
-      <div class="nh2-top-strip">
-        <div class="nh2-badges-left">
-          <span class="nh2-brand"><span class="nh2-dot"></span>NOHESI</span>
-          <span class="nh2-pill nh2-pill-mode">{{ state.isMultiplayer ? "MP" : "SOLO" }}</span>
-          <span v-if="state.isWrongWay" class="nh2-pill nh2-pill-wrongway">WRONG WAY</span>
-          <span v-if="state.isSpeedDemon" class="nh2-pill nh2-pill-demon">SPEED DEMON</span>
-          <span v-if="state.perf.boostTier === 1" class="nh2-pill nh2-pill-boost1">BOOST N1</span>
-          <span v-if="state.perf.boostTier >= 2" class="nh2-pill nh2-pill-boost2">BOOST N2</span>
-          <span v-if="state.perf.fps > 0" class="nh2-pill nh2-pill-fps">{{ state.perf.fps }} FPS</span>
+  <div
+    class="nhp-root"
+    :class="{ 'is-paused': !state.active, 'has-drawer': !!ui.drawer }"
+  >
+    <!-- Frameless Floating Motorsport Score Telemetry -->
+    <div class="nhp-stage">
+      <div class="nhp-score-row">
+        <div class="nhp-side-stat nhp-side-left">
+          <span class="nhp-stat-lbl">MELHOR</span>
+          <span class="nhp-stat-val">{{ formatNumber(state.bestScore) }}</span>
         </div>
-        <div class="nh2-drawer-toggles">
-          <button type="button" class="nh2-toggle-pill is-hub" @click="openHub">HUB (F9)</button>
-          <button type="button" class="nh2-toggle-pill" :class="{ 'is-open': ui.drawer === 'lb' }" @click="toggleDrawer('lb')">LB</button>
-          <button type="button" class="nh2-toggle-pill" :class="{ 'is-open': ui.drawer === 'menu' }" @click="toggleDrawer('menu')">MENU</button>
+
+        <div class="nhp-hero-center">
+          <span class="nhp-score-num">{{ formatNumber(state.score) }}</span>
+          <span class="nhp-mult-tag" :class="multTierClass">{{ formatMult(state.multiplier) }}</span>
+        </div>
+
+        <div class="nhp-side-stat nhp-side-right">
+          <span class="nhp-stat-lbl">PASSES</span>
+          <span class="nhp-stat-val">{{ state.nearMisses }}</span>
         </div>
       </div>
 
-      <div class="nh2-core-row">
-        <div class="nh2-meta-col">
-          <span class="nh2-meta-item">BEST<strong>{{ formatNumber(state.bestScore) }}</strong></span>
-          <span class="nh2-meta-item">PASSES<strong>{{ state.nearMisses }} NM</strong></span>
-        </div>
-
-        <div class="nh2-score-center">
-          <span class="nh2-score-val">{{ formatNumber(state.score) }}</span>
-          <span class="nh2-mult-pill" :class="multTierClass">{{ formatMult(state.multiplier) }}</span>
-        </div>
-
-        <div class="nh2-speed-col">
-          <span
-            class="nh2-speed-num"
-            :class="{
-              'is-demon': state.speedKmh >= 200,
-              'is-active': state.speedKmh >= state.minScoreSpeedKmh && state.speedKmh < 200,
-            }"
-          >{{ state.speedKmh }}</span>
-          <span class="nh2-speed-unit">KM/H</span>
-        </div>
+      <!-- Razor-Thin Centered Combo Decay Bar -->
+      <div class="nhp-combo-track">
+        <div
+          class="nhp-combo-fill"
+          :class="multTierClass"
+          :style="{ width: state.comboPct + '%' }"
+        ></div>
       </div>
 
-      <div class="nh2-combo-track">
-        <div class="nh2-combo-fill" :style="{ width: state.comboPct + '%' }"></div>
+      <!-- Active Driving State Flags (Only when active!) -->
+      <div v-if="state.isWrongWay || state.isSpeedDemon || !state.active" class="nhp-flags-row">
+        <span v-if="!state.active" class="nhp-flag flag-muted">PAUSADO</span>
+        <span v-if="state.isWrongWay" class="nhp-flag flag-warn">CONTRA-MÃO</span>
+        <span v-if="state.isSpeedDemon" class="nhp-flag flag-crimson">SPEED DEMON</span>
+      </div>
+
+      <!-- Discreet Hover-Only Controls Strip (Zero clutter while driving!) -->
+      <div class="nhp-hover-controls">
+        <span class="nhp-hover-meta">
+          <template v-if="state.perf.fps > 0">{{ state.perf.fps }} FPS</template>
+          <template v-if="state.perf.boostTier > 0"> · BOOST N{{ state.perf.boostTier }}</template>
+          <template v-if="state.trafficActive"> · {{ state.trafficCount }} TRÁFEGO</template>
+        </span>
+        <div class="nhp-hover-btns">
+          <button
+            type="button"
+            class="nhp-micro-btn"
+            :class="{ 'is-open': ui.drawer === 'lb' }"
+            @click="toggleDrawer('lb')"
+          >
+            Ranking
+          </button>
+          <button
+            type="button"
+            class="nhp-micro-btn"
+            :class="{ 'is-open': ui.drawer === 'menu' }"
+            @click="toggleDrawer('menu')"
+          >
+            Controlo
+          </button>
+          <button
+            type="button"
+            class="nhp-micro-btn is-primary"
+            @click="openHub"
+          >
+            NoHesi OS
+          </button>
+        </div>
       </div>
     </div>
 
-    <div v-if="!ui.drawer" class="nh2-below-stack">
-      <div v-if="toast.visible" class="nh2-popup" :class="'kind-' + toast.kind">
-        <span>{{ toast.label }}</span>
-        <span v-if="toast.points > 0"> +{{ formatNumber(toast.points) }}</span>
+    <!-- Clean Floating Event Callouts & Rival Delta (Hidden when a drawer is open) -->
+    <div v-if="!ui.drawer" class="nhp-below-stack">
+      <div v-if="toast.visible" class="nhp-callout" :class="'kind-' + toast.kind">
+        <span class="nhp-callout-label">{{ toast.label }}</span>
+        <span v-if="toast.points > 0" class="nhp-callout-pts">+{{ formatNumber(toast.points) }}</span>
       </div>
-      <div v-if="state.rivalDelta && state.rivalDelta.gap > 0" class="nh2-rival-pill">
-        A <strong>{{ formatNumber(state.rivalDelta.gap) }} pts</strong> de passar <strong>{{ state.rivalDelta.targetName }}</strong>!
+      <div v-if="state.rivalDelta && state.rivalDelta.gap > 0" class="nhp-rival-line">
+        A <strong>{{ formatNumber(state.rivalDelta.gap) }}</strong> pts de <strong>{{ state.rivalDelta.targetName }}</strong>
       </div>
     </div>
 
-    <div v-if="ui.drawer === 'lb'" class="nh2-drawer">
-      <div class="nh2-lb-head">
-        <span>TOP 5 LEADERBOARD</span>
-        <span>TRÁFEGO: {{ state.trafficActive ? state.trafficCount : "OFF" }} · SLOT #{{ state.spawnSlot + 1 }}</span>
+    <!-- Collapsible Drawer 1: Top 5 Leaderboard -->
+    <div v-if="ui.drawer === 'lb'" class="nhp-drawer">
+      <div class="nhp-drawer-head">
+        <span>TOP 5 RANKING</span>
+        <span>{{ state.isMultiplayer ? "ONLINE" : "SOLO" }} · SLOT #{{ state.spawnSlot + 1 }}</span>
       </div>
-      <div v-if="topLeaderboard.length > 0">
-        <div v-for="(entry, idx) in topLeaderboard" :key="idx" class="nh2-lb-row">
-          <div class="nh2-lb-left">
-            <span class="nh2-lb-rank">#{{ idx + 1 }}</span>
-            <span class="nh2-lb-name">{{ entry.name }}</span>
+      <div v-if="topLeaderboard.length > 0" class="nhp-lb-list">
+        <div v-for="(entry, idx) in topLeaderboard" :key="idx" class="nhp-lb-row">
+          <div class="nhp-lb-left">
+            <span class="nhp-lb-rank">{{ idx + 1 }}</span>
+            <span class="nhp-lb-name">{{ entry.name }}</span>
           </div>
-          <div class="nh2-lb-right">
-            <span class="nh2-lb-nm">{{ entry.nearMisses || 0 }} NM</span>
-            <span class="nh2-lb-mult">{{ formatMult(entry.multiplier) }}</span>
-            <span class="nh2-lb-score">{{ formatNumber(entry.bestScore || entry.score) }}</span>
+          <div class="nhp-lb-right">
+            <span class="nhp-lb-nm">{{ entry.nearMisses || 0 }} NM</span>
+            <span class="nhp-lb-mult">{{ formatMult(entry.multiplier) }}</span>
+            <span class="nhp-lb-score">{{ formatNumber(entry.bestScore || entry.score) }}</span>
           </div>
         </div>
       </div>
-      <div v-else class="nh2-empty-lb">
+      <div v-else class="nhp-empty-lb">
         <div><span>NEAR MISS</span><strong>{{ state.nearMisses }}</strong></div>
         <div><span>CLOSE CALL</span><strong>{{ state.closeCalls }}</strong></div>
         <div><span>TRÁFEGO</span><strong>{{ state.trafficActive ? state.trafficCount : "OFF" }}</strong></div>
-        <div><span>VEL. MIN</span><strong>{{ state.minScoreSpeedKmh }} km/h</strong></div>
+        <div><span>VEL. MÍN</span><strong>{{ state.minScoreSpeedKmh }} km/h</strong></div>
       </div>
     </div>
 
-    <div v-if="ui.drawer === 'menu'" class="nh2-drawer">
-      <div class="nh2-menu-grid">
-        <div class="nh2-menu-row">
-          <span class="nh2-row-tag">PRESET</span>
+    <!-- Collapsible Drawer 2: Painel Rápido Carbono -->
+    <div v-if="ui.drawer === 'menu'" class="nhp-drawer">
+      <div class="nhp-menu-grid">
+        <div class="nhp-menu-row">
+          <span class="nhp-row-tag">PRESET</span>
           <button
             v-for="p in presets"
             :key="p.id"
             type="button"
-            class="nh2-btn nh2-btn-flex"
+            class="nhp-btn nhp-btn-flex"
             :class="{ 'is-active': state.presetId === p.id }"
             @click="applyPreset(p.id)"
           >
@@ -98,49 +128,49 @@
           </button>
         </div>
 
-        <div class="nh2-menu-row">
-          <span class="nh2-row-tag">TRÁFEGO</span>
-          <div class="nh2-stepper">
-            <button type="button" class="nh2-step-btn" @click="adjustTrafficCount(-2)">-</button>
-            <span class="nh2-stepper-val">{{ state.configuredTrafficCount }} car</span>
-            <button type="button" class="nh2-step-btn" @click="adjustTrafficCount(2)">+</button>
+        <div class="nhp-menu-row">
+          <span class="nhp-row-tag">TRÁFEGO</span>
+          <div class="nhp-stepper">
+            <button type="button" class="nhp-step-btn" @click="adjustTrafficCount(-2)">-</button>
+            <span class="nhp-stepper-val">{{ state.configuredTrafficCount }} car</span>
+            <button type="button" class="nhp-step-btn" @click="adjustTrafficCount(2)">+</button>
           </div>
-          <div class="nh2-stepper">
-            <button type="button" class="nh2-step-btn" @click="adjustTrafficSpeed(-10)">-</button>
-            <span class="nh2-stepper-val">{{ state.trafficSpeedKmh }} kmh</span>
-            <button type="button" class="nh2-step-btn" @click="adjustTrafficSpeed(10)">+</button>
+          <div class="nhp-stepper">
+            <button type="button" class="nhp-step-btn" @click="adjustTrafficSpeed(-10)">-</button>
+            <span class="nhp-stepper-val">{{ state.trafficSpeedKmh }} kmh</span>
+            <button type="button" class="nhp-step-btn" @click="adjustTrafficSpeed(10)">+</button>
           </div>
-          <button type="button" class="nh2-btn is-active nh2-btn-flex" @click="spawnTraffic">Tráfego</button>
-          <button type="button" class="nh2-btn is-danger" @click="clearTraffic">Limpar</button>
-          <button type="button" class="nh2-btn" @click="resetRun">Reset</button>
+          <button type="button" class="nhp-btn is-active nhp-btn-flex" @click="spawnTraffic">Gerar</button>
+          <button type="button" class="nhp-btn is-danger" @click="clearTraffic">Limpar</button>
+          <button type="button" class="nhp-btn" @click="resetRun">Reset</button>
         </div>
 
-        <div class="nh2-menu-row">
-          <span class="nh2-row-tag">SPAWNS</span>
-          <select v-model="ui.selectedSpawnId" class="nh2-select">
+        <div class="nhp-menu-row">
+          <span class="nhp-row-tag">SPAWNS</span>
+          <select v-model="ui.selectedSpawnId" class="nhp-select">
             <option v-for="z in state.spawnZones" :key="z.id" :value="z.id">{{ z.name }}</option>
             <option v-if="state.spawnZones.length === 0" value="default">Default</option>
           </select>
-          <button type="button" class="nh2-btn is-violet" @click="teleportToSpawn">Teleportar</button>
+          <button type="button" class="nhp-btn" @click="teleportToSpawn">Ir</button>
           <input
             v-model="ui.newSpawnName"
             type="text"
-            class="nh2-input"
+            class="nhp-input"
             placeholder="Nome spawn..."
             maxlength="32"
             @focus="setTyping(true)"
             @blur="setTyping(false)"
           />
-          <button type="button" class="nh2-btn" @click="saveCurrentSpawn">Guardar Aqui</button>
-          <button type="button" class="nh2-btn is-active" title="Carregar carro da sala" @click="respawnStarterCar">Carro da Sala</button>
+          <button type="button" class="nhp-btn" @click="saveCurrentSpawn">Guardar</button>
+          <button type="button" class="nhp-btn" @click="respawnStarterCar">Carro</button>
         </div>
 
-        <div class="nh2-menu-row">
-          <span class="nh2-row-tag">PERF PC</span>
+        <div class="nhp-menu-row">
+          <span class="nhp-row-tag">PERF PC</span>
           <button
             type="button"
-            class="nh2-btn"
-            :class="{ 'is-emerald': state.perf.adaptiveFpsEnabled }"
+            class="nhp-btn"
+            :class="{ 'is-active': state.perf.adaptiveFpsEnabled }"
             @click="toggleAdaptiveFps"
           >
             Auto-FPS: {{ state.perf.adaptiveFpsEnabled ? "ON" : "OFF" }}
@@ -149,13 +179,13 @@
             v-for="c in trafficCaps"
             :key="c.val"
             type="button"
-            class="nh2-btn"
+            class="nhp-btn"
             :class="{ 'is-active': state.perf.localMaxTraffic === c.val }"
             @click="setLocalTrafficCap(c.val)"
           >
             {{ c.label }}
           </button>
-          <button type="button" class="nh2-btn is-danger nh2-btn-flex" @click="restoreOriginalGraphics">Restaurar Gráficos</button>
+          <button type="button" class="nhp-btn is-danger nhp-btn-flex" @click="restoreOriginalGraphics">Restaurar</button>
         </div>
       </div>
     </div>
@@ -172,7 +202,6 @@ let toastTimer = null
 let initTimer = null
 let lastEventKey = null
 let lastServerZoneId = ""
-let isTyping = false
 
 const state = reactive({
   active: true,
@@ -247,10 +276,10 @@ const topLeaderboard = computed(() => state.leaderboard.slice(0, 5))
 
 const multTierClass = computed(() => {
   const m = Number(state.multiplier) || 1.0
-  if (m >= 8.0) return "tier-crimson"
-  if (m >= 6.0) return "tier-gold"
-  if (m >= 3.0) return "tier-violet"
-  return "tier-cyan"
+  if (m >= 8.0) return "tier-max"
+  if (m >= 5.5) return "tier-crimson"
+  if (m >= 3.0) return "tier-amber"
+  return "tier-base"
 })
 
 function formatNumber(num) {
@@ -261,7 +290,7 @@ function formatNumber(num) {
 function formatMult(m) {
   let val = Number(m)
   if (!Number.isFinite(val) || val < 1) val = 1.0
-  return "x" + val.toFixed(1)
+  return "×" + val.toFixed(1)
 }
 
 function escapeLuaStr(str) {
@@ -272,19 +301,18 @@ function escapeLuaStr(str) {
     .replace(/\n/g, " ")
 }
 
-function runLua(expr) {
-  api.engineLua(`if extensions.nohesi_main then ${expr} end`)
+function normalizeList(raw) {
+  if (Array.isArray(raw)) return raw
+  if (raw && typeof raw === "object") return Object.values(raw)
+  return []
 }
 
 function setTyping(active) {
-  isTyping = !!active
-  api.engineLua("if setCEFTyping then setCEFTyping(" + (active ? "true" : "false") + ") end")
+  api.engineLua(`if setCEFTyping then setCEFTyping(${active ? "true" : "false"}) end`)
 }
 
-function normalizeList(val) {
-  if (Array.isArray(val)) return val
-  if (val && typeof val === "object") return Object.values(val)
-  return []
+function runLua(expr) {
+  api.engineLua(`if extensions.nohesi_main then ${expr} end`)
 }
 
 function showToast(ev) {
@@ -297,16 +325,16 @@ function showToast(ev) {
   toastTimer = setTimeout(() => {
     toast.visible = false
     toastTimer = null
-  }, 2300)
+  }, 2200)
 }
 
 function toggleDrawer(name) {
-  if (isTyping) setTyping(false)
+  if (ui.drawer === "menu") setTyping(false)
   ui.drawer = ui.drawer === name ? null : name
 }
 
 function openHub() {
-  if (isTyping) setTyping(false)
+  setTyping(false)
   api.engineLua("if extensions.nohesi_os and extensions.nohesi_os.openHub then extensions.nohesi_os.openHub() end")
 }
 
@@ -398,14 +426,19 @@ function onNoHesiUpdate(data) {
   state.isMultiplayer = !!data.isMultiplayer
   state.statusMessage = data.statusMessage || ""
 
-  state.spawnZones = normalizeList(data.spawnZones)
+  if (data.spawnZones !== undefined) {
+    state.spawnZones = normalizeList(data.spawnZones)
+  }
 
   if (state.activeSpawnZoneId && state.activeSpawnZoneId !== lastServerZoneId) {
     lastServerZoneId = state.activeSpawnZoneId
     ui.selectedSpawnId = state.activeSpawnZoneId
   }
 
-  state.leaderboard = normalizeList(data.leaderboard)
+  if (data.leaderboard !== undefined) {
+    state.leaderboard = normalizeList(data.leaderboard)
+  }
+
   state.rivalDelta = data.rivalDelta && typeof data.rivalDelta === "object" && data.rivalDelta.targetName
     ? data.rivalDelta
     : null
@@ -441,649 +474,559 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  setTyping(false)
   events.off("NoHesiUpdate", onNoHesiUpdate)
+  setTyping(false)
   if (toastTimer) clearTimeout(toastTimer)
   if (initTimer) clearTimeout(initTimer)
 })
 </script>
 
 <style scoped>
-.nh2-root {
+.nhp-root {
   width: 100%;
   height: 100%;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
   align-items: center;
-  font-family: 'Segoe UI', Roboto, Arial, sans-serif;
-  color: #EDF3FF;
+  font-family: 'Segoe UI', Inter, Roboto, Arial, sans-serif;
+  color: #F4F6F8;
   user-select: none;
   background: transparent;
   pointer-events: none;
   overflow: visible;
 }
 
-@keyframes nh2PulseWarn {
-  0%, 100% { box-shadow: 0 0 8px rgba(245, 158, 11, 0.45); opacity: 1; }
-  50% { box-shadow: 0 0 18px rgba(255, 46, 85, 0.85); opacity: 0.82; }
+@keyframes nhpCalloutIn {
+  0% { transform: translateY(-4px); opacity: 0; }
+  100% { transform: translateY(0); opacity: 1; }
 }
 
-@keyframes nh2CrimsonGlow {
-  0%, 100% {
-    box-shadow: 0 0 14px rgba(255, 46, 85, 0.55), inset 0 0 10px rgba(255, 46, 85, 0.25);
-    transform: scale(1.03);
-  }
-  50% {
-    box-shadow: 0 0 24px rgba(255, 46, 85, 0.92), inset 0 0 16px rgba(255, 46, 85, 0.4);
-    transform: scale(1.07);
-  }
-}
-
-@keyframes nh2PopupIn {
-  0% { transform: translateY(-6px) scale(0.92); opacity: 0; }
-  100% { transform: translateY(0) scale(1); opacity: 1; }
-}
-
-.nh2-bar {
+/* Frameless Floating Motorsport Score Stage */
+.nhp-stage {
   width: 100%;
-  flex-shrink: 0;
   box-sizing: border-box;
-  pointer-events: auto;
-  border-radius: 11px;
-  background: linear-gradient(180deg, rgba(8, 11, 18, 0.88) 0%, rgba(12, 16, 26, 0.84) 100%);
-  border: 1px solid rgba(0, 229, 255, 0.28);
-  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.62), 0 0 18px rgba(168, 85, 247, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  overflow: hidden;
-  position: relative;
-}
-
-.nh2-root.is-paused .nh2-bar {
-  border-color: rgba(245, 158, 11, 0.5);
-}
-
-.nh2-top-strip {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 4px 10px 3px 10px;
-  background: rgba(255, 255, 255, 0.025);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-  gap: 6px;
-}
-
-.nh2-badges-left {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  overflow: hidden;
-}
-
-.nh2-brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 10px;
-  font-weight: 900;
-  letter-spacing: 1.5px;
-  color: #00E5FF;
-  text-shadow: 0 0 10px rgba(0, 229, 255, 0.55);
-}
-
-.nh2-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #00E5FF;
-  box-shadow: 0 0 8px #00E5FF;
-}
-
-.nh2-root.is-paused .nh2-dot {
-  background: #F59E0B;
-  box-shadow: 0 0 8px #F59E0B;
-}
-
-.nh2-pill {
-  font-size: 8.5px;
-  font-weight: 800;
-  letter-spacing: 0.6px;
-  padding: 1px 5px;
-  border-radius: 4px;
-  text-transform: uppercase;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-
-.nh2-pill-mode {
-  background: rgba(0, 229, 255, 0.14);
-  border: 1px solid rgba(0, 229, 255, 0.35);
-  color: #8CF5FF;
-}
-
-.nh2-pill-fps {
-  background: rgba(148, 163, 184, 0.12);
-  border: 1px solid rgba(148, 163, 184, 0.25);
-  color: #CBD5E1;
-  font-family: Consolas, 'Courier New', monospace;
-}
-
-.nh2-pill-boost1 {
-  background: rgba(16, 185, 129, 0.18);
-  border: 1px solid rgba(16, 185, 129, 0.6);
-  color: #6EE7B7;
-}
-
-.nh2-pill-boost2 {
-  background: rgba(245, 158, 11, 0.2);
-  border: 1px solid rgba(245, 158, 11, 0.65);
-  color: #FDE68A;
-}
-
-.nh2-pill-wrongway {
-  background: rgba(245, 158, 11, 0.25);
-  border: 1px solid #F59E0B;
-  color: #FEF3C7;
-  animation: nh2PulseWarn 0.85s ease-in-out infinite;
-}
-
-.nh2-pill-demon {
-  background: linear-gradient(90deg, rgba(168, 85, 247, 0.35), rgba(255, 46, 85, 0.35));
-  border: 1px solid rgba(255, 46, 85, 0.85);
-  color: #FFE4EC;
-  box-shadow: 0 0 10px rgba(168, 85, 247, 0.5);
-}
-
-.nh2-drawer-toggles {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-.nh2-toggle-pill {
-  height: 18px;
-  padding: 0 7px;
-  border-radius: 4px;
-  border: 1px solid rgba(148, 163, 184, 0.3);
-  background: rgba(18, 24, 38, 0.85);
-  color: #B8C7E0;
-  font-size: 9px;
-  font-weight: 800;
-  letter-spacing: 0.7px;
-  cursor: pointer;
-  transition: all 0.14s ease;
-}
-
-.nh2-toggle-pill:hover {
-  border-color: rgba(0, 229, 255, 0.65);
-  color: #FFFFFF;
-}
-
-.nh2-toggle-pill.is-open {
-  background: rgba(0, 229, 255, 0.2);
-  border-color: #00E5FF;
-  color: #00E5FF;
-  box-shadow: 0 0 8px rgba(0, 229, 255, 0.3);
-}
-
-.nh2-toggle-pill.is-hub {
-  background: linear-gradient(135deg, rgba(0, 229, 255, 0.28) 0%, rgba(168, 85, 247, 0.36) 100%);
-  border-color: rgba(0, 229, 255, 0.85);
-  color: #FFFFFF;
-  text-shadow: 0 0 8px rgba(0, 229, 255, 0.8);
-  box-shadow: 0 0 12px rgba(0, 229, 255, 0.38), 0 0 16px rgba(168, 85, 247, 0.28);
-}
-
-.nh2-toggle-pill.is-hub:hover {
-  background: linear-gradient(135deg, rgba(0, 229, 255, 0.45) 0%, rgba(168, 85, 247, 0.52) 100%);
-  border-color: #00E5FF;
-  color: #FFFFFF;
-  box-shadow: 0 0 16px rgba(0, 229, 255, 0.65), 0 0 22px rgba(168, 85, 247, 0.45);
-}
-
-.nh2-core-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 5px 12px 6px 12px;
-  gap: 10px;
-}
-
-.nh2-meta-col {
+  padding: 8px 18px 6px 18px;
   display: flex;
   flex-direction: column;
-  min-width: 96px;
-  gap: 2px;
-  font-variant-numeric: tabular-nums;
-}
-
-.nh2-meta-item {
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.6px;
-  color: #7E8FA9;
-  text-transform: uppercase;
-}
-
-.nh2-meta-item strong {
-  color: #E2ECFF;
-  font-family: Consolas, 'Courier New', monospace;
-  font-size: 11px;
-  margin-left: 4px;
-}
-
-.nh2-score-center {
-  flex: 1;
-  display: flex;
   align-items: center;
-  justify-content: center;
+  background: linear-gradient(
+    90deg,
+    rgba(9, 11, 14, 0) 0%,
+    rgba(9, 11, 14, 0.72) 18%,
+    rgba(9, 11, 14, 0.72) 82%,
+    rgba(9, 11, 14, 0) 100%
+  );
+  pointer-events: auto;
+  flex-shrink: 0;
+}
+
+.nhp-score-row {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
   gap: 14px;
 }
 
-.nh2-score-val {
-  font-size: 32px;
-  line-height: 1;
+.nhp-side-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-variant-numeric: tabular-nums;
+}
+
+.nhp-side-left {
+  align-items: flex-end;
+  text-align: right;
+  padding-right: 4px;
+}
+
+.nhp-side-right {
+  align-items: flex-start;
+  text-align: left;
+  padding-left: 4px;
+}
+
+.nhp-stat-lbl {
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: rgba(203, 213, 225, 0.65);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
+}
+
+.nhp-stat-val {
+  font-size: 14px;
+  font-weight: 700;
+  font-family: Consolas, 'Courier New', monospace;
+  color: #E2E8F0;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.9);
+}
+
+.nhp-hero-center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.nhp-score-num {
+  font-size: 40px;
+  line-height: 0.95;
   font-weight: 900;
-  letter-spacing: -0.5px;
+  letter-spacing: -1px;
   font-family: Consolas, 'Courier New', monospace;
   font-variant-numeric: tabular-nums;
   color: #FFFFFF;
-  text-shadow: 0 0 18px rgba(0, 229, 255, 0.32);
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.9);
 }
 
-.nh2-mult-pill {
-  padding: 4px 11px;
-  border-radius: 8px;
-  font-size: 19px;
+.nhp-root.is-paused .nhp-score-num {
+  opacity: 0.55;
+}
+
+/* Crisp Skewed Motorsport Multiplier Badge */
+.nhp-mult-tag {
+  padding: 3px 9px;
+  border-radius: 3px;
+  transform: skewX(-10deg);
+  font-size: 17px;
   line-height: 1.05;
   font-weight: 900;
   font-family: Consolas, 'Courier New', monospace;
   font-variant-numeric: tabular-nums;
-  transition: all 0.16s ease;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 
-.nh2-mult-pill.tier-cyan {
-  color: #00E5FF;
-  background: rgba(0, 229, 255, 0.13);
-  border: 1px solid rgba(0, 229, 255, 0.6);
-  box-shadow: 0 0 12px rgba(0, 229, 255, 0.25);
+.nhp-mult-tag.tier-base {
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  color: #FFFFFF;
 }
 
-.nh2-mult-pill.tier-violet {
-  color: #C084FC;
-  background: rgba(168, 85, 247, 0.18);
-  border: 1px solid rgba(168, 85, 247, 0.75);
-  box-shadow: 0 0 15px rgba(168, 85, 247, 0.38);
+.nhp-mult-tag.tier-amber {
+  background: #F59E0B;
+  border: 1px solid #FCD34D;
+  color: #090B0E;
 }
 
-.nh2-mult-pill.tier-gold {
-  color: #FCD34D;
-  background: rgba(251, 191, 36, 0.18);
-  border: 1px solid rgba(251, 191, 36, 0.8);
-  box-shadow: 0 0 16px rgba(251, 191, 36, 0.42);
+.nhp-mult-tag.tier-crimson {
+  background: #E11D48;
+  border: 1px solid #FB7185;
+  color: #FFFFFF;
 }
 
-.nh2-mult-pill.tier-crimson {
-  color: #FF4772;
-  background: rgba(255, 46, 85, 0.22);
-  border: 1px solid #FF2E55;
-  animation: nh2CrimsonGlow 1.0s ease-in-out infinite;
+.nhp-mult-tag.tier-max {
+  background: #FFFFFF;
+  border: 1px solid #FFFFFF;
+  color: #E11D48;
 }
 
-.nh2-speed-col {
-  min-width: 84px;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-
-.nh2-speed-num {
-  font-size: 22px;
-  line-height: 1;
-  font-weight: 900;
-  font-family: Consolas, 'Courier New', monospace;
-  color: #E2E8F0;
-}
-
-.nh2-speed-num.is-active {
-  color: #00E5FF;
-  text-shadow: 0 0 10px rgba(0, 229, 255, 0.45);
-}
-
-.nh2-speed-num.is-demon {
-  color: #FF4772;
-  text-shadow: 0 0 14px rgba(255, 46, 85, 0.65);
-}
-
-.nh2-speed-unit {
-  font-size: 8.5px;
-  font-weight: 700;
-  letter-spacing: 0.9px;
-  color: #7E8FA9;
-  display: block;
-}
-
-.nh2-combo-track {
-  width: 100%;
-  height: 4px;
-  background: rgba(255, 255, 255, 0.07);
+/* Razor-Thin Centered Combo Bar */
+.nhp-combo-track {
+  width: 280px;
+  height: 3px;
+  margin-top: 7px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.14);
   overflow: hidden;
 }
 
-.nh2-combo-fill {
+.nhp-combo-fill {
   height: 100%;
-  background: linear-gradient(90deg, #00E5FF 0%, #A855F7 55%, #FF2E55 100%);
-  box-shadow: 0 0 10px rgba(0, 229, 255, 0.65);
-  transition: width 0.08s linear;
+  background: #F8FAFC;
+  transition: width 0.08s linear, background-color 0.14s ease;
 }
 
-.nh2-below-stack {
+.nhp-combo-fill.tier-amber {
+  background: #F59E0B;
+}
+
+.nhp-combo-fill.tier-crimson,
+.nhp-combo-fill.tier-max {
+  background: #E11D48;
+}
+
+/* Active Flags */
+.nhp-flags-row {
   margin-top: 5px;
-  flex-shrink: 0;
+  display: flex;
+  gap: 6px;
+}
+
+.nhp-flag {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  padding: 2px 8px;
+  border-radius: 2px;
+  text-transform: uppercase;
+}
+
+.nhp-flag.flag-warn {
+  background: #F59E0B;
+  color: #090B0E;
+}
+
+.nhp-flag.flag-crimson {
+  background: #E11D48;
+  color: #FFFFFF;
+}
+
+.nhp-flag.flag-muted {
+  background: rgba(15, 18, 24, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #94A3B8;
+}
+
+/* Hover-Only Discreet Controls Strip */
+.nhp-hover-controls {
+  width: 100%;
+  max-width: 440px;
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  opacity: 0;
+  max-height: 0;
+  overflow: hidden;
+  pointer-events: none;
+  transition: opacity 0.16s ease, max-height 0.16s ease;
+}
+
+.nhp-root:hover .nhp-hover-controls,
+.nhp-root.has-drawer .nhp-hover-controls {
+  opacity: 1;
+  max-height: 30px;
+  pointer-events: auto;
+}
+
+.nhp-hover-meta {
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  font-family: Consolas, 'Courier New', monospace;
+  color: #94A3B8;
+  white-space: nowrap;
+}
+
+.nhp-hover-btns {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.nhp-micro-btn {
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(15, 18, 24, 0.9);
+  color: #CBD5E1;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.nhp-micro-btn:hover {
+  border-color: rgba(255, 255, 255, 0.45);
+  color: #FFFFFF;
+}
+
+.nhp-micro-btn.is-open {
+  background: #1E2430;
+  border-color: #FFFFFF;
+  color: #FFFFFF;
+}
+
+.nhp-micro-btn.is-primary {
+  background: #FFFFFF;
+  border-color: #FFFFFF;
+  color: #090B0E;
+}
+
+.nhp-micro-btn.is-primary:hover {
+  background: #E2E8F0;
+}
+
+/* Floating Callouts & Rival Line */
+.nhp-below-stack {
+  margin-top: 6px;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 4px;
   width: 100%;
+  pointer-events: none;
 }
 
-.nh2-popup {
-  padding: 4px 14px;
-  border-radius: 999px;
+.nhp-callout {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  border-radius: 3px;
+  background: rgba(9, 11, 14, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-left: 3px solid #F8FAFC;
   font-size: 11px;
-  font-weight: 900;
-  letter-spacing: 1px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
-  white-space: nowrap;
-  animation: nh2PopupIn 0.16s ease-out;
   font-variant-numeric: tabular-nums;
+  animation: nhpCalloutIn 0.14s ease-out;
 }
 
-.nh2-popup.kind-near_miss {
-  background: rgba(0, 229, 255, 0.22);
-  border: 1px solid #00E5FF;
-  color: #E0FCFF;
-  box-shadow: 0 0 16px rgba(0, 229, 255, 0.45);
+.nhp-callout.kind-close_call,
+.nhp-callout.kind-crash,
+.nhp-callout.kind-speed_demon {
+  border-left-color: #E11D48;
 }
 
-.nh2-popup.kind-close_call {
-  background: rgba(255, 46, 85, 0.26);
-  border: 1px solid #FF2E55;
-  color: #FFE4EB;
-  box-shadow: 0 0 18px rgba(255, 46, 85, 0.55);
+.nhp-callout.kind-wrong_way {
+  border-left-color: #F59E0B;
 }
 
-.nh2-popup.kind-wrong_way {
-  background: rgba(245, 158, 11, 0.28);
-  border: 1px solid #F59E0B;
-  color: #FEF3C7;
-  box-shadow: 0 0 18px rgba(245, 158, 11, 0.55);
+.nhp-callout-label {
+  color: #F8FAFC;
 }
 
-.nh2-popup.kind-thread_needle {
-  background: rgba(168, 85, 247, 0.3);
-  border: 1px solid #C084FC;
-  color: #F5EBFF;
-  box-shadow: 0 0 20px rgba(168, 85, 247, 0.65);
+.nhp-callout-pts {
+  font-family: Consolas, 'Courier New', monospace;
+  color: #CBD5E1;
 }
 
-.nh2-popup.kind-speed_demon {
-  background: linear-gradient(90deg, rgba(0, 229, 255, 0.28), rgba(168, 85, 247, 0.34));
-  border: 1px solid #00E5FF;
-  color: #FFFFFF;
-  box-shadow: 0 0 20px rgba(0, 229, 255, 0.55);
+.nhp-callout.kind-close_call .nhp-callout-pts,
+.nhp-callout.kind-speed_demon .nhp-callout-pts {
+  color: #FB7185;
 }
 
-.nh2-popup.kind-crash {
-  background: rgba(239, 68, 68, 0.32);
-  border: 1px solid #EF4444;
-  color: #FEE2E2;
-  box-shadow: 0 0 18px rgba(239, 68, 68, 0.6);
-}
-
-.nh2-popup.kind-info {
-  background: rgba(15, 23, 42, 0.88);
-  border: 1px solid rgba(148, 163, 184, 0.45);
-  color: #E2E8F0;
-}
-
-.nh2-rival-pill {
-  padding: 2px 12px;
-  border-radius: 999px;
-  background: rgba(8, 11, 18, 0.78);
-  border: 1px solid rgba(168, 85, 247, 0.42);
+.nhp-rival-line {
   font-size: 10px;
-  font-weight: 700;
-  color: #DDD6FE;
+  font-weight: 600;
+  color: #CBD5E1;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.95);
   font-variant-numeric: tabular-nums;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
 }
 
-.nh2-rival-pill strong {
-  color: #00E5FF;
+.nhp-rival-line strong {
+  color: #FFFFFF;
 }
 
-.nh2-drawer {
+/* Carbon Minimalista Drawers */
+.nhp-drawer {
   width: 100%;
-  flex-shrink: 0;
   box-sizing: border-box;
-  margin-top: 5px;
-  padding: 7px 10px;
-  border-radius: 10px;
+  margin-top: 6px;
+  padding: 9px 12px;
+  border-radius: 8px;
   pointer-events: auto;
-  background: rgba(8, 11, 18, 0.90);
-  border: 1px solid rgba(168, 85, 247, 0.34);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.65);
+  background: rgba(13, 16, 21, 0.95);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  flex-shrink: 0;
 }
 
-.nh2-lb-head {
+.nhp-drawer-head {
   display: flex;
   justify-content: space-between;
   font-size: 9px;
-  font-weight: 800;
-  letter-spacing: 0.9px;
-  text-transform: uppercase;
-  color: #7E8FA9;
-  margin-bottom: 4px;
-  padding-bottom: 3px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: #64748B;
+  margin-bottom: 6px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
 }
 
-.nh2-lb-row {
+.nhp-lb-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   font-size: 11px;
-  line-height: 1.5;
+  line-height: 1.65;
   font-variant-numeric: tabular-nums;
 }
 
-.nh2-lb-left {
+.nhp-lb-left {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   min-width: 0;
 }
 
-.nh2-lb-rank {
-  width: 18px;
-  font-weight: 900;
-  color: #00E5FF;
+.nhp-lb-rank {
+  width: 16px;
+  font-weight: 800;
+  color: #94A3B8;
   font-family: Consolas, 'Courier New', monospace;
 }
 
-.nh2-lb-name {
-  color: #E2ECFF;
+.nhp-lb-name {
+  color: #F4F6F8;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 240px;
+  max-width: 220px;
 }
 
-.nh2-lb-right {
+.nhp-lb-right {
   display: flex;
   align-items: center;
   gap: 12px;
   font-family: Consolas, 'Courier New', monospace;
 }
 
-.nh2-lb-nm { color: #94A3B8; font-size: 10px; }
-.nh2-lb-mult { color: #FCD34D; font-size: 10px; font-weight: 700; }
-.nh2-lb-score { color: #FFFFFF; font-weight: 800; }
+.nhp-lb-nm { color: #64748B; font-size: 10px; }
+.nhp-lb-mult { color: #CBD5E1; font-size: 10px; font-weight: 700; }
+.nhp-lb-score { color: #FFFFFF; font-weight: 800; }
 
-.nh2-empty-lb {
+.nhp-empty-lb {
   display: flex;
   justify-content: space-around;
   padding: 6px 0;
-  font-size: 10px;
-  color: #94A3B8;
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  color: #64748B;
 }
 
-.nh2-empty-lb strong {
+.nhp-empty-lb strong {
   display: block;
   font-size: 14px;
   color: #FFFFFF;
   font-family: Consolas, 'Courier New', monospace;
   text-align: center;
+  margin-top: 2px;
 }
 
-.nh2-menu-grid {
+.nhp-menu-grid {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 
-.nh2-menu-row {
+.nhp-menu-row {
   display: flex;
   align-items: center;
   gap: 5px;
   flex-wrap: nowrap;
 }
 
-.nh2-row-tag {
+.nhp-row-tag {
   font-size: 8.5px;
-  font-weight: 800;
-  letter-spacing: 0.7px;
-  text-transform: uppercase;
-  color: #7E8FA9;
-  min-width: 50px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: #64748B;
+  min-width: 52px;
   flex-shrink: 0;
 }
 
-.nh2-btn {
+.nhp-btn {
   height: 22px;
-  padding: 0 7px;
-  border-radius: 5px;
-  border: 1px solid rgba(71, 85, 105, 0.7);
-  background: rgba(20, 27, 42, 0.92);
-  color: #D8E4FA;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #141821;
+  color: #CBD5E1;
   font-size: 9.5px;
   font-weight: 700;
   cursor: pointer;
   white-space: nowrap;
-  transition: all 0.12s ease;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
-.nh2-btn:hover {
-  border-color: rgba(0, 229, 255, 0.7);
-  background: rgba(0, 229, 255, 0.16);
+.nhp-btn:hover {
+  border-color: rgba(255, 255, 255, 0.35);
   color: #FFFFFF;
 }
 
-.nh2-btn.is-active {
-  border-color: #00E5FF;
-  background: rgba(0, 229, 255, 0.22);
-  color: #00E5FF;
-  box-shadow: 0 0 8px rgba(0, 229, 255, 0.25);
+.nhp-btn.is-active {
+  background: #FFFFFF;
+  border-color: #FFFFFF;
+  color: #090B0E;
 }
 
-.nh2-btn.is-violet {
-  border-color: rgba(168, 85, 247, 0.65);
-  color: #D8B4FE;
-}
-
-.nh2-btn.is-emerald {
-  border-color: rgba(16, 185, 129, 0.65);
-  background: rgba(16, 185, 129, 0.16);
-  color: #6EE7B7;
-}
-
-.nh2-btn.is-danger {
-  border-color: rgba(255, 46, 85, 0.55);
+.nhp-btn.is-danger {
+  border-color: rgba(225, 29, 72, 0.45);
   color: #FDA4AF;
 }
 
-.nh2-btn.is-danger:hover {
-  background: rgba(255, 46, 85, 0.22);
-  border-color: #FF2E55;
+.nhp-btn.is-danger:hover {
+  background: #E11D48;
+  border-color: #E11D48;
   color: #FFFFFF;
 }
 
-.nh2-btn-flex { flex: 1; }
+.nhp-btn-flex { flex: 1; }
 
-.nh2-stepper {
+.nhp-stepper {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  background: rgba(12, 16, 26, 0.9);
-  border: 1px solid rgba(71, 85, 105, 0.55);
-  border-radius: 5px;
+  background: #090B0E;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 4px;
   padding: 1px 3px;
 }
 
-.nh2-stepper-val {
+.nhp-stepper-val {
   font-family: Consolas, 'Courier New', monospace;
   font-size: 10px;
-  font-weight: 800;
-  color: #FFFFFF;
+  font-weight: 700;
+  color: #F4F6F8;
   min-width: 44px;
   text-align: center;
 }
 
-.nh2-step-btn {
+.nhp-step-btn {
   width: 18px;
   height: 18px;
   padding: 0;
   border-radius: 3px;
-  border: 1px solid rgba(100, 116, 139, 0.5);
-  background: rgba(30, 41, 59, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #141821;
   color: #E2E8F0;
   font-size: 11px;
-  font-weight: 900;
+  font-weight: 800;
   line-height: 1;
   cursor: pointer;
 }
 
-.nh2-step-btn:hover {
-  border-color: #00E5FF;
-  color: #00E5FF;
+.nhp-step-btn:hover {
+  border-color: rgba(255, 255, 255, 0.45);
+  color: #FFFFFF;
 }
 
-.nh2-select,
-.nh2-input {
+.nhp-select,
+.nhp-input {
   height: 22px;
   box-sizing: border-box;
-  border-radius: 5px;
-  border: 1px solid rgba(71, 85, 105, 0.7);
-  background: rgba(12, 16, 26, 0.95);
-  color: #E2ECFF;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #090B0E;
+  color: #F4F6F8;
   font-size: 9.5px;
-  padding: 0 5px;
+  padding: 0 6px;
   outline: none;
 }
 
-.nh2-select {
+.nhp-select {
   flex: 1.2;
-  min-width: 115px;
-  max-width: 170px;
+  min-width: 110px;
+  max-width: 165px;
 }
 
-.nh2-input {
+.nhp-input {
   width: 82px;
 }
 
-.nh2-select:focus,
-.nh2-input:focus {
-  border-color: #00E5FF;
+.nhp-select:focus,
+.nhp-input:focus {
+  border-color: rgba(255, 255, 255, 0.45);
 }
 </style>
