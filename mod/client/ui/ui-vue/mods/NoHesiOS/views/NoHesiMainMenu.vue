@@ -1,234 +1,262 @@
 <template>
   <div class="nh-main-root">
-    <!-- Ambient Night Highway Background -->
+    <!-- Static Full-Bleed Motorsport Backdrop -->
     <div class="nh-bg-layer" aria-hidden="true">
-      <div class="nh-glow nh-glow-cyan" />
-      <div class="nh-glow nh-glow-violet" />
-      <div class="nh-glow nh-glow-crimson" />
-      <div class="nh-grid-floor" />
+      <img
+        v-if="bgImageVisible"
+        class="nh-bg-img"
+        :src="BG_MAIN_URL"
+        alt=""
+        decoding="async"
+        @error="bgImageVisible = false"
+      />
+      <div class="nh-bg-scrim" />
     </div>
 
-    <div class="nh-shell">
-      <!-- Top Header -->
-      <header class="nh-header">
-        <div class="nh-brand-wrap">
-          <div class="nh-logo-mark">
-            <span class="nh-logo-bar" />
-            <h1 class="nh-title">NOHESI <span>OS</span></h1>
-          </div>
-          <span class="nh-subtitle-badge">BEAMNG NIGHT HIGHWAY · v3.0</span>
-        </div>
-
-        <div class="nh-header-right">
-          <div class="nh-status-pill" :class="beammpPillClass">
-            <span class="nh-status-dot" />
-            <span>{{ beammpStatusLabel }}</span>
+    <!-- Centered Ultrawide-Safe Editorial Layout -->
+    <div class="nh-layout">
+      <!-- Left Editorial Navigation Rail -->
+      <aside class="nh-rail">
+        <!-- Brand Header -->
+        <div class="nh-brand">
+          <span class="nh-brand-bar" aria-hidden="true" />
+          <div class="nh-brand-copy">
+            <h1 class="nh-wordmark">NOHESI</h1>
+            <span class="nh-edition">BEAMNG.DRIVE EDITION</span>
           </div>
         </div>
-      </header>
 
-      <!-- Main 2-Column Stage -->
+        <!-- Primary & System Navigation -->
+        <nav class="nh-nav" aria-label="Menu Principal">
+          <button
+            type="button"
+            class="nh-nav-item nh-nav-primary"
+            :class="{ 'is-active': activeSection === 'online' }"
+            @click="setSection('online')"
+          >
+            <span class="nh-nav-label">Jogar Online</span>
+            <span
+              class="nh-mp-dot"
+              :class="{ 'is-online': beammp.launcherConnected }"
+              :title="beammpStatusLabel"
+              aria-hidden="true"
+            />
+          </button>
+
+          <button
+            type="button"
+            class="nh-nav-item nh-nav-primary"
+            :class="{ 'is-active': activeSection === 'solo' }"
+            @click="setSection('solo')"
+          >
+            <span class="nh-nav-label">Jogar Solo</span>
+          </button>
+
+          <div class="nh-nav-divider" role="separator" />
+
+          <button
+            type="button"
+            class="nh-nav-item nh-nav-secondary"
+            @click="openBeamMP('menu.beammp.servers')"
+          >
+            <span class="nh-nav-label">Servidores BeamMP</span>
+            <svg class="nh-nav-chevron" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+              <path d="M6 3.5L10.5 8L6 12.5" />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            class="nh-nav-item nh-nav-secondary"
+            @click="openOptions"
+          >
+            <span class="nh-nav-label">Opções</span>
+            <svg class="nh-nav-chevron" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+              <path d="M6 3.5L10.5 8L6 12.5" />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            class="nh-nav-item nh-nav-secondary"
+            @click="openVanillaMenu"
+          >
+            <span class="nh-nav-label">Menu Clássico</span>
+            <svg class="nh-nav-chevron" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+              <path d="M6 3.5L10.5 8L6 12.5" />
+            </svg>
+          </button>
+        </nav>
+
+        <!-- Rail Footer -->
+        <div class="nh-rail-foot">
+          <button
+            type="button"
+            class="nh-quit-btn"
+            :class="{ 'is-confirming': confirmQuit }"
+            @click="handleQuitClick"
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
+              <line x1="12" y1="2" x2="12" y2="12" />
+            </svg>
+            <span>{{ confirmQuit ? "Confirmar Saída?" : "Sair do Jogo" }}</span>
+          </button>
+
+          <p class="nh-rail-hint">ESC / F9 · NoHesi OS em jogo</p>
+        </div>
+      </aside>
+
+      <!-- Right Focused Stage -->
       <main class="nh-stage">
-        <!-- LEFT COLUMN: Multiplayer BeamMP 1-Clique -->
-        <section class="nh-card nh-card-mp">
-          <div class="nh-card-head">
-            <div>
-              <span class="nh-kicker nh-kicker-cyan">MULTIPLAYER · BEAMMP 1-CLIQUE</span>
-              <h2 class="nh-card-title">Entrar com Amigos</h2>
+        <!-- SOLO SECTION -->
+        <section v-if="activeSection === 'solo'" class="nh-panel">
+          <header class="nh-panel-head">
+            <div class="nh-panel-title-wrap">
+              <span class="nh-micro-label">JOGAR SOLO</span>
+              <h2 class="nh-panel-title">
+                {{ selectedLevel ? selectedLevel.title : (loadingLevels ? "A carregar mapas..." : "Selecionar Mapa") }}
+              </h2>
             </div>
+
             <button
+              v-if="levels.length > 0"
               type="button"
-              class="nh-chip-btn"
-              title="Ler IP:Porta da área de transferência"
-              @click="pasteFromClipboard"
+              class="nh-text-link"
+              @click="toggleMapPicker"
             >
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
-                <rect x="9" y="9" width="13" height="13" rx="2" />
-                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-              </svg>
-              <span>Colar IP</span>
+              {{ showAllMaps ? "Fechar lista" : `Todos os mapas (${levels.length})` }}
             </button>
-          </div>
+          </header>
 
-          <p class="nh-card-desc">
-            Cola um convite do Discord ou WhatsApp e entra diretamente na autoestrada com tráfego sincronizado.
-          </p>
-
-          <div class="nh-form-grid">
-            <label class="nh-field nh-field-ip">
-              <span>ENDEREÇO IP / DOMÍNIO</span>
+          <!-- Compact Inline Searchable Map List -->
+          <div v-if="showAllMaps" class="nh-picker-view">
+            <div class="nh-search-row">
+              <svg class="nh-search-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <circle cx="11" cy="11" r="7" />
+                <line x1="20" y1="20" x2="16.2" y2="16.2" />
+              </svg>
               <input
-                v-model.trim="serverIp"
+                v-model="mapSearch"
                 type="text"
-                placeholder="ex: 127.0.0.1 ou play.nohesi.pt"
+                class="nh-search-input"
+                placeholder="Pesquisar mapa por nome..."
                 autocomplete="off"
                 spellcheck="false"
                 @focus="setCEFTyping(true)"
                 @blur="setCEFTyping(false)"
-                @paste="onIpPaste"
-                @keydown.enter="connectServer"
               />
-            </label>
-            <label class="nh-field nh-field-port">
-              <span>PORTA</span>
-              <input
-                v-model.trim="serverPort"
-                type="text"
-                inputmode="numeric"
-                placeholder="30814"
-                maxlength="5"
-                @focus="setCEFTyping(true)"
-                @blur="setCEFTyping(false)"
-                @keydown.enter="connectServer"
-              />
-            </label>
-          </div>
-
-          <!-- Inline feedback for clipboard / BeamMP connection -->
-          <div v-if="mpFeedback.text" class="nh-alert" :class="'nh-alert-' + mpFeedback.kind">
-            <span>{{ mpFeedback.text }}</span>
-            <button
-              v-if="mpFeedback.showLoginHint"
-              type="button"
-              class="nh-alert-link"
-              @click="openBeamMP('menu.beammp.login')"
-            >
-              Abrir Login BeamMP →
-            </button>
-          </div>
-
-          <!-- Giant Glowing Cyan CTA -->
-          <button
-            type="button"
-            class="nh-cta nh-cta-cyan"
-            :disabled="connectingMp"
-            @click="connectServer"
-          >
-            <span class="nh-cta-label">
-              {{ connectingMp ? "A LIGAR AO SERVIDOR..." : "ENTRAR NO SERVIDOR" }}
-            </span>
-            <span class="nh-cta-sub">{{ displayAddress }}</span>
-          </button>
-
-          <!-- Secondary BeamMP Actions -->
-          <div class="nh-secondary-stack">
-            <button
-              type="button"
-              class="nh-ghost-btn"
-              @click="openBeamMP('menu.beammp.servers')"
-            >
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
-                <circle cx="12" cy="12" r="10" />
-                <line x1="2" y1="12" x2="22" y2="12" />
-                <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
-              </svg>
-              <span>Lista de Servidores BeamMP</span>
-            </button>
-
-            <button
-              type="button"
-              class="nh-ghost-btn"
-              @click="openBeamMP('menu.beammp.login')"
-            >
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
-                <circle cx="12" cy="7" r="4" />
-              </svg>
-              <span>Login / Conta BeamMP</span>
-            </button>
-          </div>
-
-          <div class="nh-mp-tip">
-            <span class="nh-keycap">F9</span>
-            <span>Abre o <strong>NoHesi OS</strong> em qualquer altura dentro do jogo (Garagem, Tráfego, Ambiente e Ranking).</span>
-          </div>
-        </section>
-
-        <!-- RIGHT COLUMN: Jogar Solo (Autoestradas NoHesi) -->
-        <section class="nh-card nh-card-solo">
-          <div class="nh-card-head">
-            <div>
-              <span class="nh-kicker nh-kicker-violet">JOGAR SOLO · AUTOESTRADAS NOHESI</span>
-              <h2 class="nh-card-title">Escolhe o Mapa e Arranca</h2>
+              <button
+                v-if="mapSearch"
+                type="button"
+                class="nh-search-clear"
+                @click="mapSearch = ''"
+              >
+                Limpar
+              </button>
             </div>
 
-            <button
-              type="button"
-              class="nh-chip-btn"
-              :class="{ 'is-active': showAllMaps }"
-              @click="showAllMaps = !showAllMaps"
-            >
-              <span>{{ showAllMaps ? "Só Autoestradas" : "Ver todos os mapas" }}</span>
-              <span class="nh-count-pill">{{ levels.length }}</span>
-            </button>
-          </div>
+            <div v-if="filteredAllLevels.length === 0" class="nh-empty-box">
+              Nenhum mapa corresponde à pesquisa.
+            </div>
 
-          <!-- Maps Thumbnail Grid -->
-          <div v-if="loadingLevels" class="nh-empty-state">
-            A carregar catálogo de mapas...
-          </div>
-
-          <div v-else-if="visibleLevels.length === 0" class="nh-empty-state">
-            Nenhum mapa encontrado. Clica em "Ver todos os mapas" ou abre o Menu Original.
-          </div>
-
-          <div v-else class="nh-map-grid">
-            <button
-              v-for="lvl in visibleLevels"
-              :key="lvl.levelName"
-              type="button"
-              class="nh-map-card"
-              :class="{
-                'is-selected': selectedLevelName === lvl.levelName,
-                'is-shutoko': lvl.isShutoko,
-              }"
-              @click="selectLevel(lvl)"
-            >
-              <div class="nh-map-thumb">
-                <img
-                  :src="lvl.preview || FALLBACK_IMG"
-                  :alt="lvl.title"
-                  loading="lazy"
-                  @error="onImgError"
-                />
-                <div class="nh-map-overlay" />
-                <div class="nh-map-badges">
-                  <span v-if="lvl.isShutoko" class="nh-badge nh-badge-violet">SHUTOKO C1</span>
-                  <span v-else-if="lvl.isHighway" class="nh-badge nh-badge-cyan">AUTOESTRADA</span>
+            <div v-else class="nh-picker-list">
+              <button
+                v-for="lvl in filteredAllLevels"
+                :key="lvl.levelName"
+                type="button"
+                class="nh-picker-row"
+                :class="{ 'is-selected': selectedLevel?.levelName === lvl.levelName }"
+                @click="chooseLevelFromList(lvl)"
+              >
+                <div class="nh-picker-thumb">
+                  <img
+                    :src="getSafePreview(lvl.preview)"
+                    :alt="lvl.title"
+                    loading="lazy"
+                    decoding="async"
+                    @error="markPreviewFailed(lvl.preview)"
+                  />
                 </div>
-              </div>
-              <div class="nh-map-info">
-                <strong class="nh-map-title">{{ lvl.title }}</strong>
-                <span class="nh-map-meta">
-                  {{ (lvl.spawnPoints?.length || 0) > 0 ? `${lvl.spawnPoints.length} spawns` : "Spawn padrão" }}
+                <div class="nh-picker-info">
+                  <span class="nh-picker-name">{{ lvl.title }}</span>
+                  <span class="nh-picker-meta">
+                    {{ lvl.spawnPoints.length > 0 ? `${lvl.spawnPoints.length} spawns` : "Spawn padrão" }}
+                  </span>
+                </div>
+                <span v-if="selectedLevel?.levelName === lvl.levelName" class="nh-picker-check">
+                  Selecionado
                 </span>
-              </div>
-            </button>
+              </button>
+            </div>
           </div>
 
-          <!-- Solo Launch Dock: Spawn + Starter Car + CTA -->
-          <div class="nh-solo-dock">
-            <div class="nh-dock-selectors">
-              <!-- Spawn Points -->
-              <div class="nh-selector-block">
-                <span class="nh-selector-label">PONTO DE SPAWN</span>
-                <div v-if="currentSpawns.length > 0 && currentSpawns.length <= 5" class="nh-pill-row">
-                  <button
-                    v-for="sp in currentSpawns"
-                    :key="sp.objectname"
-                    type="button"
-                    class="nh-sel-pill"
-                    :class="{ 'is-selected': selectedSpawn === sp.objectname }"
-                    @click="selectedSpawn = sp.objectname"
-                  >
-                    {{ sp.title || sp.objectname }}
-                  </button>
+          <!-- Default Hero + 4-Map Strip -->
+          <template v-else>
+            <div v-if="loadingLevels" class="nh-hero-frame nh-hero-skeleton">
+              <span class="nh-skeleton-text">A carregar catálogo de mapas...</span>
+            </div>
+
+            <div v-else-if="!selectedLevel" class="nh-hero-frame nh-hero-skeleton">
+              <span class="nh-skeleton-text">Nenhum mapa detetado. Abre o Menu Clássico para verificar os níveis.</span>
+            </div>
+
+            <div v-else class="nh-hero-frame">
+              <img
+                :key="selectedLevel.levelName"
+                class="nh-hero-img"
+                :src="getSafePreview(selectedLevel.preview)"
+                :alt="selectedLevel.title"
+                decoding="async"
+                @error="markPreviewFailed(selectedLevel.preview)"
+              />
+              <div class="nh-hero-caption">
+                <span class="nh-hero-spawns">{{ heroSpawnCaption }}</span>
+                <span v-if="selectedSpawnLabel" class="nh-hero-active-spawn">{{ selectedSpawnLabel }}</span>
+              </div>
+            </div>
+
+            <!-- 4-Map Horizontal Switcher Strip -->
+            <div v-if="featuredLevels.length > 0" class="nh-map-strip">
+              <button
+                v-for="lvl in featuredLevels"
+                :key="lvl.levelName"
+                type="button"
+                class="nh-strip-card"
+                :class="{ 'is-selected': selectedLevel?.levelName === lvl.levelName }"
+                @click="selectLevel(lvl)"
+              >
+                <div class="nh-strip-thumb">
+                  <img
+                    :src="getSafePreview(lvl.preview)"
+                    :alt="lvl.title"
+                    loading="lazy"
+                    decoding="async"
+                    @error="markPreviewFailed(lvl.preview)"
+                  />
                 </div>
+                <span class="nh-strip-title">{{ lvl.title }}</span>
+              </button>
+            </div>
+          </template>
+
+          <!-- 2-Row Solo Configuration -->
+          <div class="nh-config-stack">
+            <!-- Row 1: Spawn Point Dropdown -->
+            <div class="nh-field-group">
+              <label class="nh-field-label" for="nh-spawn-select">PONTO DE SPAWN</label>
+              <div class="nh-select-wrap">
                 <select
-                  v-else-if="currentSpawns.length > 5"
+                  id="nh-spawn-select"
                   v-model="selectedSpawn"
                   class="nh-select"
+                  :disabled="currentSpawns.length === 0"
+                  @focus="setCEFTyping(true)"
+                  @blur="setCEFTyping(false)"
                 >
+                  <option v-if="currentSpawns.length === 0" value="">
+                    Spawn padrão do mapa
+                  </option>
                   <option
                     v-for="sp in currentSpawns"
                     :key="sp.objectname"
@@ -237,96 +265,193 @@
                     {{ sp.title || sp.objectname }}
                   </option>
                 </select>
-                <div v-else class="nh-pill-row">
-                  <span class="nh-sel-pill is-selected">Spawn Padrão do Mapa</span>
-                </div>
-              </div>
-
-              <!-- Starter Car -->
-              <div class="nh-selector-block">
-                <span class="nh-selector-label">CARRO INICIAL</span>
-                <div class="nh-pill-row">
-                  <button
-                    v-for="car in STARTER_CARS"
-                    :key="car.key"
-                    type="button"
-                    class="nh-sel-pill"
-                    :class="{ 'is-selected-violet': selectedStarterCar === car.key }"
-                    @click="selectedStarterCar = car.key"
-                  >
-                    {{ car.label }}
-                  </button>
-                </div>
+                <svg class="nh-select-chevron" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                  <path d="M4 6L8 10L12 6" />
+                </svg>
               </div>
             </div>
 
-            <div v-if="soloError" class="nh-alert nh-alert-error">
-              <span>{{ soloError }}</span>
+            <!-- Row 2: Starter Car 6-Pill Row -->
+            <div class="nh-field-group">
+              <span class="nh-field-label">CARRO INICIAL</span>
+              <div class="nh-car-pills" role="radiogroup" aria-label="Carro Inicial">
+                <button
+                  v-for="car in STARTER_CARS"
+                  :key="car.key"
+                  type="button"
+                  class="nh-car-pill"
+                  :class="{ 'is-active': selectedStarterCar === car.key }"
+                  @click="selectedStarterCar = car.key"
+                >
+                  {{ car.label }}
+                </button>
+              </div>
             </div>
+          </div>
+
+          <!-- Inline Solo Error Banner -->
+          <div v-if="soloError" class="nh-banner nh-banner-error" role="alert">
+            <span>{{ soloError }}</span>
+          </div>
+
+          <!-- Primary Pure White CTA -->
+          <button
+            type="button"
+            class="nh-cta"
+            :disabled="!selectedLevel || launchingSolo"
+            @click="launchSolo"
+          >
+            <span class="nh-cta-main">
+              {{ launchingSolo ? "A CARREGAR MAPA..." : "CONDUZIR AGORA" }}
+            </span>
+            <span v-if="selectedLevel && !launchingSolo" class="nh-cta-meta">
+              {{ selectedStarterLabel }}
+            </span>
+          </button>
+        </section>
+
+        <!-- ONLINE / BEAMMP SECTION -->
+        <section v-else class="nh-panel">
+          <header class="nh-panel-head">
+            <div class="nh-panel-title-wrap">
+              <span class="nh-micro-label">MULTIPLAYER · BEAMMP</span>
+              <h2 class="nh-panel-title">Ligação Direta</h2>
+            </div>
+
+            <div class="nh-status-tag" :class="beammpStatusClass">
+              <span class="nh-status-dot" aria-hidden="true" />
+              <span>{{ beammpStatusLabel }}</span>
+            </div>
+          </header>
+
+          <p class="nh-online-desc">
+            Introduz o IP e a porta do servidor ou cola um convite do Discord para entrar diretamente na sessão.
+          </p>
+
+          <!-- Clean IP + Port + Colar IP Row -->
+          <div class="nh-ip-row">
+            <label class="nh-input-block nh-input-ip">
+              <span class="nh-field-label">ENDEREÇO IP / DOMÍNIO</span>
+              <input
+                v-model.trim="serverIp"
+                type="text"
+                class="nh-input"
+                placeholder="127.0.0.1 ou play.nohesi.pt"
+                autocomplete="off"
+                spellcheck="false"
+                @focus="setCEFTyping(true)"
+                @blur="setCEFTyping(false)"
+                @paste="onIpPaste"
+                @keydown.enter="connectServer"
+              />
+            </label>
+
+            <label class="nh-input-block nh-input-port">
+              <span class="nh-field-label">PORTA</span>
+              <input
+                v-model.trim="serverPort"
+                type="text"
+                class="nh-input nh-input-mono"
+                inputmode="numeric"
+                placeholder="30814"
+                maxlength="5"
+                autocomplete="off"
+                spellcheck="false"
+                @focus="setCEFTyping(true)"
+                @blur="setCEFTyping(false)"
+                @keydown.enter="connectServer"
+              />
+            </label>
+
+            <div class="nh-paste-wrap">
+              <span class="nh-field-label nh-label-spacer" aria-hidden="true">&nbsp;</span>
+              <button
+                type="button"
+                class="nh-paste-btn"
+                title="Ler IP:Porta da área de transferência"
+                @click="pasteFromClipboard"
+              >
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                  <rect x="9" y="9" width="13" height="13" rx="2" />
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                </svg>
+                <span>Colar IP</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Inline Status / Error Feedback -->
+          <div
+            v-if="mpFeedback.text"
+            class="nh-banner"
+            :class="'nh-banner-' + mpFeedback.kind"
+            role="status"
+          >
+            <span>{{ mpFeedback.text }}</span>
+            <button
+              v-if="mpFeedback.showLoginHint"
+              type="button"
+              class="nh-banner-action"
+              @click="openBeamMP('menu.beammp.login')"
+            >
+              Conta BeamMP →
+            </button>
+          </div>
+
+          <!-- Primary Pure White CTA -->
+          <button
+            type="button"
+            class="nh-cta"
+            :disabled="connectingMp"
+            @click="connectServer"
+          >
+            <span class="nh-cta-main">
+              {{ connectingMp ? "A LIGAR AO SERVIDOR..." : "ENTRAR NO SERVIDOR" }}
+            </span>
+            <span class="nh-cta-meta nh-mono">{{ displayAddress }}</span>
+          </button>
+
+          <!-- Compact Secondary 2-Button Row -->
+          <div class="nh-secondary-row">
+            <button
+              type="button"
+              class="nh-sub-btn"
+              @click="openBeamMP('menu.beammp.servers')"
+            >
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <circle cx="12" cy="12" r="9" />
+                <line x1="3" y1="12" x2="21" y2="12" />
+                <path d="M12 3a14 14 0 0 1 3.6 9 14 14 0 0 1-3.6 9 14 14 0 0 1-3.6-9A14 14 0 0 1 12 3z" />
+              </svg>
+              <span>Lista de Servidores</span>
+            </button>
 
             <button
               type="button"
-              class="nh-cta nh-cta-violet"
-              :disabled="!selectedLevel || launchingSolo"
-              @click="launchSolo"
+              class="nh-sub-btn"
+              @click="openBeamMP('menu.beammp.login')"
             >
-              <span class="nh-cta-label">
-                {{ launchingSolo ? "A CARREGAR AUTOESTRADA..." : "CONDUZIR AGORA" }}
-              </span>
-              <span v-if="selectedLevel" class="nh-cta-sub">
-                {{ selectedLevel.title }} · {{ selectedStarterLabel }}
-              </span>
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+                <circle cx="12" cy="7" r="4" />
+              </svg>
+              <span>Conta BeamMP</span>
             </button>
           </div>
         </section>
       </main>
-
-      <!-- Clean Footer Bar -->
-      <footer class="nh-footer">
-        <div class="nh-footer-left">
-          <button type="button" class="nh-foot-btn" @click="openOptions">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
-              <circle cx="12" cy="12" r="3" />
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-            </svg>
-            <span>Opções do BeamNG</span>
-          </button>
-
-          <button type="button" class="nh-foot-btn nh-foot-btn-escape" @click="openVanillaMenu">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
-              <rect x="3" y="3" width="7" height="7" rx="1" />
-              <rect x="14" y="3" width="7" height="7" rx="1" />
-              <rect x="14" y="14" width="7" height="7" rx="1" />
-              <rect x="3" y="14" width="7" height="7" rx="1" />
-            </svg>
-            <span>Menu Original do BeamNG</span>
-          </button>
-        </div>
-
-        <div class="nh-footer-right">
-          <button
-            type="button"
-            class="nh-foot-btn nh-foot-btn-danger"
-            :class="{ 'is-confirming': confirmQuit }"
-            @click="handleQuitClick"
-          >
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
-              <line x1="12" y1="2" x2="12" y2="12" />
-            </svg>
-            <span>{{ confirmQuit ? "Confirmar Saída?" : "Sair do Jogo" }}</span>
-          </button>
-        </div>
-      </footer>
     </div>
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from "vue"
+import { computed, inject, onMounted, onUnmounted, ref } from "vue"
 import { nohesiOs, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
 
+const BG_MAIN_URL = "/ui/ui-vue/mods/NoHesiOS/assets/bg-main.jpg"
 const FALLBACK_IMG = "/ui/images/appDefault.png"
+
+const FEATURED_KEYS = ["west_coast_usa", "italy", "hirochi_raceway"]
 
 const STARTER_CARS = [
   { key: "etkc", label: "ETK K-Series" },
@@ -336,6 +461,14 @@ const STARTER_CARS = [
   { key: "bastion", label: "Bastion" },
   { key: "etk800", label: "ETK 800" },
 ]
+
+// Pause BeamNG's hidden background slideshow while NoHesi Main Menu is mounted
+const mainBg = inject("mainBackground", null)
+
+// Navigation & backdrop state
+const bgImageVisible = ref(true)
+const activeSection = ref("solo")
+let userSwitchedSection = false
 
 // BeamMP state
 const beammp = ref({
@@ -354,16 +487,43 @@ const mpFeedback = ref({ kind: "info", text: "", showLoginHint: false })
 const levels = ref([])
 const loadingLevels = ref(true)
 const showAllMaps = ref(false)
+const mapSearch = ref("")
 const selectedLevelName = ref("")
 const selectedSpawn = ref("")
 const selectedStarterCar = ref("etkc")
 const launchingSolo = ref(false)
 const soloError = ref("")
+const failedPreviews = ref({})
 let soloErrorTimer = null
 
-// Quit 2-click safety
+// Quit 2-click confirmation
 const confirmQuit = ref(false)
 let quitResetTimer = null
+
+function setSection(section) {
+  userSwitchedSection = true
+  activeSection.value = section
+  if (showAllMaps.value) {
+    closeMapPicker()
+  } else {
+    setCEFTyping(false)
+  }
+}
+
+function toggleMapPicker() {
+  if (showAllMaps.value) {
+    closeMapPicker()
+  } else {
+    showAllMaps.value = true
+    mapSearch.value = ""
+  }
+}
+
+function closeMapPicker() {
+  showAllMaps.value = false
+  mapSearch.value = ""
+  setCEFTyping(false)
+}
 
 function setSoloError(message) {
   soloError.value = message || ""
@@ -380,20 +540,17 @@ function setSoloError(message) {
 }
 
 const beammpStatusLabel = computed(() => {
-  if (!beammp.value.available) return "Modo Solo"
-  if (!beammp.value.launcherConnected) return "BeamMP: Launcher Offline"
-  if (!beammp.value.loggedIn) return "BeamMP: Login Pendente"
-  return "BeamMP Pronto"
+  if (!beammp.value.available) return "BeamMP Indisponível"
+  if (!beammp.value.launcherConnected) return "Launcher Offline"
+  if (!beammp.value.loggedIn) return "Login Pendente"
+  return "BeamMP Online"
 })
 
-const beammpPillClass = computed(() => {
-  if (beammp.value.available && beammp.value.launcherConnected && beammp.value.loggedIn) {
-    return "is-ready"
+const beammpStatusClass = computed(() => {
+  if (beammp.value.available && beammp.value.launcherConnected) {
+    return beammp.value.loggedIn ? "is-ready" : "is-warn"
   }
-  if (beammp.value.available) {
-    return "is-warn"
-  }
-  return "is-solo"
+  return "is-offline"
 })
 
 const displayAddress = computed(() => {
@@ -402,18 +559,67 @@ const displayAddress = computed(() => {
   return `${ip}:${port}`
 })
 
-const visibleLevels = computed(() => {
-  if (showAllMaps.value) return levels.value
-  const highways = levels.value.filter(l => l.isHighway || l.isShutoko)
-  return highways.length > 0 ? highways : levels.value
+const featuredLevels = computed(() => {
+  const all = levels.value
+  if (all.length <= 4) return all
+
+  const picks = []
+  const used = new Set()
+
+  const addPick = lvl => {
+    if (!lvl || used.has(lvl.levelName)) return
+    used.add(lvl.levelName)
+    picks.push(lvl)
+  }
+
+  addPick(all.find(l => l.isShutoko))
+
+  for (const key of FEATURED_KEYS) {
+    if (picks.length >= 4) break
+    addPick(all.find(l => String(l.levelName || "").toLowerCase() === key))
+  }
+
+  for (const lvl of all) {
+    if (picks.length >= 4) break
+    addPick(lvl)
+  }
+
+  return picks
+})
+
+const filteredAllLevels = computed(() => {
+  const q = mapSearch.value.trim().toLowerCase()
+  if (!q) return levels.value
+  return levels.value.filter(lvl => {
+    const title = String(lvl.title || "").toLowerCase()
+    const name = String(lvl.levelName || "").toLowerCase()
+    return title.includes(q) || name.includes(q)
+  })
 })
 
 const selectedLevel = computed(() => {
-  return levels.value.find(l => l.levelName === selectedLevelName.value) || visibleLevels.value[0] || null
+  return (
+    levels.value.find(l => l.levelName === selectedLevelName.value)
+    || featuredLevels.value[0]
+    || levels.value[0]
+    || null
+  )
 })
 
 const currentSpawns = computed(() => {
   return toLuaArray(selectedLevel.value?.spawnPoints)
+})
+
+const heroSpawnCaption = computed(() => {
+  const count = currentSpawns.value.length
+  if (count === 0) return "Spawn padrão do mapa"
+  if (count === 1) return "1 ponto de spawn"
+  return `${count} pontos de spawn`
+})
+
+const selectedSpawnLabel = computed(() => {
+  const found = currentSpawns.value.find(sp => sp.objectname === selectedSpawn.value)
+  return found ? (found.title || found.objectname) : ""
 })
 
 const selectedStarterLabel = computed(() => {
@@ -421,11 +627,17 @@ const selectedStarterLabel = computed(() => {
   return found ? found.label : selectedStarterCar.value
 })
 
-function onImgError(event) {
-  const img = event?.currentTarget
-  if (!img) return
-  img.onerror = null
-  img.src = FALLBACK_IMG
+function getSafePreview(url) {
+  if (!url || failedPreviews.value[url]) return FALLBACK_IMG
+  return url
+}
+
+function markPreviewFailed(url) {
+  if (!url || url === FALLBACK_IMG || failedPreviews.value[url]) return
+  failedPreviews.value = {
+    ...failedPreviews.value,
+    [url]: true,
+  }
 }
 
 function pickBestDefaultSpawn(lvl) {
@@ -445,29 +657,30 @@ function selectLevel(lvl) {
   setSoloError("")
 }
 
+function chooseLevelFromList(lvl) {
+  selectLevel(lvl)
+  closeMapPicker()
+}
+
 function extractAddressFromText(rawText) {
   const text = String(rawText || "").trim()
   if (!text) return null
 
-  // Match IPv4:Port anywhere inside invite text (Discord/WhatsApp/etc.)
   const ipv4Port = text.match(/\b((?:\d{1,3}\.){3}\d{1,3})\s*:\s*(\d{2,5})\b/)
   if (ipv4Port) {
     return { ip: ipv4Port[1], port: ipv4Port[2] }
   }
 
-  // Match domain.tld:Port
   const hostPort = text.match(/\b([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)\s*:\s*(\d{2,5})\b/)
   if (hostPort) {
     return { ip: hostPort[1], port: hostPort[2] }
   }
 
-  // Match standalone IPv4
   const ipv4Only = text.match(/\b((?:\d{1,3}\.){3}\d{1,3})\b/)
   if (ipv4Only) {
     return { ip: ipv4Only[1], port: null }
   }
 
-  // Match bare hostname:port like localhost:30814
   const localPort = text.match(/\b(localhost)\s*:\s*(\d{2,5})\b/i)
   if (localPort) {
     return { ip: localPort[1], port: localPort[2] }
@@ -538,7 +751,6 @@ async function connectServer() {
     return
   }
 
-  // Handle user typing ip:port directly into IP input
   let finalIp = rawIp
   let finalPort = parseInt(serverPort.value, 10) || 30814
   if (rawIp.includes(":")) {
@@ -677,6 +889,10 @@ async function loadInitialData() {
       }
       serverIp.value = String(beammp.value.lastIp || "127.0.0.1")
       serverPort.value = String(beammp.value.lastPort || 30814)
+
+      if (beammp.value.launcherConnected && !userSwitchedSection) {
+        activeSection.value = "online"
+      }
     }
 
     const normalizedLevels = toLuaArray(levelList).map(lvl => ({
@@ -691,7 +907,7 @@ async function loadInitialData() {
       return String(a?.title || "").localeCompare(String(b?.title || ""))
     })
 
-    const first = visibleLevels.value[0] || levels.value[0]
+    const first = featuredLevels.value[0] || levels.value[0]
     if (first) selectLevel(first)
   } catch (err) {
     levels.value = []
@@ -711,6 +927,12 @@ function onKeyDown(event) {
   }
 
   event.preventDefault()
+
+  if (showAllMaps.value) {
+    closeMapPicker()
+    return
+  }
+
   if (confirmQuit.value) {
     confirmQuit.value = false
     if (quitResetTimer) {
@@ -730,11 +952,13 @@ function onKeyDown(event) {
 }
 
 onMounted(() => {
+  mainBg?.value?.pause?.()
   window.addEventListener("keydown", onKeyDown)
   loadInitialData()
 })
 
 onUnmounted(() => {
+  mainBg?.value?.play?.()
   window.removeEventListener("keydown", onKeyDown)
   setCEFTyping(false)
   if (quitResetTimer) {
@@ -758,805 +982,992 @@ onUnmounted(() => {
   pointer-events: all;
   box-sizing: border-box;
   overflow: hidden;
-  color: #edf3ff;
-  font-family: "Segoe UI", Roboto, "Inter", Arial, sans-serif;
-  background: radial-gradient(circle at 50% 0%, rgba(15, 23, 42, 0.88), rgba(7, 9, 14, 0.96) 72%);
+  background-color: #090b0e;
+  color: #f4f6f8;
+  font-family: "Inter", "Segoe UI", Roboto, Arial, sans-serif;
   user-select: none;
 }
 
-.nh-main-root * {
+.nh-main-root *,
+.nh-main-root *::before,
+.nh-main-root *::after {
   box-sizing: border-box;
 }
 
-/* Ambient Animated Glows */
+/* Full-Bleed Static Background + Directional Carbon Gradient */
 .nh-bg-layer {
   position: absolute;
   inset: 0;
-  overflow: hidden;
   pointer-events: none;
+  overflow: hidden;
+  background-color: #090b0e;
 }
 
-.nh-glow {
-  position: absolute;
-  border-radius: 50%;
-  filter: blur(110px);
-  opacity: 0.42;
-  animation: nhFloatGlow 14s ease-in-out infinite alternate;
-}
-
-.nh-glow-cyan {
-  width: 520px;
-  height: 520px;
-  top: -160px;
-  left: -80px;
-  background: radial-gradient(circle, rgba(0, 229, 255, 0.55), transparent 70%);
-}
-
-.nh-glow-violet {
-  width: 600px;
-  height: 600px;
-  top: -120px;
-  right: -120px;
-  background: radial-gradient(circle, rgba(168, 85, 247, 0.52), transparent 70%);
-  animation-delay: -5s;
-}
-
-.nh-glow-crimson {
-  width: 440px;
-  height: 440px;
-  bottom: -180px;
-  left: 38%;
-  opacity: 0.22;
-  background: radial-gradient(circle, rgba(255, 46, 85, 0.55), transparent 70%);
-  animation-delay: -9s;
-}
-
-.nh-grid-floor {
+.nh-bg-img {
   position: absolute;
   inset: 0;
-  background-image:
-    linear-gradient(rgba(0, 229, 255, 0.04) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(168, 85, 247, 0.035) 1px, transparent 1px);
-  background-size: 56px 56px;
-  mask-image: radial-gradient(ellipse at 50% 35%, rgba(0, 0, 0, 0.7), transparent 82%);
-}
-
-@keyframes nhFloatGlow {
-  0% {
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-  100% {
-    transform: translate3d(34px, 24px, 0) scale(1.08);
-  }
-}
-
-/* Main Shell */
-.nh-shell {
-  position: relative;
-  z-index: 2;
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  height: 100%;
-  max-width: 1480px;
-  margin: 0 auto;
-  padding: 24px 32px 20px;
-  gap: 18px;
-}
-
-/* Header */
-.nh-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  flex-shrink: 0;
-}
-
-.nh-brand-wrap {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-
-.nh-logo-mark {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.nh-logo-bar {
-  width: 5px;
-  height: 34px;
-  border-radius: 99px;
-  background: linear-gradient(180deg, #00e5ff 0%, #a855f7 100%);
-  box-shadow: 0 0 18px rgba(0, 229, 255, 0.8);
-}
-
-.nh-title {
-  margin: 0;
-  font-size: 30px;
-  font-weight: 900;
-  letter-spacing: 3px;
-  line-height: 1;
-  color: #ffffff;
-  text-shadow: 0 0 22px rgba(0, 229, 255, 0.4);
-}
-
-.nh-title span {
-  color: #00e5ff;
-  text-shadow: 0 0 24px rgba(0, 229, 255, 0.78);
-}
-
-.nh-subtitle-badge {
-  padding: 5px 11px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 1.4px;
-  color: #d8b4fe;
-  background: rgba(168, 85, 247, 0.16);
-  border: 1px solid rgba(168, 85, 247, 0.42);
-}
-
-.nh-status-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 14px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.4px;
-  background: rgba(12, 16, 28, 0.84);
-  backdrop-filter: blur(16px);
-  border: 1px solid rgba(148, 163, 184, 0.28);
-  color: #cbd5e1;
-}
-
-.nh-status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #64748b;
-}
-
-.nh-status-pill.is-ready {
-  border-color: rgba(16, 185, 129, 0.55);
-  color: #6ee7b7;
-}
-
-.nh-status-pill.is-ready .nh-status-dot {
-  background: #10b981;
-  box-shadow: 0 0 10px #10b981;
-}
-
-.nh-status-pill.is-warn {
-  border-color: rgba(245, 158, 11, 0.55);
-  color: #fde68a;
-}
-
-.nh-status-pill.is-warn .nh-status-dot {
-  background: #f59e0b;
-  box-shadow: 0 0 10px #f59e0b;
-}
-
-.nh-status-pill.is-solo {
-  border-color: rgba(0, 229, 255, 0.38);
-  color: #93f4ff;
-}
-
-.nh-status-pill.is-solo .nh-status-dot {
-  background: #00e5ff;
-  box-shadow: 0 0 10px #00e5ff;
-}
-
-/* 2-Column Main Stage */
-.nh-stage {
-  display: grid;
-  grid-template-columns: minmax(340px, 430px) 1fr;
-  gap: 20px;
-  flex: 1;
-  min-height: 0;
-}
-
-.nh-card {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  padding: 22px;
-  border-radius: 18px;
-  background: rgba(12, 16, 28, 0.84);
-  backdrop-filter: blur(16px);
-  border: 1px solid rgba(148, 163, 184, 0.16);
-  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  gap: 14px;
-}
-
-.nh-card-mp {
-  border-color: rgba(0, 229, 255, 0.24);
-  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.55), 0 0 28px rgba(0, 229, 255, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-}
-
-.nh-card-solo {
-  border-color: rgba(168, 85, 247, 0.26);
-  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.55), 0 0 28px rgba(168, 85, 247, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-}
-
-.nh-card-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.nh-kicker {
-  display: block;
-  font-size: 10.5px;
-  font-weight: 800;
-  letter-spacing: 1.4px;
-  margin-bottom: 4px;
-}
-
-.nh-kicker-cyan {
-  color: #00e5ff;
-}
-
-.nh-kicker-violet {
-  color: #c084fc;
-}
-
-.nh-card-title {
-  margin: 0;
-  font-size: 21px;
-  font-weight: 800;
-  color: #ffffff;
-  letter-spacing: 0.2px;
-}
-
-.nh-card-desc {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.45;
-  color: #94a3b8;
-}
-
-.nh-chip-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 12px;
-  border-radius: 10px;
-  border: 1px solid rgba(0, 229, 255, 0.36);
-  background: rgba(0, 229, 255, 0.1);
-  color: #7df6ff;
-  font-size: 12px;
-  font-weight: 700;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: all 0.16s ease;
-}
-
-.nh-chip-btn:hover {
-  background: rgba(0, 229, 255, 0.2);
-  border-color: #00e5ff;
-  color: #ffffff;
-}
-
-.nh-chip-btn.is-active {
-  background: rgba(168, 85, 247, 0.22);
-  border-color: #a855f7;
-  color: #f3e8ff;
-}
-
-.nh-count-pill {
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.14);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-
-/* Form */
-.nh-form-grid {
-  display: grid;
-  grid-template-columns: 1fr 104px;
-  gap: 10px;
-}
-
-.nh-field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.nh-field span {
-  font-size: 10.5px;
-  font-weight: 800;
-  letter-spacing: 1px;
-  color: #94a3b8;
-}
-
-.nh-field input {
-  width: 100%;
-  height: 44px;
-  padding: 0 13px;
-  border-radius: 11px;
-  border: 1px solid rgba(148, 163, 184, 0.24);
-  background: rgba(7, 9, 14, 0.85);
-  color: #ffffff;
-  font-size: 14px;
-  font-weight: 600;
-  font-family: Consolas, "Courier New", monospace;
-  font-variant-numeric: tabular-nums;
-  outline: none;
-  transition: border-color 0.16s ease, box-shadow 0.16s ease;
-}
-
-.nh-field input:focus {
-  border-color: #00e5ff;
-  box-shadow: 0 0 0 3px rgba(0, 229, 255, 0.16);
-}
-
-/* Alerts */
-.nh-alert {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  font-size: 12.5px;
-  line-height: 1.4;
-  border: 1px solid transparent;
-}
-
-.nh-alert-info {
-  background: rgba(0, 229, 255, 0.1);
-  border-color: rgba(0, 229, 255, 0.35);
-  color: #aef7ff;
-}
-
-.nh-alert-success {
-  background: rgba(16, 185, 129, 0.14);
-  border-color: rgba(16, 185, 129, 0.45);
-  color: #6ee7b7;
-}
-
-.nh-alert-warn {
-  background: rgba(245, 158, 11, 0.14);
-  border-color: rgba(245, 158, 11, 0.45);
-  color: #fde68a;
-}
-
-.nh-alert-error {
-  background: rgba(255, 46, 85, 0.16);
-  border-color: rgba(255, 46, 85, 0.5);
-  color: #fecdd3;
-}
-
-.nh-alert-link {
-  align-self: flex-start;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: #00e5ff;
-  font-size: 12px;
-  font-weight: 800;
-  cursor: pointer;
-  text-decoration: underline;
-}
-
-/* Giant CTAs */
-.nh-cta {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  width: 100%;
-  min-height: 62px;
-  padding: 12px 20px;
-  border-radius: 14px;
-  border: none;
-  color: #07090e;
-  cursor: pointer;
-  transition: transform 0.16s ease, box-shadow 0.16s ease, filter 0.16s ease;
-}
-
-.nh-cta:hover:not(:disabled) {
-  transform: translateY(-1px);
-  filter: brightness(1.08);
-}
-
-.nh-cta:active:not(:disabled) {
-  transform: translateY(0);
-}
-
-.nh-cta:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-.nh-cta-cyan {
-  background: linear-gradient(135deg, #00e5ff 0%, #38bdf8 100%);
-  box-shadow: 0 10px 30px rgba(0, 229, 255, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.55);
-}
-
-.nh-cta-violet {
-  color: #ffffff;
-  background: linear-gradient(135deg, #a855f7 0%, #00e5ff 100%);
-  box-shadow: 0 10px 32px rgba(168, 85, 247, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.35);
-}
-
-.nh-cta-label {
-  font-size: 16px;
-  font-weight: 900;
-  letter-spacing: 1.4px;
-}
-
-.nh-cta-sub {
-  font-size: 11.5px;
-  font-weight: 700;
-  opacity: 0.85;
-  font-variant-numeric: tabular-nums;
-}
-
-/* Secondary MP buttons */
-.nh-secondary-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.nh-ghost-btn {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  padding: 11px 14px;
-  border-radius: 11px;
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  background: rgba(15, 23, 42, 0.65);
-  color: #dbeafe;
-  font-size: 13px;
-  font-weight: 700;
-  cursor: pointer;
-  transition: all 0.16s ease;
-}
-
-.nh-ghost-btn:hover {
-  border-color: rgba(0, 229, 255, 0.6);
-  background: rgba(0, 229, 255, 0.12);
-  color: #ffffff;
-}
-
-.nh-mp-tip {
-  margin-top: auto;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 12px 13px;
-  border-radius: 12px;
-  background: rgba(7, 9, 14, 0.62);
-  border: 1px solid rgba(148, 163, 184, 0.14);
-  font-size: 12px;
-  line-height: 1.4;
-  color: #94a3b8;
-}
-
-.nh-mp-tip strong {
-  color: #00e5ff;
-}
-
-.nh-keycap {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 34px;
-  height: 26px;
-  padding: 0 7px;
-  border-radius: 6px;
-  background: rgba(0, 229, 255, 0.16);
-  border: 1px solid rgba(0, 229, 255, 0.55);
-  color: #00e5ff;
-  font-size: 11px;
-  font-weight: 900;
-  font-family: Consolas, "Courier New", monospace;
-  flex-shrink: 0;
-}
-
-/* Solo Maps Grid */
-.nh-empty-state {
-  flex: 1;
-  display: grid;
-  place-items: center;
-  color: #94a3b8;
-  font-size: 14px;
-  border-radius: 12px;
-  border: 1px dashed rgba(148, 163, 184, 0.25);
-  background: rgba(7, 9, 14, 0.4);
-}
-
-.nh-map-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
-  gap: 12px;
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding-right: 4px;
-  align-content: start;
-}
-
-.nh-map-card {
-  display: flex;
-  flex-direction: column;
-  padding: 0;
-  overflow: hidden;
-  border-radius: 13px;
-  border: 1px solid rgba(148, 163, 184, 0.2);
-  background: rgba(7, 9, 14, 0.78);
-  color: #edf3ff;
-  text-align: left;
-  cursor: pointer;
-  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
-}
-
-.nh-map-card:hover {
-  transform: translateY(-2px);
-  border-color: rgba(0, 229, 255, 0.55);
-}
-
-.nh-map-card.is-selected {
-  border-color: #00e5ff;
-  box-shadow: 0 0 0 2px rgba(0, 229, 255, 0.3), 0 10px 24px rgba(0, 229, 255, 0.2);
-}
-
-.nh-map-card.is-shutoko.is-selected {
-  border-color: #a855f7;
-  box-shadow: 0 0 0 2px rgba(168, 85, 247, 0.35), 0 10px 24px rgba(168, 85, 247, 0.25);
-}
-
-.nh-map-thumb {
-  position: relative;
-  width: 100%;
-  aspect-ratio: 16 / 9;
-  overflow: hidden;
-  background: #0f172a;
-}
-
-.nh-map-thumb img {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  object-position: center;
   display: block;
-  transition: transform 0.25s ease;
 }
 
-.nh-map-card:hover .nh-map-thumb img {
-  transform: scale(1.05);
-}
-
-.nh-map-overlay {
+.nh-bg-scrim {
   position: absolute;
   inset: 0;
-  background: linear-gradient(180deg, rgba(7, 9, 14, 0.1) 30%, rgba(7, 9, 14, 0.78) 100%);
+  background:
+    linear-gradient(180deg, rgba(9, 11, 14, 0.36) 0%, rgba(9, 11, 14, 0) 24%, rgba(9, 11, 14, 0) 76%, rgba(9, 11, 14, 0.65) 100%),
+    linear-gradient(90deg, #090b0e 0%, rgba(9, 11, 14, 0.88) 32%, rgba(9, 11, 14, 0.42) 68%, rgba(9, 11, 14, 0.68) 100%);
 }
 
-.nh-map-badges {
-  position: absolute;
-  top: 8px;
-  left: 8px;
+/* Centered Ultrawide-Balanced Container */
+.nh-layout {
+  position: relative;
+  z-index: 2;
+  max-width: 1440px;
+  width: 100%;
+  height: 100%;
+  margin: 0 auto;
+  padding: 48px 56px;
   display: flex;
+  justify-content: space-between;
+  align-items: stretch;
+  gap: 48px;
+}
+
+/* Left Editorial Navigation Rail */
+.nh-rail {
+  width: 280px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 8px 0;
+}
+
+.nh-brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.nh-brand-bar {
+  width: 2px;
+  height: 36px;
+  background-color: #e11d48;
+  flex-shrink: 0;
+}
+
+.nh-brand-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nh-wordmark {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: 0.24em;
+  color: #f4f6f8;
+}
+
+.nh-edition {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  color: #64748b;
+  text-transform: uppercase;
+}
+
+/* Editorial Nav Stack */
+.nh-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nh-nav-item {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 16px 13px 18px;
+  margin: 0;
+  border: 0;
+  border-left: 2px solid transparent;
+  border-radius: 0 6px 6px 0;
+  background-color: transparent;
+  color: #94a3b8;
+  font-family: inherit;
+  font-size: 17px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease, transform 140ms ease;
+}
+
+.nh-nav-item:hover {
+  color: #f4f6f8;
+  background-color: rgba(255, 255, 255, 0.04);
+  transform: translateX(3px);
+}
+
+.nh-nav-item:focus-visible {
+  outline: 1px solid rgba(255, 255, 255, 0.45);
+  outline-offset: 2px;
+}
+
+.nh-nav-primary.is-active {
+  border-left-color: #e11d48;
+  background-color: rgba(255, 255, 255, 0.055);
+  color: #ffffff;
+  font-weight: 600;
+  transform: translateX(0);
+}
+
+.nh-nav-secondary {
+  font-size: 15px;
+  font-weight: 400;
+  padding: 11px 16px 11px 18px;
+  color: #94a3b8;
+}
+
+.nh-nav-chevron {
+  opacity: 0.35;
+  flex-shrink: 0;
+  transition: opacity 140ms ease, transform 140ms ease;
+}
+
+.nh-nav-secondary:hover .nh-nav-chevron {
+  opacity: 0.85;
+  transform: translateX(2px);
+}
+
+.nh-mp-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: #64748b;
+  flex-shrink: 0;
+  transition: background-color 140ms ease;
+}
+
+.nh-mp-dot.is-online {
+  background-color: #10b981;
+}
+
+.nh-nav-divider {
+  height: 1px;
+  background-color: rgba(255, 255, 255, 0.08);
+  margin: 14px 0;
+}
+
+/* Rail Bottom Actions */
+.nh-rail-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.nh-quit-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  width: fit-content;
+  padding: 8px 12px 8px 4px;
+  border: 0;
+  border-radius: 6px;
+  background-color: transparent;
+  color: #94a3b8;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.nh-quit-btn:hover {
+  color: #f4f6f8;
+}
+
+.nh-quit-btn.is-confirming {
+  padding-left: 10px;
+  background-color: rgba(225, 29, 72, 0.14);
+  color: #fda4af;
+}
+
+.nh-rail-hint {
+  margin: 0;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: #64748b;
+}
+
+/* Right Focused Stage */
+.nh-stage {
+  width: min(640px, 100%);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.nh-panel {
+  width: 100%;
+  max-height: 100%;
+  overflow-y: auto;
+  background-color: rgba(13, 16, 22, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 10px;
+  padding: 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.45);
+}
+
+.nh-panel::-webkit-scrollbar,
+.nh-picker-list::-webkit-scrollbar {
+  width: 5px;
+}
+
+.nh-panel::-webkit-scrollbar-track,
+.nh-picker-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.nh-panel::-webkit-scrollbar-thumb,
+.nh-picker-list::-webkit-scrollbar-thumb {
+  background-color: rgba(255, 255, 255, 0.14);
+  border-radius: 3px;
+}
+
+.nh-panel-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.nh-panel-title-wrap {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
   gap: 5px;
 }
 
-.nh-badge {
-  padding: 3px 7px;
-  border-radius: 6px;
-  font-size: 9.5px;
-  font-weight: 900;
-  letter-spacing: 0.9px;
+.nh-micro-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: #64748b;
 }
 
-.nh-badge-violet {
-  background: rgba(168, 85, 247, 0.9);
-  color: #ffffff;
-  box-shadow: 0 0 12px rgba(168, 85, 247, 0.7);
-}
-
-.nh-badge-cyan {
-  background: rgba(0, 229, 255, 0.88);
-  color: #07090e;
-}
-
-.nh-map-info {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 10px 12px;
-}
-
-.nh-map-title {
-  font-size: 13.5px;
-  font-weight: 800;
-  color: #ffffff;
+.nh-panel-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: #f4f6f8;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.nh-map-meta {
-  font-size: 11px;
-  color: #94a3b8;
-}
-
-/* Solo Launch Dock */
-.nh-solo-dock {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding-top: 12px;
-  border-top: 1px solid rgba(148, 163, 184, 0.15);
+.nh-text-link {
   flex-shrink: 0;
-}
-
-.nh-dock-selectors {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-}
-
-.nh-selector-block {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-}
-
-.nh-selector-label {
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 1.1px;
+  padding: 5px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 6px;
+  background-color: #0f1218;
   color: #94a3b8;
-}
-
-.nh-pill-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.nh-sel-pill {
-  padding: 6px 10px;
-  border-radius: 8px;
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  background: rgba(7, 9, 14, 0.72);
-  color: #cbd5e1;
-  font-size: 11.5px;
-  font-weight: 700;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
-  transition: all 0.14s ease;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
 }
 
-.nh-sel-pill:hover {
-  border-color: rgba(0, 229, 255, 0.55);
-  color: #ffffff;
+.nh-text-link:hover {
+  border-color: rgba(255, 255, 255, 0.24);
+  background-color: #151a22;
+  color: #f4f6f8;
 }
 
-.nh-sel-pill.is-selected {
-  border-color: #00e5ff;
-  background: rgba(0, 229, 255, 0.18);
-  color: #00e5ff;
-}
-
-.nh-sel-pill.is-selected-violet {
-  border-color: #a855f7;
-  background: rgba(168, 85, 247, 0.24);
-  color: #f3e8ff;
-}
-
-.nh-select {
+/* Solo Hero Preview */
+.nh-hero-frame {
+  position: relative;
   width: 100%;
-  height: 36px;
-  padding: 0 10px;
-  border-radius: 9px;
-  border: 1px solid rgba(148, 163, 184, 0.26);
-  background: rgba(7, 9, 14, 0.9);
-  color: #edf3ff;
-  font-size: 12.5px;
-  font-weight: 700;
-  outline: none;
+  aspect-ratio: 16 / 9;
+  border-radius: 7px;
+  overflow: hidden;
+  background-color: #0f1218;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  contain: layout style paint;
 }
 
-.nh-select:focus {
-  border-color: #00e5ff;
+.nh-hero-skeleton {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
 }
 
-/* Footer */
-.nh-footer {
+.nh-skeleton-text {
+  font-size: 13px;
+  color: #64748b;
+  text-align: center;
+}
+
+.nh-hero-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.nh-hero-caption {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 28px 14px 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  flex-shrink: 0;
-  padding-top: 4px;
+  background: linear-gradient(180deg, rgba(9, 11, 14, 0) 0%, rgba(9, 11, 14, 0.88) 100%);
 }
 
-.nh-footer-left,
-.nh-footer-right {
-  display: flex;
-  align-items: center;
+.nh-hero-spawns {
+  font-size: 12px;
+  font-weight: 500;
+  color: #cbd5e1;
+}
+
+.nh-hero-active-spawn {
+  font-size: 11px;
+  color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 4-Map Horizontal Switcher Strip */
+.nh-map-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
 }
 
-.nh-foot-btn {
+.nh-strip-card {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 6px;
+  overflow: hidden;
+  background-color: #0f1218;
+  color: #94a3b8;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  contain: layout style paint;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.nh-strip-card:hover {
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #f4f6f8;
+}
+
+.nh-strip-card.is-selected {
+  border-color: #ffffff;
+  background-color: #151a22;
+  color: #ffffff;
+}
+
+.nh-strip-thumb {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background-color: #090b0e;
+  overflow: hidden;
+}
+
+.nh-strip-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.nh-strip-title {
+  padding: 6px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Inline Searchable Map Picker */
+.nh-picker-view {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nh-search-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.nh-search-icon {
+  position: absolute;
+  left: 12px;
+  color: #64748b;
+  pointer-events: none;
+}
+
+.nh-search-input {
+  width: 100%;
+  height: 40px;
+  padding: 0 72px 0 36px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 6px;
+  background-color: #0f1218;
+  color: #f4f6f8;
+  font-family: inherit;
+  font-size: 13px;
+  outline: none;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.nh-search-input::placeholder {
+  color: #64748b;
+}
+
+.nh-search-input:focus {
+  border-color: rgba(255, 255, 255, 0.36);
+  background-color: #151a22;
+}
+
+.nh-search-clear {
+  position: absolute;
+  right: 8px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 4px;
+  background-color: transparent;
+  color: #94a3b8;
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition: color 140ms ease;
+}
+
+.nh-search-clear:hover {
+  color: #f4f6f8;
+}
+
+.nh-empty-box {
+  padding: 36px 16px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 6px;
+  background-color: #0f1218;
+  color: #64748b;
+  font-size: 13px;
+  text-align: center;
+}
+
+.nh-picker-list {
+  max-height: 290px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-right: 2px;
+}
+
+.nh-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 7px 10px 7px 7px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 6px;
+  background-color: #0f1218;
+  color: #f4f6f8;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  contain: layout style paint;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.nh-picker-row:hover {
+  border-color: rgba(255, 255, 255, 0.24);
+  background-color: #151a22;
+}
+
+.nh-picker-row.is-selected {
+  border-color: #ffffff;
+  background-color: #151a22;
+}
+
+.nh-picker-thumb {
+  width: 68px;
+  height: 38px;
+  border-radius: 4px;
+  overflow: hidden;
+  background-color: #090b0e;
+  flex-shrink: 0;
+}
+
+.nh-picker-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.nh-picker-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nh-picker-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: #f4f6f8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nh-picker-meta {
+  font-size: 11px;
+  color: #64748b;
+}
+
+.nh-picker-check {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #ffffff;
+  flex-shrink: 0;
+}
+
+/* Solo Configuration Rows */
+.nh-config-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.nh-field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nh-field-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  color: #64748b;
+}
+
+.nh-select-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.nh-select {
+  width: 100%;
+  height: 40px;
+  padding: 0 36px 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 6px;
+  background-color: #0f1218;
+  color: #f4f6f8;
+  font-family: inherit;
+  font-size: 13px;
+  appearance: none;
+  outline: none;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.nh-select:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.nh-select:focus {
+  border-color: rgba(255, 255, 255, 0.42);
+  background-color: #151a22;
+}
+
+.nh-select:disabled {
+  color: #64748b;
+  cursor: default;
+}
+
+.nh-select option {
+  background-color: #0f1218;
+  color: #f4f6f8;
+}
+
+.nh-select-chevron {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: #94a3b8;
+  pointer-events: none;
+}
+
+.nh-car-pills {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.nh-car-pill {
+  height: 36px;
+  padding: 0 6px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 6px;
+  background-color: #0f1218;
+  color: #94a3b8;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.nh-car-pill:hover {
+  border-color: rgba(255, 255, 255, 0.24);
+  background-color: #151a22;
+  color: #f4f6f8;
+}
+
+.nh-car-pill.is-active {
+  border-color: #ffffff;
+  background-color: #ffffff;
+  color: #090b0e;
+  font-weight: 700;
+}
+
+/* Online / BeamMP Panel Controls */
+.nh-status-tag {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 9px 15px;
-  border-radius: 10px;
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  background: rgba(12, 16, 28, 0.84);
-  backdrop-filter: blur(12px);
-  color: #cbd5e1;
-  font-size: 12.5px;
-  font-weight: 700;
-  cursor: pointer;
-  transition: all 0.16s ease;
+  gap: 7px;
+  padding: 5px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 999px;
+  background-color: #0f1218;
+  font-size: 11px;
+  font-weight: 600;
+  color: #94a3b8;
+  flex-shrink: 0;
 }
 
-.nh-foot-btn:hover {
-  border-color: rgba(0, 229, 255, 0.55);
-  color: #ffffff;
-  background: rgba(20, 28, 46, 0.92);
-}
-
-.nh-foot-btn-escape {
-  border-color: rgba(168, 85, 247, 0.35);
-  color: #e9d5ff;
-}
-
-.nh-foot-btn-escape:hover {
-  border-color: #a855f7;
-  background: rgba(168, 85, 247, 0.2);
-}
-
-.nh-foot-btn-danger {
-  border-color: rgba(255, 46, 85, 0.38);
-  color: #fda4af;
-}
-
-.nh-foot-btn-danger:hover,
-.nh-foot-btn-danger.is-confirming {
-  border-color: #ff2e55;
-  background: rgba(255, 46, 85, 0.26);
-  color: #ffffff;
-}
-
-/* Scrollbar */
-.nh-map-grid::-webkit-scrollbar {
+.nh-status-dot {
   width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: #64748b;
 }
 
-.nh-map-grid::-webkit-scrollbar-track {
-  background: rgba(255, 255, 255, 0.04);
-  border-radius: 99px;
+.nh-status-tag.is-ready {
+  color: #f4f6f8;
 }
 
-.nh-map-grid::-webkit-scrollbar-thumb {
-  background: rgba(0, 229, 255, 0.32);
-  border-radius: 99px;
+.nh-status-tag.is-ready .nh-status-dot {
+  background-color: #10b981;
 }
 
-@media (max-width: 1120px) {
-  .nh-stage {
-    grid-template-columns: 1fr;
-    overflow-y: auto;
+.nh-status-tag.is-warn .nh-status-dot {
+  background-color: #f59e0b;
+}
+
+.nh-online-desc {
+  margin: -4px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #94a3b8;
+}
+
+.nh-ip-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.nh-input-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nh-input-ip {
+  flex: 1;
+  min-width: 0;
+}
+
+.nh-input-port {
+  width: 108px;
+  flex-shrink: 0;
+}
+
+.nh-input {
+  width: 100%;
+  height: 42px;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 6px;
+  background-color: #0f1218;
+  color: #f4f6f8;
+  font-family: inherit;
+  font-size: 14px;
+  outline: none;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.nh-input::placeholder {
+  color: #64748b;
+}
+
+.nh-input:focus {
+  border-color: rgba(255, 255, 255, 0.42);
+  background-color: #151a22;
+}
+
+.nh-input-mono,
+.nh-mono {
+  font-family: "Cascadia Mono", "Consolas", ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.nh-paste-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.nh-label-spacer {
+  visibility: hidden;
+}
+
+.nh-paste-btn {
+  height: 42px;
+  padding: 0 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 6px;
+  background-color: #151a22;
+  color: #f4f6f8;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.nh-paste-btn:hover {
+  border-color: rgba(255, 255, 255, 0.28);
+  background-color: #1c222d;
+}
+
+/* Inline Feedback Banner */
+.nh-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-left-width: 2px;
+  background-color: #0f1218;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: #cbd5e1;
+}
+
+.nh-banner-info {
+  border-left-color: #94a3b8;
+}
+
+.nh-banner-success {
+  border-left-color: #10b981;
+  color: #d1fae5;
+}
+
+.nh-banner-warn {
+  border-left-color: #f59e0b;
+  color: #fde68a;
+}
+
+.nh-banner-error {
+  border-left-color: #e11d48;
+  background-color: rgba(225, 29, 72, 0.09);
+  color: #fecdd3;
+}
+
+.nh-banner-action {
+  flex-shrink: 0;
+  padding: 4px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 4px;
+  background-color: transparent;
+  color: #f4f6f8;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.nh-banner-action:hover {
+  border-color: rgba(255, 255, 255, 0.32);
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
+/* Primary Pure White CTA */
+.nh-cta {
+  width: 100%;
+  min-height: 50px;
+  padding: 12px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid #ffffff;
+  border-radius: 7px;
+  background-color: #ffffff;
+  color: #090b0e;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease, transform 140ms ease;
+}
+
+.nh-cta:hover:not(:disabled) {
+  background-color: #e2e8f0;
+  border-color: #e2e8f0;
+}
+
+.nh-cta:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.nh-cta:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.nh-cta-main {
+  font-size: 13.5px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.nh-cta-meta {
+  font-size: 12px;
+  font-weight: 600;
+  color: #334155;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Online Secondary 2-Button Row */
+.nh-secondary-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.nh-sub-btn {
+  height: 42px;
+  padding: 0 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 6px;
+  background-color: #0f1218;
+  color: #cbd5e1;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.nh-sub-btn:hover {
+  border-color: rgba(255, 255, 255, 0.24);
+  background-color: #151a22;
+  color: #f4f6f8;
+}
+
+/* Compact Viewport Safety (1080p / 720p) */
+@media (max-height: 820px) {
+  .nh-layout {
+    padding: 28px 40px;
+    gap: 32px;
   }
 
-  .nh-dock-selectors {
-    grid-template-columns: 1fr;
+  .nh-panel {
+    padding: 22px;
+    gap: 14px;
+  }
+
+  .nh-hero-frame {
+    aspect-ratio: 21 / 10;
+  }
+}
+
+@media (max-width: 1040px) {
+  .nh-layout {
+    padding: 28px 28px;
+    gap: 28px;
+  }
+
+  .nh-rail {
+    width: 232px;
+  }
+
+  .nh-car-pills {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 </style>

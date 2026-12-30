@@ -20,7 +20,6 @@ local C = {
     pessima = true,
     midsize = true,
     miramar = true,
-    hopper = true,
   },
   SPORT_KEYS = {
     scintilla = true,
@@ -32,7 +31,45 @@ local C = {
     vivace = true,
     moonhawk = true,
     barstow = true,
+    etki = true,
+  },
+  HIGHWAY_PICKS = {
+    etkc = true,
+    scintilla = true,
+    bx = true,
+    sunburst2 = true,
+    sunburst = true,
+    bastion = true,
+    etk800 = true,
+    sbr = true,
+    bolide = true,
+    vivace = true,
+    etki = true,
+    pessima = true,
+    midsize = true,
+    covet = true,
+  },
+  NON_SPORT_KEYS = {
+    pigeon = true,
+    wigeon = true,
+    burnside = true,
     nine = true,
+    wendover = true,
+    piccolina = true,
+    autobello = true,
+    stambecco = true,
+    midtruck = true,
+    hopper = true,
+    wydra = true,
+    utv = true,
+    atv = true,
+    aurata = true,
+    bluebuck = true,
+    citybus = true,
+    lansdale = true,
+    roamer = true,
+    racetruck = true,
+    rockbouncer = true,
   },
   HIGHWAY_PRIORITY = {
     west_coast_usa = 2,
@@ -801,9 +838,9 @@ function M.getVehicleCatalog()
         local category = "other"
         if C.SPORT_KEYS[lk] then
           category = "sport"
-        elseif C.JDM_KEYS[lk] or country == "Japan" then
+        elseif C.JDM_KEYS[lk] then
           category = "jdm"
-        elseif hasSportBodyStyle(m) then
+        elseif m.Type == "Car" and not C.NON_SPORT_KEYS[lk] and hasSportBodyStyle(m) then
           category = "sport"
         end
 
@@ -815,6 +852,7 @@ function M.getVehicleCatalog()
           type = tostring(m.Type),
           preview = normalizePreviewUrl(m.preview),
           isMod = isMod == true,
+          isHighwayPick = (C.HIGHWAY_PICKS[lk] == true),
           category = category,
           defaultPc = trim(tostring(m.default_pc or "")),
         }
@@ -823,6 +861,9 @@ function M.getVehicleCatalog()
   end
 
   table.sort(out, function(a, b)
+    if a.isHighwayPick ~= b.isHighwayPick then
+      return a.isHighwayPick
+    end
     local la = (a.brand ~= "" and (a.brand .. " " .. a.name) or a.name):lower()
     local lb = (b.brand ~= "" and (b.brand .. " " .. b.name) or b.name):lower()
     if la ~= lb then

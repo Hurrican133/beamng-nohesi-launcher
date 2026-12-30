@@ -1,21 +1,24 @@
 <template>
   <div class="nh-pause-card">
     <div class="nh-pc-header">
-      <div class="nh-pc-badge">NOHESI OS</div>
-      <div class="nh-pc-title">Controlo Rápido NoHesi</div>
-      <div class="nh-pc-sub">Atalho rápido dentro do jogo: <strong>F9</strong></div>
+      <div class="nh-pc-brand">
+        <span class="nh-pc-bar" aria-hidden="true" />
+        <span class="nh-pc-wordmark">NOHESI</span>
+      </div>
+      <div class="nh-pc-title">Controlo Rápido</div>
+      <div class="nh-pc-sub">Atalho em jogo: <kbd>F9</kbd></div>
     </div>
 
     <div class="nh-pc-actions">
       <button type="button" class="nh-pc-btn nh-pc-btn-primary" @click="openFullHub">
-        Abrir NoHesi OS Fullscreen (F9)
+        Abrir NoHesi OS (F9)
       </button>
       <button type="button" class="nh-pc-btn" @click="applyHud">
-        Ativar HUD + Velocímetro NoHesi
+        Reativar HUD + Velocímetro
       </button>
       <div class="nh-pc-row">
         <button type="button" class="nh-pc-btn nh-pc-btn-half" @click="spawnTraffic">
-          Arrancar Tráfego
+          Gerar Tráfego
         </button>
         <button type="button" class="nh-pc-btn nh-pc-btn-half nh-pc-btn-danger" @click="clearTraffic">
           Limpar Tráfego
@@ -31,50 +34,97 @@
       </div>
     </div>
 
-    <div v-if="statusMsg" class="nh-pc-status">{{ statusMsg }}</div>
+    <div v-if="statusMsg" class="nh-pc-status" :class="{ 'is-error': statusError }">
+      {{ statusMsg }}
+    </div>
   </div>
 </template>
 
 <script setup>
-import { ref } from "vue"
+import { onUnmounted, ref } from "vue"
 import { useBridge } from "@/bridge"
 import { NOHESI_HUB_ROUTE } from "../shared/constants.js"
+import { nohesiMain, nohesiOs } from "../shared/nohesiBridge.js"
 
-const { lua, api } = useBridge()
+const { lua } = useBridge()
 const statusMsg = ref("")
+const statusError = ref(false)
+let statusTimer = null
+
+function setStatus(message, isError = false) {
+  statusMsg.value = message
+  statusError.value = isError
+  if (statusTimer) clearTimeout(statusTimer)
+  statusTimer = setTimeout(() => {
+    statusMsg.value = ""
+    statusError.value = false
+    statusTimer = null
+  }, 2400)
+}
 
 async function openFullHub() {
   try {
-    await lua.extensions.ui_router.navigate(NOHESI_HUB_ROUTE, {})
+    await nohesiOs.openHub()
   } catch (err) {
-    api.engineLua("if extensions.nohesi_os then extensions.nohesi_os.openHub() end")
+    try {
+      await lua.extensions.ui_router.navigate(NOHESI_HUB_ROUTE, {})
+    } catch (navErr) {
+      setStatus("Não foi possível abrir o NoHesi OS.", true)
+    }
   }
 }
 
 async function applyHud() {
-  api.engineLua("if extensions.nohesi_os then extensions.nohesi_os.applyNoHesiLayout() end")
-  statusMsg.value = "HUD NoHesi ativado!"
+  try {
+    await nohesiOs.applyNoHesiLayout()
+    setStatus("HUD NoHesi reativado.")
+  } catch (err) {
+    setStatus("Não foi possível ativar o HUD.", true)
+  }
 }
 
-function spawnTraffic() {
-  api.engineLua("if extensions.nohesi_main then extensions.nohesi_main.spawnTraffic() end")
-  statusMsg.value = "A gerar tráfego inteligente..."
+async function spawnTraffic() {
+  try {
+    await nohesiMain.spawnTraffic()
+    setStatus("A gerar tráfego...")
+  } catch (err) {
+    setStatus("Não foi possível gerar tráfego.", true)
+  }
 }
 
-function clearTraffic() {
-  api.engineLua("if extensions.nohesi_main then extensions.nohesi_main.clearTraffic() end")
-  statusMsg.value = "Tráfego limpo."
+async function clearTraffic() {
+  try {
+    await nohesiMain.clearTraffic()
+    setStatus("Tráfego limpo.")
+  } catch (err) {
+    setStatus("Não foi possível limpar o tráfego.", true)
+  }
 }
 
-function repairCar() {
-  api.engineLua("if extensions.nohesi_os then extensions.nohesi_os.repairInPlace() end")
-  statusMsg.value = "Carro reparado!"
+async function repairCar() {
+  try {
+    await nohesiOs.repairInPlace()
+    setStatus("Carro reparado.")
+  } catch (err) {
+    setStatus("Não foi possível reparar o carro.", true)
+  }
 }
 
-function respawnStarter() {
-  api.engineLua("if extensions.nohesi_main then extensions.nohesi_main.respawnStarterCar() end")
-  statusMsg.value = "Carro da sala carregado!"
+async function respawnStarter() {
+  try {
+    await nohesiMain.respawnStarterCar()
+    setStatus("Carro da sala restaurado.")
+  } catch (err) {
+    setStatus("Não foi possível restaurar o carro da sala.", true)
+  }
 }
+
+onUnmounted(() => {
+  if (statusTimer) {
+    clearTimeout(statusTimer)
+    statusTimer = null
+  }
+})
 </script>
 
 <style scoped>
@@ -83,11 +133,11 @@ function respawnStarter() {
   flex-direction: column;
   gap: 14px;
   padding: 18px;
-  border-radius: 14px;
-  background: linear-gradient(160deg, rgba(10, 14, 24, 0.94) 0%, rgba(17, 22, 36, 0.92) 100%);
-  border: 1px solid rgba(0, 229, 255, 0.35);
-  color: #EDF3FF;
-  font-family: 'Segoe UI', Roboto, Arial, sans-serif;
+  border-radius: 10px;
+  background: #0f1218;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: #f4f6f8;
+  font-family: "Segoe UI", "Inter", Roboto, Arial, sans-serif;
 }
 
 .nh-pc-header {
@@ -96,31 +146,47 @@ function respawnStarter() {
   gap: 4px;
 }
 
-.nh-pc-badge {
-  align-self: flex-start;
-  font-size: 10px;
-  font-weight: 900;
-  letter-spacing: 1.6px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(0, 229, 255, 0.16);
-  border: 1px solid rgba(0, 229, 255, 0.55);
-  color: #00E5FF;
+.nh-pc-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+
+.nh-pc-bar {
+  width: 2px;
+  height: 14px;
+  background: #e11d48;
+  border-radius: 1px;
+}
+
+.nh-pc-wordmark {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.18em;
+  color: #94a3b8;
 }
 
 .nh-pc-title {
-  font-size: 19px;
-  font-weight: 800;
-  color: #FFFFFF;
+  font-size: 17px;
+  font-weight: 700;
+  color: #ffffff;
 }
 
 .nh-pc-sub {
   font-size: 12px;
-  color: #94A3B8;
+  color: #64748b;
 }
 
-.nh-pc-sub strong {
-  color: #00E5FF;
+.nh-pc-sub kbd {
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #f4f6f8;
 }
 
 .nh-pc-actions {
@@ -135,41 +201,48 @@ function respawnStarter() {
 }
 
 .nh-pc-btn {
-  padding: 10px 14px;
-  border-radius: 9px;
-  border: 1px solid rgba(100, 116, 139, 0.5);
-  background: rgba(24, 33, 52, 0.9);
-  color: #E2ECFF;
-  font-size: 13px;
-  font-weight: 700;
+  padding: 9px 14px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #151a22;
+  color: #e2e8f0;
+  font-size: 12.5px;
+  font-weight: 600;
   cursor: pointer;
   text-align: center;
-  transition: all 0.15s ease;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
 }
 
 .nh-pc-btn:hover {
-  border-color: #00E5FF;
-  background: rgba(0, 229, 255, 0.16);
-  color: #FFFFFF;
+  border-color: rgba(255, 255, 255, 0.34);
+  background: #1b222d;
+  color: #ffffff;
 }
 
 .nh-pc-btn-primary {
-  background: linear-gradient(135deg, rgba(0, 229, 255, 0.28) 0%, rgba(168, 85, 247, 0.36) 100%);
-  border-color: #00E5FF;
-  color: #FFFFFF;
-  font-size: 14px;
-  box-shadow: 0 0 16px rgba(0, 229, 255, 0.28);
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #090b0e;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.nh-pc-btn-primary:hover {
+  background: #e2e8f0;
+  border-color: #e2e8f0;
+  color: #090b0e;
 }
 
 .nh-pc-btn-danger {
-  border-color: rgba(255, 46, 85, 0.55);
-  color: #FDA4AF;
+  border-color: rgba(225, 29, 72, 0.38);
+  background: rgba(225, 29, 72, 0.08);
+  color: #fda4af;
 }
 
 .nh-pc-btn-danger:hover {
-  background: rgba(255, 46, 85, 0.22);
-  border-color: #FF2E55;
-  color: #FFFFFF;
+  background: rgba(225, 29, 72, 0.2);
+  border-color: #e11d48;
+  color: #ffffff;
 }
 
 .nh-pc-btn-half {
@@ -178,11 +251,17 @@ function respawnStarter() {
 
 .nh-pc-status {
   font-size: 12px;
-  font-weight: 700;
-  color: #6EE7B7;
-  padding: 6px 10px;
-  border-radius: 8px;
-  background: rgba(16, 185, 129, 0.14);
-  border: 1px solid rgba(16, 185, 129, 0.4);
+  font-weight: 600;
+  color: #f4f6f8;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: #151a22;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-left: 2px solid #10b981;
+}
+
+.nh-pc-status.is-error {
+  border-left-color: #e11d48;
+  color: #fda4af;
 }
 </style>

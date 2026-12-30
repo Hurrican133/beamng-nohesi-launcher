@@ -1,0 +1,879 @@
+<template>
+  <div
+    v-if="isVisible"
+    class="nh-load-root"
+    :class="{ 'nh-load-fading': isFadingOut }"
+    role="status"
+    aria-live="polite"
+    aria-label="A carregar sessão NoHesi"
+  >
+    <img
+      v-if="!bgError"
+      class="nh-load-bg"
+      src="/ui/ui-vue/mods/NoHesiOS/assets/bg-loading.jpg"
+      alt=""
+      decoding="async"
+      draggable="false"
+      @error="bgError = true"
+    />
+    <div class="nh-load-scrim" aria-hidden="true"></div>
+
+    <div class="nh-load-shell">
+      <header class="nh-load-top">
+        <div class="nh-load-brand">
+          <span class="nh-load-accent" aria-hidden="true"></span>
+          <div class="nh-load-brand-copy">
+            <div class="nh-load-wordmark">NOHESI</div>
+            <div class="nh-load-caption">SHUTOKO · HIGHWAY SESSION</div>
+          </div>
+        </div>
+
+        <button
+          v-if="showCancelButton"
+          type="button"
+          class="nh-load-cancel-btn"
+          :disabled="cancelling"
+          @click="cancelMultiplayerJoin"
+        >
+          {{ cancelling ? "A cancelar..." : "Cancelar Ligação" }}
+        </button>
+      </header>
+
+      <footer class="nh-load-bottom">
+        <section class="nh-load-progress-col">
+          <div class="nh-load-stage-head">
+            <h1 class="nh-load-stage-title">{{ displayStage }}</h1>
+            <span class="nh-load-percent">
+              {{ hasDeterminateProgress ? `${progressPercent}%` : "A PREPARAR" }}
+            </span>
+          </div>
+
+          <p class="nh-load-detail">{{ displayDetail }}</p>
+
+          <div
+            class="nh-load-track"
+            role="progressbar"
+            :aria-valuenow="hasDeterminateProgress ? progressPercent : undefined"
+            aria-valuemin="0"
+            aria-valuemax="100"
+          >
+            <div
+              v-if="hasDeterminateProgress"
+              class="nh-load-fill"
+              :style="{ width: `${progressPercent}%` }"
+            ></div>
+            <div v-else class="nh-load-sweep"></div>
+          </div>
+
+          <ul class="nh-load-stages" aria-label="Etapas de carregamento">
+            <li
+              v-for="stage in stageItems"
+              :key="stage.key"
+              class="nh-load-stage-item"
+              :class="`is-${stage.state}`"
+            >
+              <span class="nh-load-stage-dot" aria-hidden="true"></span>
+              <span class="nh-load-stage-label">{{ stage.label }}</span>
+            </li>
+          </ul>
+        </section>
+
+        <aside class="nh-load-tip-card">
+          <div class="nh-load-tip-head">
+            <span class="nh-load-tip-tag">DICA</span>
+            <span class="nh-load-tip-index">{{ formattedTipIndex }}</span>
+          </div>
+          <p class="nh-load-tip-text">{{ currentTip }}</p>
+        </aside>
+      </footer>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { computed, onMounted, onUnmounted, ref } from "vue"
+import { useBridge } from "@/bridge"
+import * as screenCover from "@/services/screenCover"
+
+const COVER_CLASS = "nh-loading-cover"
+const COVER_STYLE_ID = "nohesi-loading-cover-style"
+const COVER_STYLE_CSS = [
+  "body.nh-loading-cover dialog.loading-screen.loading-screen-progress {",
+  "  background-color: transparent !important;",
+  "}",
+  "body.nh-loading-cover dialog.loading-screen.loading-screen-progress > * {",
+  "  visibility: hidden !important;",
+  "}",
+].join("\n")
+
+const TIP_INTERVAL_MS = 6000
+const FADE_OUT_MS = 420
+const COVER_POLL_MS = 200
+const COVER_POLL_MAX_ATTEMPTS = 13
+
+const LOADING_STAGES = [
+  { key: "Terrain", i18nKey: "engine.loading.stage.Terrain", pt: "Terreno" },
+  { key: "Environment", i18nKey: "engine.loading.stage.Environment", pt: "Ambiente" },
+  { key: "Forest", i18nKey: "engine.loading.stage.Forest", pt: "Floresta" },
+  { key: "Meshes", i18nKey: "engine.loading.stage.Meshes", pt: "Malhas" },
+  { key: "Roads", i18nKey: "engine.loading.stage.Roads", pt: "Estradas" },
+]
+
+const STAGE_PT_MAP = {
+  terrain: "Terreno",
+  "engine.loading.stage.terrain": "Terreno",
+  environment: "Ambiente",
+  "engine.loading.stage.environment": "Ambiente",
+  forest: "Floresta",
+  "engine.loading.stage.forest": "Floresta",
+  meshes: "Malhas",
+  "engine.loading.stage.meshes": "Malhas",
+  roads: "Estradas",
+  "engine.loading.stage.roads": "Estradas",
+  loading: "A carregar...",
+  "loading...": "A carregar...",
+  "ui.loading": "A carregar...",
+  "ui.loadingscreen.loading": "A carregar...",
+}
+
+const NOHESI_TIPS = [
+  "Carrega em ESC ou F9 dentro do mapa para abrir o NoHesi OS (Garagem, Tráfego e Ambiente).",
+  "Ultrapassagens a menos de 1.6m em alta velocidade ativam o bónus Close Call.",
+  "Na aba Ambiente podes alternar entre Meia-Noite, Pôr do Sol e Chuva com 1 clique.",
+  "O Tráfego Inteligente recicla carros automaticamente à tua frente na autoestrada.",
+  "Podes trocar de carro em qualquer momento na Garagem Rápida (ESC / F9).",
+]
+
+const { lua, events } = useBridge()
+
+const isVisible = ref(false)
+const isActive = ref(false)
+const isFadingOut = ref(false)
+const bgError = ref(false)
+
+const infobox = ref("")
+const cancelling = ref(false)
+
+const rawStageName = ref("")
+const rawSubDetail = ref("")
+const progressPercent = ref(0)
+const hasDeterminateProgress = ref(false)
+const activeStageKey = ref("")
+const completedStageKeys = ref([])
+
+const tipIndex = ref(0)
+
+let tipIntervalId = null
+let fadeTimeoutId = null
+let coverReleaseTimeoutId = null
+let detectedUnitScale = false
+let loadSessionCount = 0
+
+const showCancelButton = computed(() => infobox.value === "multiplayer_cancel")
+
+const currentTip = computed(() => NOHESI_TIPS[tipIndex.value % NOHESI_TIPS.length])
+
+const formattedTipIndex = computed(() => {
+  const idx = (tipIndex.value % NOHESI_TIPS.length) + 1
+  return `${String(idx).padStart(2, "0")} / ${String(NOHESI_TIPS.length).padStart(2, "0")}`
+})
+
+function bngTranslate(value) {
+  if (!value) return ""
+  try {
+    const tt = typeof window !== "undefined"
+      ? window.bngVue?.app?.config?.globalProperties?.$tt
+      : null
+    if (typeof tt === "function") {
+      const translated = tt(value)
+      if (typeof translated === "string" && translated.trim()) {
+        return translated.trim()
+      }
+    }
+  } catch (err) {
+    // ignore i18n lookup failure
+  }
+  return typeof value === "string" ? value.trim() : ""
+}
+
+function matchStageKey(rawText) {
+  if (typeof rawText !== "string" || !rawText.trim()) return ""
+  const lower = rawText.trim().toLowerCase()
+  for (const stage of LOADING_STAGES) {
+    const keyLower = stage.key.toLowerCase()
+    if (lower === keyLower || lower === stage.i18nKey.toLowerCase() || lower.includes(keyLower)) {
+      return stage.key
+    }
+  }
+  return ""
+}
+
+function translateStageText(rawText) {
+  if (typeof rawText !== "string" || !rawText.trim()) {
+    return "A carregar..."
+  }
+
+  const trimmed = rawText.trim()
+  const matchedKey = matchStageKey(trimmed)
+  if (matchedKey) {
+    const stageDef = LOADING_STAGES.find(s => s.key === matchedKey)
+    const translated = bngTranslate(stageDef.i18nKey)
+    const translatedLower = translated.toLowerCase()
+    if (
+      translated &&
+      translatedLower !== stageDef.i18nKey.toLowerCase() &&
+      translatedLower !== stageDef.key.toLowerCase()
+    ) {
+      return translated
+    }
+    return stageDef.pt
+  }
+
+  const lower = trimmed.toLowerCase()
+  if (STAGE_PT_MAP[lower]) {
+    return STAGE_PT_MAP[lower]
+  }
+
+  const translated = bngTranslate(trimmed)
+  const translatedLower = translated.toLowerCase()
+  if (STAGE_PT_MAP[translatedLower]) {
+    return STAGE_PT_MAP[translatedLower]
+  }
+  if (translatedLower.startsWith("engine.loading.") || translatedLower.startsWith("ui.loading")) {
+    return "A carregar..."
+  }
+  return translated || "A carregar..."
+}
+
+function translateDetailText(rawText) {
+  if (typeof rawText !== "string" || !rawText.trim()) return ""
+  const trimmed = rawText.trim()
+  const translated = bngTranslate(trimmed)
+  const lower = translated.toLowerCase()
+  if (STAGE_PT_MAP[lower]) {
+    return STAGE_PT_MAP[lower]
+  }
+  if (lower.startsWith("engine.loading.") || lower.startsWith("ui.loading")) {
+    return ""
+  }
+  return translated
+}
+
+const displayStage = computed(() => translateStageText(rawStageName.value))
+
+const displayDetail = computed(() => {
+  const detail = translateDetailText(rawSubDetail.value)
+  if (detail && detail.toLowerCase() !== displayStage.value.toLowerCase()) {
+    return detail
+  }
+  if (showCancelButton.value) {
+    return "A sincronizar sessão multiplayer e recursos do servidor"
+  }
+  return "A carregar mapa, física e recursos da autoestrada"
+})
+
+const stageItems = computed(() => {
+  const doneSet = new Set(completedStageKeys.value)
+  const activeKey = activeStageKey.value
+  return LOADING_STAGES.map(stage => {
+    let state = "pending"
+    if (stage.key === activeKey) {
+      state = "active"
+    } else if (doneSet.has(stage.key)) {
+      state = "done"
+    }
+    return {
+      key: stage.key,
+      label: stage.pt,
+      state,
+    }
+  })
+})
+
+function ensureCoverStyleTag() {
+  if (typeof document === "undefined") return
+  let styleEl = document.getElementById(COVER_STYLE_ID)
+  if (!styleEl) {
+    styleEl = document.createElement("style")
+    styleEl.id = COVER_STYLE_ID
+    styleEl.textContent = COVER_STYLE_CSS
+    document.head.appendChild(styleEl)
+  }
+}
+
+function removeCoverStyleTag() {
+  if (typeof document === "undefined") return
+  const styleEl = document.getElementById(COVER_STYLE_ID)
+  if (styleEl && styleEl.parentNode) {
+    styleEl.parentNode.removeChild(styleEl)
+  }
+}
+
+function setBodyCover(enabled) {
+  if (typeof document === "undefined" || !document.body) return
+  if (enabled) {
+    ensureCoverStyleTag()
+  }
+  document.body.classList.toggle(COVER_CLASS, Boolean(enabled))
+}
+
+function clearFadeTimer() {
+  if (fadeTimeoutId !== null) {
+    clearTimeout(fadeTimeoutId)
+    fadeTimeoutId = null
+  }
+}
+
+function clearCoverReleaseTimer() {
+  if (coverReleaseTimeoutId !== null) {
+    clearTimeout(coverReleaseTimeoutId)
+    coverReleaseTimeoutId = null
+  }
+}
+
+function stopTipTimer() {
+  if (tipIntervalId !== null) {
+    clearInterval(tipIntervalId)
+    tipIntervalId = null
+  }
+}
+
+function startTipTimer() {
+  stopTipTimer()
+  tipIntervalId = setInterval(() => {
+    if (!isActive.value) {
+      stopTipTimer()
+      return
+    }
+    tipIndex.value = (tipIndex.value + 1) % NOHESI_TIPS.length
+  }, TIP_INTERVAL_MS)
+}
+
+function scheduleBodyCoverRelease(attempt = 0) {
+  clearCoverReleaseTimer()
+  if (isActive.value || isVisible.value) return
+
+  const vanillaStillPresent = typeof document !== "undefined" &&
+    Boolean(document.querySelector("dialog.loading-screen.loading-screen-progress"))
+
+  if (!vanillaStillPresent || attempt >= COVER_POLL_MAX_ATTEMPTS) {
+    setBodyCover(false)
+    return
+  }
+
+  coverReleaseTimeoutId = setTimeout(() => {
+    coverReleaseTimeoutId = null
+    scheduleBodyCoverRelease(attempt + 1)
+  }, COVER_POLL_MS)
+}
+
+function resetProgressState() {
+  rawStageName.value = ""
+  rawSubDetail.value = ""
+  progressPercent.value = 0
+  hasDeterminateProgress.value = false
+  activeStageKey.value = ""
+  completedStageKeys.value = []
+  detectedUnitScale = false
+  cancelling.value = false
+}
+
+function activateOverlay(nextInfobox = "") {
+  clearFadeTimer()
+  clearCoverReleaseTimer()
+
+  const wasInactive = !isActive.value
+  if (wasInactive) {
+    resetProgressState()
+    if (loadSessionCount > 0) {
+      tipIndex.value = (tipIndex.value + 1) % NOHESI_TIPS.length
+    }
+    loadSessionCount += 1
+  }
+
+  infobox.value = typeof nextInfobox === "string" ? nextInfobox : ""
+  isActive.value = true
+  isFadingOut.value = false
+  isVisible.value = true
+  setBodyCover(true)
+
+  if (wasInactive || tipIntervalId === null) {
+    startTipTimer()
+  }
+}
+
+function deactivateOverlay() {
+  isActive.value = false
+  stopTipTimer()
+  cancelling.value = false
+  infobox.value = ""
+
+  if (!isVisible.value) {
+    scheduleBodyCoverRelease()
+    return
+  }
+
+  clearFadeTimer()
+  isFadingOut.value = true
+  fadeTimeoutId = setTimeout(() => {
+    fadeTimeoutId = null
+    isVisible.value = false
+    isFadingOut.value = false
+    scheduleBodyCoverRelease()
+  }, FADE_OUT_MS)
+}
+
+function onLoadingScreen(data) {
+  if (!data || typeof data !== "object") return
+  // Scope strictly to progress loading; let custom fade-to-black screens pass through untouched.
+  if (data.custom) return
+
+  if (data.active) {
+    activateOverlay(data.infobox)
+  } else {
+    deactivateOverlay()
+  }
+}
+
+function normalizeProgress(rawProgress) {
+  const num = Number(rawProgress)
+  if (!Number.isFinite(num) || num <= 0) {
+    return null
+  }
+  if (num > 1) {
+    return Math.min(100, Math.round(num))
+  }
+  if (num < 1) {
+    detectedUnitScale = true
+    return Math.max(1, Math.min(100, Math.round(num * 100)))
+  }
+  return detectedUnitScale ? 100 : 1
+}
+
+function onProgressUpdate(payload) {
+  if (!payload || typeof payload !== "object") return
+
+  const currentEntries = Array.isArray(payload.currentEntries) ? payload.currentEntries : []
+  const historyEntries = Array.isArray(payload.historyEntries) ? payload.historyEntries : []
+
+  const doneSet = new Set(completedStageKeys.value)
+  for (const entry of historyEntries) {
+    const key = matchStageKey(entry?.name) || matchStageKey(entry?.message)
+    if (key) doneSet.add(key)
+  }
+
+  const primary = currentEntries[0] || null
+  let nextActiveKey = ""
+
+  for (const entry of currentEntries) {
+    const key = matchStageKey(entry?.name) || matchStageKey(entry?.message)
+    if (key) {
+      nextActiveKey = key
+      break
+    }
+  }
+
+  if (activeStageKey.value && nextActiveKey && activeStageKey.value !== nextActiveKey) {
+    doneSet.add(activeStageKey.value)
+  }
+
+  activeStageKey.value = nextActiveKey
+  completedStageKeys.value = Array.from(doneSet)
+
+  if (primary) {
+    if (typeof primary.name === "string" && primary.name.trim()) {
+      rawStageName.value = primary.name.trim()
+    } else if (typeof primary.message === "string" && primary.message.trim()) {
+      rawStageName.value = primary.message.trim()
+    }
+
+    if (typeof primary.message === "string" && primary.message.trim()) {
+      rawSubDetail.value = primary.message.trim()
+    } else if (historyEntries.length > 0) {
+      const lastHist = historyEntries[historyEntries.length - 1]
+      rawSubDetail.value = (lastHist?.message || lastHist?.name || "").trim()
+    }
+
+    const pct = normalizeProgress(primary.progress)
+    if (pct !== null) {
+      progressPercent.value = pct
+      hasDeterminateProgress.value = true
+    } else {
+      progressPercent.value = 0
+      hasDeterminateProgress.value = false
+    }
+  } else if (historyEntries.length > 0) {
+    const lastHist = historyEntries[historyEntries.length - 1]
+    if (!rawStageName.value && lastHist?.name) {
+      rawStageName.value = String(lastHist.name).trim()
+    }
+    rawSubDetail.value = String(lastHist?.message || lastHist?.name || "").trim()
+  }
+}
+
+async function cancelMultiplayerJoin() {
+  if (cancelling.value) return
+  cancelling.value = true
+  try {
+    await lua?.multiplayer_sessionManager?.cancelJoiningSession?.()
+  } catch (err) {
+    console.warn("[NoHesiLoading] cancelJoiningSession failed:", err)
+    cancelling.value = false
+  }
+}
+
+function hydrateInitialState() {
+  try {
+    const sc = screenCover?.default || screenCover
+    const ls = sc?.loadingScreen || screenCover?.loadingScreen
+    const state = ls && typeof ls === "object" && "value" in ls ? ls.value : ls
+    const active = Boolean(state?.active)
+    const isCustom = Boolean(state?.custom) ||
+      (typeof document !== "undefined" &&
+        Boolean(document.querySelector("dialog.loading-screen.loading-screen-custom")) &&
+        !document.querySelector("dialog.loading-screen.loading-screen-progress"))
+
+    if (active && !isCustom) {
+      activateOverlay(state?.infobox || "")
+    }
+  } catch (err) {
+    // ignore screenCover hydration errors
+  }
+}
+
+onMounted(() => {
+  ensureCoverStyleTag()
+  events.on("LoadingScreen", onLoadingScreen)
+  events.on("UpdateLoadingProgressV2", onProgressUpdate)
+  hydrateInitialState()
+})
+
+onUnmounted(() => {
+  stopTipTimer()
+  clearFadeTimer()
+  clearCoverReleaseTimer()
+  events.off("LoadingScreen", onLoadingScreen)
+  events.off("UpdateLoadingProgressV2", onProgressUpdate)
+  setBodyCover(false)
+  removeCoverStyleTag()
+})
+</script>
+
+<style scoped>
+.nh-load-root {
+  position: fixed;
+  inset: 0;
+  z-index: 13500;
+  background-color: #090b0e;
+  color: #f4f6f8;
+  font-family: "Segoe UI", "Inter", Roboto, Arial, sans-serif;
+  overflow: hidden;
+  opacity: 1;
+  pointer-events: auto;
+  user-select: none;
+  transition: opacity 420ms ease-out;
+}
+
+.nh-load-root.nh-load-fading {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.nh-load-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 45%;
+  pointer-events: none;
+}
+
+.nh-load-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(9, 11, 14, 0.45) 0%,
+    rgba(9, 11, 14, 0.68) 65%,
+    rgba(9, 11, 14, 0.96) 100%
+  );
+  pointer-events: none;
+}
+
+.nh-load-shell {
+  position: relative;
+  z-index: 1;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 1280px;
+  height: 100%;
+  margin: 0 auto;
+  padding: 44px 48px 52px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.nh-load-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+}
+
+.nh-load-brand {
+  display: flex;
+  align-items: stretch;
+  gap: 14px;
+}
+
+.nh-load-accent {
+  width: 2px;
+  min-height: 36px;
+  background-color: #e11d48;
+  flex-shrink: 0;
+}
+
+.nh-load-brand-copy {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.nh-load-wordmark {
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: 0.24em;
+  line-height: 1;
+  color: #f8fafc;
+}
+
+.nh-load-caption {
+  margin-top: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  line-height: 1;
+  color: #94a3b8;
+}
+
+.nh-load-cancel-btn {
+  pointer-events: all !important;
+  cursor: pointer;
+  padding: 10px 18px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background-color: rgba(15, 18, 24, 0.92);
+  color: #f8fafc;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease;
+}
+
+.nh-load-cancel-btn:hover:not(:disabled) {
+  border-color: #e11d48;
+  background-color: rgba(225, 29, 72, 0.16);
+  color: #ffffff;
+}
+
+.nh-load-cancel-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.nh-load-bottom {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(300px, 0.85fr);
+  gap: 48px;
+  align-items: end;
+}
+
+.nh-load-progress-col {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.nh-load-stage-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.nh-load-stage-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+  color: #f8fafc;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nh-load-percent {
+  flex-shrink: 0;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  font-variant-numeric: tabular-nums;
+  color: #f8fafc;
+}
+
+.nh-load-detail {
+  margin: 6px 0 0;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.4;
+  color: #94a3b8;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nh-load-track {
+  position: relative;
+  width: 100%;
+  height: 3px;
+  margin-top: 18px;
+  background-color: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.nh-load-fill {
+  height: 100%;
+  background-color: #f8fafc;
+  transition: width 180ms linear;
+}
+
+.nh-load-sweep {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 32%;
+  background: linear-gradient(
+    90deg,
+    rgba(248, 250, 252, 0) 0%,
+    #f8fafc 50%,
+    rgba(248, 250, 252, 0) 100%
+  );
+  will-change: transform;
+  animation: nhLoadingSweep 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes nhLoadingSweep {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(410%);
+  }
+}
+
+.nh-load-stages {
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 20px;
+}
+
+.nh-load-stage-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.nh-load-stage-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background-color: rgba(255, 255, 255, 0.18);
+  transition: background-color 180ms ease;
+}
+
+.nh-load-stage-label {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #64748b;
+  transition: color 180ms ease;
+}
+
+.nh-load-stage-item.is-done .nh-load-stage-dot {
+  background-color: #f8fafc;
+}
+
+.nh-load-stage-item.is-done .nh-load-stage-label {
+  color: #94a3b8;
+}
+
+.nh-load-stage-item.is-active .nh-load-stage-dot {
+  background-color: #e11d48;
+}
+
+.nh-load-stage-item.is-active .nh-load-stage-label {
+  color: #f8fafc;
+  font-weight: 600;
+}
+
+.nh-load-tip-card {
+  box-sizing: border-box;
+  padding: 18px 20px;
+  border-radius: 6px;
+  background-color: rgba(15, 18, 24, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.nh-load-tip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.nh-load-tip-tag {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  color: #e11d48;
+}
+
+.nh-load-tip-index {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  font-variant-numeric: tabular-nums;
+  color: #64748b;
+}
+
+.nh-load-tip-text {
+  margin: 8px 0 0;
+  min-height: 40px;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.55;
+  color: #cbd5e1;
+}
+
+@media (max-width: 960px) {
+  .nh-load-shell {
+    padding: 32px 28px 36px;
+  }
+
+  .nh-load-bottom {
+    grid-template-columns: 1fr;
+    gap: 24px;
+  }
+}
+</style>

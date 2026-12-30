@@ -12,6 +12,7 @@ local C = {
 
   HUD_INTERVAL_NORMAL = 0.066,   -- ~15 Hz
   HUD_INTERVAL_LIGHT = 0.10,     -- ~10 Hz when lightHudMode / Boost N2
+  HUD_INTERVAL_PAUSED = 0.5,     -- ~2 Hz when game paused or Hub open
   MP_SCORE_INTERVAL = 1.0,       -- ~1 Hz server score sync
   VEHICLE_COOLDOWN_SEC = 3.0,    -- Per-vehicle near-miss cooldown
   CRASH_DAMAGE_THRESHOLD = 35.0,
@@ -1835,7 +1836,9 @@ function M.onExtensionLoaded()
   rebuildSpawnZonesList()
   refreshBeamngUiApps()
   logInfo("NoHesi v2.0 extension loaded (MP=" .. tostring(state.isMultiplayer) .. ", preset=" .. tostring(cfg.presetId) .. ").")
-  pushHudUpdate()
+  if isInMission() then
+    pushHudUpdate()
+  end
 end
 
 function M.onExtensionUnloaded()
@@ -1907,6 +1910,14 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
   local simDt = (type(dtSim) == "number" and dtSim > 0) and dtSim or 0
 
   rt.realTime = rt.realTime + realDt
+
+  -- Skip HUD bridge spam and simulation work on the Main Menu (no mission loaded)
+  if not isInMission() then
+    rt.hudAccum = 0
+    state.speedKmh = 0
+    return
+  end
+
   rt.simTime = rt.simTime + simDt
   rt.hudAccum = rt.hudAccum + realDt
   rt.mpScoreAccum = rt.mpScoreAccum + realDt
@@ -1915,7 +1926,7 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
 
   -- Adaptive FPS optimizer (per-player local; ONLY active inside a mission with running simulation)
   local perf = getPerfExt()
-  if perf and type(perf.update) == "function" and simDt > 0 and isInMission() then
+  if perf and type(perf.update) == "function" and simDt > 0 then
     perf.update(realDt)
   end
 
@@ -1931,9 +1942,14 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
     end
   end
 
-  local hudInterval = (perf and type(perf.isLightHudMode) == "function" and perf.isLightHudMode())
-    and C.HUD_INTERVAL_LIGHT
-    or C.HUD_INTERVAL_NORMAL
+  local hudInterval
+  if simDt <= 0 then
+    hudInterval = C.HUD_INTERVAL_PAUSED
+  elseif perf and type(perf.isLightHudMode) == "function" and perf.isLightHudMode() then
+    hudInterval = C.HUD_INTERVAL_LIGHT
+  else
+    hudInterval = C.HUD_INTERVAL_NORMAL
+  end
 
   if rt.cooldownCleanupAccum >= 10.0 then
     rt.cooldownCleanupAccum = 0
@@ -2169,7 +2185,7 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
     rt.speedDemonAccum = 0
   end
 
-  -- 8. Throttled HUD updates (15 Hz normal / 10 Hz light mode)
+  -- 8. Throttled HUD updates (15 Hz normal / 10 Hz light mode / 2 Hz paused)
   if rt.hudAccum >= hudInterval then
     rt.hudAccum = 0
     pushHudUpdate()

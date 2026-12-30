@@ -1,16 +1,90 @@
+import { createApp } from "vue"
 import { useBridge } from "@/bridge"
 import { ROUTE_SOURCE_ID, NOHESI_MAIN_ROUTE } from "./shared/constants.js"
 import { nohesiOs } from "./shared/nohesiBridge.js"
 import { routeRecords } from "./routes.js"
+import NoHesiLoadingOverlay from "./views/NoHesiLoadingOverlay.vue"
 
 const { lua, events } = useBridge()
 
 const MOD_ROOT = "/ui/ui-vue/mods/NoHesiOS"
 const PAUSE_TAB_ID = "nohesi"
+const LOADING_HOST_ID = "nohesi-loading-host"
+const LOADING_COVER_CLASS = "nh-loading-cover"
+const LOADING_COVER_STYLE_ID = "nohesi-loading-cover-style"
 
 let removeAfterEach = null
 let bootTimers = []
 let redirectingToMain = false
+let loadingApp = null
+let loadingHost = null
+
+function unmountLoadingOverlay() {
+  if (loadingApp) {
+    try {
+      loadingApp.unmount()
+    } catch (err) {
+      // ignore unmount error
+    }
+    loadingApp = null
+  }
+
+  if (loadingHost && loadingHost.parentNode) {
+    loadingHost.parentNode.removeChild(loadingHost)
+  }
+  loadingHost = null
+
+  if (typeof document !== "undefined") {
+    const staleHost = document.getElementById(LOADING_HOST_ID)
+    if (staleHost && staleHost.parentNode) {
+      staleHost.parentNode.removeChild(staleHost)
+    }
+    if (document.body) {
+      document.body.classList.remove(LOADING_COVER_CLASS)
+    }
+    const styleEl = document.getElementById(LOADING_COVER_STYLE_ID)
+    if (styleEl && styleEl.parentNode) {
+      styleEl.parentNode.removeChild(styleEl)
+    }
+  }
+
+  if (typeof window !== "undefined" && window.__nohesiLoadingCleanup === unmountLoadingOverlay) {
+    delete window.__nohesiLoadingCleanup
+  }
+}
+
+function mountLoadingOverlay() {
+  if (typeof document === "undefined" || !document.body) return
+
+  if (typeof window !== "undefined" && typeof window.__nohesiLoadingCleanup === "function") {
+    try {
+      window.__nohesiLoadingCleanup()
+    } catch (err) {
+      // ignore stale cleanup error
+    }
+  }
+
+  unmountLoadingOverlay()
+
+  try {
+    const host = document.createElement("div")
+    host.id = LOADING_HOST_ID
+    document.body.appendChild(host)
+
+    const app = createApp(NoHesiLoadingOverlay)
+    app.mount(host)
+
+    loadingHost = host
+    loadingApp = app
+
+    if (typeof window !== "undefined") {
+      window.__nohesiLoadingCleanup = unmountLoadingOverlay
+    }
+  } catch (err) {
+    console.warn("[NoHesiOS] Loading overlay mount skipped:", err)
+    unmountLoadingOverlay()
+  }
+}
 
 function clearBootTimers() {
   for (const id of bootTimers) {
@@ -132,8 +206,13 @@ async function unregisterPauseMenuTab() {
 }
 
 export async function onLoad() {
+  mountLoadingOverlay()
+
   const routeResult = await registerRoutes()
-  if (!routeResult?.success) return
+  if (!routeResult?.success) {
+    unmountLoadingOverlay()
+    return
+  }
 
   // Notify Lua immediately before pause tab registration so boot redirect / ESC hook starts with zero delay
   nohesiOs.onVueRoutesRegistered().catch(() => {})
@@ -166,6 +245,7 @@ export async function onLoad() {
 }
 
 export async function onUnload() {
+  unmountLoadingOverlay()
   clearBootTimers()
   if (typeof removeAfterEach === "function") {
     removeAfterEach()
