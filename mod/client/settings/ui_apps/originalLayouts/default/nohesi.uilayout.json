@@ -1,5 +1,5 @@
 {
-  "version": 0.70,
+  "version": 0.75,
   "title": "NoHesi",
   "type": "nohesi",
   "apps": [
@@ -25,6 +25,17 @@
         "position": "absolute",
         "width": "336px",
         "height": "148px"
+      }
+    },
+    {
+      "appName": "noHesiTelemetry",
+      "appVersion": 1,
+      "placement": {
+        "bottom": "20px",
+        "left": "317px",
+        "position": "absolute",
+        "width": "196px",
+        "height": "52px"
       }
     },
     {

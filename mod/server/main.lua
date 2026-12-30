@@ -822,6 +822,12 @@ function nohesi_onRequestConfig(player_id, data)
   triggerClient(pid, "NoHesi_Leaderboard", entries)
 end
 
+function nohesi_onPing(player_id, data)
+  local pid = tonumber(player_id) or 0
+  local payload = type(data) == "string" and data or tostring(data or "")
+  triggerClient(pid, "NoHesi_Pong", payload)
+end
+
 function nohesi_onScoreUpdate(player_id, data)
   local entry = ensurePlayerTracked(player_id)
   local parsed = jsonDecode(data)
@@ -1026,6 +1032,7 @@ function onInit()
     MP.RegisterEvent("onPlayerDisconnect", "nohesi_onPlayerDisconnect")
     MP.RegisterEvent("onChatMessage", "nohesi_onChatMessage")
     MP.RegisterEvent("NoHesi_RequestConfig", "nohesi_onRequestConfig")
+    MP.RegisterEvent("NoHesi_Ping", "nohesi_onPing")
     MP.RegisterEvent("NoHesi_ScoreUpdate", "nohesi_onScoreUpdate")
     MP.RegisterEvent("NoHesi_NearMiss", "nohesi_onNearMiss")
     MP.RegisterEvent("NoHesi_SaveSpawn", "nohesi_onSaveSpawn")

@@ -10,10 +10,13 @@ local C = {
   CONFIG_PATH = "settings/nohesi_config.json",
   LOCAL_SPAWNS_PATH = "settings/nohesi_spawns.json",
 
-  HUD_INTERVAL_NORMAL = 0.066,   -- ~15 Hz
+  HUD_INTERVAL_NORMAL = 0.033,   -- ~30 Hz
   HUD_INTERVAL_LIGHT = 0.10,     -- ~10 Hz when lightHudMode / Boost N2
   HUD_INTERVAL_PAUSED = 0.5,     -- ~2 Hz when game paused or Hub open
   MP_SCORE_INTERVAL = 1.0,       -- ~1 Hz server score sync
+  MP_PING_INTERVAL = 2.0,        -- ~0.5 Hz server RTT heartbeat
+  MP_PING_TIMEOUT_SEC = 8.0,     -- Consider ping stale if no pong for 8s
+  TELEMETRY_EMA_ALPHA = 0.12,    -- Render FPS / frameTimeMs EMA smoothing
   VEHICLE_COOLDOWN_SEC = 3.0,    -- Per-vehicle near-miss cooldown
   CRASH_DAMAGE_THRESHOLD = 35.0,
   CRASH_COOLDOWN_SEC = 1.5,
@@ -178,6 +181,12 @@ local rt = {
   realTime = 0,
   hudAccum = 0,
   mpScoreAccum = 0,
+  mpPingAccum = 0,
+  emaFps = 0,
+  emaFrameTimeMs = 0,
+  emaPingMs = -1,
+  lastPongRealTime = -100,
+  lastPingSentRealTime = -100,
   lastCrashTime = -10,
   lastPlayerId = -1,
   prevDamage = 0,
@@ -254,8 +263,76 @@ local function round2(val)
   return math.floor(val * 100 + 0.5) / 100
 end
 
-local function isBeamMP()
+local function hasBeamMPApi()
   return type(TriggerServerEvent) == "function" and type(AddEventHandler) == "function"
+end
+
+local function isBeamMP()
+  if not hasBeamMPApi() then
+    return false
+  end
+  if type(MPCoreNetwork) == "table" and type(MPCoreNetwork.isMPSession) == "function" then
+    local ok, inMp = pcall(MPCoreNetwork.isMPSession)
+    if ok and inMp ~= true then
+      return false
+    end
+  end
+  if type(MPGameNetwork) == "table" and type(MPGameNetwork.launcherConnected) == "function" then
+    local ok, connected = pcall(MPGameNetwork.launcherConnected)
+    if ok and connected == false then
+      return false
+    end
+  end
+  return true
+end
+
+local function nowHighResSec()
+  if type(os) == "table" and type(os.clockhp) == "function" then
+    local ok, t = pcall(os.clockhp)
+    if ok and type(t) == "number" then
+      return t
+    end
+  end
+  return rt.realTime
+end
+
+local function getNativeBeamMPPing()
+  if type(MPCoreNetwork) == "table" and type(MPCoreNetwork.getPing) == "function" then
+    local ok, p = pcall(MPCoreNetwork.getPing)
+    local n = ok and tonumber(p) or nil
+    if n and n > 0 then
+      return n
+    end
+  end
+  if type(MPGameNetwork) == "table" and type(MPGameNetwork.getPing) == "function" then
+    local ok, p = pcall(MPGameNetwork.getPing)
+    local n = ok and tonumber(p) or nil
+    if n and n > 0 then
+      return n
+    end
+  end
+  if type(UI) == "table" and type(UI.getPing) == "function" then
+    local ok, p = pcall(UI.getPing)
+    local n = ok and tonumber(p) or nil
+    if n and n > 0 then
+      return n
+    end
+  end
+  return -1
+end
+
+local function getEffectivePingMs()
+  if not state.isMultiplayer then
+    return -1
+  end
+  local nativePing = getNativeBeamMPPing()
+  if nativePing and nativePing > 0 then
+    return math.floor(nativePing + 0.5)
+  end
+  if rt.emaPingMs >= 0 and (rt.realTime - rt.lastPongRealTime) <= C.MP_PING_TIMEOUT_SEC then
+    return math.max(1, math.floor(rt.emaPingMs + 0.5))
+  end
+  return -1
 end
 
 local function isInMission()
@@ -1006,6 +1083,19 @@ local function buildHudPayload()
 
   state.rivalDelta = computeRivalDelta()
 
+  local perfFps = tonumber(perfState.fps) or 0
+  local resolvedFps = rt.emaFps > 0 and math.floor(rt.emaFps + 0.5) or math.floor(perfFps + 0.5)
+  local resolvedFrameTimeMs = 0
+  if rt.emaFrameTimeMs > 0 then
+    resolvedFrameTimeMs = round1(rt.emaFrameTimeMs)
+  elseif resolvedFps > 0 then
+    resolvedFrameTimeMs = round1(1000.0 / resolvedFps)
+  end
+  if perfFps <= 0 and resolvedFps > 0 then
+    perfState.fps = resolvedFps
+  end
+  local pingMs = getEffectivePingMs()
+
   return {
     active = state.active,
     score = math.floor(state.score),
@@ -1036,6 +1126,9 @@ local function buildHudPayload()
     spawnZones = buildCompactSpawnZonesForHud(),
     activeSpawnZoneId = cfg.activeSpawnZoneId or "default",
     isMultiplayer = state.isMultiplayer,
+    fps = resolvedFps,
+    frameTimeMs = resolvedFrameTimeMs,
+    pingMs = pingMs,
     lastEvent = state.lastEvent,
     leaderboard = state.leaderboard,
     rivalDelta = state.rivalDelta,
@@ -1080,6 +1173,25 @@ local function sendNearMissEvent(kind, points, multiplier, speedKmh)
     speedKmh = math.floor(speedKmh + 0.5),
   })
   pcall(TriggerServerEvent, "NoHesi_NearMiss", payload)
+end
+
+local function sendPingHeartbeat(force)
+  if not isBeamMP() then
+    rt.emaPingMs = -1
+    rt.lastPongRealTime = -100
+    rt.mpPingAccum = 0
+    return
+  end
+  if not force and rt.mpPingAccum < C.MP_PING_INTERVAL then
+    return
+  end
+  if force and (rt.realTime - rt.lastPingSentRealTime) < 0.75 then
+    return
+  end
+  rt.mpPingAccum = 0
+  rt.lastPingSentRealTime = rt.realTime
+  local ts = string.format("%.6f", nowHighResSec())
+  pcall(TriggerServerEvent, "NoHesi_Ping", ts)
 end
 
 -- ============================================================================
@@ -1185,9 +1297,36 @@ local function onServerRespawnCar()
   M.respawnStarterCar()
 end
 
+local function onServerPong(dataStr)
+  if not isBeamMP() then
+    rt.emaPingMs = -1
+    return
+  end
+  local sentAt = tonumber(dataStr)
+  if not sentAt then
+    local parsed = safeJsonDecode(dataStr)
+    if type(parsed) == "table" then
+      sentAt = tonumber(parsed.t) or tonumber(parsed.ts)
+    end
+  end
+  if not sentAt then
+    return
+  end
+  local rttMs = (nowHighResSec() - sentAt) * 1000.0
+  if rttMs < 0 or rttMs > 15000 then
+    return
+  end
+  if rt.emaPingMs < 0 then
+    rt.emaPingMs = rttMs
+  else
+    rt.emaPingMs = rt.emaPingMs * 0.65 + rttMs * 0.35
+  end
+  rt.lastPongRealTime = rt.realTime
+end
+
 local function registerBeamMPHandlers()
   state.isMultiplayer = isBeamMP()
-  if not state.isMultiplayer or rt.mpHandlersRegistered then
+  if not hasBeamMPApi() or rt.mpHandlersRegistered then
     return
   end
   rt.mpHandlersRegistered = true
@@ -1197,16 +1336,20 @@ local function registerBeamMPHandlers()
   pcall(AddEventHandler, "NoHesi_SpawnsSync", onServerSpawnsSync)
   pcall(AddEventHandler, "NoHesi_RequestSaveSpawn", onServerRequestSaveSpawn)
   pcall(AddEventHandler, "NoHesi_RespawnCar", onServerRespawnCar)
+  pcall(AddEventHandler, "NoHesi_Pong", onServerPong)
   logInfo("Registered BeamMP v2 client event handlers.")
 end
 
 local function requestServerConfig()
+  registerBeamMPHandlers()
   state.isMultiplayer = isBeamMP()
   if not state.isMultiplayer then
+    rt.emaPingMs = -1
+    rt.lastPongRealTime = -100
     return
   end
-  registerBeamMPHandlers()
   pcall(TriggerServerEvent, "NoHesi_RequestConfig", "")
+  sendPingHeartbeat(true)
 end
 
 -- ============================================================================
@@ -1967,7 +2110,14 @@ end
 function M.requestState()
   rt.hudConnected = true
   rt.hudHintPending = false
+  registerBeamMPHandlers()
   state.isMultiplayer = isBeamMP()
+  if state.isMultiplayer then
+    sendPingHeartbeat(true)
+  else
+    rt.emaPingMs = -1
+    rt.lastPongRealTime = -100
+  end
   if #state.spawnZones == 0 then
     discoverNativeSpawnSpheres()
     rebuildSpawnZonesList()
@@ -2092,6 +2242,9 @@ function M.onWorldReadyState(readyState)
     rt.pendingSpawnTeleport = nil
     rt.hudHintPending = false
     rt.hudHintTimer = 0
+    rt.emaPingMs = -1
+    rt.lastPongRealTime = -100
+    rt.mpPingAccum = 0
   end
 end
 
@@ -2108,6 +2261,20 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
 
   rt.realTime = rt.realTime + realDt
 
+  -- Real render FPS & frame time EMA (sampled directly from dtReal)
+  if realDt > 0.0005 and realDt < 0.5 then
+    local instFps = clamp(1.0 / realDt, 1.0, 1000.0)
+    local instFrameMs = clamp(realDt * 1000.0, 0.5, 500.0)
+    if rt.emaFps <= 0 then
+      rt.emaFps = instFps
+      rt.emaFrameTimeMs = instFrameMs
+    else
+      local alpha = C.TELEMETRY_EMA_ALPHA
+      rt.emaFps = rt.emaFps * (1.0 - alpha) + instFps * alpha
+      rt.emaFrameTimeMs = rt.emaFrameTimeMs * (1.0 - alpha) + instFrameMs * alpha
+    end
+  end
+
   -- Skip HUD bridge spam and simulation work on the Main Menu (no mission loaded)
   if not isInMission() then
     rt.hudAccum = 0
@@ -2118,8 +2285,24 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
   rt.simTime = rt.simTime + simDt
   rt.hudAccum = rt.hudAccum + realDt
   rt.mpScoreAccum = rt.mpScoreAccum + realDt
+  rt.mpPingAccum = rt.mpPingAccum + realDt
   rt.cooldownCleanupAccum = rt.cooldownCleanupAccum + realDt
   rt.trafficCheckAccum = rt.trafficCheckAccum + realDt
+
+  -- Keep BeamMP session flag & 2.0s RTT ping heartbeat live whenever inside a mission
+  state.isMultiplayer = isBeamMP()
+  if state.isMultiplayer then
+    if not rt.mpHandlersRegistered then
+      registerBeamMPHandlers()
+    end
+    if rt.mpPingAccum >= C.MP_PING_INTERVAL then
+      sendPingHeartbeat(false)
+    end
+  elseif rt.emaPingMs >= 0 then
+    rt.emaPingMs = -1
+    rt.lastPongRealTime = -100
+    rt.mpPingAccum = 0
+  end
 
   -- Adaptive FPS optimizer (per-player local; ONLY active inside a mission with running simulation)
   local perf = getPerfExt()
@@ -2382,7 +2565,7 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
     rt.speedDemonAccum = 0
   end
 
-  -- 8. Throttled HUD updates (15 Hz normal / 10 Hz light mode / 2 Hz paused)
+  -- 8. Throttled HUD updates (30 Hz normal / 10 Hz light mode / 2 Hz paused)
   if rt.hudAccum >= hudInterval then
     rt.hudAccum = 0
     pushHudUpdate()

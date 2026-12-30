@@ -8,12 +8,12 @@
       <div class="nhp-score-row">
         <div class="nhp-side-stat nhp-side-left">
           <span class="nhp-stat-lbl">MELHOR</span>
-          <span class="nhp-stat-val">{{ formatNumber(state.bestScore) }}</span>
+          <span ref="bestScoreRef" class="nhp-stat-val">0</span>
         </div>
 
         <div class="nhp-hero-center">
-          <span class="nhp-score-num">{{ formatNumber(state.score) }}</span>
-          <span class="nhp-mult-tag" :class="multTierClass">{{ formatMult(state.multiplier) }}</span>
+          <span ref="scoreNumRef" class="nhp-score-num">0</span>
+          <span ref="multTagRef" class="nhp-mult-tag" :class="multTierClass">{{ formatMult(state.multiplier) }}</span>
         </div>
 
         <div class="nhp-side-stat nhp-side-right">
@@ -22,12 +22,12 @@
         </div>
       </div>
 
-      <!-- Razor-Thin Centered Combo Decay Bar -->
+      <!-- Razor-Thin Centered GPU-Composited 144fps+ Combo Decay Bar -->
       <div class="nhp-combo-track">
         <div
+          ref="comboFillRef"
           class="nhp-combo-fill"
           :class="multTierClass"
-          :style="{ width: state.comboPct + '%' }"
         ></div>
       </div>
 
@@ -38,7 +38,7 @@
         <span v-if="state.isSpeedDemon" class="nhp-flag flag-crimson">SPEED DEMON</span>
       </div>
 
-      <!-- Discreet Hover-Only Controls Strip (Zero clutter while driving!) -->
+      <!-- Discreet Hover-Only Controls Strip (Pure GPU opacity + translate3d reveal, zero layout shift) -->
       <div class="nhp-hover-controls">
         <span class="nhp-hover-meta">
           <template v-if="state.perf.fps > 0">{{ state.perf.fps }} FPS</template>
@@ -75,182 +75,222 @@
 
     <!-- Clean Floating Event Callouts & Rival Delta (Hidden when a drawer is open) -->
     <div v-if="!ui.drawer" class="nhp-below-stack">
-      <div v-if="toast.visible" class="nhp-callout" :class="'kind-' + toast.kind">
-        <span class="nhp-callout-label">{{ toast.label }}</span>
-        <span v-if="toast.points > 0" class="nhp-callout-pts">+{{ formatNumber(toast.points) }}</span>
-      </div>
+      <Transition name="nhp-callout-tr">
+        <div v-if="toast.visible" class="nhp-callout-wrap">
+          <div ref="calloutRef" class="nhp-callout" :class="'kind-' + toast.kind">
+            <span class="nhp-callout-label">{{ toast.label }}</span>
+            <span v-if="toast.points > 0" class="nhp-callout-pts">+{{ formatNumber(toast.points) }}</span>
+          </div>
+        </div>
+      </Transition>
       <div v-if="state.rivalDelta && state.rivalDelta.gap > 0" class="nhp-rival-line">
         A <strong>{{ formatNumber(state.rivalDelta.gap) }}</strong> pts de <strong>{{ state.rivalDelta.targetName }}</strong>
       </div>
     </div>
 
-    <!-- Collapsible Drawer 1: Top 5 Leaderboard -->
-    <div v-if="ui.drawer === 'lb'" class="nhp-drawer">
-      <div class="nhp-drawer-head">
-        <span>TOP 5 RANKING</span>
-        <span>{{ state.isMultiplayer ? "ONLINE" : "SOLO" }} · SLOT #{{ state.spawnSlot + 1 }}</span>
-      </div>
-      <div v-if="topLeaderboard.length > 0" class="nhp-lb-list">
-        <div v-for="(entry, idx) in topLeaderboard" :key="idx" class="nhp-lb-row">
-          <div class="nhp-lb-left">
-            <span class="nhp-lb-rank">{{ idx + 1 }}</span>
-            <span class="nhp-lb-name">{{ entry.name }}</span>
-          </div>
-          <div class="nhp-lb-right">
-            <span class="nhp-lb-nm">{{ entry.nearMisses || 0 }} NM</span>
-            <span class="nhp-lb-mult">{{ formatMult(entry.multiplier) }}</span>
-            <span class="nhp-lb-score">{{ formatNumber(entry.bestScore || entry.score) }}</span>
-          </div>
+    <!-- Collapsible Drawers: Top 5 Leaderboard / Painel Rápido Carbono -->
+    <Transition name="nhp-drawer-tr" mode="out-in">
+      <div v-if="ui.drawer === 'lb'" key="lb" class="nhp-drawer">
+        <div class="nhp-drawer-head">
+          <span>TOP 5 RANKING</span>
+          <span>{{ state.isMultiplayer ? "ONLINE" : "SOLO" }} · SLOT #{{ state.spawnSlot + 1 }}</span>
         </div>
-      </div>
-      <div v-else class="nhp-empty-lb">
-        <div><span>NEAR MISS</span><strong>{{ state.nearMisses }}</strong></div>
-        <div><span>CLOSE CALL</span><strong>{{ state.closeCalls }}</strong></div>
-        <div><span>TRÁFEGO</span><strong>{{ state.trafficActive ? state.trafficCount : "OFF" }}</strong></div>
-        <div><span>VEL. MÍN</span><strong>{{ state.minScoreSpeedKmh }} km/h</strong></div>
-      </div>
-    </div>
-
-    <!-- Collapsible Drawer 2: Painel Rápido Carbono -->
-    <div v-if="ui.drawer === 'menu'" class="nhp-drawer">
-      <div class="nhp-menu-grid">
-        <div class="nhp-menu-row">
-          <span class="nhp-row-tag">PRESET</span>
-          <button
-            v-for="p in presets"
-            :key="p.id"
-            type="button"
-            class="nhp-btn nhp-btn-flex"
-            :class="{ 'is-active': state.presetId === p.id }"
-            @click="applyPreset(p.id)"
-          >
-            {{ p.label }}
-          </button>
-        </div>
-
-        <div class="nhp-menu-row">
-          <span class="nhp-row-tag">TRÁFEGO</span>
-          <div class="nhp-stepper">
-            <button type="button" class="nhp-step-btn" @click="adjustTrafficCount(-2)">-</button>
-            <span class="nhp-stepper-val">{{ state.configuredTrafficCount }} car</span>
-            <button type="button" class="nhp-step-btn" @click="adjustTrafficCount(2)">+</button>
-          </div>
-          <div class="nhp-stepper">
-            <button type="button" class="nhp-step-btn" @click="adjustTrafficSpeed(-10)">-</button>
-            <span class="nhp-stepper-val">{{ state.trafficSpeedKmh }} kmh</span>
-            <button type="button" class="nhp-step-btn" @click="adjustTrafficSpeed(10)">+</button>
-          </div>
-          <button type="button" class="nhp-btn is-active nhp-btn-flex" @click="spawnTraffic">Gerar</button>
-          <button type="button" class="nhp-btn is-danger" @click="clearTraffic">Limpar</button>
-          <button type="button" class="nhp-btn" @click="resetRun">Reset</button>
-        </div>
-
-        <div class="nhp-menu-row">
-          <span class="nhp-row-tag">SPAWNS</span>
-          <div class="nhp-spawn-picker">
-            <button
-              type="button"
-              class="nhp-step-btn"
-              :disabled="state.spawnZones.length <= 1"
-              title="Spawn anterior"
-              @click="cycleHudSpawn(-1)"
-            >
-              ‹
-            </button>
-            <button
-              type="button"
-              class="nhp-spawn-trigger"
-              :class="{ 'is-open': ui.spawnMenuOpen }"
-              :disabled="state.spawnZones.length === 0"
-              @click="ui.spawnMenuOpen = !ui.spawnMenuOpen"
-            >
-              <span class="nhp-spawn-label">{{ selectedHudSpawnName }}</span>
-              <span class="nhp-spawn-caret">▾</span>
-            </button>
-            <button
-              type="button"
-              class="nhp-step-btn"
-              :disabled="state.spawnZones.length <= 1"
-              title="Próximo spawn"
-              @click="cycleHudSpawn(1)"
-            >
-              ›
-            </button>
-
-            <div v-if="ui.spawnMenuOpen && state.spawnZones.length > 0" class="nhp-spawn-menu">
-              <button
-                v-for="z in state.spawnZones"
-                :key="z.id"
-                type="button"
-                class="nhp-spawn-opt"
-                :class="{ 'is-active': ui.selectedSpawnId === z.id }"
-                @click="selectHudSpawn(z.id)"
-              >
-                {{ z.name }}
-              </button>
+        <div v-if="topLeaderboard.length > 0" class="nhp-lb-list">
+          <div v-for="(entry, idx) in topLeaderboard" :key="idx" class="nhp-lb-row">
+            <div class="nhp-lb-left">
+              <span class="nhp-lb-rank">{{ idx + 1 }}</span>
+              <span class="nhp-lb-name">{{ entry.name }}</span>
+            </div>
+            <div class="nhp-lb-right">
+              <span class="nhp-lb-nm">{{ entry.nearMisses || 0 }} NM</span>
+              <span class="nhp-lb-mult">{{ formatMult(entry.multiplier) }}</span>
+              <span class="nhp-lb-score">{{ formatNumber(entry.bestScore || entry.score) }}</span>
             </div>
           </div>
-          <button type="button" class="nhp-btn" @click="teleportToSpawn">Ir</button>
-          <input
-            v-model="ui.newSpawnName"
-            type="text"
-            class="nhp-input"
-            placeholder="Nome spawn..."
-            maxlength="32"
-            @focus="setTyping(true)"
-            @blur="setTyping(false)"
-          />
-          <button type="button" class="nhp-btn" @click="saveCurrentSpawn">Guardar</button>
-          <button type="button" class="nhp-btn" @click="respawnStarterCar">Carro</button>
         </div>
-
-        <div class="nhp-menu-row">
-          <span class="nhp-row-tag">PERF PC</span>
-          <button
-            type="button"
-            class="nhp-btn"
-            :class="{ 'is-active': state.perf.adaptiveFpsEnabled }"
-            @click="toggleAdaptiveFps"
-          >
-            Auto-FPS: {{ state.perf.adaptiveFpsEnabled ? "ON" : "OFF" }}
-          </button>
-          <button
-            v-for="c in trafficCaps"
-            :key="c.val"
-            type="button"
-            class="nhp-btn"
-            :class="{ 'is-active': state.perf.localMaxTraffic === c.val }"
-            @click="setLocalTrafficCap(c.val)"
-          >
-            {{ c.label }}
-          </button>
-          <button type="button" class="nhp-btn is-danger nhp-btn-flex" @click="restoreOriginalGraphics">Restaurar</button>
+        <div v-else class="nhp-empty-lb">
+          <div><span>NEAR MISS</span><strong>{{ state.nearMisses }}</strong></div>
+          <div><span>CLOSE CALL</span><strong>{{ state.closeCalls }}</strong></div>
+          <div><span>TRÁFEGO</span><strong>{{ state.trafficActive ? state.trafficCount : "OFF" }}</strong></div>
+          <div><span>VEL. MÍN</span><strong>{{ state.minScoreSpeedKmh }} km/h</strong></div>
         </div>
       </div>
-    </div>
+
+      <div v-else-if="ui.drawer === 'menu'" key="menu" class="nhp-drawer">
+        <div class="nhp-menu-grid">
+          <div class="nhp-menu-row">
+            <span class="nhp-row-tag">PRESET</span>
+            <button
+              v-for="p in presets"
+              :key="p.id"
+              type="button"
+              class="nhp-btn nhp-btn-flex"
+              :class="{ 'is-active': state.presetId === p.id }"
+              @click="applyPreset(p.id)"
+            >
+              {{ p.label }}
+            </button>
+          </div>
+
+          <div class="nhp-menu-row">
+            <span class="nhp-row-tag">TRÁFEGO</span>
+            <div class="nhp-stepper">
+              <button type="button" class="nhp-step-btn" @click="adjustTrafficCount(-2)">-</button>
+              <span class="nhp-stepper-val">{{ state.configuredTrafficCount }} car</span>
+              <button type="button" class="nhp-step-btn" @click="adjustTrafficCount(2)">+</button>
+            </div>
+            <div class="nhp-stepper">
+              <button type="button" class="nhp-step-btn" @click="adjustTrafficSpeed(-10)">-</button>
+              <span class="nhp-stepper-val">{{ state.trafficSpeedKmh }} kmh</span>
+              <button type="button" class="nhp-step-btn" @click="adjustTrafficSpeed(10)">+</button>
+            </div>
+            <button type="button" class="nhp-btn is-active nhp-btn-flex" @click="spawnTraffic">Gerar</button>
+            <button type="button" class="nhp-btn is-danger" @click="clearTraffic">Limpar</button>
+            <button type="button" class="nhp-btn" @click="resetRun">Reset</button>
+          </div>
+
+          <div class="nhp-menu-row">
+            <span class="nhp-row-tag">SPAWNS</span>
+            <div class="nhp-spawn-picker">
+              <button
+                type="button"
+                class="nhp-step-btn"
+                :disabled="state.spawnZones.length <= 1"
+                title="Spawn anterior"
+                @click="cycleHudSpawn(-1)"
+              >
+                ‹
+              </button>
+              <button
+                type="button"
+                class="nhp-spawn-trigger"
+                :class="{ 'is-open': ui.spawnMenuOpen }"
+                :disabled="state.spawnZones.length === 0"
+                @click="ui.spawnMenuOpen = !ui.spawnMenuOpen"
+              >
+                <span class="nhp-spawn-label">{{ selectedHudSpawnName }}</span>
+                <span class="nhp-spawn-caret">▾</span>
+              </button>
+              <button
+                type="button"
+                class="nhp-step-btn"
+                :disabled="state.spawnZones.length <= 1"
+                title="Próximo spawn"
+                @click="cycleHudSpawn(1)"
+              >
+                ›
+              </button>
+
+              <div v-if="ui.spawnMenuOpen && state.spawnZones.length > 0" class="nhp-spawn-menu">
+                <button
+                  v-for="z in state.spawnZones"
+                  :key="z.id"
+                  type="button"
+                  class="nhp-spawn-opt"
+                  :class="{ 'is-active': ui.selectedSpawnId === z.id }"
+                  @click="selectHudSpawn(z.id)"
+                >
+                  {{ z.name }}
+                </button>
+              </div>
+            </div>
+            <button type="button" class="nhp-btn" @click="teleportToSpawn">Ir</button>
+            <input
+              v-model="ui.newSpawnName"
+              type="text"
+              class="nhp-input"
+              placeholder="Nome spawn..."
+              maxlength="32"
+              @focus="setTyping(true)"
+              @blur="setTyping(false)"
+            />
+            <button type="button" class="nhp-btn" @click="saveCurrentSpawn">Guardar</button>
+            <button type="button" class="nhp-btn" @click="respawnStarterCar">Carro</button>
+          </div>
+
+          <div class="nhp-menu-row">
+            <span class="nhp-row-tag">PERF PC</span>
+            <button
+              type="button"
+              class="nhp-btn"
+              :class="{ 'is-active': state.perf.adaptiveFpsEnabled }"
+              @click="toggleAdaptiveFps"
+            >
+              Auto-FPS: {{ state.perf.adaptiveFpsEnabled ? "ON" : "OFF" }}
+            </button>
+            <button
+              v-for="c in trafficCaps"
+              :key="c.val"
+              type="button"
+              class="nhp-btn"
+              :class="{ 'is-active': state.perf.localMaxTraffic === c.val }"
+              @click="setLocalTrafficCap(c.val)"
+            >
+              {{ c.label }}
+            </button>
+            <button type="button" class="nhp-btn is-danger nhp-btn-flex" @click="restoreOriginalGraphics">Restaurar</button>
+          </div>
+        </div>
+      </div>
+    </Transition>
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, reactive } from "vue"
+import { computed, onMounted, onUnmounted, reactive, ref } from "vue"
 import { useBridge } from "@/bridge"
 
 const { api, events } = useBridge()
+
+// Direct DOM refs driven natively at 144–240+ FPS inside rAF
+const scoreNumRef = ref(null)
+const bestScoreRef = ref(null)
+const multTagRef = ref(null)
+const comboFillRef = ref(null)
+const calloutRef = ref(null)
 
 let toastTimer = null
 let initTimer = null
 let lastEventKey = null
 let lastServerZoneId = ""
 
+// Plain non-reactive 144fps+ animation state (zero per-frame Vue overhead)
+let rafId = 0
+let lastFrameTs = 0
+
+let targetScore = 0
+let displayedScore = 0
+let lastRenderedScore = -1
+
+let targetBestScore = 0
+let displayedBestScore = 0
+let lastRenderedBest = -1
+
+let lastMultiplier = 1.0
+
+let comboRatio = 0
+let comboTarget = 0
+let comboDuration = 5.0
+let comboRefilling = false
+let isHudPaused = false
+let lastRenderedCombo = -1
+
+// GPU spring micro-punch states (scale3d, zero layout shift)
+let scoreScale = 1.0
+let scoreScaleVel = 0.0
+let scoreSpringActive = false
+
+let multScale = 1.0
+let multScaleVel = 0.0
+let multSpringActive = false
+
+let toastScale = 1.0
+let toastScaleVel = 0.0
+let toastSpringActive = false
+
 const state = reactive({
   active: true,
-  score: 0,
-  bestScore: 0,
   multiplier: 1.0,
-  comboTimer: 0,
-  comboDuration: 5.0,
-  comboRatio: 0,
-  comboPct: 0,
   speedKmh: 0,
   minScoreSpeedKmh: 80,
   nearMisses: 0,
@@ -342,6 +382,13 @@ const multTierClass = computed(() => {
   return "tier-base"
 })
 
+function clamp(val, minVal, maxVal) {
+  if (!Number.isFinite(val)) return minVal
+  if (val < minVal) return minVal
+  if (val > maxVal) return maxVal
+  return val
+}
+
 function formatNumber(num) {
   const n = Math.floor(Number(num) || 0)
   return n.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",")
@@ -377,10 +424,17 @@ function runLua(expr) {
 
 function showToast(ev) {
   if (!ev || !ev.label) return
+  const wasVisible = toast.visible
   toast.kind = ev.kind || "info"
   toast.label = ev.label
   toast.points = Math.floor(Number(ev.points) || 0)
   toast.visible = true
+  // Instant crisp GPU re-pop when a new callout replaces an active toast
+  if (wasVisible) {
+    toastScale = 1.085
+    toastScaleVel = 0.0
+    toastSpringActive = true
+  }
   if (toastTimer) clearTimeout(toastTimer)
   toastTimer = setTimeout(() => {
     toast.visible = false
@@ -450,23 +504,207 @@ function restoreOriginalGraphics() {
   runLua("extensions.nohesi_main.restoreOriginalGraphics()")
 }
 
+// Native 144–240+ FPS animation loop (zero Vue reactivity cost per frame)
+function renderHudFrame(now) {
+  const ts = typeof now === "number" && Number.isFinite(now) ? now : performance.now()
+  if (!lastFrameTs) lastFrameTs = ts
+  const dt = Math.min(0.05, Math.max(0, (ts - lastFrameTs) / 1000))
+  lastFrameTs = ts
+
+  // 1. Silky Rolling Score Counter (exponential ease k=16)
+  const scoreDiff = targetScore - displayedScore
+  if (Math.abs(scoreDiff) <= 0.5) {
+    displayedScore = targetScore
+  } else {
+    displayedScore += scoreDiff * (1 - Math.exp(-16 * dt))
+  }
+  const intScore = Math.round(displayedScore)
+  if (intScore !== lastRenderedScore) {
+    lastRenderedScore = intScore
+    if (scoreNumRef.value) scoreNumRef.value.textContent = formatNumber(intScore)
+  }
+
+  // Rolling PB counter in lockstep when beating Best Score
+  const bestDiff = targetBestScore - displayedBestScore
+  if (Math.abs(bestDiff) <= 0.5) {
+    displayedBestScore = targetBestScore
+  } else {
+    displayedBestScore += bestDiff * (1 - Math.exp(-16 * dt))
+  }
+  const intBest = Math.round(displayedBestScore)
+  if (intBest !== lastRenderedBest) {
+    lastRenderedBest = intBest
+    if (bestScoreRef.value) bestScoreRef.value.textContent = formatNumber(intBest)
+  }
+
+  // 2. True 144–240 FPS Continuous Combo Decay Bar (GPU scaleX, zero width mutation)
+  if (!isHudPaused) {
+    if (comboRefilling) {
+      comboRatio += (comboTarget - comboRatio) * (1 - Math.exp(-26 * dt))
+      if (Math.abs(comboTarget - comboRatio) < 0.004) {
+        comboRatio = comboTarget
+        comboRefilling = false
+      }
+    } else if (comboRatio > 0) {
+      comboRatio = Math.max(0, comboRatio - dt / Math.max(0.5, comboDuration))
+    }
+  }
+  const clampedCombo = clamp(comboRatio, 0, 1)
+  if (comboFillRef.value && (Math.abs(clampedCombo - lastRenderedCombo) > 0.0002 || (clampedCombo === 0 && lastRenderedCombo !== 0))) {
+    comboFillRef.value.style.transform = `scale3d(${clampedCombo.toFixed(4)}, 1, 1)`
+    lastRenderedCombo = clampedCombo
+  }
+
+  // 3. GPU Impact Spring Micro-Punch on Score (scale3d, zero layout shift)
+  if (scoreSpringActive && scoreNumRef.value) {
+    const steps = dt > 0.016 ? 2 : 1
+    const h = dt / steps
+    for (let s = 0; s < steps; s++) {
+      const accel = -420.0 * (scoreScale - 1.0) - 24.0 * scoreScaleVel
+      scoreScaleVel += accel * h
+      scoreScale += scoreScaleVel * h
+    }
+    scoreScale = clamp(scoreScale, 0.97, 1.14)
+    if (Math.abs(scoreScale - 1.0) < 0.0004 && Math.abs(scoreScaleVel) < 0.005) {
+      scoreScale = 1.0
+      scoreScaleVel = 0.0
+      scoreSpringActive = false
+      scoreNumRef.value.style.transform = "scale3d(1, 1, 1)"
+    } else {
+      const sc = scoreScale.toFixed(4)
+      scoreNumRef.value.style.transform = `scale3d(${sc}, ${sc}, 1)`
+    }
+  }
+
+  // 4. GPU Impact Spring Micro-Punch on Multiplier Badge (preserves skewX(-10deg))
+  if (multSpringActive && multTagRef.value) {
+    const steps = dt > 0.016 ? 2 : 1
+    const h = dt / steps
+    for (let s = 0; s < steps; s++) {
+      const accel = -380.0 * (multScale - 1.0) - 20.0 * multScaleVel
+      multScaleVel += accel * h
+      multScale += multScaleVel * h
+    }
+    multScale = clamp(multScale, 0.95, 1.24)
+    if (Math.abs(multScale - 1.0) < 0.0004 && Math.abs(multScaleVel) < 0.005) {
+      multScale = 1.0
+      multScaleVel = 0.0
+      multSpringActive = false
+      multTagRef.value.style.transform = "skewX(-10deg) scale3d(1, 1, 1)"
+    } else {
+      const ms = multScale.toFixed(4)
+      multTagRef.value.style.transform = `skewX(-10deg) scale3d(${ms}, ${ms}, 1)`
+    }
+  }
+
+  // 5. GPU Micro-Pop on Consecutive Callout Toast Replacement
+  if (toastSpringActive) {
+    if (!calloutRef.value) {
+      toastScale = 1.0
+      toastScaleVel = 0.0
+      toastSpringActive = false
+    } else {
+      const steps = dt > 0.016 ? 2 : 1
+      const h = dt / steps
+      for (let s = 0; s < steps; s++) {
+        const accel = -420.0 * (toastScale - 1.0) - 24.0 * toastScaleVel
+        toastScaleVel += accel * h
+        toastScale += toastScaleVel * h
+      }
+      toastScale = clamp(toastScale, 0.97, 1.12)
+      if (Math.abs(toastScale - 1.0) < 0.0004 && Math.abs(toastScaleVel) < 0.005) {
+        toastScale = 1.0
+        toastScaleVel = 0.0
+        toastSpringActive = false
+        calloutRef.value.style.transform = "scale3d(1, 1, 1)"
+      } else {
+        const ts = toastScale.toFixed(4)
+        calloutRef.value.style.transform = `scale3d(${ts}, ${ts}, 1)`
+      }
+    }
+  }
+
+  rafId = requestAnimationFrame(renderHudFrame)
+}
+
 function onNoHesiUpdate(data) {
   if (!data || typeof data !== "object") return
 
-  state.active = data.active !== false
-  state.score = Math.floor(Number(data.score) || 0)
-  state.bestScore = Math.floor(Number(data.bestScore) || 0)
-  state.multiplier = Number.isFinite(Number(data.multiplier)) ? Number(data.multiplier) : 1.0
-  state.comboTimer = Number(data.comboTimer) || 0
-  state.comboDuration = Number(data.comboDuration) || 5.0
+  const isActive = data.active !== false
+  state.active = isActive
+  isHudPaused = !isActive
 
-  const ratio = Number(data.comboRatio)
-  if (Number.isFinite(ratio)) {
-    state.comboRatio = Math.max(0, Math.min(1, ratio))
-    state.comboPct = Math.round(state.comboRatio * 100)
+  // Score rolling target + instant snap on reset/crash + GPU micro-punch on gain
+  const nextScore = Math.max(0, Math.floor(Number(data.score) || 0))
+  if (nextScore === 0 || nextScore < targetScore) {
+    targetScore = nextScore
+    displayedScore = nextScore
+    scoreScale = 1.0
+    scoreScaleVel = 0.0
+    scoreSpringActive = false
+    if (scoreNumRef.value) scoreNumRef.value.style.transform = "scale3d(1, 1, 1)"
+  } else if (nextScore > targetScore) {
+    const delta = nextScore - targetScore
+    targetScore = nextScore
+    if (delta >= 220) {
+      scoreScale = Math.max(scoreScale, 1.085)
+      scoreScaleVel = Math.max(scoreScaleVel, 0.25)
+      scoreSpringActive = true
+    } else if (delta >= 35) {
+      scoreScale = Math.max(scoreScale, 1.036)
+      scoreSpringActive = true
+    } else if (!scoreSpringActive) {
+      scoreScale = 1.016
+      scoreSpringActive = true
+    }
+  }
+
+  // Best score rolling target (instant snap if reset/lower)
+  const nextBest = Math.max(0, Math.floor(Number(data.bestScore) || 0))
+  if (nextBest < targetBestScore || displayedBestScore === 0) {
+    targetBestScore = nextBest
+    displayedBestScore = nextBest
   } else {
-    state.comboPct = Math.max(0, Math.min(100, Number(data.comboPct) || 0))
-    state.comboRatio = state.comboPct / 100
+    targetBestScore = nextBest
+  }
+
+  // Multiplier badge + GPU spring punch whenever multiplier climbs
+  const nextMult = Number.isFinite(Number(data.multiplier)) ? Number(data.multiplier) : 1.0
+  if (nextMult > lastMultiplier + 0.04) {
+    multScale = Math.max(multScale, 1.16)
+    multScaleVel = Math.max(multScaleVel, 0.35)
+    multSpringActive = true
+  }
+  lastMultiplier = nextMult
+  state.multiplier = nextMult
+
+  // Continuous 144fps+ combo decay bar resync (zero visual stutter)
+  const incomingDuration = Math.max(0.5, Number(data.comboDuration) || 5.0)
+  comboDuration = incomingDuration
+
+  const rawRatio = Number(data.comboRatio)
+  const rawTimer = Number(data.comboTimer)
+  let incomingRatio = 0
+  if (Number.isFinite(rawRatio)) {
+    incomingRatio = clamp(rawRatio, 0, 1)
+  } else if (Number.isFinite(rawTimer) && incomingDuration > 0) {
+    incomingRatio = clamp(rawTimer / incomingDuration, 0, 1)
+  } else {
+    incomingRatio = clamp((Number(data.comboPct) || 0) / 100, 0, 1)
+  }
+
+  if (incomingRatio <= 0.001) {
+    comboRatio = 0
+    comboTarget = 0
+    comboRefilling = false
+  } else if (incomingRatio > comboRatio + 0.03) {
+    comboTarget = incomingRatio
+    comboRefilling = true
+  } else if (!comboRefilling) {
+    // Gentle drift correction toward Lua's authoritative timer without visible jumps
+    comboRatio = clamp(comboRatio + (incomingRatio - comboRatio) * 0.35, 0, 1)
+  } else {
+    comboTarget = incomingRatio
   }
 
   state.speedKmh = Math.floor(Number(data.speedKmh) || 0)
@@ -529,6 +767,8 @@ function onNoHesiUpdate(data) {
 
 onMounted(() => {
   events.on("NoHesiUpdate", onNoHesiUpdate)
+  lastFrameTs = 0
+  rafId = requestAnimationFrame(renderHudFrame)
   initTimer = setTimeout(() => {
     runLua("extensions.nohesi_main.requestState()")
   }, 150)
@@ -536,6 +776,10 @@ onMounted(() => {
 
 onUnmounted(() => {
   events.off("NoHesiUpdate", onNoHesiUpdate)
+  if (rafId) {
+    cancelAnimationFrame(rafId)
+    rafId = 0
+  }
   setTyping(false)
   if (toastTimer) clearTimeout(toastTimer)
   if (initTimer) clearTimeout(initTimer)
@@ -558,16 +802,12 @@ onUnmounted(() => {
   overflow: visible;
 }
 
-@keyframes nhpCalloutIn {
-  0% { transform: translateY(-4px); opacity: 0; }
-  100% { transform: translateY(0); opacity: 1; }
-}
-
 /* Frameless Floating Motorsport Score Stage */
 .nhp-stage {
+  position: relative;
   width: 100%;
   box-sizing: border-box;
-  padding: 8px 18px 6px 18px;
+  padding: 8px 18px 8px 18px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -633,6 +873,7 @@ onUnmounted(() => {
 }
 
 .nhp-score-num {
+  display: inline-block;
   font-size: 40px;
   line-height: 0.95;
   font-weight: 900;
@@ -641,6 +882,9 @@ onUnmounted(() => {
   font-variant-numeric: tabular-nums;
   color: #FFFFFF;
   text-shadow: 0 2px 12px rgba(0, 0, 0, 0.9);
+  transform-origin: center center;
+  transform: scale3d(1, 1, 1);
+  will-change: transform;
 }
 
 .nhp-root.is-paused .nhp-score-num {
@@ -649,9 +893,12 @@ onUnmounted(() => {
 
 /* Crisp Skewed Motorsport Multiplier Badge */
 .nhp-mult-tag {
+  display: inline-block;
   padding: 3px 9px;
   border-radius: 3px;
-  transform: skewX(-10deg);
+  transform-origin: center center;
+  transform: skewX(-10deg) scale3d(1, 1, 1);
+  will-change: transform;
   font-size: 17px;
   line-height: 1.05;
   font-weight: 900;
@@ -684,7 +931,7 @@ onUnmounted(() => {
   color: #E11D48;
 }
 
-/* Razor-Thin Centered Combo Bar */
+/* Razor-Thin Centered 144fps+ GPU-Composited Combo Bar */
 .nhp-combo-track {
   width: 280px;
   height: 3px;
@@ -692,12 +939,17 @@ onUnmounted(() => {
   border-radius: 2px;
   background: rgba(255, 255, 255, 0.14);
   overflow: hidden;
+  contain: layout style paint;
 }
 
 .nhp-combo-fill {
+  width: 100%;
   height: 100%;
   background: #F8FAFC;
-  transition: width 0.08s linear, background-color 0.14s ease;
+  transform-origin: center center;
+  transform: scale3d(0, 1, 1);
+  will-change: transform;
+  transition: background-color 0.14s ease;
 }
 
 .nhp-combo-fill.tier-amber {
@@ -741,28 +993,40 @@ onUnmounted(() => {
   color: #94A3B8;
 }
 
-/* Hover-Only Discreet Controls Strip */
+/* Hover-Only Discreet Controls Strip (100% GPU opacity + translate3d, ZERO max-height reflow) */
 .nhp-hover-controls {
-  width: 100%;
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  width: calc(100% - 36px);
   max-width: 440px;
-  margin-top: 6px;
-  padding-top: 5px;
+  padding: 4px 10px 5px 10px;
+  box-sizing: border-box;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 0 0 6px 6px;
+  background: linear-gradient(
+    90deg,
+    rgba(9, 11, 14, 0.25) 0%,
+    rgba(9, 11, 14, 0.86) 16%,
+    rgba(9, 11, 14, 0.86) 84%,
+    rgba(9, 11, 14, 0.25) 100%
+  );
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   opacity: 0;
-  max-height: 0;
-  overflow: hidden;
+  transform: translate3d(-50%, -6px, 0);
   pointer-events: none;
-  transition: opacity 0.16s ease, max-height 0.16s ease;
+  will-change: opacity, transform;
+  transition: opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1), transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  z-index: 20;
 }
 
 .nhp-root:hover .nhp-hover-controls,
 .nhp-root.has-drawer .nhp-hover-controls {
   opacity: 1;
-  max-height: 30px;
+  transform: translate3d(-50%, 0, 0);
   pointer-events: auto;
 }
 
@@ -816,7 +1080,7 @@ onUnmounted(() => {
   background: #E2E8F0;
 }
 
-/* Floating Callouts & Rival Line */
+/* Floating Callouts & Rival Line (GPU-composited slide on hover + spring entrance/exit) */
 .nhp-below-stack {
   margin-top: 6px;
   display: flex;
@@ -825,6 +1089,37 @@ onUnmounted(() => {
   gap: 4px;
   width: 100%;
   pointer-events: none;
+  transform: translate3d(0, 0, 0);
+  will-change: transform;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nhp-root:hover .nhp-below-stack {
+  transform: translate3d(0, 30px, 0);
+}
+
+.nhp-callout-wrap {
+  display: flex;
+  justify-content: center;
+  will-change: transform, opacity;
+}
+
+.nhp-callout-tr-enter-active {
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease-out;
+}
+
+.nhp-callout-tr-leave-active {
+  transition: transform 0.18s cubic-bezier(0.4, 0, 1, 1), opacity 0.15s ease-in;
+}
+
+.nhp-callout-tr-enter-from {
+  opacity: 0;
+  transform: translate3d(0, -10px, 0) scale3d(0.92, 0.92, 1);
+}
+
+.nhp-callout-tr-leave-to {
+  opacity: 0;
+  transform: translate3d(0, -6px, 0) scale3d(0.95, 0.95, 1);
 }
 
 .nhp-callout {
@@ -841,7 +1136,8 @@ onUnmounted(() => {
   letter-spacing: 0.1em;
   text-transform: uppercase;
   font-variant-numeric: tabular-nums;
-  animation: nhpCalloutIn 0.14s ease-out;
+  transform: scale3d(1, 1, 1);
+  will-change: transform;
 }
 
 .nhp-callout.kind-close_call,
@@ -880,17 +1176,32 @@ onUnmounted(() => {
   color: #FFFFFF;
 }
 
-/* Carbon Minimalista Drawers */
+/* Carbon Minimalista Drawers (GPU-composited entrance/exit) */
 .nhp-drawer {
   width: 100%;
   box-sizing: border-box;
-  margin-top: 6px;
+  margin-top: 34px;
   padding: 9px 12px;
   border-radius: 8px;
   pointer-events: auto;
   background: rgba(13, 16, 21, 0.95);
   border: 1px solid rgba(255, 255, 255, 0.1);
   flex-shrink: 0;
+  will-change: transform, opacity;
+}
+
+.nhp-drawer-tr-enter-active {
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.14s ease-out;
+}
+
+.nhp-drawer-tr-leave-active {
+  transition: transform 0.14s cubic-bezier(0.4, 0, 1, 1), opacity 0.12s ease-in;
+}
+
+.nhp-drawer-tr-enter-from,
+.nhp-drawer-tr-leave-to {
+  opacity: 0;
+  transform: translate3d(0, -6px, 0);
 }
 
 .nhp-drawer-head {
