@@ -1835,6 +1835,116 @@ function M.getVehicleConfigs(modelKey)
   return out
 end
 
+local function resolveGarageSpawnPose()
+  -- 1) Prefer nohesi_main active spawn zone transform (includes formation slot offset & map default)
+  if type(extensions) == "table"
+    and type(extensions.nohesi_main) == "table"
+    and type(extensions.nohesi_main.getActiveSpawnTransform) == "function"
+  then
+    local okT, sPos, sRot = pcall(extensions.nohesi_main.getActiveSpawnTransform)
+    if okT and sPos ~= nil then
+      local resolvedRot = sRot
+      if resolvedRot == nil and type(quat) == "function" then
+        resolvedRot = quat(0, 0, 0, 1)
+      end
+      return sPos, resolvedRot
+    end
+  end
+
+  -- 2) Fallback: resolve directly from scene SpawnSpheres so fresh BeamMP spawns never fall into (0, 0, 0) void
+  if type(scenetree) ~= "table" or type(vec3) ~= "function" or type(quat) ~= "function" then
+    return nil, nil
+  end
+
+  local function extractSpherePose(sp)
+    if not sp then
+      return nil, nil, 0
+    end
+    local okPos, rawPos = pcall(function() return sp:getPosition() end)
+    if not okPos or not rawPos then
+      return nil, nil, 0
+    end
+    local okV, basePos = pcall(vec3, rawPos)
+    if not okV or not basePos then
+      return nil, nil, 0
+    end
+    local okLen, len = pcall(function() return basePos:length() end)
+    local posLen = (okLen and isFinite(len)) and len or 0
+
+    local okRot, rawRot = pcall(function() return sp:getRotation() end)
+    local baseRot = nil
+    if okRot and rawRot then
+      local okQ, q = pcall(quat, rawRot)
+      if okQ and q then
+        baseRot = q
+      end
+    end
+    if not baseRot then
+      baseRot = quat(0, 0, 0, 1)
+    end
+    return basePos, baseRot, posLen
+  end
+
+  local fallbackOriginPos, fallbackOriginRot = nil, nil
+  if type(scenetree.findObject) == "function" then
+    local okDef, defObj = pcall(scenetree.findObject, "spawn_default")
+    if okDef and defObj then
+      local p, r, len = extractSpherePose(defObj)
+      if p then
+        local elevated = p + vec3(0, 0, 0.35)
+        if len > 1.0 then
+          return elevated, r
+        end
+        fallbackOriginPos, fallbackOriginRot = elevated, r
+      end
+    end
+  end
+
+  if type(scenetree.findClassObjects) == "function" and type(scenetree.findObject) == "function" then
+    local okList, names = pcall(scenetree.findClassObjects, "SpawnSphere")
+    if okList and type(names) == "table" then
+      local garagePos, garageRot = nil, nil
+      for i = 1, #names do
+        local objName = names[i]
+        if type(objName) == "string" and objName ~= "" then
+          local okObj, sp = pcall(scenetree.findObject, objName)
+          if okObj and sp then
+            local p, r, len = extractSpherePose(sp)
+            if p and len > 1.0 then
+              local elevated = p + vec3(0, 0, 0.35)
+              local lowName = objName:lower()
+              if lowName == "spawn_garage" or lowName:find("garage", 1, true) then
+                if not garagePos then
+                  garagePos, garageRot = elevated, r
+                end
+              else
+                return elevated, r
+              end
+            end
+          end
+        end
+      end
+      if garagePos then
+        return garagePos, garageRot
+      end
+    end
+  end
+
+  if fallbackOriginPos then
+    return fallbackOriginPos, fallbackOriginRot
+  end
+  return nil, nil
+end
+
+local function notifyStarterApplied()
+  if type(extensions) == "table"
+    and type(extensions.nohesi_main) == "table"
+    and type(extensions.nohesi_main.markStarterApplied) == "function"
+  then
+    pcall(extensions.nohesi_main.markStarterApplied)
+  end
+end
+
 function M.spawnVehicle(modelKey, configKey)
   local model = trim(tostring(modelKey or ""))
   if model == "" then
@@ -1871,14 +1981,28 @@ function M.spawnVehicle(modelKey, configKey)
   if canReplace and type(cv.replaceVehicle) == "function" then
     local ok, res = pcall(cv.replaceVehicle, model, opts)
     if ok and res ~= false then
+      notifyStarterApplied()
       return { ok = true }
     end
     local errMsg = (not ok) and tostring(res) or ("Não foi possível substituir pelo veículo '" .. model .. "'.")
     logWarn("core_vehicles.replaceVehicle failed: " .. errMsg)
     return { ok = false, error = errMsg }
   elseif type(cv.spawnNewVehicle) == "function" then
+    if not canReplace then
+      local sPos, sRot = resolveGarageSpawnPose()
+      if sPos ~= nil then
+        opts.pos = sPos
+        if sRot ~= nil then
+          opts.rot = sRot
+          opts.keepOtherVehRotation = nil
+        end
+        logInfo("Garage spawnNewVehicle '" .. model .. "' using resolved highway spawn pose.")
+      end
+      opts.autoEnterVehicle = true
+    end
     local ok, res = pcall(cv.spawnNewVehicle, model, opts)
     if ok and res ~= false then
+      notifyStarterApplied()
       return { ok = true }
     end
     local errMsg = (not ok) and tostring(res) or ("Não foi possível fazer spawn do veículo '" .. model .. "'.")

@@ -27,6 +27,7 @@ local C = {
 
   AUTO_SPAWN_DELAY_SEC = 4.5,
   STARTER_VEHICLE_DELAY_SEC = 1.6,
+  MP_STARTER_VEHICLE_DELAY_SEC = 2.0,
   AUTO_LAYOUT_DELAY_SEC = 1.8,
   HUD_HINT_DELAY_SEC = 10.0,
 
@@ -226,6 +227,8 @@ local rt = {
 
   pendingSpawnTeleport = nil,
   localPlayerName = "",
+  levelDefaultSpawnObj = nil,
+  mpFreeCamPositioned = false,
 
   discoveredNativeSpawns = {},
   localSavedSpawns = {},
@@ -589,8 +592,69 @@ end
 -- Spawn Zone Discovery & Anti-Overlap Formation Teleport
 -- ============================================================================
 
+local function resolveTranslatedTitle(raw)
+  if type(raw) ~= "string" then
+    return ""
+  end
+  local s = raw:gsub("^%s+", ""):gsub("%s+$", "")
+  if s == "" then
+    return ""
+  end
+  if type(translateLanguage) == "function" then
+    local ok, translated = pcall(translateLanguage, s, s)
+    if ok and type(translated) == "string" then
+      local t = translated:gsub("^%s+", ""):gsub("%s+$", "")
+      if t ~= "" and t ~= s then
+        return t
+      end
+    end
+  end
+  if s:find("^levels%.") or s:find("^ui%.") or s:find("^missions%.") then
+    return ""
+  end
+  return s
+end
+
 local function discoverNativeSpawnSpheres()
   rt.discoveredNativeSpawns = {}
+  rt.levelDefaultSpawnObj = nil
+
+  local infoTitles = {}
+  local curLevel = getCurrentLevelName()
+  local cl = core_levels or (type(extensions) == "table" and extensions.core_levels or nil)
+  if cl and type(cl.getList) == "function" then
+    local okList, levelsList = pcall(cl.getList)
+    if okList and type(levelsList) == "table" then
+      for _, lvl in pairs(levelsList) do
+        if type(lvl) == "table" then
+          local lvlName = type(lvl.levelName) == "string" and lvl.levelName:lower() or ""
+          if lvlName == "" and type(lvl.fullfilename) == "string" then
+            lvlName = (lvl.fullfilename:match("^/levels/([^/]+)/") or ""):lower()
+          end
+          if lvlName == curLevel then
+            if type(lvl.defaultSpawnPointName) == "string" and lvl.defaultSpawnPointName ~= "" then
+              rt.levelDefaultSpawnObj = lvl.defaultSpawnPointName
+            end
+            if type(lvl.spawnPoints) == "table" then
+              for _, sp in pairs(lvl.spawnPoints) do
+                if type(sp) == "table" and type(sp.objectname) == "string" and sp.objectname ~= "" then
+                  local title = resolveTranslatedTitle(sp.translationId)
+                  if title == "" then
+                    title = resolveTranslatedTitle(sp.title)
+                  end
+                  if title ~= "" then
+                    infoTitles[sp.objectname:lower()] = title
+                  end
+                end
+              end
+            end
+            break
+          end
+        end
+      end
+    end
+  end
+
   if type(scenetree) ~= "table" or type(scenetree.findClassObjects) ~= "function" then
     return
   end
@@ -605,9 +669,18 @@ local function discoverNativeSpawnSpheres()
     if type(objName) == "string" and objName ~= "" then
       local okObj, obj = pcall(scenetree.findObject, objName)
       if okObj and obj then
-        local displayName = prettifySpawnName(objName)
-        if obj.internalName and type(obj.internalName) == "string" and obj.internalName ~= "" then
-          displayName = prettifySpawnName(obj.internalName)
+        local displayName = infoTitles[objName:lower()]
+        if not displayName or displayName == "" then
+          local rawInternal = (type(obj.internalName) == "string") and obj.internalName:gsub("^%s+", ""):gsub("%s+$", "") or ""
+          if rawInternal ~= "" then
+            if rawInternal:find("_", 1, true) or rawInternal:lower():find("^spawn_") or rawInternal:lower():find("^sp_") then
+              displayName = prettifySpawnName(rawInternal)
+            else
+              displayName = rawInternal
+            end
+          else
+            displayName = prettifySpawnName(objName)
+          end
         end
         rt.discoveredNativeSpawns[#rt.discoveredNativeSpawns + 1] = {
           id = "sp_" .. objName:lower(),
@@ -620,24 +693,33 @@ local function discoverNativeSpawnSpheres()
   end
 
   table.sort(rt.discoveredNativeSpawns, function(a, b)
-    return a.name < b.name
+    return a.name:lower() < b.name:lower()
   end)
 end
 
 local function rebuildSpawnZonesList()
   local merged = {}
   local seen = {}
+  local seenObj = {}
   local curLevel = getCurrentLevelName()
 
   local function addZone(z)
     if type(z) ~= "table" or type(z.id) ~= "string" or z.id == "" then
-      return
+      return false
     end
     if seen[z.id] then
-      return
+      return false
+    end
+    local objLow = (type(z.objectname) == "string" and z.objectname ~= "") and z.objectname:lower() or nil
+    if objLow and seenObj[objLow] then
+      return false
     end
     seen[z.id] = true
+    if objLow then
+      seenObj[objLow] = true
+    end
     merged[#merged + 1] = z
+    return true
   end
 
   -- 1. Server-synced custom zones (highest priority for current map or untagged)
@@ -707,20 +789,99 @@ local function rebuildSpawnZonesList()
 
   -- 4. Auto-discovered native SpawnSpheres (works automatically on Shutoko c1/shuto_expressway & any mod map!)
   if not seen["default"] and #rt.discoveredNativeSpawns > 0 then
-    local preferred = rt.discoveredNativeSpawns[1]
-    for i = 1, #rt.discoveredNativeSpawns do
-      local nm = rt.discoveredNativeSpawns[i].objectname:lower()
-      if nm:find("highway", 1, true) or nm:find("tatsumi", 1, true) or nm:find("c1", 1, true) or nm:find("default", 1, true) or nm:find("express", 1, true) then
-        preferred = rt.discoveredNativeSpawns[i]
-        break
+    local function isGarageSpawn(ds)
+      local nm = type(ds.objectname) == "string" and ds.objectname:lower() or ""
+      local dn = type(ds.name) == "string" and ds.name:lower() or ""
+      return nm:find("garage", 1, true) ~= nil or dn == "garage"
+    end
+
+    local preferred = nil
+    local defObjLow = (type(rt.levelDefaultSpawnObj) == "string" and rt.levelDefaultSpawnObj ~= "")
+      and rt.levelDefaultSpawnObj:lower() or nil
+
+    -- Priority A: Map info.json defaultSpawnPointName (e.g. spawn_default -> Shibaura PA), skipping garage if others exist
+    if defObjLow then
+      for i = 1, #rt.discoveredNativeSpawns do
+        local ds = rt.discoveredNativeSpawns[i]
+        local nm = ds.objectname:lower()
+        if nm == defObjLow and not seenObj[nm] and not isGarageSpawn(ds) then
+          preferred = ds
+          break
+        end
       end
     end
-    addZone({
-      id = "default",
-      name = preferred.name .. " (Default)",
-      objectname = preferred.objectname,
-      native = true,
-    })
+
+    -- Priority B: Highway / Tatsumi / Shibaura / C1 / Default / Express keywords (never spawn_garage)
+    if not preferred then
+      for i = 1, #rt.discoveredNativeSpawns do
+        local ds = rt.discoveredNativeSpawns[i]
+        local nm = ds.objectname:lower()
+        local dn = (ds.name or ""):lower()
+        if not seenObj[nm] and not isGarageSpawn(ds) then
+          if nm:find("highway", 1, true)
+            or nm:find("tatsumi", 1, true)
+            or nm:find("shibaura", 1, true)
+            or nm:find("c1", 1, true)
+            or nm:find("default", 1, true)
+            or nm:find("express", 1, true)
+            or dn:find("shibaura", 1, true)
+            or dn:find("tatsumi", 1, true)
+          then
+            preferred = ds
+            break
+          end
+        end
+      end
+    end
+
+    -- Priority C: First non-garage SpawnSphere (prevents picking z=0 spawn_garage on Shutoko C1)
+    if not preferred then
+      for i = 1, #rt.discoveredNativeSpawns do
+        local ds = rt.discoveredNativeSpawns[i]
+        local nm = ds.objectname:lower()
+        if not seenObj[nm] and not isGarageSpawn(ds) then
+          preferred = ds
+          break
+        end
+      end
+    end
+
+    -- Priority D: Absolute fallback only if every SpawnSphere is a garage
+    if not preferred then
+      for i = 1, #rt.discoveredNativeSpawns do
+        local ds = rt.discoveredNativeSpawns[i]
+        local nm = ds.objectname:lower()
+        if not seenObj[nm] then
+          preferred = ds
+          break
+        end
+      end
+    end
+
+    if preferred then
+      local baseLabel = (type(preferred.name) == "string" and preferred.name ~= "") and preferred.name or prettifySpawnName(preferred.objectname)
+      local lowLabel = baseLabel:lower()
+      local defaultName
+      if lowLabel == "default" or lowLabel == "padrão" or lowLabel == "padrao" then
+        defaultName = "Spawn (Padrão)"
+      elseif lowLabel:find("(padrão)", 1, true) or lowLabel:find("(default)", 1, true) then
+        defaultName = baseLabel
+      else
+        defaultName = baseLabel .. " (Padrão)"
+      end
+
+      addZone({
+        id = "default",
+        name = defaultName,
+        objectname = preferred.objectname,
+        native = true,
+      })
+      seen["default"] = true
+      seen[preferred.id] = true
+      if type(preferred.objectname) == "string" and preferred.objectname ~= "" then
+        seenObj[preferred.objectname:lower()] = true
+      end
+    end
   end
 
   local maxNative = 16
@@ -730,9 +891,11 @@ local function rebuildSpawnZonesList()
       break
     end
     local ds = rt.discoveredNativeSpawns[i]
-    if not seen[ds.id] then
-      addZone(ds)
-      addedNative = addedNative + 1
+    local objLow = (type(ds.objectname) == "string" and ds.objectname ~= "") and ds.objectname:lower() or nil
+    if not seen[ds.id] and (not objLow or not seenObj[objLow]) then
+      if addZone(ds) then
+        addedNative = addedNative + 1
+      end
     end
   end
 
@@ -869,19 +1032,10 @@ local function resolveZoneTransform(zone)
   return nil
 end
 
-local function teleportVehicleToZone(zone)
-  if not be or type(be.getPlayerVehicle) ~= "function" then
-    return false
-  end
-  local veh = be:getPlayerVehicle(0)
-  if not veh then
-    return false
-  end
-
+local function computeFormationPose(zone)
   local basePos, baseRot, forward, up = resolveZoneTransform(zone)
   if not basePos or not baseRot then
-    logWarn("Unable to resolve transform for spawn zone: " .. tostring(zone and zone.id))
-    return false
+    return nil
   end
 
   -- 2-column anti-overlap grid formation based on assigned spawnSlot
@@ -900,6 +1054,114 @@ local function teleportVehicleToZone(zone)
 
   local targetPos = basePos - (forward * rowBack) + (right * laneOffset) + (up * 0.35)
   local targetRot = quat(baseRot.x, baseRot.y, baseRot.z, baseRot.w)
+  return targetPos, targetRot, forward, up
+end
+
+local function positionFreeCameraAtZone(zone)
+  if not zone then
+    return false
+  end
+  if be and type(be.getPlayerVehicleID) == "function" then
+    local pid = be:getPlayerVehicleID(0)
+    if pid and pid >= 0 then
+      return false
+    end
+  end
+
+  local basePos, baseRot, forward, up = resolveZoneTransform(zone)
+  if not basePos or not baseRot then
+    return false
+  end
+
+  local camUp = up or vec3(0, 0, 1)
+  local camPos = basePos + (camUp * 4.0)
+  local camRot = baseRot
+  if type(quatFromDir) == "function" and forward then
+    local okQ, qDir = pcall(quatFromDir, forward, camUp)
+    if okQ and qDir then
+      camRot = qDir
+    end
+  end
+
+  if type(commands) == "table" and type(commands.isFreeCamera) == "function" then
+    local okFree, isFree = pcall(commands.isFreeCamera, 0)
+    if okFree and not isFree then
+      if type(commands.setFreeCamera) == "function" then
+        pcall(commands.setFreeCamera)
+        okFree, isFree = pcall(commands.isFreeCamera, 0)
+      end
+      if not (okFree and isFree) then
+        return false
+      end
+    end
+  end
+
+  local camExt = core_camera or (type(extensions) == "table" and extensions.core_camera or nil)
+  if camExt and type(camExt.setPosRot) == "function" then
+    local ok = pcall(
+      camExt.setPosRot,
+      0,
+      camPos.x, camPos.y, camPos.z,
+      camRot.x, camRot.y, camRot.z, camRot.w
+    )
+    if ok then
+      logInfo(string.format(
+        "Positioned free camera at zone '%s' (%.1f, %.1f, %.1f)",
+        tostring(zone.name or zone.id),
+        camPos.x, camPos.y, camPos.z
+      ))
+      return true
+    end
+  end
+  return false
+end
+
+local function teleportVehicleToZone(zone)
+  if not be or type(be.getPlayerVehicle) ~= "function" then
+    return false
+  end
+
+  local targetPos, targetRot = computeFormationPose(zone)
+  if not targetPos or not targetRot then
+    logWarn("Unable to resolve transform for spawn zone: " .. tostring(zone and zone.id))
+    return false
+  end
+
+  local veh = be:getPlayerVehicle(0)
+  if not veh then
+    local cv = core_vehicles or (type(extensions) == "table" and extensions.core_vehicles or nil)
+    if cv and type(cv.spawnNewVehicle) == "function" then
+      local model = type(cfg.starterVehicleModel) == "string" and cfg.starterVehicleModel:gsub("^%s+", ""):gsub("%s+$", "") or ""
+      if model == "" then
+        model = "etkc"
+      end
+      local opts = {
+        config = (type(cfg.starterVehicleConfig) == "string" and cfg.starterVehicleConfig ~= "") and cfg.starterVehicleConfig or nil,
+        pos = targetPos,
+        rot = targetRot,
+        autoEnterVehicle = true,
+      }
+      local okSp, resSp = pcall(cv.spawnNewVehicle, model, opts)
+      if not (okSp and resSp) and resSp == nil and model ~= "etkc" then
+        logWarn("spawnNewVehicle failed for '" .. model .. "', retrying fallback 'etkc'.")
+        opts.config = nil
+        model = "etkc"
+        okSp, resSp = pcall(cv.spawnNewVehicle, model, opts)
+      end
+      if okSp and resSp then
+        rt.starterAppliedForLevel = true
+        rt.starterPending = false
+        rt.pendingSpawnTeleport = nil
+        rt.lastCrashTime = rt.simTime
+        rt.prevDamage = 0
+        logInfo(string.format("Spawned '%s' at zone '%s' (no existing vehicle)", model, tostring(zone and (zone.name or zone.id))))
+        return true
+      else
+        logWarn("spawnNewVehicle in teleportVehicleToZone failed for '" .. model .. "': " .. tostring(resSp))
+      end
+    end
+    return false
+  end
 
   local spMod = spawn or (type(extensions) == "table" and extensions.spawn)
   if spMod and type(spMod.safeTeleport) == "function" then
@@ -922,6 +1184,9 @@ local function teleportVehicleToZone(zone)
     rt.prevDamage = 0
   end
 
+  local slot = math.max(0, math.floor(tonumber(state.spawnSlot) or 0))
+  local row = math.floor(slot / 2)
+  local col = (slot % 2 == 0) and -1 or 1
   logInfo(string.format("Teleported to zone '%s' (slot %d, row %d, col %d)", tostring(zone.name or zone.id), slot, row, col))
   return true
 end
@@ -1002,17 +1267,41 @@ local function applyStarterVehicle(force)
         return false
       end
     end
-  elseif force and type(core_vehicles.spawnNewVehicle) == "function" then
+  elseif (force or state.isMultiplayer) and type(core_vehicles.spawnNewVehicle) == "function" then
+    if #state.spawnZones == 0 or #rt.discoveredNativeSpawns == 0 then
+      discoverNativeSpawnSpheres()
+      rebuildSpawnZonesList()
+    end
+
+    local spawnZone = rt.pendingSpawnTeleport or findSpawnZone(cfg.activeSpawnZoneId)
+    local targetPos, targetRot = computeFormationPose(spawnZone)
+    if targetPos and targetRot then
+      opts.pos = targetPos
+      opts.rot = targetRot
+      opts.autoEnterVehicle = true
+    elseif not force then
+      logWarn("Deferring MP starter vehicle spawn until active spawn zone transform is ready.")
+      return false
+    else
+      opts.autoEnterVehicle = true
+    end
+
     local okSp, resSp = pcall(core_vehicles.spawnNewVehicle, model, opts)
-    rt.starterAppliedForLevel = true
-    if okSp and resSp ~= false then
+    if okSp and resSp then
+      rt.starterAppliedForLevel = true
+      rt.starterPending = false
+      rt.pendingSpawnTeleport = nil
       rt.lastCrashTime = rt.simTime
       rt.prevDamage = 0
       state.statusMessage = "Carro da sala: " .. model
+      showUiMessage("[NoHesi] Carro da sala carregado (" .. model .. ") — podes trocar livremente com Ctrl+E!", 5, "nohesi_car", "info")
       logInfo("Spawned starter vehicle: " .. model)
       return true
     else
-      logWarn("core_vehicles.spawnNewVehicle failed: " .. tostring(resSp))
+      if force then
+        rt.starterAppliedForLevel = true
+      end
+      logWarn("core_vehicles.spawnNewVehicle failed for '" .. model .. "': " .. tostring(resSp))
       return false
     end
   end
@@ -2015,8 +2304,33 @@ function M.setTrafficPolice(enabled)
   return cfg.trafficPoliceEnabled
 end
 
+function M.getActiveSpawnTransform(zoneId)
+  if #state.spawnZones == 0 or #rt.discoveredNativeSpawns == 0 then
+    discoverNativeSpawnSpheres()
+    rebuildSpawnZonesList()
+  end
+
+  local zone = findSpawnZone(zoneId or cfg.activeSpawnZoneId)
+  if not zone then
+    return nil
+  end
+
+  local targetPos, targetRot = computeFormationPose(zone)
+  if not targetPos or not targetRot then
+    return nil
+  end
+
+  return targetPos, targetRot, zone
+end
+
+function M.markStarterApplied()
+  rt.starterAppliedForLevel = true
+  rt.starterPending = false
+  rt.pendingSpawnTeleport = nil
+end
+
 function M.teleportToSpawn(zoneId)
-  if #state.spawnZones == 0 then
+  if #state.spawnZones == 0 or #rt.discoveredNativeSpawns == 0 then
     discoverNativeSpawnSpheres()
     rebuildSpawnZonesList()
   end
@@ -2271,7 +2585,10 @@ function M.requestState()
     rt.emaPingMs = -1
     rt.lastPongRealTime = -100
   end
-  if #state.spawnZones == 0 then
+  if isInMission() and (#state.spawnZones == 0 or #rt.discoveredNativeSpawns == 0) then
+    discoverNativeSpawnSpheres()
+    rebuildSpawnZonesList()
+  elseif #state.spawnZones == 0 then
     discoverNativeSpawnSpheres()
     rebuildSpawnZonesList()
   end
@@ -2347,6 +2664,8 @@ local function resetSessionState(clearPendingStarter)
   rt.autoLayoutTimer = 0
   rt.autoLayoutDone = false
   rt.pendingSpawnTeleport = nil
+  rt.levelDefaultSpawnObj = nil
+  rt.mpFreeCamPositioned = false
   rt.hudHintPending = false
   rt.hudHintTimer = 0
   rt.hudHintShown = false
@@ -2456,8 +2775,9 @@ function M.onWorldReadyState(readyState)
 
     rt.starterAppliedForLevel = false
     rt.starterPending = cfg.starterVehicleEnabled == true
-    rt.starterTimer = C.STARTER_VEHICLE_DELAY_SEC
+    rt.starterTimer = state.isMultiplayer and C.MP_STARTER_VEHICLE_DELAY_SEC or C.STARTER_VEHICLE_DELAY_SEC
     rt.starterRetryCount = 0
+    rt.mpFreeCamPositioned = false
 
     rt.autoLayoutDone = false
     rt.autoLayoutPending = true
@@ -2469,6 +2789,16 @@ function M.onWorldReadyState(readyState)
 
     discoverNativeSpawnSpheres()
     rebuildSpawnZonesList()
+
+    if state.isMultiplayer then
+      local pid = (be and type(be.getPlayerVehicleID) == "function") and be:getPlayerVehicleID(0) or -1
+      if not pid or pid < 0 then
+        local initialZone = findSpawnZone(cfg.activeSpawnZoneId)
+        if initialZone then
+          positionFreeCameraAtZone(initialZone)
+        end
+      end
+    end
 
     if cfg.autoSpawnTraffic then
       rt.autoSpawnPending = true
@@ -2584,7 +2914,7 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
     end
   end
 
-  if not be or not map or not map.objects then
+  if not be then
     if rt.hudAccum >= hudInterval then
       rt.hudAccum = 0
       state.speedKmh = 0
@@ -2593,11 +2923,59 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
     return
   end
 
-  local playerId = be:getPlayerVehicleID(0)
+  local stepDt = math.min(realDt, 0.25)
+  local playerId = (type(be.getPlayerVehicleID) == "function") and be:getPlayerVehicleID(0) or -1
   if not playerId or playerId < 0 then
     state.speedKmh = 0
+
+    if state.isMultiplayer then
+      if not rt.mpFreeCamPositioned then
+        if #state.spawnZones == 0 or #rt.discoveredNativeSpawns == 0 then
+          discoverNativeSpawnSpheres()
+          rebuildSpawnZonesList()
+        end
+        local camZone = findSpawnZone(cfg.activeSpawnZoneId)
+        if camZone and positionFreeCameraAtZone(camZone) then
+          rt.mpFreeCamPositioned = true
+        end
+      end
+
+      if rt.starterPending and not rt.starterAppliedForLevel then
+        if not cfg.starterVehicleEnabled or not cfg.starterVehicleModel or cfg.starterVehicleModel == "" then
+          rt.starterPending = false
+          rt.starterAppliedForLevel = true
+        else
+          rt.starterTimer = rt.starterTimer - stepDt
+          if rt.starterTimer <= 0 then
+            local applied = applyStarterVehicle(false)
+            if applied then
+              rt.starterPending = false
+            else
+              rt.starterRetryCount = rt.starterRetryCount + 1
+              if rt.starterRetryCount >= 5 then
+                rt.starterPending = false
+                rt.starterAppliedForLevel = true
+              else
+                rt.starterTimer = 1.0
+              end
+            end
+          end
+        end
+      end
+    end
+
+    if rt.hudDirty or rt.hudAccum >= hudInterval then
+      rt.hudDirty = false
+      rt.hudAccum = 0
+      pushHudUpdate()
+    end
+    return
+  end
+
+  if not map or not map.objects then
     if rt.hudAccum >= hudInterval then
       rt.hudAccum = 0
+      state.speedKmh = 0
       pushHudUpdate()
     end
     return
@@ -2620,8 +2998,6 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
     local playerVeh = (type(be.getPlayerVehicle) == "function") and be:getPlayerVehicle(0) or nil
     rt.isWalkingMode = isUnicycleVehicle(playerVeh)
   end
-
-  local stepDt = math.min(realDt, 0.25)
 
   -- 1. Pending initial formation spawn teleport (if assigned by server)
   if rt.pendingSpawnTeleport then
