@@ -688,7 +688,19 @@ function M.cancelMultiplayerJoin()
   local cancelled = false
   local mpNet = getBeamMPNet()
   if mpNet then
-    if type(mpNet.disconnectFromServer) == "function" then
+    if type(mpNet.rejectModDownload) == "function" then
+      local ok, res = pcall(mpNet.rejectModDownload)
+      if ok and res ~= false then
+        cancelled = true
+      end
+    end
+    if type(mpNet.leaveServer) == "function" then
+      local ok, res = pcall(mpNet.leaveServer, false)
+      if ok and res ~= false then
+        cancelled = true
+      end
+    end
+    if not cancelled and type(mpNet.disconnectFromServer) == "function" then
       local ok, res = pcall(mpNet.disconnectFromServer)
       if ok and res ~= false then
         cancelled = true
@@ -896,7 +908,7 @@ function M.connectBeamMP(ip, port, name)
   local mpNet = getBeamMPNet()
   if mpNet and type(mpNet.connectToServer) == "function" then
     S.useVanillaMenu = false
-    local ok, res = pcall(mpNet.connectToServer, cleanIp, portNum, srvName, false)
+    local ok, res = pcall(mpNet.connectToServer, cleanIp, portNum, srvName, true)
     if ok and res ~= false then
       persistLastServer(cleanIp, portNum, srvName)
       logInfo("BeamMP direct connect -> " .. cleanIp .. ":" .. tostring(portNum))
@@ -913,6 +925,23 @@ function M.connectBeamMP(ip, port, name)
   return {
     ok = false,
     error = "BeamMP não detetado — inicia o jogo pelo BeamMP-Launcher.",
+  }
+end
+
+function M.approveModDownload()
+  local mpNet = getBeamMPNet()
+  if mpNet and type(mpNet.approveModDownload) == "function" then
+    local ok, err = pcall(mpNet.approveModDownload)
+    if ok then
+      logInfo("Approved BeamMP server mod download.")
+      return { ok = true }
+    end
+    logWarn("MPCoreNetwork.approveModDownload failed: " .. tostring(err))
+    return { ok = false, error = tostring(err) }
+  end
+  return {
+    ok = false,
+    error = "BeamMP approveModDownload indisponível.",
   }
 end
 

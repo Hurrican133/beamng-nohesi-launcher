@@ -43,8 +43,8 @@ local C = {
   CORRIDOR_LOCK_AWARENESS = 0.05,
 
   DUSK_TOD_MARGIN = 0.04,
-  FOG_LIGHT_THRESHOLD = 0.002,
-  TUNNEL_RAY_DIST_M = 25.0,
+  FOG_LIGHT_THRESHOLD = 0.0055,
+  LANE_HYSTERESIS = 0.05,
 }
 
 local STYLE_PROFILES = {
@@ -180,6 +180,7 @@ local rt = {
   isActive = false,
   varsNeedReapply = false,
   lastCfg = nil,
+  scratchPlayerVelDir = { x = 0, y = 1 },
 }
 
 -- ============================================================================
@@ -238,7 +239,7 @@ end
 
 local function queueVehLua(veh, cmd)
   if veh and type(veh.queueLuaCommand) == "function" and type(cmd) == "string" then
-    pcall(function() veh:queueLuaCommand(cmd) end)
+    pcall(veh.queueLuaCommand, veh, cmd)
   end
 end
 
@@ -272,7 +273,7 @@ local function getObjSpeedMps(obj)
   end
   local vel = obj.vel
   if type(vel.length) == "function" then
-    local ok, len = pcall(function() return vel:length() end)
+    local ok, len = pcall(vel.length, vel)
     if ok and type(len) == "number" then
       return len
     end
@@ -600,11 +601,9 @@ local function buildCuratedVehGroup(effectiveCount, useSimple, policeEnabled)
     end
   end
 
+  -- v3.8.0: Keep extraPool = 0 so active=N spawns pool=N (saves ~350-450 MB RAM/VRAM on 15-16 GB / 4-8 GB systems)
   local extraPool = 0
-  if useSimple and totalUnique >= effectiveCount then
-    extraPool = math.min(4, math.max(0, totalUnique - (effectiveCount - policeCount)))
-  end
-  local poolCount = effectiveCount + extraPool
+  local poolCount = effectiveCount
 
   local activeCivCount = math.max(0, effectiveCount - policeCount)
   local totalCivNeeded = activeCivCount + extraPool
@@ -857,11 +856,11 @@ local function neutralizeRoadRage(tv, veh, style, isPolice)
   local rState = tv.role.state
   if rState == "follow" or rState == "flee" or rState == "chase" then
     if type(tv.role.resetAction) == "function" then
-      pcall(function() tv.role:resetAction() end)
+      pcall(tv.role.resetAction, tv.role)
     end
     tv.role.state = "none"
     if type(tv.setAiMode) == "function" then
-      pcall(function() tv:setAiMode("traffic") end)
+      pcall(tv.setAiMode, tv, "traffic")
     end
     if veh then
       queueVehLua(veh, string.format(
@@ -882,6 +881,7 @@ local function initTrackedVehicle(vehId, tv, veh, style, isPolice, curSpeed)
     lastTargetMps = nil,
     lastTargetAgg = nil,
     lastStyleId = style.id,
+    laneTier = "mid",
     stuckTimer = 0,
     hazardOn = false,
     hazardHoldTimer = 0,
@@ -931,14 +931,13 @@ local function recycleVehicleAhead(vehId, tv, baseMps, playerPos, playerVelDir, 
   local effectiveMaxRecycle = (type(maxRecycleDist) == "number" and maxRecycleDist > 80.0)
     and maxRecycleDist
     or C.BASE_MAX_DIST_M
-  local spawnMaxDist = math.max(95.0, math.min(480.0, effectiveMaxRecycle * 0.88))
-  local targetDistCap = math.min(spawnMaxDist - 10.0, math.max(85.0, effectiveMaxRecycle * 0.72))
-  local rawMinDist = clamp((playerSpeed or 0) * 3.5, 110.0, 260.0)
-  local minDist = math.min(rawMinDist, math.max(65.0, targetDistCap - 20.0))
-  local targetDist = clamp(math.max(minDist + 15.0, targetDistCap), minDist + 10.0, targetDistCap)
-  if targetDist > spawnMaxDist then
-    targetDist = spawnMaxDist
-  end
+  -- Never shrink recycle bubble below minDist=165m / targetDist=220m so recycled AI cars
+  -- spread smoothly ahead instead of bunching tightly right in front of the player's bumper.
+  local spawnMaxDist = math.max(300.0, math.min(480.0, effectiveMaxRecycle * 0.92))
+  local minDist = clamp((playerSpeed or 0) * 3.5, 165.0, 260.0)
+  minDist = math.min(minDist, spawnMaxDist - 60.0)
+  local desiredTarget = math.max(220.0, minDist + 45.0, effectiveMaxRecycle * 0.76)
+  local targetDist = clamp(desiredTarget, 220.0, spawnMaxDist - 15.0)
 
   local startPosVec = nil
   local searchDirVec = nil
@@ -1118,16 +1117,6 @@ local function evaluateWorldLightNeeds()
   return isNight, isDuskOrDawn, isRainOrFog
 end
 
-local function isVehicleInTunnel(pos)
-  if not pos or type(castRayStatic) ~= "function" or type(vec3) ~= "function" then
-    return false
-  end
-  local origin = vec3(pos.x, pos.y, pos.z + 1.0)
-  local upDir = vec3(0, 0, 1)
-  local okRay, dist = pcall(castRayStatic, origin, upDir, C.TUNNEL_RAY_DIST_M)
-  return okRay and type(dist) == "number" and dist < C.TUNNEL_RAY_DIST_M
-end
-
 -- ============================================================================
 -- Public API
 -- ============================================================================
@@ -1247,9 +1236,22 @@ function M.spawnTraffic(cfg)
     return false, 0
   end
 
-  local useSimple = (cfg and cfg.simpleTrafficVehicles == true)
+  local cfgSimpleExplicitFalse = (type(cfg) == "table" and cfg.simpleTrafficVehicles == false)
+  local cfgWantsSimple = not cfgSimpleExplicitFalse
+  local existingSimple = false
+  if type(settings) == "table" and type(settings.getValue) == "function" then
+    local okSimple, curSimple = pcall(settings.getValue, "trafficSimpleVehicles")
+    if okSimple and curSimple == true then
+      existingSimple = true
+    end
+  end
+
+  -- Respect existing trafficSimpleVehicles=true (never overwrite true -> false); default to true unless explicitly false.
+  local useSimple = cfgWantsSimple or existingSimple
   if perf and type(perf.shouldUseSimpleTraffic) == "function" then
-    useSimple = perf.shouldUseSimpleTraffic(cfg and cfg.simpleTrafficVehicles)
+    if perf.shouldUseSimpleTraffic(cfgWantsSimple) then
+      useSimple = true
+    end
   end
 
   if perf and type(perf.ensureBackup) == "function" then
@@ -1257,7 +1259,15 @@ function M.spawnTraffic(cfg)
   end
 
   if type(settings) == "table" and type(settings.setValue) == "function" then
-    pcall(settings.setValue, "trafficSimpleVehicles", useSimple)
+    if useSimple or not existingSimple then
+      pcall(settings.setValue, "trafficSimpleVehicles", useSimple)
+    end
+    -- BeamNG v0.41 gameplay/traffic.lua reads settings.getValue("enableSeatOccupants", true)
+    -- to show/hide "traffic_passenger" meshes inside simple_traffic vehicles.
+    pcall(settings.setValue, "enableSeatOccupants", false)
+    if gameplay_traffic and type(gameplay_traffic.onSettingsChanged) == "function" then
+      pcall(gameplay_traffic.onSettingsChanged)
+    end
   end
 
   local useModern = (cfg == nil) or (cfg.modernTrafficFleet ~= false)
@@ -1380,7 +1390,7 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
   if perf and type(perf.getRecycleFactor) == "function" then
     recycleFactor = tonumber(perf.getRecycleFactor()) or 1.0
   end
-  local maxDist = C.BASE_MAX_DIST_M * recycleFactor
+  local maxDist = math.max(320.0, C.BASE_MAX_DIST_M * recycleFactor)
   local maxDistSq = maxDist * maxDist
   local behindThresh = -C.BASE_BEHIND_DIST_M * recycleFactor
 
@@ -1399,7 +1409,9 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
     pDirX, pDirY = normalize2D(tonumber(playerDir.x) or 0, tonumber(playerDir.y) or 1)
   end
   local pRightX, pRightY = pDirY, -pDirX -- horizontal dirVec x (0, 0, 1)
-  local playerVelDir = { x = pDirX, y = pDirY }
+  local playerVelDir = rt.scratchPlayerVelDir
+  playerVelDir.x = pDirX
+  playerVelDir.y = pDirY
 
   -- Snapshot active AI traffic once for O(N) clearance and lane checks
   local aiSnap = {}
@@ -1416,7 +1428,7 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
 
         local isObjActive = true
         if be and type(be.getObjectActive) == "function" then
-          local okAct, act = pcall(function() return be:getObjectActive(vehId) end)
+          local okAct, act = pcall(be.getObjectActive, be, vehId)
           if okAct and act == false then
             isObjActive = false
           end
@@ -1472,6 +1484,9 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
   if doSlow and signalsOn then
     envIsNight, envIsDuskOrDawn, envIsRainOrFog = evaluateWorldLightNeeds()
   end
+
+  -- Cap recycling to at most 1 vehicle per tick (pick longest-stuck/wrecked or furthest-behind first)
+  local bestRecycle = nil
 
   -- ==========================================================================
   -- Per-Vehicle Supervisor Pass (0.25s Fast + 1.5s Slow)
@@ -1611,7 +1626,7 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
 
     -- 5. Fast Anti-Jam Crash / Stuck Clearing (~4.2s) WITH Rolling-Speed Respawn
     -- Respects red lights, stop signs, and vehicles queued behind a lead car at a city signal!
-    local recycledNow = false
+    local queuedForRecycle = false
     if recycleOn then
       local isWrecked = (snap.damage > C.CRASH_CLEAR_DAMAGE)
       local queuedAtSignal = isQueuedAtCitySignal(vehId, laneInfo, aiSnap)
@@ -1627,7 +1642,14 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
 
         local behindQuick = (px ~= nil) and (longDist < C.FAST_BEHIND_STUCK_M)
         if tr.stuckTimer >= C.STUCK_CLEAR_SEC or (behindQuick and (isWrecked or tr.stuckTimer >= 0.75)) then
-          recycledNow = recycleVehicleAhead(vehId, tv, baseMps, playerPos, playerVelDir, playerSpeed, maxDist)
+          local lastRec = rt.recycleCooldowns[vehId]
+          if not lastRec or (rt.simClock - lastRec) >= C.RECYCLE_COOLDOWN_SEC then
+            local prio = 10000.0 + (isWrecked and 5000.0 or 0.0) + (tr.stuckTimer or 0) * 100.0 - longDist
+            if not bestRecycle or prio > bestRecycle.priority then
+              bestRecycle = { vehId = vehId, tv = tv, priority = prio }
+            end
+            queuedForRecycle = true
+          end
         end
       else
         tr.stuckTimer = 0
@@ -1637,7 +1659,7 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
     -- ========================================================================
     -- 1.5s Slow Pass: Lane Discipline, Night Spawn Guard, Headlights, Lane-Change Eval, Range Recycle
     -- ========================================================================
-    if doSlow and not recycledNow then
+    if doSlow and not queuedForRecycle then
       -- Guard night spawnValue against vehicle.lua:627's *0.25 multiplier
       if type(tv.respawn) == "table" then
         if (tonumber(tv.respawn.spawnValue) or 0) < 1.4 then
@@ -1660,16 +1682,42 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
       end
 
       -- Physical-Lane Speed Discipline (RHD Shutoko C1 + LHD WCUSA/Italy Auto-Aware)
+      -- Includes +/-0.05 hysteresis around 0.34 / 0.66 lane boundaries to eliminate 1.5s IPC oscillation.
       local targetMps = baseMps * style.midMult
       if varianceOn and not policePursuit then
-        local tierMult, tierAgg
+        local laneTier = tr.laneTier or "mid"
         if laneInfo.sameDirLanes <= 1 then
-          tierMult = style.midMult
-          tierAgg = style.midAgg
-        elseif laneInfo.laneFrac < 0.34 then
+          laneTier = "mid"
+        else
+          local lf = laneInfo.laneFrac
+          local h = C.LANE_HYSTERESIS
+          if laneTier == "outer" then
+            if lf > (0.66 + h) then
+              laneTier = "inner"
+            elseif lf > (0.34 + h) then
+              laneTier = "mid"
+            end
+          elseif laneTier == "inner" then
+            if lf < (0.34 - h) then
+              laneTier = "outer"
+            elseif lf < (0.66 - h) then
+              laneTier = "mid"
+            end
+          else
+            if lf < 0.34 then
+              laneTier = "outer"
+            elseif lf > 0.66 then
+              laneTier = "inner"
+            end
+          end
+        end
+        tr.laneTier = laneTier
+
+        local tierMult, tierAgg
+        if laneTier == "outer" then
           tierMult = style.outerMult
           tierAgg = style.outerAgg
-        elseif laneInfo.laneFrac > 0.66 then
+        elseif laneTier == "inner" then
           tierMult = style.innerMult
           tierAgg = style.innerAgg
         else
@@ -1703,13 +1751,11 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
         end
       end
 
-      -- Automatic Headlights + Taillights (Night / Dusk-Dawn / Rain / Fog / 25m Tunnel)
-      -- NOTE: Only set tv.headlights = true when envIsNight is true! For daytime tall tunnels (11-25m),
-      -- rain, fog, or dusk/dawn, keep tv.headlights = false so vanilla vehicle.lua:694-709 (whose 10m
-      -- raycast misses tall Shutoko tunnels/decks) NEVER fights and turns headlights off every 0.25s.
+      -- Automatic Headlights + Taillights (Night / Dusk-Dawn / Real Rain / Heavy Weather Fog)
+      -- Daytime tunnel raycasts are intentionally disabled so highway gantries/overpasses on Shutoko C1
+      -- NEVER blast 15-30 dynamic AI spotlights in broad daylight; state guards eliminate 1.5s IPC spam.
       if signalsOn then
-        local inTunnel = isVehicleInTunnel(obj.pos)
-        local needDayForced = (not envIsNight) and (inTunnel or envIsDuskOrDawn or envIsRainOrFog)
+        local needDayForced = (not envIsNight) and (envIsDuskOrDawn or envIsRainOrFog)
 
         if envIsNight then
           if tr.lightsMode ~= "night" or not tv.headlights then
@@ -1719,19 +1765,24 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
             tr.lightsMode = "night"
           end
         elseif needDayForced then
-          if type(tv.queuedFuncs) == "table" then
+          if tr.lightsMode ~= "day_forced" then
+            if type(tv.queuedFuncs) == "table" then
+              tv.queuedFuncs.headlights = nil
+            end
+            queueVehLua(veh, 'electrics.setLightsState(1)')
+            tv.headlights = false
+            tr.lightsForced = true
+            tr.lightsMode = "day_forced"
+          end
+        else
+          if type(tv.queuedFuncs) == "table" and tv.queuedFuncs.headlights ~= nil then
             tv.queuedFuncs.headlights = nil
           end
-          queueVehLua(veh, 'electrics.setLightsState(1)')
-          tv.headlights = false
-          tr.lightsForced = true
-          tr.lightsMode = "day_forced"
-        else
-          if tr.lightsForced then
+          if tr.lightsMode ~= "day_off" or tr.lightsForced then
             queueVehLua(veh, 'electrics.setLightsState(0)')
             tv.headlights = false
             tr.lightsForced = false
-            tr.lightsMode = "none"
+            tr.lightsMode = "day_off"
           end
         end
       end
@@ -1797,11 +1848,21 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
         end
       end
 
-      -- Far-behind or out-of-range highway recycling (rolling-speed ahead respawn)
+      -- Far-behind or out-of-range highway recycling candidate (capped to max 1 vehicle per tick below)
       if recycleOn and px and (longDist < behindThresh or distSq > maxDistSq) then
-        recycleVehicleAhead(vehId, tv, baseMps, playerPos, playerVelDir, playerSpeed, maxDist)
+        local lastRec = rt.recycleCooldowns[vehId]
+        if not lastRec or (rt.simClock - lastRec) >= C.RECYCLE_COOLDOWN_SEC then
+          local prio = math.max(-longDist, math.sqrt(distSq))
+          if not bestRecycle or prio > bestRecycle.priority then
+            bestRecycle = { vehId = vehId, tv = tv, priority = prio }
+          end
+        end
       end
     end
+  end
+
+  if bestRecycle then
+    recycleVehicleAhead(bestRecycle.vehId, bestRecycle.tv, baseMps, playerPos, playerVelDir, playerSpeed, maxDist)
   end
 
   -- Prune tracking tables for despawned traffic IDs

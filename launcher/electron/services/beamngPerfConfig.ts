@@ -65,10 +65,23 @@ const ULTRA_FPS_GRAPHICS_PATCH: Record<string, string | number | boolean> = {
 };
 
 // Verified BeamNG.drive v0.41 cloud traffic keys (settings/cloud/settings.json).
+// Verified against BeamNG.drive settings/defaults.json & lua/ge/extensions/gameplay/traffic.lua.
 const CLOUD_TRAFFIC_PATCH: Record<string, string | number | boolean> = {
   trafficSimpleVehicles: true,
   trafficEnableSwitching: false,
+  enableSeatOccupants: false,
 };
+
+// Obsolete BeamNG v0.3x local settings keys that emit "Unrecognized setting name" warnings in v0.41.
+const OBSOLETE_LOCAL_SETTINGS_KEYS = [
+  'GraphicDynReflection',
+  'PostFXSSAO',
+] as const;
+
+function selectPreferredAntialiasType(hwInfo: HardwareInfo | null | undefined): 'dlss' | 'fsr3' {
+  const gpuName = String(hwInfo?.gpuName || '');
+  return /\brtx\b/i.test(gpuName) ? 'dlss' : 'fsr3';
+}
 
 function getSettingsPaths(beamngUserDir: string): {
   settingsDir: string;
@@ -276,13 +289,19 @@ export function applyPreLaunchPerfProfile(
     }
 
     // Merge verified v0.41 local graphics keys into settings/settings.json
+    // Use NVIDIA DLSS on RTX GPUs (Tensor Cores, lower shader/VRAM pressure) and FSR 3 on GTX/AMD/Intel.
     const graphicsPatch =
       resolvedProfile === 'ultra_fps' ? ULTRA_FPS_GRAPHICS_PATCH : BALANCED_70_GRAPHICS_PATCH;
+    const preferredAaType = selectPreferredAntialiasType(hwInfo);
     const currentLocal = readJsonObject(localSettingsPath);
     const mergedLocal: Record<string, unknown> = {
       ...currentLocal,
       ...graphicsPatch,
+      GraphicAntialiasType: preferredAaType,
     };
+    for (const obsoleteKey of OBSOLETE_LOCAL_SETTINGS_KEYS) {
+      delete mergedLocal[obsoleteKey];
+    }
     writeTextAtomic(localSettingsPath, JSON.stringify(mergedLocal, null, 2) + '\n');
 
     // Merge verified v0.41 cloud traffic keys into settings/cloud/settings.json

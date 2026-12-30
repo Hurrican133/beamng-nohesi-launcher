@@ -1,12 +1,13 @@
--- NoHesi v3.3.0 - Hardware-Aware 70+ FPS Performance Engine (BeamNG.drive v0.41 Client GE Lua)
+-- NoHesi v3.8.0 - Hardware-Aware 70+ FPS Performance Engine (BeamNG.drive v0.41 Client GE Lua)
 -- Per-player ONLY: never pushes graphics settings to other players or the server.
 -- Features:
 --   * Automatic hardware & live VRAM detection (core_hardwareinfo + Engine.Render.getMemoryInfo)
 --   * 4 performance profiles: auto | quality | balanced_70 | ultra_fps
---   * 100% BeamNG v0.41 verified instant-safe settings (zero runtime texture/lighting stalls)
---   * Shutoko C1 scene pass: hides Forest_1/hide_forest godrays (+ night flip guard),
---     caps ClusterShading local light shadows across 10,594 lights, scales visibleDistance & fog
---   * 3-tier adaptive escalation & smooth de-escalation targeting 30..144 FPS (default 70)
+--   * 100% BeamNG v0.41 verified instant-safe settings (zero runtime texture/lighting/upscaler stalls)
+--   * All-map ClusterShading local light shadow suppression (+ 5s guard against C1 mainlevel.lua)
+--   * Shutoko C1 scene pass: hides Forest_1/hide_forest godrays (+ night flip guard)
+--   * Profile-locked upscaling (auto DLSS on RTX GPUs, FSR 3 on GTX/AMD/Intel) — never bounced mid-drive
+--   * 3-tier adaptive escalation & smooth de-escalation targeting 30..144 FPS (default 70), paused in menus
 --   * Full backup before first modification & lossless 1-click restoration
 
 local M = {}
@@ -25,6 +26,17 @@ local VRAM_EMERGENCY_TRIGGER_SEC = 2.0
 local DEESCALATE_TRIGGER_SEC = 10.0
 local VRAM_POLL_INTERVAL_SEC = 2.0
 local C1_FOREST_GUARD_INTERVAL_SEC = 3.0
+local CLUSTER_GUARD_INTERVAL_SEC = 5.0
+
+local PAUSE_ROUTE_KEYWORDS = {
+  "nohesios",
+  "nohesioptions",
+  "nohesimain",
+  "pause",
+  "menu",
+  "options",
+  "radial",
+}
 
 local TARGET_FPS_MIN = 30
 local TARGET_FPS_MAX = 144
@@ -68,6 +80,7 @@ local MANAGED_KEYS = {
   "vsync",
   "trafficSimpleVehicles",
   "trafficEnableSwitching",
+  "enableSeatOccupants",
 }
 
 local DEFAULT_PERF = {
@@ -125,6 +138,7 @@ local rt = {
   warmupTimer = WARMUP_SEC,
   vramPollTimer = 0,
   c1ForestTimer = 0,
+  clusterGuardTimer = 0,
 }
 
 -- ============================================================================
@@ -236,12 +250,61 @@ local function safeSetSetting(key, val)
   if cur == val then
     return true
   end
+  if type(cur) == "number" and type(val) == "number" and math.abs(cur - val) < 1e-4 then
+    return true
+  end
   local ok, err = pcall(settings.setValue, key, val)
   if not ok then
     logWarn("settings.setValue(" .. tostring(key) .. ") failed: " .. tostring(err))
     return false
   end
   return true
+end
+
+local function getCurrentUiRouteName()
+  local router = (type(extensions) == "table" and type(extensions.ui_router) == "table") and extensions.ui_router
+    or (type(ui_router) == "table" and ui_router or nil)
+  if not router or type(router.getCurrent) ~= "function" then
+    return nil
+  end
+  local ok, cur = pcall(router.getCurrent)
+  if not ok or cur == nil then
+    return nil
+  end
+  if type(cur) == "string" then
+    return cur
+  end
+  if type(cur) == "table" then
+    if type(cur.resolved) == "table" and type(cur.resolved.name) == "string" then
+      return cur.resolved.name
+    end
+    if type(cur.name) == "string" then
+      return cur.name
+    end
+  end
+  return nil
+end
+
+local function isMenuOrPauseActive()
+  local routeName = getCurrentUiRouteName()
+  if type(routeName) == "string" and routeName ~= "" then
+    local low = routeName:lower()
+    if low == "play" then
+      return false
+    end
+    for i = 1, #PAUSE_ROUTE_KEYWORDS do
+      if low:find(PAUSE_ROUTE_KEYWORDS[i], 1, true) then
+        return true
+      end
+    end
+  end
+  if type(simTimeAuthority) == "table" and type(simTimeAuthority.getPause) == "function" then
+    local ok, paused = pcall(simTimeAuthority.getPause)
+    if ok and paused == true then
+      return true
+    end
+  end
+  return false
 end
 
 -- ============================================================================
@@ -402,13 +465,65 @@ local function resolveProfile()
   return "balanced_70"
 end
 
-local function canUseFsr3()
+local function isNvidiaRtxGpu()
+  local name = tostring(hw.gpuName or ""):lower()
+  if name == "" then
+    return false
+  end
+  return name:find("%f[%w]rtx%f[%W]") ~= nil
+end
+
+local function canUseTemporalUpscaling()
   local adapter = hw.adapterType or ""
   if adapter ~= "Vulkan" and adapter ~= "Direct3D12" then
     return false
   end
   local lighting = safeGetSetting("GraphicLightingQuality")
   return lighting ~= "Lowest"
+end
+
+local function isRenderViewUpscaleQueryReady()
+  if not (RenderView and type(RenderView.isUpscaleModeAvailable) == "function") then
+    return false
+  end
+  local ok, fxaaAvail = pcall(RenderView.isUpscaleModeAvailable, 8) -- UpscaleMode::FXAA = 8
+  return ok and fxaaAvail == true
+end
+
+local function canUseDlss()
+  if not canUseTemporalUpscaling() then
+    return false
+  end
+  if isRenderViewUpscaleQueryReady() then
+    local ok, avail = pcall(RenderView.isUpscaleModeAvailable, 1) -- UpscaleMode::DLSS = 1
+    if ok then
+      return avail == true
+    end
+  end
+  return isNvidiaRtxGpu()
+end
+
+local function canUseFsr3()
+  if not canUseTemporalUpscaling() then
+    return false
+  end
+  if isRenderViewUpscaleQueryReady() then
+    local ok, avail = pcall(RenderView.isUpscaleModeAvailable, 2) -- UpscaleMode::FSR3 = 2
+    if ok then
+      return avail == true
+    end
+  end
+  return true
+end
+
+local function selectPreferredUpscaler()
+  if canUseDlss() then
+    return "dlss"
+  end
+  if canUseFsr3() then
+    return "fsr3"
+  end
+  return "fxaa"
 end
 
 -- ============================================================================
@@ -744,6 +859,19 @@ local function restoreClusterShadingFromBackup()
   end
 end
 
+local function applyClusterShadingOptimizations(levelTier)
+  if ClusterShading == nil then
+    return
+  end
+  local minScreen = (levelTier >= 2) and 0.10 or 0.07
+  pcall(function()
+    ClusterShading.shadowMaxCasters = 0
+    ClusterShading.shadowBubble = 0.0
+    ClusterShading.lightFlares = false
+    ClusterShading.minLightScreenSize = minScreen
+  end)
+end
+
 local function applySceneOptimizations(levelTier)
   if not isInMission() then
     if levelTier <= 0 then
@@ -774,13 +902,14 @@ local function applySceneOptimizations(levelTier)
   backupSceneState()
 
   local visCap = 1300
-  local fogMin = 0.0014
+  local fogMin = 0.0012
   if levelTier == 2 then
     visCap = 950
-    fogMin = 0.0017
+    fogMin = 0.0014
   elseif levelTier >= 3 then
     visCap = 700
-    fogMin = 0.0021
+    -- Strictly capped <= 0.0016 (well below traffic.lua's 0.0055 fog headlight threshold)
+    fogMin = 0.0016
   end
 
   local levelInfo = findLevelInfo()
@@ -795,17 +924,13 @@ local function applySceneOptimizations(levelTier)
     pcall(env.setFogDensity, math.max(origFog, fogMin))
   end
 
+  -- Shutoko C1 specific godray suppression (Forest_1 / hide_forest)
   if isShutokoC1() then
     setShutokoGodraysHidden(true)
-    if ClusterShading ~= nil then
-      pcall(function()
-        ClusterShading.shadowMaxCasters = 0
-        ClusterShading.minLightScreenSize = 0.045
-        ClusterShading.lightFlares = false
-        ClusterShading.shadowBubble = 0.0
-      end)
-    end
   end
+
+  -- Disable AI dynamic spotlight shadows & flares on ALL maps (runs after GraphicClusteredQuality changes)
+  applyClusterShadingOptimizations(levelTier)
 end
 
 -- ============================================================================
@@ -814,6 +939,10 @@ end
 
 local function applyBaseBalancedSettings()
   ensureBackup()
+  if isInMission() then
+    -- Capture original ClusterShading before GraphicClusteredQuality="Lowest" modifies it
+    backupSceneState()
+  end
   rt.hasModifiedGraphics = true
 
   safeSetSetting("GraphicDynReflectionQuality", "Disabled")
@@ -838,31 +967,30 @@ local function applyBaseBalancedSettings()
   safeSetSetting("SkipGenerateLicencePlate", true)
   safeSetSetting("trafficSimpleVehicles", true)
   safeSetSetting("trafficEnableSwitching", false)
+  safeSetSetting("enableSeatOccupants", false)
   safeSetSetting("vsync", false)
 end
 
-local function restoreUpscalingFromBackup()
-  if not hasValidBackup() then
-    return
+-- Applied ONLY once when a profile is explicitly initialized/switched — NEVER bounced between
+-- adaptive tiers during gameplay (avoids Vulkan GPU drain / FSR 3 recreation VRAM leak).
+local function applyUpscalingForProfile(resolvedProfile)
+  ensureBackup()
+  rt.hasModifiedGraphics = true
+
+  local aaMode = selectPreferredUpscaler()
+  local scale = (resolvedProfile == "ultra_fps") and 0.588 or 0.75
+  safeSetSetting("GraphicAntialiasType", aaMode)
+  if aaMode == "dlss" or aaMode == "fsr3" then
+    safeSetSetting("GraphicUpscalingQuality", scale)
+    safeSetSetting("GraphicUpscalingSharpness", 0.35)
   end
-  local keys = backupData.keys
-  if keys.GraphicAntialiasType ~= nil then
-    safeSetSetting("GraphicAntialiasType", keys.GraphicAntialiasType)
-  end
-  if keys.GraphicUpscalingQuality ~= nil then
-    safeSetSetting("GraphicUpscalingQuality", keys.GraphicUpscalingQuality)
-  end
-  if keys.GraphicUpscalingSharpness ~= nil then
-    safeSetSetting("GraphicUpscalingSharpness", keys.GraphicUpscalingSharpness)
-  end
+  logInfo(string.format("Locked profile upscaling (profile=%s, AA=%s, scale=%.3f)",
+    tostring(resolvedProfile), tostring(aaMode), scale))
 end
 
-local function applyTier1(restoreUpscaling, showToast)
+local function applyTier1(showToast)
   applyBaseBalancedSettings()
-  if restoreUpscaling then
-    restoreUpscalingFromBackup()
-  end
-  -- Scene pass runs AFTER GraphicClusteredQuality="Lowest" so ClusterShading.shadowMaxCasters=0 sticks on C1
+  -- Scene pass runs AFTER GraphicClusteredQuality="Lowest" so ClusterShading.shadowMaxCasters=0 sticks on all maps
   applySceneOptimizations(1)
 
   rt.boostTier = 1
@@ -871,8 +999,9 @@ local function applyTier1(restoreUpscaling, showToast)
   rt.heavyFpsTimer = 0
   rt.vramEmergencyTimer = 0
   rt.highFpsTimer = 0
+  rt.clusterGuardTimer = 0
 
-  logInfo(string.format("Applied Boost Tier 1 (profile=%s, EMA=%.1f, target=%d, C1=%s)",
+  logInfo(string.format("Applied Boost Tier 1 (profile=%s, vis=1300, minLight=0.07, EMA=%.1f, target=%d, C1=%s)",
     resolveProfile(), rt.emaFps, perfCfg.targetFps, tostring(isShutokoC1())))
   if showToast then
     showUiMessage("[NoHesi 70+ FPS] Otimização equilibrada ativa", 4, "nohesi_perf", "info")
@@ -882,10 +1011,8 @@ end
 local function applyTier2(showToast)
   applyBaseBalancedSettings()
 
-  local aaMode = canUseFsr3() and "fsr3" or "fxaa"
-  safeSetSetting("GraphicAntialiasType", aaMode)
-  safeSetSetting("GraphicUpscalingQuality", 0.75)
-  safeSetSetting("GraphicUpscalingSharpness", 0.35)
+  -- Zero-stall adaptive step: disable shadows & tighten visibleDistance/ClusterShading without touching upscaling
+  safeSetSetting("GraphicShadowsQuality", "Disabled")
 
   applySceneOptimizations(2)
 
@@ -895,11 +1022,12 @@ local function applyTier2(showToast)
   rt.heavyFpsTimer = 0
   rt.vramEmergencyTimer = 0
   rt.highFpsTimer = 0
+  rt.clusterGuardTimer = 0
 
-  logInfo(string.format("Applied Boost Tier 2 (AA=%s @ 0.75, vis=950, EMA=%.1f, target=%d)",
-    aaMode, rt.emaFps, perfCfg.targetFps))
+  logInfo(string.format("Applied Boost Tier 2 (shadows=Disabled, vis=950, minLight=0.10, EMA=%.1f, target=%d)",
+    rt.emaFps, perfCfg.targetFps))
   if showToast then
-    showUiMessage("[NoHesi Boost N2] Upscaling adaptativo ativo (" .. string.upper(aaMode) .. ")", 4, "nohesi_perf", "info")
+    showUiMessage("[NoHesi Boost N2] Otimização adaptativa ativa", 4, "nohesi_perf", "info")
   end
 end
 
@@ -909,12 +1037,6 @@ local function applyTier3(isUltraBaseline, showToast)
   safeSetSetting("GraphicMeshQuality", "Lowest")
   safeSetSetting("GraphicShadowsQuality", "Disabled")
 
-  local aaMode = canUseFsr3() and "fsr3" or "fxaa"
-  local scale = isUltraBaseline and 0.667 or 0.588
-  safeSetSetting("GraphicAntialiasType", aaMode)
-  safeSetSetting("GraphicUpscalingQuality", scale)
-  safeSetSetting("GraphicUpscalingSharpness", 0.35)
-
   applySceneOptimizations(3)
 
   rt.boostTier = 3
@@ -923,9 +1045,10 @@ local function applyTier3(isUltraBaseline, showToast)
   rt.heavyFpsTimer = 0
   rt.vramEmergencyTimer = 0
   rt.highFpsTimer = 0
+  rt.clusterGuardTimer = 0
 
-  logInfo(string.format("Applied Boost Tier 3 (ultraBaseline=%s, AA=%s @ %.3f, vis=700, EMA=%.1f, VRAM=%d MB)",
-    tostring(isUltraBaseline), aaMode, scale, rt.emaFps, hw.vramAvailableMB))
+  logInfo(string.format("Applied Boost Tier 3 (ultraBaseline=%s, mesh=Lowest, shadows=Disabled, vis=700, fog<=0.0016, minLight=0.10, EMA=%.1f, VRAM=%d MB)",
+    tostring(isUltraBaseline), rt.emaFps, hw.vramAvailableMB))
   if showToast then
     local msg = isUltraBaseline
       and "[NoHesi Ultra FPS] Modo máxima fluidez ativo"
@@ -976,8 +1099,10 @@ local function applyResolvedProfile(showToast)
       showUiMessage("[NoHesi] Perfil Qualidade ativo (gráficos originais)", 4, "nohesi_perf", "info")
     end
   elseif resolved == "balanced_70" then
-    applyTier1(rt.boostTier > 1, showToast)
+    applyUpscalingForProfile("balanced_70")
+    applyTier1(showToast)
   elseif resolved == "ultra_fps" then
+    applyUpscalingForProfile("ultra_fps")
     applyTier3(true, showToast)
   end
 end
@@ -999,6 +1124,7 @@ function M.onMissionLoaded()
   rt.highFpsTimer = 0
   rt.vramPollTimer = 0
   rt.c1ForestTimer = 0
+  rt.clusterGuardTimer = 0
   resetSceneBackup()
 
   loadLocalPerf()
@@ -1022,11 +1148,37 @@ function M.onMissionUnloaded()
   rt.highFpsTimer = 0
   rt.vramPollTimer = 0
   rt.c1ForestTimer = 0
+  rt.clusterGuardTimer = 0
   resetSceneBackup()
 end
 
-function M.update(dtReal)
+function M.update(dtReal, dtSim)
   if type(dtReal) ~= "number" or dtReal <= 0 or dtReal > 0.5 then
+    return
+  end
+
+  -- Periodic scene guards while in-mission:
+  --   * Shutoko C1 Forest_1 godray guard (~3s) against mainlevel.lua night flip
+  --   * All-map ClusterShading shadow guard (~5s) so C1 mainlevel.lua / engine never re-enables local shadows
+  if rt.inMission and rt.boostTier >= 1 then
+    if isShutokoC1() then
+      rt.c1ForestTimer = rt.c1ForestTimer + dtReal
+      if rt.c1ForestTimer >= C1_FOREST_GUARD_INTERVAL_SEC then
+        rt.c1ForestTimer = 0
+        setShutokoGodraysHidden(true)
+      end
+    end
+
+    rt.clusterGuardTimer = rt.clusterGuardTimer + dtReal
+    if rt.clusterGuardTimer >= CLUSTER_GUARD_INTERVAL_SEC then
+      rt.clusterGuardTimer = 0
+      applyClusterShadingOptimizations(rt.boostTier)
+    end
+  end
+
+  -- Pause adaptive FPS sampling & tier transitions when simulation is paused or a menu/pause UI route is active
+  if (dtSim ~= nil and (type(dtSim) ~= "number" or dtSim <= 0)) or isMenuOrPauseActive() then
+    rt.highFpsTimer = 0
     return
   end
 
@@ -1042,15 +1194,6 @@ function M.update(dtReal)
   if rt.vramPollTimer >= VRAM_POLL_INTERVAL_SEC then
     rt.vramPollTimer = 0
     sampleLiveVram()
-  end
-
-  -- Periodic Shutoko C1 Forest_1 godray guard (~3s) against mainlevel.lua night flip
-  if rt.boostTier >= 1 and isShutokoC1() then
-    rt.c1ForestTimer = rt.c1ForestTimer + dtReal
-    if rt.c1ForestTimer >= C1_FOREST_GUARD_INTERVAL_SEC then
-      rt.c1ForestTimer = 0
-      setShutokoGodraysHidden(true)
-    end
   end
 
   if rt.warmupTimer > 0 then
@@ -1120,7 +1263,7 @@ function M.update(dtReal)
         if nextTier == 2 then
           applyTier2(false)
         else
-          applyTier1(true, false)
+          applyTier1(false)
         end
         rt.tierCooldown = DEESCALATE_COOLDOWN_SEC
         logInfo(string.format("De-escalated Boost Tier -> %d (EMA=%.1f, VRAM=%d MB)", nextTier, rt.emaFps, hw.vramAvailableMB))
@@ -1344,7 +1487,7 @@ function M.onExtensionLoaded()
   detectHardware(true)
   rt.warmupTimer = WARMUP_SEC
   logInfo(string.format(
-    "NoHesi v3.3.0 perf engine loaded (profile=%s -> %s, adaptive=%s, target=%d FPS).",
+    "NoHesi v3.8.0 perf engine loaded (profile=%s -> %s, adaptive=%s, target=%d FPS).",
     tostring(perfCfg.perfProfile),
     tostring(resolveProfile()),
     tostring(perfCfg.adaptiveFpsEnabled),
@@ -1363,7 +1506,7 @@ function M.onExtensionUnloaded()
   resetSceneBackup()
   rt.inMission = false
   rt.missionApplied = false
-  logInfo("NoHesi v3.7.0 perf engine unloaded (scene & graphics restored).")
+  logInfo("NoHesi v3.8.0 perf engine unloaded (scene & graphics restored).")
 end
 
 function M.onWorldReadyState(readyState)

@@ -13,9 +13,11 @@ local C = {
   HUD_INTERVAL_NORMAL = 0.033,   -- ~30 Hz
   HUD_INTERVAL_LIGHT = 0.10,     -- ~10 Hz when lightHudMode / Boost N2
   HUD_INTERVAL_PAUSED = 0.5,     -- ~2 Hz when game paused or Hub open
+  MP_CHECK_INTERVAL = 1.0,       -- ~1 Hz BeamMP session status poll
   MP_SCORE_INTERVAL = 1.0,       -- ~1 Hz server score sync
   MP_PING_INTERVAL = 2.0,        -- ~0.5 Hz server RTT heartbeat
   MP_PING_TIMEOUT_SEC = 8.0,     -- Consider ping stale if no pong for 8s
+  TRAFFIC_CANDIDATE_INTERVAL = 0.25, -- ~4 Hz traffic ID list refresh for near-miss checks
   TELEMETRY_EMA_ALPHA = 0.12,    -- Render FPS / frameTimeMs EMA smoothing
   VEHICLE_COOLDOWN_SEC = 3.0,    -- Per-vehicle near-miss cooldown
   CRASH_DAMAGE_THRESHOLD = 35.0,
@@ -127,7 +129,7 @@ local DEFAULT_CFG = {
   autoSpawnTraffic = true,
   smartTrafficVariance = true,
   smartTrafficRecycle = true,
-  simpleTrafficVehicles = false,
+  simpleTrafficVehicles = true,
   starterVehicleEnabled = true,
   starterVehicleModel = "etkc",
   starterVehicleConfig = "",
@@ -180,6 +182,8 @@ local rt = {
   simTime = 0,
   realTime = 0,
   hudAccum = 0,
+  hudDirty = false,
+  mpCheckAccum = 1.0,
   mpScoreAccum = 0,
   mpPingAccum = 0,
   emaFps = 0,
@@ -189,10 +193,15 @@ local rt = {
   lastPingSentRealTime = -100,
   lastCrashTime = -10,
   lastPlayerId = -1,
+  isWalkingMode = false,
   prevDamage = 0,
   vehicleCooldowns = {},
   cooldownCleanupAccum = 0,
   trafficCheckAccum = 0,
+  trafficCandidateAccum = 0.25,
+  cachedTrafficCandidates = {},
+  cachedTrafficIsActive = false,
+  scratchPlayerDir = { x = 0, y = 0, z = 0 },
   mpHandlersRegistered = false,
   eventSeq = 0,
 
@@ -265,7 +274,7 @@ local function isUnicycleVehicle(veh)
   if not veh or type(veh.getJBeamFilename) ~= "function" then
     return false
   end
-  local ok, jbeam = pcall(function() return veh:getJBeamFilename() end)
+  local ok, jbeam = pcall(veh.getJBeamFilename, veh)
   return ok and type(jbeam) == "string" and jbeam:lower() == "unicycle"
 end
 
@@ -1479,11 +1488,18 @@ local function isRemoteMpVehicle(vehId)
 end
 
 local function getCandidateTrafficVehicles(playerId)
+  if rt.trafficCandidateAccum < C.TRAFFIC_CANDIDATE_INTERVAL then
+    return rt.cachedTrafficCandidates, rt.cachedTrafficIsActive
+  end
+  rt.trafficCandidateAccum = 0
+
   if gameplay_traffic and type(gameplay_traffic.getTrafficList) == "function" then
     local ok, trafficList = pcall(gameplay_traffic.getTrafficList)
     if ok and type(trafficList) == "table" and #trafficList > 0 then
       state.trafficCountActive = #trafficList
       state.trafficActive = true
+      rt.cachedTrafficCandidates = trafficList
+      rt.cachedTrafficIsActive = true
       return trafficList, true
     end
   end
@@ -1501,6 +1517,8 @@ local function getCandidateTrafficVehicles(playerId)
       end
     end
   end
+  rt.cachedTrafficCandidates = fallback
+  rt.cachedTrafficIsActive = false
   return fallback, false
 end
 
@@ -1530,7 +1548,7 @@ local function triggerCrash()
     )
   end
 
-  pushHudUpdate()
+  rt.hudDirty = true
   sendScoreUpdate(true)
 end
 
@@ -1608,7 +1626,7 @@ local function checkThreadTheNeedle(vehId, side, speedKmh)
     end
     sendNearMissEvent("thread_needle", pts, state.multiplier, speedKmh)
     sendScoreUpdate(true)
-    pushHudUpdate()
+    rt.hudDirty = true
     return true
   end
   return false
@@ -1734,7 +1752,7 @@ local function checkNearMisses(playerId, playerObj, speedKmh, dirX, dirY, dirZ)
 
                   sendNearMissEvent(kind, pts, state.multiplier, speedKmh)
                   sendScoreUpdate(true)
-                  pushHudUpdate()
+                  rt.hudDirty = true
 
                   local side = (dx * rX + dy * rY + dz * rZ) >= 0 and 1 or -1
                   checkThreadTheNeedle(vehId, side, speedKmh)
@@ -1792,9 +1810,20 @@ function M.spawnTraffic()
       local count = resolveEffectiveTrafficCount(cfg.trafficCount or 12)
       if count > 0 then
         local perf = getPerfExt()
-        local useSimple = (cfg and cfg.simpleTrafficVehicles == true)
+        local cfgSimpleExplicitFalse = (type(cfg) == "table" and cfg.simpleTrafficVehicles == false)
+        local cfgWantsSimple = not cfgSimpleExplicitFalse
+        local existingSimple = false
+        if type(settings) == "table" and type(settings.getValue) == "function" then
+          local okSimple, curSimple = pcall(settings.getValue, "trafficSimpleVehicles")
+          if okSimple and curSimple == true then
+            existingSimple = true
+          end
+        end
+        local useSimple = cfgWantsSimple or existingSimple
         if perf and type(perf.shouldUseSimpleTraffic) == "function" then
-          useSimple = perf.shouldUseSimpleTraffic(cfg and cfg.simpleTrafficVehicles)
+          if perf.shouldUseSimpleTraffic(cfgWantsSimple) then
+            useSimple = true
+          end
         elseif perf and type(perf.shouldForceSimpleTraffic) == "function" and perf.shouldForceSimpleTraffic() then
           useSimple = true
         end
@@ -1817,6 +1846,9 @@ function M.spawnTraffic()
   end
 
   rt.vehicleCooldowns = {}
+  rt.trafficCandidateAccum = C.TRAFFIC_CANDIDATE_INTERVAL
+  rt.cachedTrafficCandidates = {}
+  rt.cachedTrafficIsActive = false
   state.trafficActive = true
   state.trafficCountActive = spawnedCount
   state.statusMessage = "Tráfego ativo (" .. tostring(spawnedCount) .. ")"
@@ -1843,6 +1875,9 @@ function M.clearTraffic()
   end
 
   rt.vehicleCooldowns = {}
+  rt.trafficCandidateAccum = C.TRAFFIC_CANDIDATE_INTERVAL
+  rt.cachedTrafficCandidates = {}
+  rt.cachedTrafficIsActive = false
   state.trafficActive = false
   state.trafficCountActive = 0
   state.statusMessage = "Tráfego limpo"
@@ -2205,6 +2240,7 @@ function M.resetRun()
   state.lastEvent = nil
   state.statusMessage = "Run reiniciada"
 
+  rt.hudDirty = false
   pushHudUpdate()
   sendScoreUpdate(true)
 end
@@ -2287,7 +2323,13 @@ local function resetSessionState(clearPendingStarter)
   state.statusMessage = ""
 
   rt.lastPlayerId = -1
+  rt.isWalkingMode = false
   rt.prevDamage = 0
+  rt.hudDirty = false
+  rt.mpCheckAccum = C.MP_CHECK_INTERVAL
+  rt.trafficCandidateAccum = C.TRAFFIC_CANDIDATE_INTERVAL
+  rt.cachedTrafficCandidates = {}
+  rt.cachedTrafficIsActive = false
   rt.lastCrashTime = -10
   rt.lastThreadNeedleTime = -10
   rt.vehicleCooldowns = {}
@@ -2394,7 +2436,13 @@ function M.onWorldReadyState(readyState)
     end
 
     rt.lastPlayerId = -1
+    rt.isWalkingMode = false
     rt.prevDamage = 0
+    rt.hudDirty = false
+    rt.mpCheckAccum = C.MP_CHECK_INTERVAL
+    rt.trafficCandidateAccum = C.TRAFFIC_CANDIDATE_INTERVAL
+    rt.cachedTrafficCandidates = {}
+    rt.cachedTrafficIsActive = false
     rt.vehicleCooldowns = {}
     rt.recentPasses = {}
     rt.wrongWayTimer = 0
@@ -2475,13 +2523,18 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
 
   rt.simTime = rt.simTime + simDt
   rt.hudAccum = rt.hudAccum + realDt
+  rt.mpCheckAccum = rt.mpCheckAccum + realDt
   rt.mpScoreAccum = rt.mpScoreAccum + realDt
   rt.mpPingAccum = rt.mpPingAccum + realDt
   rt.cooldownCleanupAccum = rt.cooldownCleanupAccum + realDt
   rt.trafficCheckAccum = rt.trafficCheckAccum + realDt
+  rt.trafficCandidateAccum = rt.trafficCandidateAccum + realDt
 
-  -- Keep BeamMP session flag & 2.0s RTT ping heartbeat live whenever inside a mission
-  state.isMultiplayer = isBeamMP()
+  -- Keep BeamMP session flag (throttled to 1 Hz) & 2.0s RTT ping heartbeat live whenever inside a mission
+  if rt.mpCheckAccum >= C.MP_CHECK_INTERVAL then
+    rt.mpCheckAccum = 0
+    state.isMultiplayer = isBeamMP()
+  end
   if state.isMultiplayer then
     if not rt.mpHandlersRegistered then
       registerBeamMPHandlers()
@@ -2564,6 +2617,8 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
     rt.lastPlayerId = playerId
     rt.prevDamage = tonumber(playerObj.damage) or 0
     rt.vehicleCooldowns = {}
+    local playerVeh = (type(be.getPlayerVehicle) == "function") and be:getPlayerVehicle(0) or nil
+    rt.isWalkingMode = isUnicycleVehicle(playerVeh)
   end
 
   local stepDt = math.min(realDt, 0.25)
@@ -2681,7 +2736,14 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
   state.speedKmh = speedKmh
 
   local dirX, dirY, dirZ = extractNormalizedDir(playerObj)
-  local playerDirTbl = dirX and { x = dirX, y = dirY, z = dirZ } or nil
+  local playerDirTbl = nil
+  if dirX then
+    local sd = rt.scratchPlayerDir
+    sd.x = dirX
+    sd.y = dirY
+    sd.z = dirZ
+    playerDirTbl = sd
+  end
 
   -- 6. Smart AI Traffic Supervisor (lane discipline, corridor lock, signals/lights & rolling recycling)
   local trafficExt = getTrafficExt()
@@ -2707,9 +2769,8 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
     end
   end
 
-  -- 7. Crash detection & continuous scoring (skip when player is on foot / unicycle)
-  local playerVeh = (type(be.getPlayerVehicle) == "function") and be:getPlayerVehicle(0) or nil
-  local isWalkingMode = isUnicycleVehicle(playerVeh)
+  -- 7. Crash detection & continuous scoring (skip when player is on foot / unicycle; cached on playerId change)
+  local isWalkingMode = rt.isWalkingMode
 
   local curDamage = tonumber(playerObj.damage) or 0
   local damageDelta = curDamage - rt.prevDamage
@@ -2741,7 +2802,7 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
         setEvent("speed_demon", "SPEED DEMON!", pts)
         sendNearMissEvent("speed_demon", pts, state.multiplier, speedKmh)
         sendScoreUpdate(true)
-        pushHudUpdate()
+        rt.hudDirty = true
       end
     else
       state.isSpeedDemon = false
@@ -2762,8 +2823,9 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
     rt.speedDemonAccum = 0
   end
 
-  -- 8. Throttled HUD updates (30 Hz normal / 10 Hz light mode / 2 Hz paused)
-  if rt.hudAccum >= hudInterval then
+  -- 8. Coalesced / throttled HUD updates (max 1 push per frame: immediate on event, else 30/10/2 Hz)
+  if rt.hudDirty or rt.hudAccum >= hudInterval then
+    rt.hudDirty = false
     rt.hudAccum = 0
     pushHudUpdate()
   end

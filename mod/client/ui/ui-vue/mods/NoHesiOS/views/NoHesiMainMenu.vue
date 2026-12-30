@@ -443,31 +443,42 @@
 
           <!-- Inline Status / Error Feedback -->
           <div
-            v-if="mpFeedback.text"
+            v-if="mpFeedback.text || joiningMp"
             class="nh-banner"
             :class="'nh-banner-' + mpFeedback.kind"
             role="status"
           >
-            <span>{{ mpFeedback.text }}</span>
-            <button
-              v-if="mpFeedback.showLoginHint"
-              type="button"
-              class="nh-banner-action"
-              @click="openBeamMP('menu.beammp.login')"
-            >
-              Conta BeamMP →
-            </button>
+            <span class="nh-banner-text">{{ mpFeedback.text || "A ligar ao servidor..." }}</span>
+            <div v-if="joiningMp || mpFeedback.showLoginHint" class="nh-banner-actions">
+              <button
+                v-if="joiningMp"
+                type="button"
+                class="nh-banner-action nh-banner-cancel"
+                :disabled="cancellingMp"
+                @click="cancelMpJoin"
+              >
+                {{ cancellingMp ? "A cancelar..." : "Cancelar Ligação" }}
+              </button>
+              <button
+                v-if="mpFeedback.showLoginHint && !joiningMp"
+                type="button"
+                class="nh-banner-action"
+                @click="openBeamMP('menu.beammp.login')"
+              >
+                Conta BeamMP →
+              </button>
+            </div>
           </div>
 
           <!-- Primary Pure White CTA -->
           <button
             type="button"
             class="nh-cta"
-            :disabled="connectingMp"
+            :disabled="connectingMp || joiningMp"
             @click="connectServer"
           >
             <span class="nh-cta-main">
-              {{ connectingMp ? "A LIGAR AO SERVIDOR..." : "ENTRAR NO SERVIDOR" }}
+              {{ (connectingMp || joiningMp) ? "A LIGAR AO SERVIDOR..." : "ENTRAR NO SERVIDOR" }}
             </span>
             <span class="nh-cta-meta nh-mono">{{ displayAddress }}</span>
           </button>
@@ -507,6 +518,7 @@
 
 <script setup>
 import { computed, inject, onMounted, onUnmounted, ref } from "vue"
+import { useBridge } from "@/bridge"
 import { nohesiOs, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
 
 const BG_MAIN_URL = "/ui/ui-vue/mods/NoHesiOS/assets/bg-main.jpg"
@@ -531,6 +543,11 @@ const bgImageVisible = ref(true)
 const activeSection = ref("solo")
 let userSwitchedSection = false
 
+// BeamMP bridge events & API
+const bridge = useBridge()
+const events = bridge?.events
+const api = bridge?.api
+
 // BeamMP state
 const beammp = ref({
   available: false,
@@ -543,6 +560,9 @@ const serverIp = ref("127.0.0.1")
 const serverPort = ref("30814")
 let userEditedServer = false
 const connectingMp = ref(false)
+const joiningMp = ref(false)
+const cancellingMp = ref(false)
+let receivedLoadingInfoThisJoin = false
 const mpFeedback = ref({ kind: "info", text: "", showLoginHint: false })
 
 // Solo state
@@ -839,7 +859,134 @@ async function pasteFromClipboard() {
   }
 }
 
+function onBeamMPLoadingInfo(payload) {
+  const rawMsg = typeof payload === "string" ? payload : (payload?.message || "")
+  const msg = String(rawMsg || "").trim()
+  if (!msg) return
+
+  if (joiningMp.value) {
+    receivedLoadingInfoThisJoin = true
+  }
+
+  const lower = msg.toLowerCase()
+  if (lower === "done") {
+    joiningMp.value = false
+    cancellingMp.value = false
+    mpFeedback.value = {
+      kind: "success",
+      text: "Recursos sincronizados — a carregar mapa...",
+      showLoginHint: false,
+    }
+    return
+  }
+
+  const dlMatch = msg.match(/^Downloading Resource\s+(\d+\/\d+):\s*(.+?)\s*\((\d+(?:\.\d+)?)%\)(?:\s+at\s+(.+))?$/i)
+  if (dlMatch) {
+    const [, idx, modName, pctStr, speed] = dlMatch
+    const pctNum = Number(pctStr)
+    const pctText = Number.isFinite(pctNum) ? `${Math.round(pctNum)}%` : `${pctStr}%`
+    const speedSuffix = speed ? ` · ${speed.trim()}` : ""
+    joiningMp.value = true
+    mpFeedback.value = {
+      kind: "info",
+      text: `A transferir recurso ${idx}: ${modName.trim()} (${pctText})${speedSuffix}`,
+      showLoginHint: false,
+    }
+    return
+  }
+
+  if (lower.startsWith("downloading resource")) {
+    joiningMp.value = true
+    mpFeedback.value = {
+      kind: "info",
+      text: msg.replace(/^downloading resource/i, "A transferir recurso"),
+      showLoginHint: false,
+    }
+    return
+  }
+
+  const isErrorOrCancel = /\b(error|failed|fail|not found|cancel|cancelled|canceled|denied|rejected|disconnected|lost|timeout|timed out|refused|kick|kicked|banned|full|invalid|mismatch)\b/i.test(lower)
+  if (isErrorOrCancel) {
+    joiningMp.value = false
+    cancellingMp.value = false
+    const isCancel = /\b(cancel|cancelled|canceled)\b/i.test(lower)
+    mpFeedback.value = {
+      kind: isCancel ? "warn" : "error",
+      text: isCancel ? "Ligação cancelada." : msg,
+      showLoginHint: !isCancel && beammp.value.available,
+    }
+    return
+  }
+
+  joiningMp.value = true
+  let cleanText = msg
+  if (lower.startsWith("connecting")) {
+    cleanText = "A ligar ao servidor..."
+  } else if (lower.startsWith("loading")) {
+    cleanText = msg.replace(/^loading/i, "A carregar")
+  } else if (lower.startsWith("checking")) {
+    cleanText = msg.replace(/^checking/i, "A verificar")
+  } else if (lower.startsWith("downloading")) {
+    cleanText = msg.replace(/^downloading/i, "A transferir")
+  }
+
+  mpFeedback.value = {
+    kind: "info",
+    text: cleanText,
+    showLoginHint: false,
+  }
+}
+
+function onBeamMPDownloadSecurityPrompt() {
+  try {
+    if (typeof api?.engineLua === "function") {
+      api.engineLua("if MPCoreNetwork and MPCoreNetwork.approveModDownload then MPCoreNetwork.approveModDownload() end")
+    }
+  } catch (err) {
+    // ignore defensive mod download auto-approval errors
+  }
+}
+
+function onBeamMPServerJoined() {
+  joiningMp.value = false
+  cancellingMp.value = false
+}
+
+function onBeamMPLauncherConnectionLost() {
+  beammp.value.launcherConnected = false
+  if (joiningMp.value) {
+    joiningMp.value = false
+    cancellingMp.value = false
+    mpFeedback.value = {
+      kind: "error",
+      text: "Ligação ao BeamMP-Launcher perdida.",
+      showLoginHint: false,
+    }
+  }
+}
+
+async function cancelMpJoin() {
+  if (cancellingMp.value) return
+  cancellingMp.value = true
+  try {
+    await nohesiOs.cancelMultiplayerJoin()
+  } catch (err) {
+    // ignore cancel RPC errors and still reset local UI state cleanly
+  } finally {
+    joiningMp.value = false
+    connectingMp.value = false
+    cancellingMp.value = false
+    mpFeedback.value = {
+      kind: "warn",
+      text: "Ligação cancelada.",
+      showLoginHint: false,
+    }
+  }
+}
+
 async function connectServer() {
+  if (connectingMp.value || joiningMp.value) return
+
   const rawIp = serverIp.value.trim()
   if (!rawIp) {
     mpFeedback.value = {
@@ -866,6 +1013,9 @@ async function connectServer() {
 
   setCEFTyping(false)
   connectingMp.value = true
+  joiningMp.value = true
+  cancellingMp.value = false
+  receivedLoadingInfoThisJoin = false
   mpFeedback.value = {
     kind: "info",
     text: `A ligar a ${finalIp}:${finalPort}...`,
@@ -875,19 +1025,21 @@ async function connectServer() {
   try {
     const res = await nohesiOs.connectBeamMP(finalIp, finalPort, "NoHesi Server")
     if (!res?.ok) {
+      joiningMp.value = false
       mpFeedback.value = {
         kind: "error",
         text: res?.error || "Não foi possível ligar ao servidor BeamMP.",
         showLoginHint: beammp.value.available,
       }
-    } else {
+    } else if (!receivedLoadingInfoThisJoin && joiningMp.value) {
       mpFeedback.value = {
-        kind: "success",
-        text: `Ligação iniciada para ${finalIp}:${finalPort}...`,
+        kind: "info",
+        text: `Ligação iniciada para ${finalIp}:${finalPort} — a aguardar servidor e recursos...`,
         showLoginHint: false,
       }
     }
   } catch (err) {
+    joiningMp.value = false
     mpFeedback.value = {
       kind: "error",
       text: err?.message || "Erro ao comunicar com o módulo BeamMP.",
@@ -1057,8 +1209,10 @@ function onKeyDown(event) {
     return
   }
 
-  if (mpFeedback.value.text || soloError.value) {
-    mpFeedback.value = { kind: "info", text: "", showLoginHint: false }
+  if ((!joiningMp.value && mpFeedback.value.text) || soloError.value) {
+    if (!joiningMp.value) {
+      mpFeedback.value = { kind: "info", text: "", showLoginHint: false }
+    }
     setSoloError("")
     return
   }
@@ -1070,12 +1224,20 @@ function onKeyDown(event) {
 onMounted(() => {
   mainBg?.value?.pause?.()
   window.addEventListener("keydown", onKeyDown)
+  events?.on?.("LoadingInfo", onBeamMPLoadingInfo)
+  events?.on?.("onBeamMPDownloadSecurityPrompt", onBeamMPDownloadSecurityPrompt)
+  events?.on?.("onBeamMPServerJoined", onBeamMPServerJoined)
+  events?.on?.("onBeamMPLauncherConnectionLost", onBeamMPLauncherConnectionLost)
   loadInitialData()
 })
 
 onUnmounted(() => {
   mainBg?.value?.play?.()
   window.removeEventListener("keydown", onKeyDown)
+  events?.off?.("LoadingInfo", onBeamMPLoadingInfo)
+  events?.off?.("onBeamMPDownloadSecurityPrompt", onBeamMPDownloadSecurityPrompt)
+  events?.off?.("onBeamMPServerJoined", onBeamMPServerJoined)
+  events?.off?.("onBeamMPLauncherConnectionLost", onBeamMPLauncherConnectionLost)
   setCEFTyping(false)
   if (quitResetTimer) {
     clearTimeout(quitResetTimer)
@@ -2098,6 +2260,19 @@ onUnmounted(() => {
   color: #fecdd3;
 }
 
+.nh-banner-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.nh-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 .nh-banner-action {
   flex-shrink: 0;
   padding: 4px 8px;
@@ -2109,12 +2284,29 @@ onUnmounted(() => {
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
 }
 
-.nh-banner-action:hover {
+.nh-banner-action:hover:not(:disabled) {
   border-color: rgba(255, 255, 255, 0.32);
   background-color: rgba(255, 255, 255, 0.06);
+}
+
+.nh-banner-action:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.nh-banner-cancel {
+  border-color: rgba(225, 29, 72, 0.45);
+  background-color: rgba(225, 29, 72, 0.12);
+  color: #fecdd3;
+}
+
+.nh-banner-cancel:hover:not(:disabled) {
+  border-color: rgba(225, 29, 72, 0.78);
+  background-color: rgba(225, 29, 72, 0.24);
+  color: #ffffff;
 }
 
 /* Primary Pure White CTA */

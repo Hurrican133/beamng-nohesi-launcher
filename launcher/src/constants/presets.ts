@@ -28,6 +28,7 @@ export interface GameplayPresetValues {
   autoSpawnTraffic: boolean;
   smartTrafficVariance: boolean;
   smartTrafficRecycle: boolean;
+  simpleTrafficVehicles: boolean;
 }
 
 export interface GameplayPresetDef {
@@ -62,6 +63,7 @@ export const GAMEPLAY_PRESETS: GameplayPresetDef[] = [
       autoSpawnTraffic: true,
       smartTrafficVariance: true,
       smartTrafficRecycle: true,
+      simpleTrafficVehicles: true,
     },
   },
   {
@@ -85,6 +87,7 @@ export const GAMEPLAY_PRESETS: GameplayPresetDef[] = [
       autoSpawnTraffic: true,
       smartTrafficVariance: true,
       smartTrafficRecycle: true,
+      simpleTrafficVehicles: true,
     },
   },
   {
@@ -108,6 +111,7 @@ export const GAMEPLAY_PRESETS: GameplayPresetDef[] = [
       autoSpawnTraffic: true,
       smartTrafficVariance: true,
       smartTrafficRecycle: true,
+      simpleTrafficVehicles: true,
     },
   },
   {
@@ -131,6 +135,7 @@ export const GAMEPLAY_PRESETS: GameplayPresetDef[] = [
       autoSpawnTraffic: true,
       smartTrafficVariance: true,
       smartTrafficRecycle: true,
+      simpleTrafficVehicles: true,
     },
   },
 ];
@@ -492,7 +497,7 @@ export const DEFAULT_NOHESI_SETTINGS: NoHesiSettings = {
   autoSpawnTraffic: true,
   smartTrafficVariance: true,
   smartTrafficRecycle: true,
-  simpleTrafficVehicles: false,
+  simpleTrafficVehicles: true,
   starterVehicleEnabled: true,
   starterVehicleModel: 'etkc',
   starterVehicleConfig: '',
@@ -510,4 +515,5 @@ export const DEFAULT_LOCAL_PERFORMANCE: LocalPerformanceSettings = {
   perfProfile: 'auto',
   gfxBackend: 'auto',
   preOptimizeBeforeLaunch: true,
+  displayMonitor: '',
 };

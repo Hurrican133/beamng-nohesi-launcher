@@ -53,7 +53,7 @@ export const DEFAULT_NOHESI_SETTINGS: NoHesiSettings = {
   autoSpawnTraffic: true,
   smartTrafficVariance: true,
   smartTrafficRecycle: true,
-  simpleTrafficVehicles: false,
+  simpleTrafficVehicles: true,
   starterVehicleEnabled: true,
   starterVehicleModel: 'etkc',
   starterVehicleConfig: '',

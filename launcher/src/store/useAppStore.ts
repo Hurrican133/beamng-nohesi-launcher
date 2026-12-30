@@ -110,7 +110,7 @@ function normalizeConfig(raw: PersistedAppConfig): PersistedAppConfig {
     autoSpawnTraffic: raw.nohesiSettings?.autoSpawnTraffic ?? true,
     smartTrafficVariance: raw.nohesiSettings?.smartTrafficVariance ?? true,
     smartTrafficRecycle: raw.nohesiSettings?.smartTrafficRecycle ?? true,
-    simpleTrafficVehicles: raw.nohesiSettings?.simpleTrafficVehicles ?? false,
+    simpleTrafficVehicles: raw.nohesiSettings?.simpleTrafficVehicles ?? true,
     starterVehicleEnabled: raw.nohesiSettings?.starterVehicleEnabled ?? true,
     starterVehicleModel: raw.nohesiSettings?.starterVehicleModel || 'etkc',
     starterVehicleConfig: raw.nohesiSettings?.starterVehicleConfig ?? '',
@@ -122,6 +122,7 @@ function normalizeConfig(raw: PersistedAppConfig): PersistedAppConfig {
   const mergedPerf: LocalPerformanceSettings = {
     ...DEFAULT_LOCAL_PERFORMANCE,
     ...(raw.localPerformance ?? {}),
+    displayMonitor: raw.localPerformance?.displayMonitor ?? '',
   };
 
   return {
