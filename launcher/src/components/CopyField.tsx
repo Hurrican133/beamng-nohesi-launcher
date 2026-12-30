@@ -29,19 +29,19 @@ export const CopyField: React.FC<CopyFieldProps> = ({
 
   return (
     <div
-      className={`flex items-center justify-between gap-2 rounded-xl border bg-[#07090E]/85 backdrop-blur-md ${
+      className={`flex items-center justify-between gap-2.5 rounded-lg border bg-[#090B0E] transition-colors ${
         accent === 'cyan'
-          ? 'border-slate-400/15 hover:border-[#00E5FF]/45'
-          : 'border-slate-400/15 hover:border-slate-400/25'
-      } ${compact ? 'px-2.5 py-1.5' : 'px-3 py-2'} transition-colors`}
+          ? 'border-white/[0.10] hover:border-white/[0.22]'
+          : 'border-white/[0.08] hover:border-white/[0.20]'
+      } ${compact ? 'px-2.5 py-1.5' : 'px-3 py-2'}`}
     >
       <div className="min-w-0 flex-1">
         {label && (
-          <div className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
+          <div className="text-[10px] font-semibold tracking-wider text-[#64748B] uppercase">
             {label}
           </div>
         )}
-        <div className="telemetry-num selectable truncate text-xs font-medium text-slate-100">
+        <div className="telemetry-num selectable truncate text-xs font-medium text-[#F4F6F8]">
           {value}
         </div>
       </div>
@@ -50,13 +50,13 @@ export const CopyField: React.FC<CopyFieldProps> = ({
         type="button"
         onClick={handleCopy}
         title="Copiar para a área de transferência"
-        className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-all ${
+        className={`inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
           copied
-            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-            : 'border-slate-400/15 bg-[#171E2F]/90 text-slate-200 hover:border-[#00E5FF]/50 hover:text-[#00E5FF]'
+            ? 'border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]'
+            : 'border-white/[0.10] bg-[#141821] text-[#F4F6F8] hover:border-white/[0.22] hover:bg-[#1B212D]'
         }`}
       >
-        {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+        {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
         <span>{copied ? 'Copiado' : 'Copiar'}</span>
       </button>
     </div>

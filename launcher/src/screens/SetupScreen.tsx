@@ -1,30 +1,34 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownToLine,
-  CheckCircle2,
   CloudDownload,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
+  FolderArchive,
   FolderOpen,
   FolderSearch,
+  Globe,
   HardDrive,
   KeyRound,
   Loader2,
+  Map,
   PackageCheck,
   RefreshCw,
   RotateCw,
   Router,
+  Save,
   ScanSearch,
   Server,
   Share2,
   ShieldCheck,
   Sparkles,
   Wifi,
-  XCircle,
+  X,
 } from 'lucide-react';
 import type { AppPaths, UpdateStatus } from '../types/ipc';
-import { getInviteMethodTone, useAppStore } from '../store/useAppStore';
-import { StatusBadge, type BadgeTone } from '../components/StatusBadge';
+import { useAppStore } from '../store/useAppStore';
 
 interface PathCardDef {
   field: keyof AppPaths;
@@ -32,6 +36,7 @@ interface PathCardDef {
   description: string;
   kind: 'file' | 'folder';
   dialogTitle: string;
+  downloadUrl?: string;
 }
 
 const PATH_CARDS: PathCardDef[] = [
@@ -45,7 +50,7 @@ const PATH_CARDS: PathCardDef[] = [
   },
   {
     field: 'beamngUserDir',
-    title: 'Pasta de Utilizador BeamNG',
+    title: 'BeamNG.drive (Pasta de Utilizador)',
     description:
       'Pasta de perfil com a subpasta mods/ (ex: %LOCALAPPDATA%\\BeamNG.drive\\0.41).',
     kind: 'folder',
@@ -53,15 +58,16 @@ const PATH_CARDS: PathCardDef[] = [
   },
   {
     field: 'beammpLauncherExe',
-    title: 'BeamMP-Launcher.exe',
-    description: 'Executável cliente utilizado para ligar a servidores multiplayer BeamMP.',
+    title: 'BeamMP Launcher',
+    description: 'Executável cliente BeamMP-Launcher.exe para entrar em salas multiplayer.',
     kind: 'file',
     dialogTitle: 'Selecionar BeamMP-Launcher.exe',
+    downloadUrl: 'https://beammp.com/',
   },
   {
     field: 'beammpServerExe',
     title: 'BeamMP-Server.exe',
-    description: 'Executável do servidor dedicado para alojar sessões NoHesi com amigos.',
+    description: 'Servidor dedicado para alojar sessões NoHesi com tráfego e leaderboard.',
     kind: 'file',
     dialogTitle: 'Selecionar BeamMP-Server.exe',
   },
@@ -77,14 +83,14 @@ const OFFICIAL_DOWNLOADS = [
   },
   {
     title: 'BeamMP Server (Windows)',
-    description: 'Binário oficial BeamMP-Server.exe para alojar o teu próprio servidor NoHesi.',
+    description: 'Binário oficial BeamMP-Server.exe para alojar o teu servidor dedicado.',
     url: 'https://github.com/BeamMP/BeamMP-Server/releases',
     cta: 'Transferir Server',
     Icon: Server,
   },
   {
     title: 'BeamMP Keymaster',
-    description: 'Cria gratuitamente a tua AuthKey obrigatória para o servidor arrancar.',
+    description: 'Gera gratuitamente a tua AuthKey obrigatória para o servidor arrancar.',
     url: 'https://keymaster.beammp.com/',
     cta: 'Abrir Keymaster',
     Icon: KeyRound,
@@ -109,38 +115,92 @@ function formatSyncTime(ts?: number): string {
   });
 }
 
-function getUpdateStatusBadge(
+function getUpdateStatusMeta(
   status: UpdateStatus,
   latestVersion?: string
-): { label: string; tone: BadgeTone; pulse?: boolean } {
+): { label: string; dotClass: string; badgeClass: string; pulse?: boolean } {
   switch (status) {
     case 'checking':
-      return { label: 'A verificar...', tone: 'cyan', pulse: true };
+      return {
+        label: 'A verificar...',
+        dotClass: 'bg-white',
+        badgeClass: 'border-white/[0.14] bg-[#141821] text-[#F4F6F8]',
+        pulse: true,
+      };
     case 'up-to-date':
-      return { label: 'Atualizado', tone: 'emerald' };
+      return {
+        label: 'Atualizado',
+        dotClass: 'bg-[#10B981]',
+        badgeClass: 'border-[#10B981]/30 bg-[#10B981]/10 text-[#10B981]',
+      };
     case 'available':
       return {
         label: latestVersion ? `v${latestVersion} disponível` : 'Atualização disponível',
-        tone: 'cyan',
+        dotClass: 'bg-[#F59E0B]',
+        badgeClass: 'border-[#F59E0B]/35 bg-[#F59E0B]/10 text-[#F59E0B]',
         pulse: true,
       };
     case 'downloading':
-      return { label: 'A transferir...', tone: 'violet', pulse: true };
+      return {
+        label: 'A transferir...',
+        dotClass: 'bg-white',
+        badgeClass: 'border-white/[0.14] bg-[#141821] text-[#F4F6F8]',
+        pulse: true,
+      };
     case 'ready':
-      return { label: 'Pronta a instalar', tone: 'emerald', pulse: true };
+      return {
+        label: 'Pronta a instalar',
+        dotClass: 'bg-[#10B981]',
+        badgeClass: 'border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]',
+        pulse: true,
+      };
     case 'error':
-      return { label: 'Erro ao verificar', tone: 'crimson' };
+      return {
+        label: 'Erro ao verificar',
+        dotClass: 'bg-[#E11D48]',
+        badgeClass: 'border-[#E11D48]/35 bg-[#E11D48]/10 text-[#FB7185]',
+      };
     case 'not-configured':
-      return { label: 'Não configurado', tone: 'slate' };
+      return {
+        label: 'Não configurado',
+        dotClass: 'bg-[#64748B]',
+        badgeClass: 'border-white/[0.08] bg-[#141821] text-[#94A3B8]',
+      };
     default:
-      return { label: 'Pronto', tone: 'slate' };
+      return {
+        label: 'Pronto',
+        dotClass: 'bg-[#64748B]',
+        badgeClass: 'border-white/[0.08] bg-[#141821] text-[#94A3B8]',
+      };
   }
 }
+
+interface StatusPillProps {
+  ready: boolean;
+  readyLabel: string;
+  pendingLabel: string;
+}
+
+const StatusPill: React.FC<StatusPillProps> = ({ ready, readyLabel, pendingLabel }) => (
+  <span
+    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+      ready
+        ? 'border-[#10B981]/30 bg-[#10B981]/10 text-[#10B981]'
+        : 'border-[#F59E0B]/35 bg-[#F59E0B]/10 text-[#F59E0B]'
+    }`}
+  >
+    <span className={`h-1.5 w-1.5 rounded-full ${ready ? 'bg-[#10B981]' : 'bg-[#F59E0B]'}`} />
+    <span>{ready ? readyLabel : pendingLabel}</span>
+  </span>
+);
 
 export const SetupScreen: React.FC = () => {
   const config = useAppStore((s) => s.config);
   const detection = useAppStore((s) => s.detection);
   const modStatus = useAppStore((s) => s.modStatus);
+  const installedMaps = useAppStore((s) => s.installedMaps);
+  const mapInstallState = useAppStore((s) => s.mapInstallState);
+  const importingMap = useAppStore((s) => s.importingMap);
   const networkStatus = useAppStore((s) => s.networkStatus);
   const upnpBusy = useAppStore((s) => s.upnpBusy);
   const firewallBusy = useAppStore((s) => s.firewallBusy);
@@ -152,6 +212,10 @@ export const SetupScreen: React.FC = () => {
   const browseAndSetPath = useAppStore((s) => s.browseAndSetPath);
   const downloadBeamMPServer = useAppStore((s) => s.downloadBeamMPServer);
   const syncMod = useAppStore((s) => s.syncMod);
+  const saveAllSettings = useAppStore((s) => s.saveAllSettings);
+  const autoInstallShutoko = useAppStore((s) => s.autoInstallShutoko);
+  const cancelMapInstall = useAppStore((s) => s.cancelMapInstall);
+  const importMapZip = useAppStore((s) => s.importMapZip);
   const setupUpnp = useAppStore((s) => s.setupUpnp);
   const openFirewall = useAppStore((s) => s.openFirewall);
   const copyFriendInvite = useAppStore((s) => s.copyFriendInvite);
@@ -164,10 +228,25 @@ export const SetupScreen: React.FC = () => {
 
   const [repoInput, setRepoInput] = useState(config.updateRepo || updateState.repo || '');
   const [savingRepo, setSavingRepo] = useState(false);
+  const [authKeyDraft, setAuthKeyDraft] = useState(config.serverConfig.authKey || '');
+  const [showAuthKey, setShowAuthKey] = useState(false);
 
   useEffect(() => {
     setRepoInput(config.updateRepo || updateState.repo || '');
   }, [config.updateRepo, updateState.repo]);
+
+  useEffect(() => {
+    setAuthKeyDraft(config.serverConfig.authKey || '');
+  }, [config.serverConfig.authKey]);
+
+  const handleSaveAuthKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await saveAllSettings(
+      { ...config.serverConfig, authKey: authKeyDraft.trim() },
+      config.nohesiSettings,
+      false
+    );
+  };
 
   const handleSaveAndCheckUpdates = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -185,62 +264,116 @@ export const SetupScreen: React.FC = () => {
     }
   };
 
-  const updateBadge = getUpdateStatusBadge(updateState.status, updateState.latestVersion);
-  const foundCount = Object.values(detection).filter((item) => item.found).length;
+  const updateMeta = getUpdateStatusMeta(updateState.status, updateState.latestVersion);
+  const detectedShutoko = useMemo(
+    () => installedMaps.find((m) => m.isShutoko) || installedMaps[0] || null,
+    [installedMaps]
+  );
+
+  const hasBeamNG = detection.beamngInstallDir.found && detection.beamngUserDir.found;
+  const hasLauncher = detection.beammpLauncherExe.found;
+  const hasServer = detection.beammpServerExe.found;
+  const hasAuthKey = Boolean(config.serverConfig.authKey.trim());
+  const hasModSync = modStatus.inSync;
+  const hasShutoko = Boolean(detectedShutoko);
+
+  const checklistCompleted = [
+    hasBeamNG,
+    hasLauncher,
+    hasServer,
+    hasAuthKey,
+    hasModSync,
+    hasShutoko,
+  ].filter(Boolean).length;
+
+  const isShutokoBusy =
+    mapInstallState.status === 'scanning-downloads' ||
+    mapInstallState.status === 'resolving-url' ||
+    mapInstallState.status === 'downloading' ||
+    mapInstallState.status === 'installing';
+  const isShutokoBrowsingHub = mapInstallState.status === 'browsing-hub';
+  const isShutokoWatching = mapInstallState.status === 'watching-downloads';
 
   const deployTargets = [
     {
       label: 'Resources/Client/NoHesi.zip',
-      desc: 'Mod entregue automaticamente aos clientes que entram no teu servidor BeamMP.',
+      desc: 'Mod entregue aos clientes que entram no servidor BeamMP.',
       target: modStatus.serverClientZip,
     },
     {
       label: 'Resources/Server/NoHesi/',
-      desc: 'Plugin Lua do servidor (leaderboard, eventos Near-Miss, spawns e sincronização).',
+      desc: 'Plugin Lua do servidor (leaderboard, Near-Miss, spawns).',
       target: modStatus.serverPlugin,
     },
     {
       label: 'BeamNG/mods/NoHesi.zip',
-      desc: 'Cópia local para jogar em Modo Solo (Treino) diretamente no BeamNG.drive.',
+      desc: 'Cópia local para jogar em Modo Solo diretamente no BeamNG.drive.',
       target: modStatus.beamngSoloZip,
     },
   ];
 
+  const authKeyDirty = authKeyDraft.trim() !== (config.serverConfig.authKey || '').trim();
+
   return (
-    <div className="screen-enter h-full overflow-y-auto px-6 py-5">
-      <div className="mx-auto max-w-[1200px] space-y-5 pb-6">
-        {/* Header with Auto-Detect */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-xl font-extrabold tracking-tight text-slate-50">
-                Setup &amp; Deploy do Mod
-              </h1>
-              <StatusBadge
-                label={`${foundCount}/4 Detetados`}
-                tone={foundCount === 4 ? 'emerald' : 'amber'}
-                size="xs"
-              />
+    <div className="screen-enter space-y-5 pb-4">
+      {/* Clean Summary Header */}
+        <header className="rounded-xl border border-white/[0.08] bg-[#0F1218] p-5">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h1 className="text-lg font-bold tracking-tight text-[#F4F6F8]">
+                  Estado da Instalação
+                </h1>
+                <StatusPill
+                  ready={checklistCompleted === 6}
+                  readyLabel="6/6 Tudo Pronto"
+                  pendingLabel={`${checklistCompleted}/6 Componentes Prontos`}
+                />
+              </div>
+              <p className="mt-1 text-xs text-[#94A3B8]">
+                Verifica os executáveis do BeamNG.drive e BeamMP, AuthKey, sincronização do Mod
+                NoHesi e mapa Shutoko C1.
+              </p>
             </div>
-            <p className="mt-1 text-xs text-slate-400">
-              Verifica os caminhos locais do BeamNG.drive e BeamMP e compila/sincroniza o mod
-              NoHesi v2.0 com um clique.
-            </p>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={isBusy.syncing}
+                onClick={() => syncMod()}
+                className="inline-flex items-center gap-2 rounded-lg border border-white/[0.08] bg-[#141821] px-4 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18] hover:bg-[#191E2A] disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 text-[#94A3B8] ${isBusy.syncing ? 'animate-spin' : ''}`}
+                />
+                <span>{isBusy.syncing ? 'A sincronizar...' : 'Sincronizar Mod'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isBusy.detecting}
+                onClick={() => autoDetectPaths()}
+                className="inline-flex items-center gap-2 rounded-lg bg-white px-4 py-2 text-xs font-bold text-[#090B0E] transition-colors hover:bg-[#E2E8F0] disabled:opacity-50"
+              >
+                <ScanSearch className={`h-3.5 w-3.5 ${isBusy.detecting ? 'animate-pulse' : ''}`} />
+                <span>{isBusy.detecting ? 'A analisar discos...' : 'Auto-Detetar Tudo'}</span>
+              </button>
+            </div>
           </div>
 
-          <button
-            type="button"
-            disabled={isBusy.detecting}
-            onClick={() => autoDetectPaths()}
-            className="cta-shimmer inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#00E5FF] to-[#38BDF8] px-4 py-2.5 text-xs font-bold text-[#07090E] shadow-lg shadow-[#00E5FF]/25 transition-all hover:brightness-110 disabled:opacity-50"
-          >
-            <ScanSearch className={`h-4 w-4 ${isBusy.detecting ? 'animate-pulse' : ''}`} />
-            <span>{isBusy.detecting ? 'A analisar discos...' : 'Auto-Detetar Caminhos'}</span>
-          </button>
-        </div>
+          {/* Minimal Readiness Bar */}
+          <div className="mt-4 h-1.5 w-full overflow-hidden rounded-full bg-[#141821]">
+            <div
+              className={`h-full rounded-full transition-all duration-300 ${
+                checklistCompleted === 6 ? 'bg-[#10B981]' : 'bg-white'
+              }`}
+              style={{ width: `${Math.round((checklistCompleted / 6) * 100)}%` }}
+            />
+          </div>
+        </header>
 
-        {/* 4 Path Cards */}
-        <section className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
+        {/* Core Component Path Cards: BeamNG.drive, BeamMP Launcher, BeamMP-Server.exe */}
+        <section className="grid grid-cols-1 gap-4 md:grid-cols-2">
           {PATH_CARDS.map((card) => {
             const status = detection[card.field];
             const currentVal = config.paths[card.field] || status.path;
@@ -248,75 +381,67 @@ export const SetupScreen: React.FC = () => {
             return (
               <article
                 key={card.field}
-                className={`glass-card flex flex-col justify-between rounded-2xl p-4 transition-colors ${
-                  status.found
-                    ? 'hover:border-emerald-500/40'
-                    : 'border-amber-500/35 hover:border-amber-400/55'
-                }`}
+                className="flex flex-col justify-between rounded-xl border border-white/[0.08] bg-[#0F1218] p-4 transition-colors hover:border-white/[0.14]"
               >
                 <div>
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <HardDrive
-                        className={`h-4 w-4 ${
-                          status.found ? 'text-emerald-400' : 'text-amber-400'
-                        }`}
-                      />
-                      <h2 className="text-sm font-bold text-slate-100">{card.title}</h2>
+                      <HardDrive className="h-4 w-4 text-[#94A3B8]" />
+                      <h2 className="text-sm font-bold text-[#F4F6F8]">{card.title}</h2>
                     </div>
 
-                    <StatusBadge
-                      label={status.found ? 'Detetado' : 'Em falta'}
-                      tone={status.found ? 'emerald' : 'crimson'}
-                      size="xs"
+                    <StatusPill
+                      ready={status.found}
+                      readyLabel="Detetado"
+                      pendingLabel="Em falta"
                     />
                   </div>
 
-                  <p className="mt-1.5 text-[11px] leading-relaxed text-slate-400">
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-[#94A3B8]">
                     {card.description}
                   </p>
 
-                  <div className="mt-3 rounded-xl border border-slate-400/15 bg-[#07090E]/85 px-3 py-2">
-                    <div className="telemetry-num selectable break-all text-[11px] text-slate-200">
+                  <div className="mt-3 rounded-lg border border-white/[0.08] bg-[#090B0E] px-3 py-2">
+                    <div className="telemetry-num selectable break-all text-[11px] text-[#F4F6F8]">
                       {currentVal || 'Nenhum caminho configurado'}
                     </div>
                     {status.detail && (
-                      <div className="mt-0.5 text-[10px] text-slate-500">{status.detail}</div>
+                      <div className="mt-0.5 text-[10px] text-[#64748B]">{status.detail}</div>
                     )}
                   </div>
 
                   {card.field === 'beammpServerExe' &&
                     (isBusy.downloadingBeamMP || beammpDownloadProgress) && (
-                      <div className="mt-3 rounded-xl border border-slate-400/15 bg-[#07090E]/90 p-3">
+                      <div className="mt-3 rounded-lg border border-white/[0.08] bg-[#090B0E] p-3">
                         <div className="flex items-center justify-between gap-2 text-[11px]">
                           <span
                             className={`truncate font-semibold ${
                               beammpDownloadProgress?.stage === 'error'
-                                ? 'text-[#FF5C7A]'
+                                ? 'text-[#FB7185]'
                                 : beammpDownloadProgress?.stage === 'done'
-                                  ? 'text-emerald-400'
-                                  : 'text-[#00E5FF]'
+                                  ? 'text-[#10B981]'
+                                  : 'text-[#F4F6F8]'
                             }`}
                           >
                             {beammpDownloadProgress?.message || 'A preparar transferência...'}
                           </span>
-                          <span className="telemetry-num shrink-0 font-bold text-slate-200">
+                          <span className="telemetry-num shrink-0 font-bold text-[#F4F6F8]">
                             {beammpDownloadProgress?.stage === 'resolving'
                               ? '...'
                               : `${beammpDownloadProgress?.percent ?? 0}%`}
                           </span>
                         </div>
 
-                        <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[#171E2F]">
+                        <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#141821]">
                           <div
                             className={`h-full rounded-full transition-all duration-200 ${
                               beammpDownloadProgress?.stage === 'error'
-                                ? 'bg-[#FF2E55]'
+                                ? 'bg-[#E11D48]'
                                 : beammpDownloadProgress?.stage === 'done'
-                                  ? 'bg-emerald-400'
+                                  ? 'bg-[#10B981]'
                                   : beammpDownloadProgress?.stage === 'resolving'
-                                    ? 'w-1/3 animate-pulse bg-gradient-to-r from-[#00E5FF] to-[#A855F7]'
-                                    : 'bg-gradient-to-r from-[#00E5FF] via-[#A855F7] to-[#FF2E55]'
+                                    ? 'w-1/3 animate-pulse bg-white'
+                                    : 'bg-white'
                             }`}
                             style={
                               beammpDownloadProgress?.stage === 'resolving'
@@ -331,44 +456,55 @@ export const SetupScreen: React.FC = () => {
                         {beammpDownloadProgress &&
                           (beammpDownloadProgress.downloadedBytes > 0 ||
                             beammpDownloadProgress.totalBytes > 0) && (
-                            <div className="telemetry-num mt-1.5 flex items-center justify-between text-[10px] text-slate-400">
+                            <div className="telemetry-num mt-1.5 flex items-center justify-between text-[10px] text-[#64748B]">
                               <span>
                                 {formatBytes(beammpDownloadProgress.downloadedBytes)}
                                 {beammpDownloadProgress.totalBytes > 0
                                   ? ` / ${formatBytes(beammpDownloadProgress.totalBytes)}`
                                   : ''}
                               </span>
-                              <span>GitHub Oficial · BeamMP/BeamMP-Server</span>
+                              <span>GitHub Oficial · BeamMP-Server</span>
                             </div>
                           )}
                       </div>
                     )}
                 </div>
 
-                <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+                <div className="mt-3.5 flex flex-wrap items-center justify-end gap-2">
                   {card.field === 'beammpServerExe' && (
                     <button
                       type="button"
                       disabled={isBusy.downloadingBeamMP}
                       onClick={() => downloadBeamMPServer()}
-                      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-all disabled:opacity-50 ${
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-colors disabled:opacity-50 ${
                         status.found
-                          ? 'border border-emerald-500/40 bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/22'
-                          : 'cta-shimmer bg-[#00E5FF] text-[#07090E] shadow-md shadow-[#00E5FF]/20 hover:bg-[#33ECFF]'
+                          ? 'border border-white/[0.08] bg-[#141821] text-[#F4F6F8] hover:border-white/[0.18]'
+                          : 'bg-white text-[#090B0E] hover:bg-[#E2E8F0]'
                       }`}
                     >
                       {isBusy.downloadingBeamMP ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       ) : (
-                        <Sparkles className="h-3.5 w-3.5" />
+                        <Download className="h-3.5 w-3.5" />
                       )}
                       <span>
                         {isBusy.downloadingBeamMP
                           ? 'A transferir...'
                           : status.found
                             ? 'Atualizar (1 Clique)'
-                            : 'Instalar Automaticamente (1 Clique)'}
+                            : 'Instalar 1-Clique'}
                       </span>
+                    </button>
+                  )}
+
+                  {card.downloadUrl && !status.found && (
+                    <button
+                      type="button"
+                      onClick={() => openExternalUrl(card.downloadUrl!)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141821] px-3 py-1.5 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18]"
+                    >
+                      <span>Descarregar</span>
+                      <ExternalLink className="h-3 w-3 text-[#94A3B8]" />
                     </button>
                   )}
 
@@ -376,7 +512,7 @@ export const SetupScreen: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => openLocalPath(currentVal)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-400/20 bg-[#171E2F] px-3 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:border-[#00E5FF]/40 hover:text-[#00E5FF]"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141821] px-3 py-1.5 text-xs font-medium text-[#94A3B8] transition-colors hover:border-white/[0.18] hover:text-[#F4F6F8]"
                     >
                       <FolderOpen className="h-3.5 w-3.5" />
                       <span>Abrir</span>
@@ -387,9 +523,9 @@ export const SetupScreen: React.FC = () => {
                     type="button"
                     disabled={card.field === 'beammpServerExe' && isBusy.downloadingBeamMP}
                     onClick={() => browseAndSetPath(card.field, card.kind, card.dialogTitle)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#00E5FF]/40 bg-[#00E5FF]/12 px-3 py-1.5 text-xs font-semibold text-[#00E5FF] transition-colors hover:bg-[#00E5FF]/22 disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141821] px-3 py-1.5 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18] disabled:opacity-50"
                   >
-                    <FolderSearch className="h-3.5 w-3.5" />
+                    <FolderSearch className="h-3.5 w-3.5 text-[#94A3B8]" />
                     <span>Procurar...</span>
                   </button>
                 </div>
@@ -398,120 +534,199 @@ export const SetupScreen: React.FC = () => {
           })}
         </section>
 
-        {/* Rede & Firewall Quick Action Strip */}
-        <section className="glass-card rounded-2xl p-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <Wifi className="h-4 w-4 text-[#00E5FF]" />
-                <h2 className="text-sm font-bold tracking-wide text-slate-100 uppercase">
-                  Rede &amp; Firewall
-                </h2>
-                <StatusBadge
-                  label={networkStatus.bestMethodLabel || 'Apenas Rede Local (LAN)'}
-                  tone={getInviteMethodTone(networkStatus.bestMethod)}
-                  size="xs"
-                />
-                <span className="telemetry-num rounded-md border border-slate-400/20 bg-[#07090E] px-2 py-0.5 text-[11px] font-semibold text-slate-200">
-                  {networkStatus.bestAddress}
-                </span>
+        {/* BeamMP AuthKey & Mapa Shutoko C1 Aligned Row */}
+        <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {/* BeamMP AuthKey Card */}
+          <form
+            onSubmit={handleSaveAuthKey}
+            className="flex flex-col justify-between rounded-xl border border-white/[0.08] bg-[#0F1218] p-5"
+          >
+            <div>
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <KeyRound className="h-4 w-4 text-[#E11D48]" />
+                  <h2 className="text-sm font-bold text-[#F4F6F8]">BeamMP AuthKey</h2>
+                </div>
+                <StatusPill ready={hasAuthKey} readyLabel="Configurada" pendingLabel="Em falta" />
               </div>
-              <p className="mt-1 text-xs text-slate-400">
-                {networkStatus.upnpMessage
-                  ? networkStatus.upnpMessage
-                  : 'Testa a abertura automática da porta (UPnP) e autoriza o BeamMP-Server na Firewall do Windows com 1 clique.'}
+
+              <p className="mt-1.5 text-xs text-[#94A3B8]">
+                Chave gratuita do BeamMP Keymaster obrigatória para iniciar o teu servidor dedicado.
               </p>
-            </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={upnpBusy}
-                onClick={() => setupUpnp(false)}
-                className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold transition-colors disabled:opacity-50 ${
-                  networkStatus.upnpStatus === 'mapped'
-                    ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/22'
-                    : 'border-[#00E5FF]/45 bg-[#00E5FF]/14 text-[#00E5FF] hover:bg-[#00E5FF]/24'
-                }`}
-              >
-                {upnpBusy ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Router className="h-3.5 w-3.5" />
-                )}
-                <span>
-                  {upnpBusy
-                    ? 'A testar UPnP...'
-                    : networkStatus.upnpStatus === 'mapped'
-                      ? 'UPnP Ativo (Re-testar)'
-                      : 'Testar / Abrir Porta (UPnP)'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                disabled={firewallBusy}
-                onClick={() => openFirewall()}
-                className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold transition-colors disabled:opacity-50 ${
-                  networkStatus.firewallRuleAdded
-                    ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/22'
-                    : 'border-slate-400/20 bg-[#171E2F] text-slate-100 hover:border-amber-400/45 hover:text-amber-200'
-                }`}
-              >
-                {firewallBusy ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <ShieldCheck className="h-3.5 w-3.5" />
-                )}
-                <span>
-                  {networkStatus.firewallRuleAdded
-                    ? 'Firewall Liberada'
-                    : 'Liberar Firewall do Windows'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => copyFriendInvite()}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-400/20 bg-[#171E2F] px-3 py-2 text-xs font-semibold text-slate-200 transition-colors hover:border-[#00E5FF]/45 hover:text-[#00E5FF]"
-              >
-                <Share2 className="h-3.5 w-3.5" />
-                <span>Copiar Convite</span>
-              </button>
-
-              {networkStatus.bestMethod === 'lan' && (
+              <div className="relative mt-3 flex items-center">
+                <input
+                  type={showAuthKey ? 'text' : 'password'}
+                  value={authKeyDraft}
+                  onChange={(e) => setAuthKeyDraft(e.target.value)}
+                  placeholder="Cola aqui a tua AuthKey do Keymaster..."
+                  className="telemetry-num w-full rounded-lg border border-white/[0.08] bg-[#090B0E] py-2 pr-10 pl-3 text-xs text-[#F4F6F8] placeholder-[#64748B] outline-none focus:border-white/30"
+                />
                 <button
                   type="button"
-                  onClick={() => openExternalUrl('https://www.radmin-vpn.com/')}
-                  className="inline-flex items-center gap-1 rounded-xl border border-slate-400/20 bg-[#07090E] px-3 py-2 text-xs font-semibold text-slate-300 transition-colors hover:border-[#00E5FF]/45 hover:text-[#00E5FF]"
+                  onClick={() => setShowAuthKey((v) => !v)}
+                  aria-label={showAuthKey ? 'Ocultar AuthKey' : 'Mostrar AuthKey'}
+                  className="absolute right-2 rounded p-1 text-[#94A3B8] hover:bg-[#141821] hover:text-[#F4F6F8]"
                 >
-                  <span>Radmin VPN</span>
-                  <ExternalLink className="h-3 w-3" />
+                  {showAuthKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                 </button>
+              </div>
+            </div>
+
+            <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => openExternalUrl('https://keymaster.beammp.com/')}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[#94A3B8] transition-colors hover:text-[#F4F6F8]"
+              >
+                <span>Obter chave no Keymaster</span>
+                <ExternalLink className="h-3 w-3" />
+              </button>
+
+              <button
+                type="submit"
+                disabled={!authKeyDirty || isBusy.saving}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141821] px-3 py-1.5 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18] disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Save className="h-3.5 w-3.5 text-[#94A3B8]" />
+                <span>Guardar AuthKey</span>
+              </button>
+            </div>
+          </form>
+
+          {/* Mapa Shutoko C1 Card */}
+          <article className="flex flex-col justify-between rounded-xl border border-white/[0.08] bg-[#0F1218] p-5">
+            <div>
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Map className="h-4 w-4 text-[#E11D48]" />
+                  <h2 className="text-sm font-bold text-[#F4F6F8]">Mapa Shutoko C1</h2>
+                </div>
+                <StatusPill ready={hasShutoko} readyLabel="Instalado" pendingLabel="Por instalar" />
+              </div>
+
+              <p className="mt-1.5 text-xs text-[#94A3B8]">
+                Autoestrada de Tóquio C1 / Wangan — instala pela janela integrada ou importa um{' '}
+                <code className="telemetry-num text-[#F4F6F8]">.zip</code>.
+              </p>
+
+              <div className="mt-3 rounded-lg border border-white/[0.08] bg-[#090B0E] px-3 py-2">
+                {detectedShutoko ? (
+                  <>
+                    <div className="text-xs font-semibold text-[#F4F6F8]">
+                      {detectedShutoko.title}
+                    </div>
+                    <div className="telemetry-num mt-0.5 truncate text-[10px] text-[#64748B]">
+                      {detectedShutoko.levelPath} · {detectedShutoko.zipName}
+                    </div>
+                  </>
+                ) : (
+                  <div className="text-[11px] text-[#64748B]">
+                    Nenhum mapa Shutoko (.zip) detetado em Resources/Client ou BeamNG/mods.
+                  </div>
+                )}
+              </div>
+
+              {(isShutokoBusy || isShutokoBrowsingHub || isShutokoWatching) && (
+                <div className="mt-2.5 rounded-lg border border-white/[0.08] bg-[#090B0E] p-2.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="truncate font-semibold text-[#F4F6F8]">
+                      {isShutokoBrowsingHub
+                        ? 'Centro de Mapas aberto no Launcher'
+                        : isShutokoWatching
+                          ? 'A aguardar .zip em Transferências...'
+                          : mapInstallState.message || 'A transferir Shutoko...'}
+                    </span>
+                    {mapInstallState.status === 'downloading' && (
+                      <span className="telemetry-num font-bold text-[#F4F6F8]">
+                        {Math.round(mapInstallState.percent)}%
+                      </span>
+                    )}
+                  </div>
+                  {isShutokoBusy && (
+                    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#141821]">
+                      <div
+                        className="h-full rounded-full bg-white transition-all duration-200"
+                        style={{
+                          width: `${Math.max(8, Math.min(100, mapInstallState.percent || 25))}%`,
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
               )}
             </div>
-          </div>
+
+            <div className="mt-3.5 flex flex-wrap items-center justify-end gap-2">
+              {(isShutokoBusy || isShutokoBrowsingHub || isShutokoWatching) && (
+                <button
+                  type="button"
+                  onClick={() => cancelMapInstall()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#E11D48]/45 bg-[#E11D48]/10 px-2.5 py-1.5 text-xs font-semibold text-[#FB7185] hover:bg-[#E11D48]/20"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  <span>Cancelar</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={importingMap || isShutokoBusy}
+                onClick={() => importMapZip()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141821] px-3 py-1.5 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18] disabled:opacity-50"
+              >
+                {importingMap ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <FolderArchive className="h-3.5 w-3.5 text-[#94A3B8]" />
+                )}
+                <span>Importar .zip</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isShutokoBusy || importingMap}
+                onClick={() => autoInstallShutoko()}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-colors disabled:opacity-50 ${
+                  hasShutoko
+                    ? 'border border-white/[0.08] bg-[#141821] text-[#F4F6F8] hover:border-white/[0.18]'
+                    : 'bg-white text-[#090B0E] hover:bg-[#E2E8F0]'
+                }`}
+              >
+                {isShutokoBrowsingHub ? (
+                  <Globe className="h-3.5 w-3.5" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {isShutokoBrowsingHub
+                    ? 'Mostrar Janela'
+                    : hasShutoko
+                      ? 'Reinstalar Shutoko'
+                      : 'Instalar Shutoko'}
+                </span>
+              </button>
+            </div>
+          </article>
         </section>
 
-        {/* Mod Deployment Panel */}
-        <section className="glass-card rounded-2xl p-5">
+        {/* Mod NoHesi Sync Card */}
+        <section className="rounded-xl border border-white/[0.08] bg-[#0F1218] p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <div className="flex items-center gap-2">
-                <PackageCheck className="h-4 w-4 text-[#00E5FF]" />
-                <h2 className="text-sm font-bold tracking-wide text-slate-100 uppercase">
-                  Deploy do Mod NoHesi
-                </h2>
-                <StatusBadge
-                  label={modStatus.inSync ? 'Sincronizado' : 'Por Sincronizar'}
-                  tone={modStatus.inSync ? 'emerald' : 'amber'}
-                  size="xs"
+              <div className="flex items-center gap-2.5">
+                <PackageCheck className="h-4 w-4 text-[#F4F6F8]" />
+                <h2 className="text-sm font-bold text-[#F4F6F8]">Mod NoHesi Sync</h2>
+                <StatusPill
+                  ready={modStatus.inSync}
+                  readyLabel="Sincronizado"
+                  pendingLabel="Por sincronizar"
                 />
               </div>
-              <p className="mt-1 text-xs text-slate-400">
-                Empacota o cliente Lua + HUD + Speedo NoHesi v2.0 em{' '}
-                <code className="text-slate-300">NoHesi.zip</code> com a tua configuração atual e
-                instala o plugin do servidor.
+              <p className="mt-1 text-xs text-[#94A3B8]">
+                Empacota o cliente Lua + HUD + Speedo em{' '}
+                <code className="telemetry-num text-[#F4F6F8]">NoHesi.zip</code> e instala o plugin
+                no servidor BeamMP e no Modo Solo.
               </p>
             </div>
 
@@ -519,9 +734,9 @@ export const SetupScreen: React.FC = () => {
               type="button"
               disabled={isBusy.syncing}
               onClick={() => syncMod()}
-              className="cta-shimmer inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#00E5FF] via-[#38BDF8] to-[#A855F7] px-4 py-2.5 text-xs font-bold text-[#07090E] shadow-lg shadow-[#00E5FF]/25 transition-all hover:brightness-110 disabled:opacity-50"
+              className="inline-flex items-center gap-2 rounded-lg bg-white px-4 py-2 text-xs font-bold text-[#090B0E] transition-colors hover:bg-[#E2E8F0] disabled:opacity-50"
             >
-              <RefreshCw className={`h-4 w-4 ${isBusy.syncing ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`h-3.5 w-3.5 ${isBusy.syncing ? 'animate-spin' : ''}`} />
               <span>
                 {isBusy.syncing ? 'A compilar & sincronizar...' : 'Compilar & Sincronizar Mod'}
               </span>
@@ -532,66 +747,157 @@ export const SetupScreen: React.FC = () => {
             {deployTargets.map((item) => (
               <div
                 key={item.label}
-                className="rounded-xl border border-slate-400/15 bg-[#07090E]/80 p-3.5"
+                className="rounded-lg border border-white/[0.08] bg-[#090B0E] p-3.5"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="telemetry-num truncate text-xs font-bold text-slate-100">
+                  <span className="telemetry-num truncate text-xs font-bold text-[#F4F6F8]">
                     {item.label}
                   </span>
-                  {item.target.exists ? (
-                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
-                  ) : (
-                    <XCircle className="h-4 w-4 shrink-0 text-slate-500" />
-                  )}
+                  <span
+                    className={`h-2 w-2 shrink-0 rounded-full ${
+                      item.target.exists ? 'bg-[#10B981]' : 'bg-[#F59E0B]'
+                    }`}
+                  />
                 </div>
-                <p className="mt-1 text-[11px] leading-relaxed text-slate-400">{item.desc}</p>
-                <div className="telemetry-num mt-2 truncate text-[10px] text-slate-500">
+                <p className="mt-1 text-[11px] leading-relaxed text-[#94A3B8]">{item.desc}</p>
+                <div className="telemetry-num mt-2 truncate text-[10px] text-[#64748B]">
                   {item.target.path || 'Caminho de destino ainda não configurado'}
                 </div>
               </div>
             ))}
           </div>
 
-          <div className="mt-3 flex items-center justify-between text-[11px] text-slate-500">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#64748B]">
             <span>
               Última sincronização:{' '}
-              <span className="telemetry-num text-slate-300">
+              <span className="telemetry-num text-[#94A3B8]">
                 {formatSyncTime(modStatus.lastSyncedAt || config.lastModSyncAt)}
               </span>
             </span>
-            <span>Cópia de segurança gerada também em dist-mod/NoHesi.zip</span>
+            <span>Cópia de segurança gerada em dist-mod/NoHesi.zip</span>
           </div>
         </section>
 
-        {/* Auto-Updates Card (GitHub Releases) */}
-        <section className="glass-card rounded-2xl p-5">
+        {/* Rede & Firewall Strip */}
+        <section className="rounded-xl border border-white/[0.08] bg-[#0F1218] p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <Wifi className="h-4 w-4 text-[#94A3B8]" />
+                <h2 className="text-sm font-bold text-[#F4F6F8]">Rede &amp; Firewall</h2>
+                <StatusPill
+                  ready={networkStatus.bestMethod !== 'lan'}
+                  readyLabel={networkStatus.bestMethodLabel}
+                  pendingLabel={networkStatus.bestMethodLabel || 'Rede Local (LAN)'}
+                />
+                <span className="telemetry-num rounded-md border border-white/[0.08] bg-[#090B0E] px-2 py-0.5 text-[11px] font-semibold text-[#F4F6F8]">
+                  {networkStatus.bestAddress}
+                </span>
+              </div>
+              <p className="mt-1 text-xs text-[#94A3B8]">
+                {networkStatus.upnpMessage
+                  ? networkStatus.upnpMessage
+                  : 'Testa a abertura automática da porta (UPnP) e autoriza o BeamMP-Server na Firewall do Windows.'}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={upnpBusy}
+                onClick={() => setupUpnp(false)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141821] px-3 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18] disabled:opacity-50"
+              >
+                {upnpBusy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Router
+                    className={`h-3.5 w-3.5 ${
+                      networkStatus.upnpStatus === 'mapped' ? 'text-[#10B981]' : 'text-[#94A3B8]'
+                    }`}
+                  />
+                )}
+                <span>
+                  {upnpBusy
+                    ? 'A testar UPnP...'
+                    : networkStatus.upnpStatus === 'mapped'
+                      ? 'UPnP Ativo (Re-testar)'
+                      : 'Abrir Porta (UPnP)'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={firewallBusy}
+                onClick={() => openFirewall()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141821] px-3 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18] disabled:opacity-50"
+              >
+                {firewallBusy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <ShieldCheck
+                    className={`h-3.5 w-3.5 ${
+                      networkStatus.firewallRuleAdded ? 'text-[#10B981]' : 'text-[#94A3B8]'
+                    }`}
+                  />
+                )}
+                <span>
+                  {networkStatus.firewallRuleAdded
+                    ? 'Firewall Liberada'
+                    : 'Liberar Firewall'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => copyFriendInvite()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141821] px-3 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18]"
+              >
+                <Share2 className="h-3.5 w-3.5 text-[#94A3B8]" />
+                <span>Copiar Convite</span>
+              </button>
+
+              {networkStatus.bestMethod === 'lan' && (
+                <button
+                  type="button"
+                  onClick={() => openExternalUrl('https://www.radmin-vpn.com/')}
+                  className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#090B0E] px-3 py-2 text-xs font-semibold text-[#94A3B8] transition-colors hover:border-white/[0.18] hover:text-[#F4F6F8]"
+                >
+                  <span>Radmin VPN</span>
+                  <ExternalLink className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          </div>
+        </section>
+
+        {/* Atualizações Automáticas */}
+        <section className="rounded-xl border border-white/[0.08] bg-[#0F1218] p-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <CloudDownload className="h-4 w-4 text-[#00E5FF]" />
-                <h2 className="text-sm font-bold tracking-wide text-slate-100 uppercase">
-                  Atualizações Automáticas (GitHub Releases)
-                </h2>
-                <StatusBadge
-                  label={`v${updateState.currentVersion || '2.0.0'}`}
-                  tone="violet"
-                  size="xs"
-                />
-                <StatusBadge
-                  label={updateState.isPortable ? 'Portátil' : 'Instalador'}
-                  tone="slate"
-                  size="xs"
-                />
-                <StatusBadge
-                  label={updateBadge.label}
-                  tone={updateBadge.tone}
-                  pulse={updateBadge.pulse}
-                  size="xs"
-                />
+                <CloudDownload className="h-4 w-4 text-[#94A3B8]" />
+                <h2 className="text-sm font-bold text-[#F4F6F8]">Atualizações Automáticas</h2>
+                <span className="telemetry-num rounded-md border border-white/[0.08] bg-[#141821] px-2 py-0.5 text-[10px] font-semibold text-[#F4F6F8]">
+                  v{updateState.currentVersion || '3.4.0'}
+                </span>
+                <span className="rounded-md border border-white/[0.08] bg-[#090B0E] px-2 py-0.5 text-[10px] font-medium text-[#94A3B8]">
+                  {updateState.isPortable ? 'Portátil' : 'Instalador'}
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${updateMeta.badgeClass}`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${updateMeta.dotClass} ${
+                      updateMeta.pulse ? 'animate-pulse' : ''
+                    }`}
+                  />
+                  <span>{updateMeta.label}</span>
+                </span>
               </div>
-              <p className="mt-1 text-xs text-slate-400">
-                Liga o teu repositório GitHub para o Launcher verificar e instalar automaticamente
-                novas versões (Setup e Portátil) assim que forem publicadas.
+              <p className="mt-1 text-xs text-[#94A3B8]">
+                Repositório GitHub Releases para verificação e instalação automática de novas
+                versões do Launcher.
               </p>
             </div>
 
@@ -599,9 +905,9 @@ export const SetupScreen: React.FC = () => {
               <button
                 type="button"
                 onClick={() => downloadUpdate()}
-                className="cta-shimmer inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#00E5FF] to-[#38BDF8] px-4 py-2 text-xs font-bold text-[#07090E] shadow-lg shadow-[#00E5FF]/20 transition-all hover:brightness-110"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-4 py-2 text-xs font-bold text-[#090B0E] transition-colors hover:bg-[#E2E8F0]"
               >
-                <ArrowDownToLine className="h-4 w-4" />
+                <ArrowDownToLine className="h-3.5 w-3.5" />
                 <span>Descarregar v{updateState.latestVersion}</span>
               </button>
             )}
@@ -610,9 +916,9 @@ export const SetupScreen: React.FC = () => {
               <button
                 type="button"
                 onClick={() => installUpdateAndRestart()}
-                className="cta-shimmer inline-flex items-center gap-1.5 rounded-xl bg-emerald-400 px-4 py-2 text-xs font-bold text-[#07090E] shadow-lg shadow-emerald-400/20 transition-all hover:bg-emerald-300"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-4 py-2 text-xs font-bold text-[#090B0E] transition-colors hover:bg-[#E2E8F0]"
               >
-                <RotateCw className="h-4 w-4" />
+                <RotateCw className="h-3.5 w-3.5" />
                 <span>Instalar &amp; Reiniciar</span>
               </button>
             )}
@@ -622,15 +928,13 @@ export const SetupScreen: React.FC = () => {
             onSubmit={handleSaveAndCheckUpdates}
             className="mt-4 flex flex-col gap-2.5 sm:flex-row sm:items-center"
           >
-            <div className="relative flex-1">
-              <input
-                type="text"
-                value={repoInput}
-                onChange={(e) => setRepoInput(e.target.value)}
-                placeholder="utilizador/repositorio ou https://github.com/utilizador/repositorio"
-                className="telemetry-num w-full rounded-xl border border-slate-400/20 bg-[#07090E]/90 px-3.5 py-2.5 text-xs text-slate-100 placeholder-slate-500 outline-none transition-colors focus:border-[#00E5FF]/60"
-              />
-            </div>
+            <input
+              type="text"
+              value={repoInput}
+              onChange={(e) => setRepoInput(e.target.value)}
+              placeholder="utilizador/repositorio ou https://github.com/utilizador/repositorio"
+              className="telemetry-num flex-1 rounded-lg border border-white/[0.08] bg-[#090B0E] px-3.5 py-2 text-xs text-[#F4F6F8] placeholder-[#64748B] outline-none focus:border-white/30"
+            />
 
             <button
               type="submit"
@@ -639,12 +943,12 @@ export const SetupScreen: React.FC = () => {
                 updateState.status === 'checking' ||
                 updateState.status === 'downloading'
               }
-              className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl border border-[#00E5FF]/45 bg-[#00E5FF]/14 px-4 py-2.5 text-xs font-bold text-[#00E5FF] transition-all hover:bg-[#00E5FF]/24 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg border border-white/[0.08] bg-[#141821] px-4 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18] disabled:cursor-not-allowed disabled:opacity-50"
             >
               {savingRepo || updateState.status === 'checking' ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
-                <RefreshCw className="h-3.5 w-3.5" />
+                <RefreshCw className="h-3.5 w-3.5 text-[#94A3B8]" />
               )}
               <span>
                 {updateState.status === 'checking' ? 'A verificar...' : 'Guardar & Verificar'}
@@ -653,23 +957,23 @@ export const SetupScreen: React.FC = () => {
           </form>
 
           {updateState.status === 'downloading' && (
-            <div className="mt-3 rounded-xl border border-slate-400/15 bg-[#07090E]/90 p-3">
+            <div className="mt-3 rounded-lg border border-white/[0.08] bg-[#090B0E] p-3">
               <div className="flex items-center justify-between text-[11px]">
-                <span className="truncate font-semibold text-[#00E5FF]">
+                <span className="truncate font-semibold text-[#F4F6F8]">
                   A transferir {updateState.assetName || 'atualização'}...
                 </span>
-                <span className="telemetry-num font-bold text-slate-200">
+                <span className="telemetry-num font-bold text-[#F4F6F8]">
                   {updateState.downloadPercent}%
                 </span>
               </div>
-              <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[#171E2F]">
+              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#141821]">
                 <div
-                  className="h-full rounded-full bg-gradient-to-r from-[#00E5FF] via-[#A855F7] to-[#FF2E55] transition-all duration-150"
+                  className="h-full rounded-full bg-white transition-all duration-150"
                   style={{ width: `${Math.max(2, Math.min(100, updateState.downloadPercent))}%` }}
                 />
               </div>
               {updateState.totalBytes > 0 && (
-                <div className="telemetry-num mt-1.5 text-[10px] text-slate-400">
+                <div className="telemetry-num mt-1.5 text-[10px] text-[#64748B]">
                   {formatBytes(updateState.downloadedBytes)} / {formatBytes(updateState.totalBytes)}
                 </div>
               )}
@@ -677,20 +981,18 @@ export const SetupScreen: React.FC = () => {
           )}
 
           {updateState.status === 'error' && updateState.error && (
-            <div className="mt-3 rounded-xl border border-[#FF2E55]/35 bg-[#FF2E55]/10 px-3.5 py-2.5 text-xs text-[#FF8CA0]">
+            <div className="mt-3 rounded-lg border border-[#E11D48]/35 bg-[#E11D48]/10 px-3.5 py-2.5 text-xs text-[#FDA4AF]">
               {updateState.error}
             </div>
           )}
 
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#64748B]">
             <span>
-              Os teus amigos recebem automaticamente um aviso no topo do Launcher sempre que
-              publicares uma nova versão com{' '}
-              <code className="text-slate-300">Publicar Atualizacao.bat</code> (funciona em versão
-              Instalada e Portátil).
+              Suporta atualização automática para versões Instalada e Portátil via{' '}
+              <code className="telemetry-num text-[#94A3B8]">Publicar Atualizacao.bat</code>.
             </span>
             {updateState.checkedAt && (
-              <span className="telemetry-num shrink-0 text-[10px] text-slate-500">
+              <span className="telemetry-num shrink-0 text-[10px] text-[#64748B]">
                 Verificado: {formatSyncTime(updateState.checkedAt)}
               </span>
             )}
@@ -698,47 +1000,42 @@ export const SetupScreen: React.FC = () => {
         </section>
 
         {/* Official Downloads */}
-        <section className="glass-card rounded-2xl p-5">
+        <section className="rounded-xl border border-white/[0.08] bg-[#0F1218] p-5">
           <div className="flex items-center gap-2">
-            <Download className="h-4 w-4 text-[#FF2E55]" />
-            <h2 className="text-sm font-bold tracking-wide text-slate-100 uppercase">
-              Downloads Oficiais
+            <Download className="h-4 w-4 text-[#E11D48]" />
+            <h2 className="text-xs font-bold tracking-wider text-[#F4F6F8] uppercase">
+              Ligações Oficiais
             </h2>
           </div>
-          <p className="mt-1 text-xs text-slate-400">
-            Ligações oficiais caso ainda não tenhas o cliente BeamMP, o servidor dedicado ou a tua
-            AuthKey.
-          </p>
 
-          <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3">
+          <div className="mt-3.5 grid grid-cols-1 gap-3 md:grid-cols-3">
             {OFFICIAL_DOWNLOADS.map(({ title, description, url, cta, Icon }) => (
               <div
                 key={title}
-                className="flex flex-col justify-between rounded-xl border border-slate-400/15 bg-[#07090E]/80 p-4 transition-colors hover:border-[#00E5FF]/45"
+                className="flex flex-col justify-between rounded-lg border border-white/[0.08] bg-[#090B0E] p-4"
               >
                 <div>
-                  <div className="flex items-center gap-2">
-                    <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-400/20 bg-[#171E2F] text-[#00E5FF]">
+                  <div className="flex items-center gap-2.5">
+                    <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.08] bg-[#141821] text-[#F4F6F8]">
                       <Icon className="h-4 w-4" />
                     </div>
-                    <h3 className="text-xs font-bold text-slate-100">{title}</h3>
+                    <h3 className="text-xs font-bold text-[#F4F6F8]">{title}</h3>
                   </div>
-                  <p className="mt-2 text-[11px] leading-relaxed text-slate-400">{description}</p>
+                  <p className="mt-2 text-[11px] leading-relaxed text-[#94A3B8]">{description}</p>
                 </div>
 
                 <button
                   type="button"
                   onClick={() => openExternalUrl(url)}
-                  className="mt-4 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-400/20 bg-[#171E2F] px-3 py-2 text-xs font-semibold text-slate-200 transition-colors hover:border-[#00E5FF]/45 hover:text-[#00E5FF]"
+                  className="mt-3.5 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141821] px-3 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18]"
                 >
                   <span>{cta}</span>
-                  <ExternalLink className="h-3.5 w-3.5" />
+                  <ExternalLink className="h-3.5 w-3.5 text-[#94A3B8]" />
                 </button>
               </div>
             ))}
           </div>
         </section>
-      </div>
     </div>
   );
 };

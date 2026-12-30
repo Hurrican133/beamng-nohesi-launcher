@@ -4,26 +4,26 @@ import { useAppStore, type ToastItem } from '../store/useAppStore';
 
 const STYLE_MAP: Record<
   ToastItem['kind'],
-  { border: string; iconColor: string; Icon: React.ComponentType<{ className?: string }> }
+  { accentBar: string; iconColor: string; Icon: React.ComponentType<{ className?: string }> }
 > = {
   success: {
-    border: 'border-emerald-500/40 bg-[#101521]/92 shadow-emerald-500/10',
-    iconColor: 'text-emerald-400',
+    accentBar: 'bg-[#10B981]',
+    iconColor: 'text-[#10B981]',
     Icon: CheckCircle2,
   },
   error: {
-    border: 'border-[#FF2E55]/45 bg-[#101521]/92 shadow-[#FF2E55]/15',
-    iconColor: 'text-[#FF2E55]',
+    accentBar: 'bg-[#E11D48]',
+    iconColor: 'text-[#E11D48]',
     Icon: XCircle,
   },
   warning: {
-    border: 'border-amber-500/40 bg-[#101521]/92 shadow-amber-500/10',
-    iconColor: 'text-amber-400',
+    accentBar: 'bg-[#F59E0B]',
+    iconColor: 'text-[#F59E0B]',
     Icon: AlertTriangle,
   },
   info: {
-    border: 'border-[#00E5FF]/40 bg-[#101521]/92 shadow-[#00E5FF]/15',
-    iconColor: 'text-[#00E5FF]',
+    accentBar: 'bg-white/75',
+    iconColor: 'text-[#F4F6F8]',
     Icon: Info,
   },
 };
@@ -35,19 +35,20 @@ export const ToastContainer: React.FC = () => {
   if (toasts.length === 0) return null;
 
   return (
-    <div className="pointer-events-none fixed right-4 bottom-4 z-50 flex w-[348px] max-w-[calc(100vw-2rem)] flex-col gap-2">
+    <div className="pointer-events-none fixed right-5 bottom-5 z-50 flex w-[348px] max-w-[calc(100vw-2.5rem)] flex-col gap-2">
       {toasts.map((toast) => {
-        const { border, iconColor, Icon } = STYLE_MAP[toast.kind];
+        const { accentBar, iconColor, Icon } = STYLE_MAP[toast.kind];
         return (
           <div
             key={toast.id}
-            className={`animate-toast-in pointer-events-auto flex items-start gap-2.5 rounded-xl border p-3 shadow-2xl backdrop-blur-xl ${border}`}
+            className="animate-toast-in pointer-events-auto relative flex items-start gap-2.5 overflow-hidden rounded-lg border border-white/[0.10] bg-[#0F1218] py-3 pr-3 pl-3.5 shadow-[0_14px_32px_rgba(0,0,0,0.7)]"
           >
+            <span className={`absolute top-0 bottom-0 left-0 w-[2px] ${accentBar}`} />
             <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${iconColor}`} />
             <div className="min-w-0 flex-1">
-              <div className="text-xs font-semibold text-slate-100">{toast.title}</div>
+              <div className="text-xs font-semibold text-[#F4F6F8]">{toast.title}</div>
               {toast.message && (
-                <div className="mt-0.5 break-words text-[11px] leading-relaxed text-slate-300">
+                <div className="mt-0.5 break-words text-[11px] leading-relaxed text-[#94A3B8]">
                   {toast.message}
                 </div>
               )}
@@ -56,7 +57,7 @@ export const ToastContainer: React.FC = () => {
               type="button"
               onClick={() => dismissToast(toast.id)}
               aria-label="Fechar notificação"
-              className="rounded p-0.5 text-slate-400 transition-colors hover:bg-[#171E2F] hover:text-slate-100"
+              className="rounded p-0.5 text-[#64748B] transition-colors hover:bg-[#141821] hover:text-[#F4F6F8]"
             >
               <X className="h-3.5 w-3.5" />
             </button>

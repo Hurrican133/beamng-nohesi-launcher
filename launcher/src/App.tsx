@@ -34,27 +34,29 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="carbon-backdrop flex h-screen w-screen flex-col overflow-hidden text-slate-100">
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#090B0E] text-[#F4F6F8]">
       <TitleBar />
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <Sidebar />
 
-        <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+        <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-[#090B0E]">
           {isInitialized && <UpdateBanner />}
 
-          <div className="relative min-h-0 flex-1 overflow-hidden">
+          <div className="relative flex min-h-0 flex-1 flex-col overflow-y-auto">
             {!isInitialized ? (
-              <div className="flex h-full items-center justify-center">
+              <div className="flex h-full flex-1 items-center justify-center">
                 <div className="flex flex-col items-center gap-3">
-                  <div className="h-8 w-8 animate-spin rounded-full border-2 border-[#00E5FF] border-t-transparent" />
-                  <span className="telemetry-num text-xs tracking-wider text-slate-400 uppercase">
-                    A carregar telemetria NoHesi...
+                  <div className="h-7 w-7 animate-spin rounded-full border-2 border-white/80 border-t-transparent" />
+                  <span className="telemetry-num text-xs tracking-wider text-[#94A3B8] uppercase">
+                    A carregar NoHesi Launcher...
                   </span>
                 </div>
               </div>
             ) : (
-              renderScreen()
+              <div className="mx-auto flex min-h-full w-full max-w-[1440px] flex-1 flex-col px-6 py-5 xl:px-8">
+                {renderScreen()}
+              </div>
             )}
           </div>
         </main>

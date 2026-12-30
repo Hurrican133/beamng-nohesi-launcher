@@ -49,40 +49,41 @@ export const UpdateBanner: React.FC = () => {
   const notesPreview = getNotesPreview(updateState.releaseNotes);
 
   return (
-    <div className="shrink-0 border-b border-[#00E5FF]/30 bg-gradient-to-r from-[#091826]/95 via-[#131229]/95 to-[#1E0E20]/95 px-5 py-2.5 shadow-lg shadow-black/40 backdrop-blur-md">
-      <div className="mx-auto flex max-w-[1220px] flex-wrap items-center justify-between gap-3">
+    <div className="relative shrink-0 border-b border-white/[0.08] bg-[#0F1218] px-6 py-2.5 xl:px-8">
+      <div className="mx-auto flex w-full max-w-[1440px] flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-1 items-center gap-3">
-          <div
-            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${
-              isReady
-                ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-300'
-                : 'border-[#00E5FF]/45 bg-gradient-to-br from-[#00E5FF]/20 to-[#A855F7]/20 text-[#00E5FF]'
-            }`}
-          >
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-[#141821]">
             {isDownloading ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
+              <Loader2 className="h-4 w-4 animate-spin text-[#F4F6F8]" />
             ) : (
-              <Sparkles className="h-4 w-4" />
+              <Sparkles className={`h-4 w-4 ${isReady ? 'text-[#10B981]' : 'text-[#F4F6F8]'}`} />
             )}
           </div>
 
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <span
-                className={`telemetry-num inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold tracking-wide uppercase ${
+                className={`telemetry-num inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[10px] font-semibold tracking-wide uppercase ${
                   isReady
-                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                    : 'border-[#00E5FF]/40 bg-[#00E5FF]/15 text-[#00E5FF]'
+                    ? 'border-[#10B981]/30 bg-[#10B981]/10 text-[#10B981]'
+                    : 'border-white/[0.12] bg-[#141821] text-[#F4F6F8]'
                 }`}
               >
-                {isReady
-                  ? `Pronta a instalar · ${versionLabel}`
-                  : isDownloading
-                    ? `A transferir · ${versionLabel}`
-                    : `Atualização ${versionLabel}`}
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    isReady ? 'bg-[#10B981]' : 'bg-[#E11D48]'
+                  }`}
+                />
+                <span>
+                  {isReady
+                    ? `Pronta a instalar · ${versionLabel}`
+                    : isDownloading
+                      ? `A transferir · ${versionLabel}`
+                      : `Atualização ${versionLabel}`}
+                </span>
               </span>
 
-              <span className="text-[10px] font-medium text-slate-400">
+              <span className="text-[11px] font-medium text-[#64748B]">
                 {updateState.isPortable ? 'Versão Portátil' : 'Instalador Windows'}
               </span>
 
@@ -90,7 +91,7 @@ export const UpdateBanner: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => openExternalUrl(updateState.releaseUrl!)}
-                  className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-400 transition-colors hover:text-[#00E5FF]"
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[#94A3B8] transition-colors hover:text-[#FFFFFF]"
                 >
                   <span>Ver notas</span>
                   <ExternalLink className="h-2.5 w-2.5" />
@@ -100,18 +101,18 @@ export const UpdateBanner: React.FC = () => {
 
             {isDownloading ? (
               <div className="mt-1.5 max-w-lg">
-                <div className="flex items-center justify-between text-[11px] text-slate-300">
+                <div className="flex items-center justify-between text-[11px] text-[#94A3B8]">
                   <span className="truncate">{updateState.assetName || 'A descarregar...'}</span>
-                  <span className="telemetry-num ml-2 shrink-0 font-semibold text-[#00E5FF]">
+                  <span className="telemetry-num ml-2 shrink-0 font-semibold text-[#F4F6F8]">
                     {updateState.downloadPercent}%
                     {updateState.totalBytes > 0
                       ? ` · ${formatBytes(updateState.downloadedBytes)} / ${formatBytes(updateState.totalBytes)}`
                       : ''}
                   </span>
                 </div>
-                <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[#171E2F]">
+                <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-[#141821]">
                   <div
-                    className="h-full rounded-full bg-gradient-to-r from-[#00E5FF] via-[#A855F7] to-[#FF2E55] transition-all duration-150"
+                    className="h-full rounded-full bg-white transition-all duration-150"
                     style={{
                       width: `${Math.max(2, Math.min(100, updateState.downloadPercent))}%`,
                     }}
@@ -119,11 +120,13 @@ export const UpdateBanner: React.FC = () => {
                 </div>
               </div>
             ) : (
-              <p className="mt-0.5 truncate text-xs text-slate-300">
+              <p className="mt-0.5 truncate text-xs text-[#94A3B8]">
                 {isReady
                   ? 'Ficheiro transferido e validado. Reinicia agora para concluir a atualização.'
                   : notesPreview ||
-                    `Nova versão ${versionLabel} disponível no GitHub Releases (atual: v${updateState.currentVersion}).`}
+                    `Nova versão ${versionLabel} disponível no GitHub Releases${
+                      updateState.currentVersion ? ` (atual: v${updateState.currentVersion})` : ''
+                    }.`}
               </p>
             )}
           </div>
@@ -134,7 +137,7 @@ export const UpdateBanner: React.FC = () => {
             <button
               type="button"
               onClick={() => downloadUpdate()}
-              className="cta-shimmer inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#00E5FF] to-[#38BDF8] px-3.5 py-1.5 text-xs font-bold text-[#07090E] shadow-md shadow-[#00E5FF]/25 transition-all hover:brightness-110"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#FFFFFF] px-3.5 py-1.5 text-xs font-bold text-[#090B0E] transition-colors hover:bg-[#E2E8F0]"
             >
               <ArrowDownToLine className="h-3.5 w-3.5" />
               <span>Descarregar Atualização</span>
@@ -145,7 +148,7 @@ export const UpdateBanner: React.FC = () => {
             <button
               type="button"
               disabled
-              className="inline-flex cursor-not-allowed items-center gap-1.5 rounded-lg border border-[#00E5FF]/35 bg-[#00E5FF]/12 px-3.5 py-1.5 text-xs font-semibold text-[#00E5FF] opacity-80"
+              className="inline-flex cursor-not-allowed items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141821] px-3.5 py-1.5 text-xs font-medium text-[#94A3B8]"
             >
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
               <span>A descarregar...</span>
@@ -156,7 +159,7 @@ export const UpdateBanner: React.FC = () => {
             <button
               type="button"
               onClick={() => installUpdateAndRestart()}
-              className="cta-shimmer inline-flex items-center gap-1.5 rounded-lg bg-emerald-400 px-3.5 py-1.5 text-xs font-bold text-[#07090E] shadow-md shadow-emerald-400/25 transition-all hover:bg-emerald-300"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#FFFFFF] px-3.5 py-1.5 text-xs font-bold text-[#090B0E] transition-colors hover:bg-[#E2E8F0]"
             >
               <RotateCw className="h-3.5 w-3.5" />
               <span>Instalar & Reiniciar</span>
@@ -168,7 +171,7 @@ export const UpdateBanner: React.FC = () => {
               type="button"
               onClick={() => dismissUpdateBanner()}
               title="Dispensar aviso"
-              className="flex h-7 w-7 items-center justify-center rounded-lg border border-transparent text-slate-400 transition-colors hover:border-slate-400/20 hover:bg-[#171E2F] hover:text-slate-200"
+              className="flex h-7 w-7 items-center justify-center rounded-md border border-transparent text-[#64748B] transition-colors hover:border-white/[0.12] hover:bg-[#141821] hover:text-[#F4F6F8]"
             >
               <X className="h-3.5 w-3.5" />
             </button>
