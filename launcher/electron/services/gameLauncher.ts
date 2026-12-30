@@ -1,14 +1,25 @@
 import { spawn } from 'child_process';
-import { clipboard, shell } from 'electron';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import type {
   ActionResult,
   LaunchBeamMPResult,
+  LocalPerformanceSettings,
   PersistedAppConfig,
 } from '../../src/types/ipc';
+import { normalizeLocalPerformance } from '../store';
 import { syncModAll } from './modSync';
+
+function getElectronModule(): typeof import('electron') | null {
+  try {
+    // Lazy require so pure helpers remain testable outside Electron runtime
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    return require('electron') as typeof import('electron');
+  } catch {
+    return null;
+  }
+}
 
 const ALLOWED_EXTERNAL_HOSTS = new Set([
   'beammp.com',
@@ -16,6 +27,8 @@ const ALLOWED_EXTERNAL_HOSTS = new Set([
   'keymaster.beammp.com',
   'docs.beammp.com',
   'wiki.beammp.com',
+  'beamng.com',
+  'www.beamng.com',
   'github.com',
   'www.github.com',
   'radmin-vpn.com',
@@ -59,8 +72,44 @@ export function getLanIp(): string {
   return bestIp || '127.0.0.1';
 }
 
+/**
+ * Writes per-player local performance settings to `<BeamNGUserDir>/settings/nohesi_local_perf.json`
+ * so the in-game `nohesi_perf.lua` optimizer reads this PC's local preferences without
+ * affecting other multiplayer participants.
+ */
+export function writeLocalPerfFile(
+  beamngUserDir: string,
+  perf: LocalPerformanceSettings
+): boolean {
+  const userDir = (beamngUserDir || '').trim();
+  if (!userDir) {
+    return false;
+  }
+
+  const normalized = normalizeLocalPerformance(perf);
+  const settingsDir = path.join(userDir, 'settings');
+  const filePath = path.join(settingsDir, 'nohesi_local_perf.json');
+  const payload = JSON.stringify(normalized, null, 2) + '\n';
+
+  try {
+    fs.mkdirSync(settingsDir, { recursive: true });
+    const tmpPath = `${filePath}.tmp`;
+    fs.writeFileSync(tmpPath, payload, 'utf-8');
+    fs.renameSync(tmpPath, filePath);
+    return true;
+  } catch {
+    try {
+      fs.mkdirSync(settingsDir, { recursive: true });
+      fs.writeFileSync(filePath, payload, 'utf-8');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
 export function launchBeamMP(
-  beammpLauncherExe: string,
+  configOrExe: PersistedAppConfig | string,
   connectAddress?: string
 ): LaunchBeamMPResult {
   let copiedToClipboard = false;
@@ -68,14 +117,28 @@ export function launchBeamMP(
 
   if (trimmedAddress) {
     try {
-      clipboard.writeText(trimmedAddress);
-      copiedToClipboard = true;
+      const electron = getElectronModule();
+      if (electron?.clipboard) {
+        electron.clipboard.writeText(trimmedAddress);
+        copiedToClipboard = true;
+      }
     } catch {
       copiedToClipboard = false;
     }
   }
 
-  const exe = (beammpLauncherExe || '').trim();
+  const isConfig = typeof configOrExe !== 'string';
+  const exe = (
+    isConfig ? configOrExe.paths?.beammpLauncherExe || '' : configOrExe || ''
+  ).trim();
+  const beamngUserDir = isConfig ? (configOrExe.paths?.beamngUserDir || '').trim() : '';
+  const beamngInstallDir = isConfig ? (configOrExe.paths?.beamngInstallDir || '').trim() : '';
+  const localPerf = isConfig ? normalizeLocalPerformance(configOrExe.localPerformance) : null;
+
+  if (beamngUserDir && localPerf) {
+    writeLocalPerfFile(beamngUserDir, localPerf);
+  }
+
   if (!exe || !fs.existsSync(exe)) {
     return {
       ok: false,
@@ -85,7 +148,40 @@ export function launchBeamMP(
     };
   }
 
+  const vulkanExe = beamngInstallDir
+    ? path.join(beamngInstallDir, 'Bin64', 'BeamNG.drive.x64.exe')
+    : '';
+  const shouldLaunchVulkan = Boolean(
+    localPerf?.useVulkan && vulkanExe && fs.existsSync(vulkanExe)
+  );
+
   try {
+    if (shouldLaunchVulkan) {
+      const launcherChild = spawn(exe, ['--no-launch'], {
+        cwd: path.dirname(exe),
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: false,
+      });
+      launcherChild.unref();
+
+      setTimeout(() => {
+        try {
+          const gameChild = spawn(vulkanExe, ['-gfx', 'vk'], {
+            cwd: beamngInstallDir,
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: false,
+          });
+          gameChild.unref();
+        } catch {
+          // Best-effort delayed Vulkan launch
+        }
+      }, 1500);
+
+      return { ok: true, copiedToClipboard };
+    }
+
     const child = spawn(exe, [], {
       cwd: path.dirname(exe),
       detached: true,
@@ -113,10 +209,20 @@ export function launchSolo(config: PersistedAppConfig): ActionResult {
     };
   }
 
-  const exeCandidates = [
-    path.join(installDir, 'BeamNG.drive.exe'),
-    path.join(installDir, 'Bin64', 'BeamNG.drive.x64.exe'),
-  ];
+  const localPerf = normalizeLocalPerformance(config.localPerformance);
+  if (config.paths.beamngUserDir) {
+    writeLocalPerfFile(config.paths.beamngUserDir, localPerf);
+  }
+
+  const exeCandidates = localPerf.useVulkan
+    ? [
+        path.join(installDir, 'Bin64', 'BeamNG.drive.x64.exe'),
+        path.join(installDir, 'BeamNG.drive.exe'),
+      ]
+    : [
+        path.join(installDir, 'BeamNG.drive.exe'),
+        path.join(installDir, 'Bin64', 'BeamNG.drive.x64.exe'),
+      ];
   const gameExe = exeCandidates.find((p) => fs.existsSync(p));
   if (!gameExe) {
     return {
@@ -135,7 +241,8 @@ export function launchSolo(config: PersistedAppConfig): ActionResult {
   }
 
   try {
-    const child = spawn(gameExe, [], {
+    const launchArgs = localPerf.useVulkan ? ['-gfx', 'vk'] : [];
+    const child = spawn(gameExe, launchArgs, {
       cwd: installDir,
       detached: true,
       stdio: 'ignore',
@@ -160,7 +267,11 @@ export async function openExternalUrl(rawUrl: string): Promise<ActionResult> {
     if (!ALLOWED_EXTERNAL_HOSTS.has(parsed.hostname.toLowerCase())) {
       return { ok: false, error: `Domínio não autorizado: ${parsed.hostname}` };
     }
-    await shell.openExternal(parsed.toString());
+    const electron = getElectronModule();
+    if (!electron?.shell) {
+      return { ok: false, error: 'Electron shell indisponível.' };
+    }
+    await electron.shell.openExternal(parsed.toString());
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -177,12 +288,16 @@ export async function openLocalPath(targetPath: string): Promise<ActionResult> {
   }
 
   try {
+    const electron = getElectronModule();
+    if (!electron?.shell) {
+      return { ok: false, error: 'Electron shell indisponível.' };
+    }
     const stat = fs.statSync(trimmed);
     if (stat.isDirectory()) {
-      const errMsg = await shell.openPath(trimmed);
+      const errMsg = await electron.shell.openPath(trimmed);
       return errMsg ? { ok: false, error: errMsg } : { ok: true };
     }
-    shell.showItemInFolder(trimmed);
+    electron.shell.showItemInFolder(trimmed);
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };

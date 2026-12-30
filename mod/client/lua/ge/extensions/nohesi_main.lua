@@ -1,26 +1,108 @@
--- NoHesi Gamemode - BeamNG.drive Client GE Lua Extension
--- Supports both Solo mode and BeamMP multiplayer (guarded networking)
+-- NoHesi v2.0 - BeamNG.drive Client GE Lua Core Extension
+-- Integrates Adaptive FPS Optimizer (nohesi_perf), Smart Multi-Speed Traffic (nohesi_traffic),
+-- Advanced Combos (Wrong-Way, Thread the Needle, Speed Demon), Starter Vehicle Auto-Spawn,
+-- Anti-Overlap Formation Spawn Zones, and BeamMP multiplayer synchronization.
 
 local M = {}
 
-local LOG_TAG = "nohesi_main"
-local CONFIG_PATH = "settings/nohesi_config.json"
+local C = {
+  LOG_TAG = "nohesi_main",
+  CONFIG_PATH = "settings/nohesi_config.json",
+  LOCAL_SPAWNS_PATH = "settings/nohesi_spawns.json",
 
-local HUD_UPDATE_INTERVAL = 0.066   -- ~15 Hz HUD telemetry
-local MP_SCORE_INTERVAL = 1.0       -- ~1 Hz server score sync
-local VEHICLE_COOLDOWN_SEC = 3.0    -- Per-vehicle cooldown to prevent double triggers
-local CRASH_DAMAGE_THRESHOLD = 35.0 -- Damage delta threshold for crash detection
-local CRASH_COOLDOWN_SEC = 1.5
-local VEHICLE_HALF_WIDTH_PAD = 2.2  -- Approximate combined vehicle half-widths (m)
-local MAX_MULTIPLIER = 10.0
-local AUTO_SPAWN_DELAY_SEC = 4.5
-local HUD_HINT_DELAY_SEC = 10.0
+  HUD_INTERVAL_NORMAL = 0.066,   -- ~15 Hz
+  HUD_INTERVAL_LIGHT = 0.10,     -- ~10 Hz when lightHudMode / Boost N2
+  MP_SCORE_INTERVAL = 1.0,       -- ~1 Hz server score sync
+  VEHICLE_COOLDOWN_SEC = 3.0,    -- Per-vehicle near-miss cooldown
+  CRASH_DAMAGE_THRESHOLD = 35.0,
+  CRASH_COOLDOWN_SEC = 1.5,
+  VEHICLE_HALF_WIDTH_PAD = 2.2,
+  MAX_MULTIPLIER = 10.0,
+
+  AUTO_SPAWN_DELAY_SEC = 4.5,
+  STARTER_VEHICLE_DELAY_SEC = 1.6,
+  HUD_HINT_DELAY_SEC = 10.0,
+
+  WRONG_WAY_DECAY_SEC = 3.5,
+  THREAD_NEEDLE_WINDOW_SEC = 1.1,
+  THREAD_NEEDLE_COOLDOWN_SEC = 2.5,
+  SPEED_DEMON_KMH = 200.0,
+  SPEED_DEMON_TICK_SEC = 3.5,
+}
+
+-- 4 Synchronized Gameplay Presets (exact match with Launcher presets.ts)
+local PRESETS = {
+  chill_cruise = {
+    label = "CHILL CRUISE",
+    presetId = "chill_cruise",
+    trafficCount = 8,
+    trafficSpeedKmh = 90,
+    trafficRisk = 0.35,
+    trafficAiMode = "traffic",
+    minScoreSpeedKmh = 60,
+    nearMissDistanceM = 3.2,
+    closeCallDistanceM = 2.0,
+    multiplierDecaySec = 8.0,
+    crashResetsCombo = false,
+    autoSpawnTraffic = true,
+    smartTrafficVariance = true,
+    smartTrafficRecycle = true,
+  },
+  nohesi_classic = {
+    label = "NOHESI CLASSIC",
+    presetId = "nohesi_classic",
+    trafficCount = 12,
+    trafficSpeedKmh = 110,
+    trafficRisk = 0.60,
+    trafficAiMode = "traffic",
+    minScoreSpeedKmh = 80,
+    nearMissDistanceM = 2.6,
+    closeCallDistanceM = 1.6,
+    multiplierDecaySec = 5.0,
+    crashResetsCombo = true,
+    autoSpawnTraffic = true,
+    smartTrafficVariance = true,
+    smartTrafficRecycle = true,
+  },
+  insane_traffic = {
+    label = "INSANE TRAFFIC",
+    presetId = "insane_traffic",
+    trafficCount = 18,
+    trafficSpeedKmh = 135,
+    trafficRisk = 0.80,
+    trafficAiMode = "traffic",
+    minScoreSpeedKmh = 110,
+    nearMissDistanceM = 2.2,
+    closeCallDistanceM = 1.3,
+    multiplierDecaySec = 4.0,
+    crashResetsCombo = true,
+    autoSpawnTraffic = true,
+    smartTrafficVariance = true,
+    smartTrafficRecycle = true,
+  },
+  wrong_way_chaos = {
+    label = "WRONG-WAY CHAOS",
+    presetId = "wrong_way_chaos",
+    trafficCount = 20,
+    trafficSpeedKmh = 150,
+    trafficRisk = 0.95,
+    trafficAiMode = "random",
+    minScoreSpeedKmh = 120,
+    nearMissDistanceM = 2.0,
+    closeCallDistanceM = 1.2,
+    multiplierDecaySec = 3.5,
+    crashResetsCombo = true,
+    autoSpawnTraffic = true,
+    smartTrafficVariance = true,
+    smartTrafficRecycle = true,
+  },
+}
 
 local DEFAULT_CFG = {
+  presetId = "nohesi_classic",
   mapId = "west_coast_usa",
   customMapPath = "",
   trafficCount = 12,
-  autoSpawnTraffic = true,
   trafficSpeedKmh = 110,
   trafficRisk = 0.6,
   trafficAiMode = "traffic",
@@ -29,6 +111,32 @@ local DEFAULT_CFG = {
   closeCallDistanceM = 1.6,
   multiplierDecaySec = 5.0,
   crashResetsCombo = true,
+  autoSpawnTraffic = true,
+  smartTrafficVariance = true,
+  smartTrafficRecycle = true,
+  simpleTrafficVehicles = false,
+  starterVehicleEnabled = true,
+  starterVehicleModel = "etkc",
+  starterVehicleConfig = "",
+  activeSpawnZoneId = "default",
+}
+
+-- Curated built-in spawn hints per vanilla map (combined with auto-discovered SpawnSpheres)
+local BUILTIN_MAP_SPAWNS = {
+  west_coast_usa = {
+    { id = "default", name = "Autoestrada Belasco (Default)", objectname = "spawn_highway", matchPattern = "highway" },
+    { id = "belasco_city", name = "Belasco City", objectname = "spawn_belasco_city", matchPattern = "city" },
+    { id = "belasco_industrial", name = "Zona Industrial", objectname = "spawn_industrial", matchPattern = "industrial" },
+  },
+  italy = {
+    { id = "default", name = "Autostrada / Aeroporto (Default)", objectname = "spawn_airport", matchPattern = "airport" },
+    { id = "italy_port", name = "Porto Norte", objectname = "spawn_port", matchPattern = "port" },
+    { id = "italy_town", name = "Cidade Norte", objectname = "spawn_nortetown", matchPattern = "town" },
+  },
+  hirochi_raceway = {
+    { id = "default", name = "Reta Principal (Default)", objectname = "spawn_default", matchPattern = "start" },
+    { id = "hirochi_paddock", name = "Paddock", objectname = "spawn_paddock", matchPattern = "paddock" },
+  },
 }
 
 local cfg = {}
@@ -41,50 +149,80 @@ local state = {
   speedKmh = 0,
   nearMisses = 0,
   closeCalls = 0,
+  isWrongWay = false,
+  isSpeedDemon = false,
   trafficActive = false,
   trafficCountActive = 0,
   isMultiplayer = false,
   lastEvent = nil,
   leaderboard = {},
+  rivalDelta = nil,
+  spawnSlot = 0,
+  spawnZones = {},
   statusMessage = "",
 }
 
-local simTime = 0
-local realTime = 0
-local hudAccum = 0
-local mpScoreAccum = 0
-local lastCrashTime = -10
-local lastPlayerId = -1
-local prevDamage = 0
-local vehicleCooldowns = {}
-local cooldownCleanupAccum = 0
-local mpHandlersRegistered = false
-local trafficCheckAccum = 0
+-- Consolidated runtime state table (keeps LuaJIT upvalue count low across closures)
+local rt = {
+  simTime = 0,
+  realTime = 0,
+  hudAccum = 0,
+  mpScoreAccum = 0,
+  lastCrashTime = -10,
+  lastPlayerId = -1,
+  prevDamage = 0,
+  vehicleCooldowns = {},
+  cooldownCleanupAccum = 0,
+  trafficCheckAccum = 0,
+  mpHandlersRegistered = false,
+  eventSeq = 0,
 
-local autoSpawnPending = false
-local autoSpawnTimer = 0
-local autoSpawnDone = false
+  wrongWayTimer = 0,
+  speedDemonAccum = 0,
+  recentPasses = {},
+  lastThreadNeedleTime = -10,
 
-local hudConnected = false
-local hudHintPending = false
-local hudHintTimer = 0
-local hudHintShown = false
+  autoSpawnPending = false,
+  autoSpawnTimer = 0,
+  autoSpawnDone = false,
+
+  starterAppliedForLevel = false,
+  starterPending = false,
+  starterTimer = 0,
+  starterRetryCount = 0,
+
+  pendingSpawnTeleport = nil,
+  localPlayerName = "",
+
+  discoveredNativeSpawns = {},
+  localSavedSpawns = {},
+  serverSyncedSpawns = {},
+
+  hudConnected = false,
+  hudHintPending = false,
+  hudHintTimer = 0,
+  hudHintShown = false,
+}
+
+-- ============================================================================
+-- Utility Helpers
+-- ============================================================================
 
 local function showUiMessage(msg, ttl, category, icon)
-  if ui_message then
+  if type(ui_message) == "function" then
     pcall(ui_message, msg, ttl, category, icon)
   end
 end
 
 local function logInfo(msg)
   if type(log) == "function" then
-    log("I", LOG_TAG, tostring(msg))
+    log("I", C.LOG_TAG, tostring(msg))
   end
 end
 
 local function logWarn(msg)
   if type(log) == "function" then
-    log("W", LOG_TAG, tostring(msg))
+    log("W", C.LOG_TAG, tostring(msg))
   end
 end
 
@@ -98,8 +236,26 @@ local function round1(val)
   return math.floor(val * 10 + 0.5) / 10
 end
 
+local function round2(val)
+  return math.floor(val * 100 + 0.5) / 100
+end
+
 local function isBeamMP()
   return type(TriggerServerEvent) == "function" and type(AddEventHandler) == "function"
+end
+
+local function getPerfExt()
+  if type(extensions) == "table" and type(extensions.nohesi_perf) == "table" then
+    return extensions.nohesi_perf
+  end
+  return nil
+end
+
+local function getTrafficExt()
+  if type(extensions) == "table" and type(extensions.nohesi_traffic) == "table" then
+    return extensions.nohesi_traffic
+  end
+  return nil
 end
 
 local function safeJsonEncode(tbl)
@@ -125,11 +281,54 @@ local function safeJsonDecode(str)
   return nil
 end
 
+local function getCurrentLevelName()
+  if type(getCurrentLevelIdentifier) == "function" then
+    local ok, lvl = pcall(getCurrentLevelIdentifier)
+    if ok and type(lvl) == "string" and lvl ~= "" then
+      return lvl:lower()
+    end
+  end
+  if type(core_levels) == "table" and type(core_levels.getLevelName) == "function" then
+    local ok, lvl = pcall(core_levels.getLevelName, getMissionFilename and getMissionFilename() or "")
+    if ok and type(lvl) == "string" and lvl ~= "" then
+      return lvl:lower()
+    end
+  end
+  return (type(cfg.mapId) == "string" and cfg.mapId ~= "") and cfg.mapId:lower() or "west_coast_usa"
+end
+
+local function prettifySpawnName(raw)
+  if type(raw) ~= "string" or raw == "" then
+    return "Spawn"
+  end
+  local s = raw:gsub("^spawn_", ""):gsub("^sp_", ""):gsub("_", " "):gsub("%s+", " ")
+  s = s:gsub("^%s+", ""):gsub("%s+$", "")
+  if s == "" then
+    return raw
+  end
+  return (s:gsub("(%a)([%w']*)", function(a, b) return a:upper() .. b:lower() end))
+end
+
+local function slugifyId(name)
+  local s = tostring(name or ""):lower():gsub("[^a-z0-9]+", "_"):gsub("^_+", ""):gsub("_+$", "")
+  if s == "" then
+    s = "spot_" .. tostring(math.floor(rt.realTime * 10))
+  end
+  return s:sub(1, 32)
+end
+
+-- ============================================================================
+-- Config & Preset Management
+-- ============================================================================
+
 local function mergeConfig(source)
   if type(source) ~= "table" then
     return
   end
 
+  if type(source.presetId) == "string" and source.presetId ~= "" then
+    cfg.presetId = source.presetId
+  end
   if type(source.mapId) == "string" and source.mapId ~= "" then
     cfg.mapId = source.mapId
   end
@@ -138,9 +337,6 @@ local function mergeConfig(source)
   end
   if tonumber(source.trafficCount) then
     cfg.trafficCount = math.floor(clamp(tonumber(source.trafficCount), 0, 40))
-  end
-  if type(source.autoSpawnTraffic) == "boolean" then
-    cfg.autoSpawnTraffic = source.autoSpawnTraffic
   end
   if tonumber(source.trafficSpeedKmh) then
     cfg.trafficSpeedKmh = clamp(tonumber(source.trafficSpeedKmh), 30, 300)
@@ -169,6 +365,30 @@ local function mergeConfig(source)
   if type(source.crashResetsCombo) == "boolean" then
     cfg.crashResetsCombo = source.crashResetsCombo
   end
+  if type(source.autoSpawnTraffic) == "boolean" then
+    cfg.autoSpawnTraffic = source.autoSpawnTraffic
+  end
+  if type(source.smartTrafficVariance) == "boolean" then
+    cfg.smartTrafficVariance = source.smartTrafficVariance
+  end
+  if type(source.smartTrafficRecycle) == "boolean" then
+    cfg.smartTrafficRecycle = source.smartTrafficRecycle
+  end
+  if type(source.simpleTrafficVehicles) == "boolean" then
+    cfg.simpleTrafficVehicles = source.simpleTrafficVehicles
+  end
+  if type(source.starterVehicleEnabled) == "boolean" then
+    cfg.starterVehicleEnabled = source.starterVehicleEnabled
+  end
+  if type(source.starterVehicleModel) == "string" then
+    cfg.starterVehicleModel = source.starterVehicleModel
+  end
+  if type(source.starterVehicleConfig) == "string" then
+    cfg.starterVehicleConfig = source.starterVehicleConfig
+  end
+  if type(source.activeSpawnZoneId) == "string" and source.activeSpawnZoneId ~= "" then
+    cfg.activeSpawnZoneId = source.activeSpawnZoneId
+  end
 end
 
 local function loadDefaultConfig()
@@ -177,39 +397,590 @@ local function loadDefaultConfig()
   end
 
   if type(jsonReadFile) == "function" then
-    local ok, loaded = pcall(jsonReadFile, CONFIG_PATH)
+    local ok, loaded = pcall(jsonReadFile, C.CONFIG_PATH)
     if ok and type(loaded) == "table" then
       mergeConfig(loaded)
-      logInfo("Loaded config from " .. CONFIG_PATH)
+      logInfo("Loaded v2 config from " .. C.CONFIG_PATH)
     else
-      logInfo("Config file not found or unreadable; using default NoHesi settings.")
+      logInfo("Config file not found or unreadable; using default NoHesi v2 settings.")
     end
   end
 end
 
+local function loadLocalSpawns()
+  rt.localSavedSpawns = {}
+  if type(jsonReadFile) ~= "function" then
+    return
+  end
+  local ok, loaded = pcall(jsonReadFile, C.LOCAL_SPAWNS_PATH)
+  if ok and type(loaded) == "table" then
+    local list = type(loaded.zones) == "table" and loaded.zones or loaded
+    for i = 1, #list do
+      local z = list[i]
+      if type(z) == "table" and type(z.id) == "string" and type(z.pos) == "table" then
+        rt.localSavedSpawns[#rt.localSavedSpawns + 1] = z
+      end
+    end
+  end
+end
+
+local function persistLocalSpawns()
+  if type(jsonWriteFile) ~= "function" then
+    return
+  end
+  pcall(jsonWriteFile, C.LOCAL_SPAWNS_PATH, { zones = rt.localSavedSpawns }, true)
+end
+
+-- ============================================================================
+-- Spawn Zone Discovery & Anti-Overlap Formation Teleport
+-- ============================================================================
+
+local function discoverNativeSpawnSpheres()
+  rt.discoveredNativeSpawns = {}
+  if type(scenetree) ~= "table" or type(scenetree.findClassObjects) ~= "function" then
+    return
+  end
+
+  local ok, names = pcall(scenetree.findClassObjects, "SpawnSphere")
+  if not ok or type(names) ~= "table" then
+    return
+  end
+
+  for i = 1, #names do
+    local objName = names[i]
+    if type(objName) == "string" and objName ~= "" then
+      local okObj, obj = pcall(scenetree.findObject, objName)
+      if okObj and obj then
+        local displayName = prettifySpawnName(objName)
+        if obj.internalName and type(obj.internalName) == "string" and obj.internalName ~= "" then
+          displayName = prettifySpawnName(obj.internalName)
+        end
+        rt.discoveredNativeSpawns[#rt.discoveredNativeSpawns + 1] = {
+          id = "sp_" .. objName:lower(),
+          name = displayName,
+          objectname = objName,
+          native = true,
+        }
+      end
+    end
+  end
+
+  table.sort(rt.discoveredNativeSpawns, function(a, b)
+    return a.name < b.name
+  end)
+end
+
+local function rebuildSpawnZonesList()
+  local merged = {}
+  local seen = {}
+  local curLevel = getCurrentLevelName()
+
+  local function addZone(z)
+    if type(z) ~= "table" or type(z.id) ~= "string" or z.id == "" then
+      return
+    end
+    if seen[z.id] then
+      return
+    end
+    seen[z.id] = true
+    merged[#merged + 1] = z
+  end
+
+  -- 1. Server-synced custom zones (highest priority for current map or untagged)
+  for i = 1, #rt.serverSyncedSpawns do
+    local z = rt.serverSyncedSpawns[i]
+    if not z.map or z.map == "" or z.map:lower() == curLevel then
+      addZone({
+        id = z.id,
+        name = z.name or z.id,
+        map = z.map or curLevel,
+        pos = z.pos,
+        rot = z.rot,
+        forward = z.forward,
+        up = z.up,
+        objectname = z.objectname,
+        createdBy = z.createdBy,
+        custom = true,
+      })
+    end
+  end
+
+  -- 2. Locally saved custom zones (for Solo / host backup)
+  for i = 1, #rt.localSavedSpawns do
+    local z = rt.localSavedSpawns[i]
+    if not z.map or z.map == "" or z.map:lower() == curLevel then
+      addZone({
+        id = z.id,
+        name = z.name or z.id,
+        map = z.map or curLevel,
+        pos = z.pos,
+        rot = z.rot,
+        forward = z.forward,
+        up = z.up,
+        custom = true,
+      })
+    end
+  end
+
+  -- 3. Curated built-in map presets (mapped to real SpawnSpheres in current scene)
+  local presets = BUILTIN_MAP_SPAWNS[curLevel]
+  if type(presets) == "table" then
+    for i = 1, #presets do
+      local p = presets[i]
+      local resolvedObj = p.objectname
+      if type(scenetree) == "table" and type(scenetree.findObject) == "function" then
+        local okF, found = pcall(scenetree.findObject, resolvedObj)
+        if not okF or not found then
+          if p.matchPattern then
+            for j = 1, #rt.discoveredNativeSpawns do
+              local ds = rt.discoveredNativeSpawns[j]
+              if ds.objectname:lower():find(p.matchPattern, 1, true) then
+                resolvedObj = ds.objectname
+                break
+              end
+            end
+          end
+        end
+      end
+      addZone({
+        id = p.id,
+        name = p.name,
+        objectname = resolvedObj,
+        native = true,
+      })
+    end
+  end
+
+  -- 4. Auto-discovered native SpawnSpheres (works automatically on Shutoko c1/shuto_expressway & any mod map!)
+  if not seen["default"] and #rt.discoveredNativeSpawns > 0 then
+    local preferred = rt.discoveredNativeSpawns[1]
+    for i = 1, #rt.discoveredNativeSpawns do
+      local nm = rt.discoveredNativeSpawns[i].objectname:lower()
+      if nm:find("highway", 1, true) or nm:find("tatsumi", 1, true) or nm:find("c1", 1, true) or nm:find("default", 1, true) or nm:find("express", 1, true) then
+        preferred = rt.discoveredNativeSpawns[i]
+        break
+      end
+    end
+    addZone({
+      id = "default",
+      name = preferred.name .. " (Default)",
+      objectname = preferred.objectname,
+      native = true,
+    })
+  end
+
+  local maxNative = 16
+  local addedNative = 0
+  for i = 1, #rt.discoveredNativeSpawns do
+    if addedNative >= maxNative then
+      break
+    end
+    local ds = rt.discoveredNativeSpawns[i]
+    if not seen[ds.id] then
+      addZone(ds)
+      addedNative = addedNative + 1
+    end
+  end
+
+  state.spawnZones = merged
+end
+
+local function findSpawnZone(zoneId)
+  if type(zoneId) ~= "string" or zoneId == "" then
+    zoneId = cfg.activeSpawnZoneId or "default"
+  end
+  local q = zoneId:lower()
+
+  for i = 1, #state.spawnZones do
+    local z = state.spawnZones[i]
+    if z.id:lower() == q or (z.name and z.name:lower() == q) then
+      return z
+    end
+  end
+
+  for i = 1, #state.spawnZones do
+    local z = state.spawnZones[i]
+    if z.objectname and z.objectname:lower() == q then
+      return z
+    end
+  end
+
+  for i = 1, #state.spawnZones do
+    local z = state.spawnZones[i]
+    if z.name and z.name:lower():find(q, 1, true) then
+      return z
+    end
+  end
+
+  return state.spawnZones[1]
+end
+
+local function resolveZoneTransform(zone)
+  if type(zone) ~= "table" then
+    return nil
+  end
+  if type(vec3) ~= "function" or type(quat) ~= "function" then
+    return nil
+  end
+
+  -- Priority 1: Explicit pos + rot coordinates (saved custom spawn)
+  if type(zone.pos) == "table" and tonumber(zone.pos.x) and tonumber(zone.pos.y) and tonumber(zone.pos.z) then
+    local basePos = vec3(tonumber(zone.pos.x), tonumber(zone.pos.y), tonumber(zone.pos.z))
+    local rotTbl = type(zone.rot) == "table" and zone.rot or { x = 0, y = 0, z = 0, w = 1 }
+    local baseRot = quat(
+      tonumber(rotTbl.x) or 0,
+      tonumber(rotTbl.y) or 0,
+      tonumber(rotTbl.z) or 0,
+      tonumber(rotTbl.w) or 1
+    )
+
+    local up = vec3(0, 0, 1)
+    if type(zone.up) == "table" and tonumber(zone.up.x) then
+      local u = vec3(tonumber(zone.up.x), tonumber(zone.up.y) or 0, tonumber(zone.up.z) or 1)
+      if u:length() > 0.001 then
+        up = u:normalized()
+      end
+    end
+
+    local forward = nil
+    if type(zone.forward) == "table" and tonumber(zone.forward.x) then
+      local f = vec3(tonumber(zone.forward.x), tonumber(zone.forward.y) or 1, tonumber(zone.forward.z) or 0)
+      if f:length() > 0.001 then
+        forward = f:normalized()
+      end
+    end
+    if not forward then
+      local okMul, dir = pcall(function() return baseRot * vec3(0, -1, 0) end)
+      if okMul and dir and dir:length() > 0.001 then
+        forward = dir:normalized()
+      else
+        forward = vec3(0, 1, 0)
+      end
+    end
+
+    return basePos, baseRot, forward, up
+  end
+
+  -- Priority 2: Native SpawnSphere lookup via scenetree.findObject
+  if type(zone.objectname) == "string" and zone.objectname ~= "" and type(scenetree) == "table" and type(scenetree.findObject) == "function" then
+    local okObj, sp = pcall(scenetree.findObject, zone.objectname)
+    if okObj and sp then
+      local okPos, rawPos = pcall(function() return sp:getPosition() end)
+      local okRot, rawRot = pcall(function() return sp:getRotation() end)
+      if okPos and rawPos then
+        local basePos = vec3(rawPos)
+        local baseRot = (okRot and rawRot) and quat(rawRot) or quat(0, 0, 0, 1)
+        local up = vec3(0, 0, 1)
+        local forward = vec3(0, 1, 0)
+
+        local okDir, rawDir = pcall(function()
+          if type(sp.getDirectionVector) == "function" then
+            return sp:getDirectionVector()
+          end
+          return baseRot * vec3(0, 1, 0)
+        end)
+        if okDir and rawDir then
+          local fv = vec3(rawDir)
+          if fv:length() > 0.001 then
+            forward = fv:normalized()
+          end
+        end
+
+        return basePos, baseRot, forward, up
+      end
+    end
+  end
+
+  return nil
+end
+
+local function teleportVehicleToZone(zone)
+  if not be or type(be.getPlayerVehicle) ~= "function" then
+    return false
+  end
+  local veh = be:getPlayerVehicle(0)
+  if not veh then
+    return false
+  end
+
+  local basePos, baseRot, forward, up = resolveZoneTransform(zone)
+  if not basePos or not baseRot then
+    logWarn("Unable to resolve transform for spawn zone: " .. tostring(zone and zone.id))
+    return false
+  end
+
+  -- 2-column anti-overlap grid formation based on assigned spawnSlot
+  local slot = math.max(0, math.floor(tonumber(state.spawnSlot) or 0))
+  local row = math.floor(slot / 2)
+  local col = (slot % 2 == 0) and -1 or 1
+  local rowBack = row * 6.5
+  local laneOffset = (state.isMultiplayer or slot > 0) and (col * 2.8) or 0
+
+  local right = forward:cross(up)
+  if right:length() > 0.001 then
+    right = right:normalized()
+  else
+    right = vec3(1, 0, 0)
+  end
+
+  local targetPos = basePos - (forward * rowBack) + (right * laneOffset) + (up * 0.35)
+  local targetRot = quat(baseRot.x, baseRot.y, baseRot.z, baseRot.w)
+
+  local spMod = spawn or (type(extensions) == "table" and extensions.spawn)
+  if spMod and type(spMod.safeTeleport) == "function" then
+    local okTp, errTp = pcall(spMod.safeTeleport, veh, targetPos, targetRot, false, nil, true, true)
+    if not okTp then
+      logWarn("spawn.safeTeleport failed: " .. tostring(errTp))
+      return false
+    end
+  else
+    logWarn("spawn.safeTeleport not available.")
+    return false
+  end
+
+  -- Prevent false crash detection after teleport
+  rt.lastCrashTime = rt.simTime
+  local pid = be:getPlayerVehicleID(0)
+  if pid and map and map.objects and map.objects[pid] then
+    rt.prevDamage = tonumber(map.objects[pid].damage) or 0
+  else
+    rt.prevDamage = 0
+  end
+
+  logInfo(string.format("Teleported to zone '%s' (slot %d, row %d, col %d)", tostring(zone.name or zone.id), slot, row, col))
+  return true
+end
+
+-- ============================================================================
+-- Starter Vehicle Auto-Spawn (Once per Map Session, Free to Change Afterwards)
+-- ============================================================================
+
+local function isOwnPlayerVehicle(veh)
+  if not veh then
+    return false
+  end
+  if state.isMultiplayer and type(MPVehicleGE) == "table" and type(MPVehicleGE.isOwn) == "function" then
+    local okId, vehId = pcall(function() return veh:getID() end)
+    if okId and vehId ~= nil then
+      local okOwn, own = pcall(MPVehicleGE.isOwn, vehId)
+      if okOwn and own == false then
+        return false
+      end
+    end
+  end
+  return true
+end
+
+local function applyStarterVehicle(force)
+  local model = type(cfg.starterVehicleModel) == "string" and cfg.starterVehicleModel:gsub("^%s+", ""):gsub("%s+$", "") or ""
+  if model == "" then
+    rt.starterAppliedForLevel = true
+    return false
+  end
+
+  if not force then
+    if not cfg.starterVehicleEnabled or rt.starterAppliedForLevel then
+      return false
+    end
+  end
+
+  if type(core_vehicles) ~= "table" then
+    return false
+  end
+
+  local opts = {}
+  if type(cfg.starterVehicleConfig) == "string" and cfg.starterVehicleConfig ~= "" then
+    opts = { config = cfg.starterVehicleConfig }
+  end
+
+  local veh = (be and type(be.getPlayerVehicle) == "function") and be:getPlayerVehicle(0) or nil
+  if veh then
+    if not isOwnPlayerVehicle(veh) then
+      return false
+    end
+
+    local okModel, curModel = pcall(function() return veh:getJBeamFilename() end)
+    if not force and okModel and type(curModel) == "string" and curModel:lower() == model:lower() then
+      rt.starterAppliedForLevel = true
+      logInfo("Player already in starter vehicle: " .. model)
+      return true
+    end
+
+    if type(core_vehicles.replaceVehicle) == "function" then
+      local okRep, errRep = pcall(core_vehicles.replaceVehicle, model, opts, veh)
+      rt.starterAppliedForLevel = true
+      if okRep then
+        rt.lastCrashTime = rt.simTime
+        rt.prevDamage = 0
+        state.statusMessage = "Carro da sala: " .. model
+        showUiMessage("[NoHesi] Carro da sala carregado (" .. model .. ") — podes trocar livremente com Ctrl+E!", 5, "nohesi_car", "info")
+        logInfo("Replaced vehicle with starter model: " .. model)
+        return true
+      else
+        logWarn("core_vehicles.replaceVehicle failed for '" .. model .. "': " .. tostring(errRep))
+        return false
+      end
+    end
+  elseif force and type(core_vehicles.spawnNewVehicle) == "function" then
+    local okSp, errSp = pcall(core_vehicles.spawnNewVehicle, model, opts)
+    rt.starterAppliedForLevel = true
+    if okSp then
+      rt.lastCrashTime = rt.simTime
+      rt.prevDamage = 0
+      state.statusMessage = "Carro da sala: " .. model
+      logInfo("Spawned starter vehicle: " .. model)
+      return true
+    else
+      logWarn("core_vehicles.spawnNewVehicle failed: " .. tostring(errSp))
+      return false
+    end
+  end
+
+  return false
+end
+
+-- ============================================================================
+-- Telemetry, Rival Delta & BeamMP Sync
+-- ============================================================================
+
+local function setEvent(kind, label, points)
+  rt.eventSeq = rt.eventSeq + 1
+  state.lastEvent = {
+    seq = rt.eventSeq,
+    kind = kind,
+    label = label,
+    points = math.floor(points or 0),
+    ts = rt.realTime,
+  }
+end
+
+local function computeRivalDelta()
+  if not state.isMultiplayer or type(state.leaderboard) ~= "table" or #state.leaderboard == 0 then
+    return nil
+  end
+
+  local myName = rt.localPlayerName
+  if myName == "" and type(MPConfig) == "table" and type(MPConfig.getNickname) == "function" then
+    local okN, nick = pcall(MPConfig.getNickname)
+    if okN and type(nick) == "string" then
+      myName = nick
+    end
+  end
+
+  local myScore = math.max(math.floor(state.bestScore), math.floor(state.score))
+  local myIdx = nil
+
+  if myName ~= "" then
+    for i = 1, #state.leaderboard do
+      local entry = state.leaderboard[i]
+      if entry and entry.name == myName then
+        myIdx = i
+        break
+      end
+    end
+  end
+
+  if myIdx and myIdx > 1 then
+    local rival = state.leaderboard[myIdx - 1]
+    if rival and rival.name then
+      local rivalScore = math.floor(tonumber(rival.bestScore) or tonumber(rival.score) or 0)
+      local gap = rivalScore - myScore
+      if gap > 0 then
+        return {
+          targetName = rival.name,
+          gap = gap,
+          targetRank = myIdx - 1,
+        }
+      end
+    end
+    return nil
+  end
+
+  if not myIdx then
+    local closest = nil
+    for i = #state.leaderboard, 1, -1 do
+      local entry = state.leaderboard[i]
+      if entry and entry.name and entry.name ~= myName then
+        local eScore = math.floor(tonumber(entry.bestScore) or tonumber(entry.score) or 0)
+        if eScore > myScore then
+          closest = {
+            targetName = entry.name,
+            gap = eScore - myScore,
+            targetRank = i,
+          }
+          break
+        end
+      end
+    end
+    return closest
+  end
+
+  return nil
+end
+
+local function buildCompactSpawnZonesForHud()
+  local out = {}
+  for i = 1, #state.spawnZones do
+    local z = state.spawnZones[i]
+    out[#out + 1] = {
+      id = z.id,
+      name = z.name,
+      custom = z.custom == true,
+      native = z.native == true,
+    }
+  end
+  return out
+end
+
 local function buildHudPayload()
   local decaySec = cfg.multiplierDecaySec > 0 and cfg.multiplierDecaySec or 5.0
-  local comboPct = clamp((state.comboTimer / decaySec) * 100, 0, 100)
+  local comboRatio = clamp(state.comboTimer / decaySec, 0, 1)
+  local comboPct = math.floor(comboRatio * 100 + 0.5)
+
+  local perf = getPerfExt()
+  local perfState = (perf and type(perf.getState) == "function") and perf.getState() or {
+    fps = 0,
+    boostTier = 0,
+    adaptiveFpsEnabled = true,
+    targetFps = 40,
+    localMaxTraffic = 0,
+    forceSimpleTraffic = false,
+    lightHudMode = false,
+    hasBackup = false,
+  }
+
+  state.rivalDelta = computeRivalDelta()
 
   return {
     active = state.active,
     score = math.floor(state.score),
     bestScore = math.floor(state.bestScore),
-    multiplier = round1(state.multiplier),
+    multiplier = round2(state.multiplier),
     comboTimer = round1(state.comboTimer),
     comboDuration = decaySec,
-    comboPct = math.floor(comboPct + 0.5),
+    comboRatio = round2(comboRatio),
+    comboPct = comboPct,
     speedKmh = math.floor(state.speedKmh + 0.5),
-    minScoreSpeedKmh = cfg.minScoreSpeedKmh,
+    minScoreSpeedKmh = math.floor(cfg.minScoreSpeedKmh),
     nearMisses = state.nearMisses,
     closeCalls = state.closeCalls,
+    isWrongWay = state.isWrongWay,
+    isSpeedDemon = state.isSpeedDemon,
     trafficActive = state.trafficActive,
     trafficCount = state.trafficCountActive,
     configuredTrafficCount = cfg.trafficCount,
-    autoSpawnTraffic = cfg.autoSpawnTraffic,
+    trafficSpeedKmh = math.floor(cfg.trafficSpeedKmh),
+    presetId = cfg.presetId or "nohesi_classic",
+    starterVehicleEnabled = cfg.starterVehicleEnabled == true,
+    starterVehicleModel = cfg.starterVehicleModel or "etkc",
+    spawnSlot = state.spawnSlot,
+    spawnZones = buildCompactSpawnZonesForHud(),
+    activeSpawnZoneId = cfg.activeSpawnZoneId or "default",
     isMultiplayer = state.isMultiplayer,
     lastEvent = state.lastEvent,
     leaderboard = state.leaderboard,
+    rivalDelta = state.rivalDelta,
+    perf = perfState,
     statusMessage = state.statusMessage,
   }
 end
@@ -224,15 +995,15 @@ local function sendScoreUpdate(force)
   if not isBeamMP() then
     return
   end
-  if not force and mpScoreAccum < MP_SCORE_INTERVAL then
+  if not force and rt.mpScoreAccum < C.MP_SCORE_INTERVAL then
     return
   end
-  mpScoreAccum = 0
+  rt.mpScoreAccum = 0
 
   local payload = safeJsonEncode({
     score = math.floor(state.score),
     bestScore = math.floor(state.bestScore),
-    multiplier = round1(state.multiplier),
+    multiplier = round2(state.multiplier),
     nearMisses = state.nearMisses,
     speedKmh = math.floor(state.speedKmh + 0.5),
   })
@@ -246,30 +1017,15 @@ local function sendNearMissEvent(kind, points, multiplier, speedKmh)
   local payload = safeJsonEncode({
     kind = kind,
     points = math.floor(points),
-    multiplier = round1(multiplier),
+    multiplier = round2(multiplier),
     speedKmh = math.floor(speedKmh + 0.5),
   })
   pcall(TriggerServerEvent, "NoHesi_NearMiss", payload)
 end
 
-local function applyTrafficVars()
-  if not gameplay_traffic or type(gameplay_traffic.setTrafficVars) ~= "function" then
-    return false
-  end
-  local vars = {
-    baseAggression = cfg.trafficRisk,
-    speedLimit = cfg.trafficSpeedKmh / 3.6,
-    spawnValue = 1.5,
-    enableRandomEvents = false,
-    aiMode = cfg.trafficAiMode == "random" and "random" or "traffic",
-  }
-  local ok, err = pcall(gameplay_traffic.setTrafficVars, vars)
-  if not ok then
-    logWarn("setTrafficVars failed: " .. tostring(err))
-    return false
-  end
-  return true
-end
+-- ============================================================================
+-- BeamMP Server Event Handlers
+-- ============================================================================
 
 local function onServerConfigSync(dataStr)
   local parsed = safeJsonDecode(dataStr)
@@ -277,11 +1033,19 @@ local function onServerConfigSync(dataStr)
     return
   end
   mergeConfig(parsed)
-  state.statusMessage = "Server config synced"
-  if state.trafficActive then
-    applyTrafficVars()
+  state.statusMessage = "Config da sala sincronizada"
+
+  if not rt.starterAppliedForLevel and cfg.starterVehicleEnabled and cfg.starterVehicleModel ~= "" then
+    rt.starterPending = true
+    rt.starterTimer = math.max(rt.starterTimer, 0.8)
   end
-  logInfo("Synced NoHesi config from BeamMP server.")
+
+  local trafficExt = getTrafficExt()
+  if state.trafficActive and trafficExt and type(trafficExt.applyTrafficVars) == "function" then
+    trafficExt.applyTrafficVars(cfg)
+  end
+
+  logInfo("Synced NoHesi v2 config from BeamMP server (preset=" .. tostring(cfg.presetId) .. ").")
   pushHudUpdate()
 end
 
@@ -290,7 +1054,6 @@ local function onServerLeaderboardSync(dataStr)
   if type(parsed) ~= "table" then
     return
   end
-  -- Accept either raw array of entries or { entries = [...] }
   if type(parsed.entries) == "table" then
     state.leaderboard = parsed.entries
   else
@@ -299,15 +1062,83 @@ local function onServerLeaderboardSync(dataStr)
   pushHudUpdate()
 end
 
-local function registerBeamMPHandlers()
-  state.isMultiplayer = isBeamMP()
-  if not state.isMultiplayer or mpHandlersRegistered then
+local function onServerSpawnAssign(dataStr)
+  local parsed = safeJsonDecode(dataStr)
+  if type(parsed) ~= "table" then
     return
   end
-  mpHandlersRegistered = true
+
+  if tonumber(parsed.slot) then
+    state.spawnSlot = math.max(0, math.floor(tonumber(parsed.slot)))
+  end
+  if type(parsed.playerName) == "string" and parsed.playerName ~= "" then
+    rt.localPlayerName = parsed.playerName
+  end
+  if type(parsed.zones) == "table" then
+    rt.serverSyncedSpawns = parsed.zones
+  end
+  if type(parsed.activeZoneId) == "string" and parsed.activeZoneId ~= "" then
+    cfg.activeSpawnZoneId = parsed.activeZoneId
+  end
+
+  rebuildSpawnZonesList()
+
+  if parsed.teleport == true then
+    local targetZone = type(parsed.zone) == "table" and parsed.zone or findSpawnZone(cfg.activeSpawnZoneId)
+    if targetZone then
+      if not teleportVehicleToZone(targetZone) then
+        rt.pendingSpawnTeleport = targetZone
+      else
+        setEvent("info", "TP: " .. tostring(targetZone.name or targetZone.id), 0)
+      end
+    end
+  elseif type(parsed.zone) == "table" and parsed.zone.pos then
+    if not rt.pendingSpawnTeleport and state.spawnSlot >= 0 and cfg.activeSpawnZoneId ~= "default" then
+      rt.pendingSpawnTeleport = parsed.zone
+    end
+  end
+
+  pushHudUpdate()
+end
+
+local function onServerSpawnsSync(dataStr)
+  local parsed = safeJsonDecode(dataStr)
+  if type(parsed) ~= "table" then
+    return
+  end
+  if type(parsed.zones) == "table" then
+    rt.serverSyncedSpawns = parsed.zones
+  end
+  if type(parsed.activeZoneId) == "string" and parsed.activeZoneId ~= "" then
+    cfg.activeSpawnZoneId = parsed.activeZoneId
+  end
+  rebuildSpawnZonesList()
+  pushHudUpdate()
+end
+
+local function onServerRequestSaveSpawn(dataStr)
+  local parsed = safeJsonDecode(dataStr)
+  local spotName = (type(parsed) == "table" and type(parsed.name) == "string" and parsed.name ~= "") and parsed.name or nil
+  M.saveCurrentSpawn(spotName)
+end
+
+local function onServerRespawnCar()
+  M.respawnStarterCar()
+end
+
+local function registerBeamMPHandlers()
+  state.isMultiplayer = isBeamMP()
+  if not state.isMultiplayer or rt.mpHandlersRegistered then
+    return
+  end
+  rt.mpHandlersRegistered = true
   pcall(AddEventHandler, "NoHesi_ConfigSync", onServerConfigSync)
   pcall(AddEventHandler, "NoHesi_Leaderboard", onServerLeaderboardSync)
-  logInfo("Registered BeamMP client event handlers.")
+  pcall(AddEventHandler, "NoHesi_SpawnAssign", onServerSpawnAssign)
+  pcall(AddEventHandler, "NoHesi_SpawnsSync", onServerSpawnsSync)
+  pcall(AddEventHandler, "NoHesi_RequestSaveSpawn", onServerRequestSaveSpawn)
+  pcall(AddEventHandler, "NoHesi_RespawnCar", onServerRespawnCar)
+  logInfo("Registered BeamMP v2 client event handlers.")
 end
 
 local function requestServerConfig()
@@ -319,15 +1150,9 @@ local function requestServerConfig()
   pcall(TriggerServerEvent, "NoHesi_RequestConfig", "")
 end
 
-local function ensureTrafficExtension()
-  if gameplay_traffic then
-    return true
-  end
-  if type(extensions) == "table" and type(extensions.load) == "function" then
-    pcall(extensions.load, "gameplay_traffic")
-  end
-  return gameplay_traffic ~= nil
-end
+-- ============================================================================
+-- Scoring & Advanced Combos
+-- ============================================================================
 
 local function isRemoteMpVehicle(vehId)
   if not state.isMultiplayer then
@@ -339,8 +1164,7 @@ local function isRemoteMpVehicle(vehId)
       if ok and own == false then
         return true
       end
-    end
-    if type(MPVehicleGE.getServerVehicleID) == "function" and type(MPVehicleGE.isOwn) ~= "function" then
+    elseif type(MPVehicleGE.getServerVehicleID) == "function" then
       local ok, srvId = pcall(MPVehicleGE.getServerVehicleID, vehId)
       if ok and srvId ~= nil and srvId ~= "" then
         return true
@@ -351,21 +1175,18 @@ local function isRemoteMpVehicle(vehId)
 end
 
 local function getCandidateTrafficVehicles(playerId)
-  local list = nil
   if gameplay_traffic and type(gameplay_traffic.getTrafficList) == "function" then
     local ok, trafficList = pcall(gameplay_traffic.getTrafficList)
     if ok and type(trafficList) == "table" and #trafficList > 0 then
-      list = trafficList
       state.trafficCountActive = #trafficList
       state.trafficActive = true
-      return list
+      return trafficList
     end
   end
 
   state.trafficCountActive = 0
   state.trafficActive = false
 
-  -- Fallback: scan map.objects excluding player & remote BeamMP vehicles
   local fallback = {}
   if type(map) == "table" and type(map.objects) == "table" then
     for vehId, obj in pairs(map.objects) do
@@ -379,17 +1200,8 @@ local function getCandidateTrafficVehicles(playerId)
   return fallback
 end
 
-local function setEvent(kind, label, points)
-  state.lastEvent = {
-    kind = kind,
-    label = label,
-    points = math.floor(points or 0),
-    ts = realTime,
-  }
-end
-
 local function triggerCrash()
-  lastCrashTime = simTime
+  rt.lastCrashTime = rt.simTime
   state.bestScore = math.max(state.bestScore, math.floor(state.score))
   setEvent("crash", "CRASH!", 0)
 
@@ -399,9 +1211,13 @@ local function triggerCrash()
     state.comboTimer = 0
     state.nearMisses = 0
     state.closeCalls = 0
+    state.isWrongWay = false
+    rt.wrongWayTimer = 0
+    rt.speedDemonAccum = 0
+    rt.recentPasses = {}
   end
 
-  if not hudConnected then
+  if not rt.hudConnected then
     showUiMessage(
       "NOHESI CRASH! Melhor: " .. tostring(math.floor(state.bestScore)) .. " pts",
       3,
@@ -414,8 +1230,88 @@ local function triggerCrash()
   sendScoreUpdate(true)
 end
 
-local function checkNearMisses(playerId, playerObj, speedKmh)
-  if speedKmh < cfg.minScoreSpeedKmh then
+local function extractNormalizedDir(obj)
+  if not obj then
+    return nil
+  end
+  local dir = obj.dirVec
+  if dir and dir.x then
+    local dLen = math.sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z)
+    if dLen > 0.001 then
+      return dir.x / dLen, dir.y / dLen, dir.z / dLen
+    end
+  end
+  local vel = obj.vel
+  if vel and vel.x then
+    local vLen = math.sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z)
+    if vLen > 0.001 then
+      return vel.x / vLen, vel.y / vLen, vel.z / vLen
+    end
+  end
+  return nil
+end
+
+local function checkThreadTheNeedle(vehId, side, speedKmh)
+  local fresh = {}
+  for i = 1, #rt.recentPasses do
+    local p = rt.recentPasses[i]
+    if (rt.simTime - p.ts) <= (C.THREAD_NEEDLE_WINDOW_SEC + 0.4) then
+      fresh[#fresh + 1] = p
+    end
+  end
+  rt.recentPasses = fresh
+
+  local triggered = false
+  local oppositeSides = false
+
+  if (rt.simTime - rt.lastThreadNeedleTime) >= C.THREAD_NEEDLE_COOLDOWN_SEC then
+    for i = 1, #rt.recentPasses do
+      local prev = rt.recentPasses[i]
+      if prev.vehId ~= vehId and (rt.simTime - prev.ts) <= C.THREAD_NEEDLE_WINDOW_SEC then
+        triggered = true
+        if prev.side ~= side then
+          oppositeSides = true
+          break
+        end
+      end
+    end
+  end
+
+  rt.recentPasses[#rt.recentPasses + 1] = {
+    vehId = vehId,
+    ts = rt.simTime,
+    side = side,
+  }
+
+  if triggered then
+    rt.lastThreadNeedleTime = rt.simTime
+    rt.recentPasses = {}
+    local basePts = oppositeSides and 2200 or 1800
+    local pts = math.floor(basePts * state.multiplier)
+    state.score = state.score + pts
+    state.multiplier = round2(math.min(C.MAX_MULTIPLIER, state.multiplier + 1.5))
+    state.comboTimer = cfg.multiplierDecaySec
+    state.bestScore = math.max(state.bestScore, math.floor(state.score))
+
+    setEvent("thread_needle", "THREAD THE NEEDLE!", pts)
+    if not rt.hudConnected then
+      showUiMessage(
+        "THREAD THE NEEDLE! +" .. tostring(pts) .. " pts (x" .. string.format("%.1f", state.multiplier) .. ")",
+        3.0,
+        "nohesi_score",
+        "info"
+      )
+    end
+    sendNearMissEvent("thread_needle", pts, state.multiplier, speedKmh)
+    sendScoreUpdate(true)
+    pushHudUpdate()
+    return true
+  end
+  return false
+end
+
+local function checkNearMisses(playerId, playerObj, speedKmh, dirX, dirY, dirZ)
+  if speedKmh < cfg.minScoreSpeedKmh or not dirX then
     return
   end
 
@@ -425,61 +1321,80 @@ local function checkNearMisses(playerId, playerObj, speedKmh)
   end
 
   local pPos = playerObj.pos
-  local pVel = playerObj.vel
-  local dir = playerObj.dirVec
+  local upVec = playerObj.dirVecUp
+  local upX = (upVec and upVec.x) or 0
+  local upY = (upVec and upVec.y) or 0
+  local upZ = (upVec and upVec.z) or 1
 
-  local dirX, dirY, dirZ
-  if dir and dir.x then
-    local dLen = math.sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z)
-    if dLen > 0.001 then
-      dirX, dirY, dirZ = dir.x / dLen, dir.y / dLen, dir.z / dLen
-    end
-  end
-  if not dirX then
-    local vLen = math.sqrt(pVel.x * pVel.x + pVel.y * pVel.y + pVel.z * pVel.z)
-    if vLen <= 0.001 then
-      return
-    end
-    dirX, dirY, dirZ = pVel.x / vLen, pVel.y / vLen, pVel.z / vLen
+  local rX = dirY * upZ - dirZ * upY
+  local rY = dirZ * upX - dirX * upZ
+  local rZ = dirX * upY - dirY * upX
+  local rLen = math.sqrt(rX * rX + rY * rY + rZ * rZ)
+  if rLen > 0.001 then
+    rX, rY, rZ = rX / rLen, rY / rLen, rZ / rLen
+  else
+    rX, rY, rZ = 1, 0, 0
   end
 
-  local closeThresh = cfg.closeCallDistanceM + VEHICLE_HALF_WIDTH_PAD
-  local nearThresh = cfg.nearMissDistanceM + VEHICLE_HALF_WIDTH_PAD
+  local closeThresh = cfg.closeCallDistanceM + C.VEHICLE_HALF_WIDTH_PAD
+  local nearThresh = cfg.nearMissDistanceM + C.VEHICLE_HALF_WIDTH_PAD
   if nearThresh < closeThresh then
     nearThresh = closeThresh
   end
+  local nearThreshSq = nearThresh * nearThresh
 
   for i = 1, #candidates do
     local vehId = candidates[i]
     if vehId ~= playerId then
-      local lastHit = vehicleCooldowns[vehId]
-      if not lastHit or (simTime - lastHit) >= VEHICLE_COOLDOWN_SEC then
+      local lastHit = rt.vehicleCooldowns[vehId]
+      if not lastHit or (rt.simTime - lastHit) >= C.VEHICLE_COOLDOWN_SEC then
         local other = map.objects[vehId]
         if other and other.pos and other.vel then
           local dx = other.pos.x - pPos.x
           local dy = other.pos.y - pPos.y
           local dz = other.pos.z - pPos.z
 
-          -- Ignore vehicles on overpasses/underpasses
           if math.abs(dz) < 3.5 then
             local distSq = dx * dx + dy * dy + dz * dz
-            if distSq <= (nearThresh * nearThresh) and distSq > 0.25 then
+            if distSq <= nearThreshSq and distSq > 0.25 then
               local dist = math.sqrt(distSq)
-              -- Project onto player's forward vector to verify a lateral pass (not tailgating)
               local along = dx * dirX + dy * dirY + dz * dirZ
               local lateralSq = distSq - (along * along)
               local lateralDist = lateralSq > 0 and math.sqrt(lateralSq) or 0
 
               if math.abs(along) <= 3.5 and lateralDist >= 1.2 then
+                local tDirX, tDirY, tDirZ = extractNormalizedDir(other)
+                local headingDot = 1.0
+                if tDirX then
+                  headingDot = dirX * tDirX + dirY * tDirY + dirZ * tDirZ
+                end
+
+                local isWrongWayPass = (headingDot < -0.5)
                 local isClose = (dist <= closeThresh)
-                local kind = isClose and "close_call" or "near_miss"
-                local label = isClose and "CLOSE CALL!" or "NEAR MISS!"
-                local basePts = isClose and 1000 or 500
-                local multInc = isClose and 1.0 or 0.5
+
+                local kind, label, basePts, multInc
+                if isWrongWayPass then
+                  kind = "wrong_way"
+                  label = "WRONG WAY!"
+                  basePts = 750
+                  multInc = 0.5
+                  state.isWrongWay = true
+                  rt.wrongWayTimer = C.WRONG_WAY_DECAY_SEC
+                elseif isClose then
+                  kind = "close_call"
+                  label = "CLOSE CALL!"
+                  basePts = 1000
+                  multInc = 1.0
+                else
+                  kind = "near_miss"
+                  label = "NEAR MISS!"
+                  basePts = 500
+                  multInc = 0.5
+                end
 
                 local pts = math.floor(basePts * state.multiplier)
                 state.score = state.score + pts
-                state.multiplier = round1(math.min(MAX_MULTIPLIER, state.multiplier + multInc))
+                state.multiplier = round2(math.min(C.MAX_MULTIPLIER, state.multiplier + multInc))
                 state.comboTimer = cfg.multiplierDecaySec
                 state.nearMisses = state.nearMisses + 1
                 if isClose then
@@ -487,9 +1402,10 @@ local function checkNearMisses(playerId, playerObj, speedKmh)
                 end
                 state.bestScore = math.max(state.bestScore, math.floor(state.score))
 
-                vehicleCooldowns[vehId] = simTime
+                rt.vehicleCooldowns[vehId] = rt.simTime
                 setEvent(kind, label, pts)
-                if not hudConnected then
+
+                if not rt.hudConnected then
                   showUiMessage(
                     label .. " +" .. tostring(pts) .. " pts (x" .. string.format("%.1f", state.multiplier) .. ") | Score: " .. tostring(math.floor(state.score)),
                     2.5,
@@ -497,9 +1413,13 @@ local function checkNearMisses(playerId, playerObj, speedKmh)
                     "info"
                   )
                 end
-                pushHudUpdate()
+
                 sendNearMissEvent(kind, pts, state.multiplier, speedKmh)
                 sendScoreUpdate(true)
+                pushHudUpdate()
+
+                local side = (dx * rX + dy * rY + dz * rZ) >= 0 and 1 or -1
+                checkThreadTheNeedle(vehId, side, speedKmh)
               end
             end
           end
@@ -510,70 +1430,289 @@ local function checkNearMisses(playerId, playerObj, speedKmh)
 end
 
 -- ============================================================================
--- Public Commands (callable via bngApi.engineLua('extensions.nohesi_main...'))
+-- Public Commands (HUD Quick Panel & Lua API)
 -- ============================================================================
 
 function M.spawnTraffic()
-  autoSpawnPending = false
-  autoSpawnTimer = 0
-  autoSpawnDone = true
+  rt.autoSpawnPending = false
+  rt.autoSpawnTimer = 0
+  rt.autoSpawnDone = true
 
-  if not ensureTrafficExtension() then
-    state.statusMessage = "Traffic module unavailable"
-    logWarn("gameplay_traffic extension is not available.")
-    pushHudUpdate()
-    return false
+  local trafficExt = getTrafficExt()
+  local ok, spawnedCount = false, 0
+
+  if trafficExt and type(trafficExt.spawnTraffic) == "function" then
+    ok, spawnedCount = trafficExt.spawnTraffic(cfg)
+  else
+    if not gameplay_traffic and type(extensions) == "table" and type(extensions.load) == "function" then
+      pcall(extensions.load, "gameplay_traffic")
+    end
+    if gameplay_traffic and type(gameplay_traffic.setupTraffic) == "function" then
+      local count = math.max(1, math.floor(cfg.trafficCount or 12))
+      local callOk = pcall(gameplay_traffic.setupTraffic, count, 0.0, 0, 0)
+      if callOk then
+        ok = true
+        spawnedCount = count
+      end
+    end
   end
 
-  local count = math.max(1, math.floor(cfg.trafficCount or 12))
-  local ok, err = pcall(gameplay_traffic.setupTraffic, count, 0.0, 0, 0)
   if not ok then
-    state.statusMessage = "Failed to spawn traffic"
-    logWarn("setupTraffic failed: " .. tostring(err))
+    state.statusMessage = "Falha ao carregar tráfego"
     pushHudUpdate()
     return false
   end
 
-  applyTrafficVars()
-  vehicleCooldowns = {}
+  rt.vehicleCooldowns = {}
   state.trafficActive = true
-  state.trafficCountActive = count
-  state.statusMessage = "Traffic spawned (" .. tostring(count) .. ")"
-  setEvent("info", "TRAFFIC x" .. tostring(count), 0)
-  logInfo("Spawned NoHesi traffic: count=" .. tostring(count) .. ", speedKmh=" .. tostring(cfg.trafficSpeedKmh))
-  if not hudConnected and not hudHintShown and not hudHintPending then
-    hudHintPending = true
-    hudHintTimer = HUD_HINT_DELAY_SEC
+  state.trafficCountActive = spawnedCount
+  state.statusMessage = "Tráfego ativo (" .. tostring(spawnedCount) .. ")"
+  setEvent("info", "TRAFFIC x" .. tostring(spawnedCount), 0)
+
+  if not rt.hudConnected and not rt.hudHintShown and not rt.hudHintPending then
+    rt.hudHintPending = true
+    rt.hudHintTimer = C.HUD_HINT_DELAY_SEC
   end
   pushHudUpdate()
   return true
 end
 
 function M.clearTraffic()
-  autoSpawnPending = false
-  autoSpawnTimer = 0
-  autoSpawnDone = true
+  rt.autoSpawnPending = false
+  rt.autoSpawnTimer = 0
+  rt.autoSpawnDone = true
 
-  if not gameplay_traffic or type(gameplay_traffic.deleteVehicles) ~= "function" then
-    state.trafficActive = false
-    state.trafficCountActive = 0
-    state.statusMessage = "No active traffic"
+  local trafficExt = getTrafficExt()
+  if trafficExt and type(trafficExt.clearTraffic) == "function" then
+    trafficExt.clearTraffic()
+  elseif gameplay_traffic and type(gameplay_traffic.deleteVehicles) == "function" then
+    pcall(gameplay_traffic.deleteVehicles)
+  end
+
+  rt.vehicleCooldowns = {}
+  state.trafficActive = false
+  state.trafficCountActive = 0
+  state.statusMessage = "Tráfego limpo"
+  setEvent("info", "TRAFFIC CLEARED", 0)
+  pushHudUpdate()
+  return true
+end
+
+function M.applyPreset(presetId)
+  local preset = PRESETS[presetId]
+  if not preset then
+    return false
+  end
+
+  mergeConfig(preset)
+  cfg.presetId = presetId
+  state.statusMessage = "Preset: " .. preset.label
+  setEvent("info", "PRESET: " .. preset.label, 0)
+  logInfo("Applied gameplay preset: " .. tostring(presetId))
+
+  if state.trafficActive or cfg.autoSpawnTraffic then
+    M.spawnTraffic()
+  else
+    pushHudUpdate()
+  end
+  return true
+end
+
+function M.adjustTrafficCount(delta)
+  local d = math.floor(tonumber(delta) or 0)
+  if d == 0 then
+    return cfg.trafficCount
+  end
+  cfg.trafficCount = math.floor(clamp((cfg.trafficCount or 12) + d, 0, 30))
+  cfg.presetId = "custom"
+
+  if cfg.trafficCount == 0 then
+    M.clearTraffic()
+  elseif state.trafficActive then
+    M.spawnTraffic()
+  else
+    state.statusMessage = "Tráfego alvo: " .. tostring(cfg.trafficCount)
+    pushHudUpdate()
+  end
+  return cfg.trafficCount
+end
+
+function M.adjustTrafficSpeed(delta)
+  local d = math.floor(tonumber(delta) or 0)
+  if d == 0 then
+    return cfg.trafficSpeedKmh
+  end
+  cfg.trafficSpeedKmh = math.floor(clamp((cfg.trafficSpeedKmh or 110) + d, 40, 250))
+  cfg.presetId = "custom"
+
+  local trafficExt = getTrafficExt()
+  if state.trafficActive and trafficExt and type(trafficExt.applyTrafficVars) == "function" then
+    trafficExt.applyTrafficVars(cfg)
+  end
+
+  state.statusMessage = "Velocidade tráfego: " .. tostring(cfg.trafficSpeedKmh) .. " km/h"
+  pushHudUpdate()
+  return cfg.trafficSpeedKmh
+end
+
+function M.teleportToSpawn(zoneId)
+  if #state.spawnZones == 0 then
+    discoverNativeSpawnSpheres()
+    rebuildSpawnZonesList()
+  end
+
+  local target = findSpawnZone(zoneId)
+  if not target then
+    state.statusMessage = "Nenhum spawn disponível"
     pushHudUpdate()
     return false
   end
 
-  local ok, err = pcall(gameplay_traffic.deleteVehicles)
-  if not ok then
-    logWarn("deleteVehicles failed: " .. tostring(err))
+  cfg.activeSpawnZoneId = target.id
+  local ok = teleportVehicleToZone(target)
+  if ok then
+    state.statusMessage = "Teleportado: " .. tostring(target.name)
+    setEvent("info", "SPAWN: " .. tostring(target.name), 0)
+  else
+    state.statusMessage = "Erro ao teleportar para " .. tostring(target.name)
+  end
+  pushHudUpdate()
+  return ok
+end
+
+function M.saveCurrentSpawn(name)
+  if not be or type(be.getPlayerVehicle) ~= "function" then
+    return false
+  end
+  local veh = be:getPlayerVehicle(0)
+  if not veh then
+    state.statusMessage = "Nenhum veículo ativo para guardar spawn"
+    pushHudUpdate()
+    return false
   end
 
-  vehicleCooldowns = {}
-  state.trafficActive = false
-  state.trafficCountActive = 0
-  state.statusMessage = "Traffic cleared"
-  setEvent("info", "TRAFFIC CLEARED", 0)
+  local okPos, rawPos = pcall(function() return veh:getPosition() end)
+  local okRot, rawRot = pcall(function() return veh:getRotation() end)
+  if not okPos or not rawPos then
+    return false
+  end
+
+  local q = (okRot and rawRot and type(quat) == "function") and quat(rawRot) or { x = 0, y = 0, z = 0, w = 1 }
+  local okFwd, rawFwd = pcall(function() return veh:getDirectionVector() end)
+  local okUp, rawUp = pcall(function() return veh:getDirectionVectorUp() end)
+
+  local curLevel = getCurrentLevelName()
+  local cleanName = (type(name) == "string" and name:gsub("^%s+", ""):gsub("%s+$", "") or "")
+  if cleanName == "" then
+    cleanName = "Highway Spot #" .. tostring(#rt.localSavedSpawns + #rt.serverSyncedSpawns + 1)
+  end
+  cleanName = cleanName:sub(1, 36)
+
+  local zone = {
+    id = slugifyId(cleanName),
+    name = cleanName,
+    map = curLevel,
+    pos = {
+      x = round2(tonumber(rawPos.x) or 0),
+      y = round2(tonumber(rawPos.y) or 0),
+      z = round2(tonumber(rawPos.z) or 0),
+    },
+    rot = {
+      x = tonumber(q.x) or 0,
+      y = tonumber(q.y) or 0,
+      z = tonumber(q.z) or 0,
+      w = tonumber(q.w) or 1,
+    },
+    forward = (okFwd and rawFwd) and {
+      x = tonumber(rawFwd.x) or 0,
+      y = tonumber(rawFwd.y) or 1,
+      z = tonumber(rawFwd.z) or 0,
+    } or nil,
+    up = (okUp and rawUp) and {
+      x = tonumber(rawUp.x) or 0,
+      y = tonumber(rawUp.y) or 0,
+      z = tonumber(rawUp.z) or 1,
+    } or nil,
+    custom = true,
+  }
+
+  local replaced = false
+  for i = 1, #rt.localSavedSpawns do
+    if rt.localSavedSpawns[i].id == zone.id and (rt.localSavedSpawns[i].map or "") == curLevel then
+      rt.localSavedSpawns[i] = zone
+      replaced = true
+      break
+    end
+  end
+  if not replaced then
+    rt.localSavedSpawns[#rt.localSavedSpawns + 1] = zone
+  end
+  persistLocalSpawns()
+
+  cfg.activeSpawnZoneId = zone.id
+  rebuildSpawnZonesList()
+
+  if isBeamMP() then
+    pcall(TriggerServerEvent, "NoHesi_SaveSpawn", safeJsonEncode(zone))
+  end
+
+  state.statusMessage = "Spawn guardado: " .. cleanName
+  setEvent("info", "SPAWN SALVO: " .. cleanName, 0)
+  showUiMessage("[NoHesi] Spawn guardado: " .. cleanName, 4, "nohesi_spawn", "info")
   pushHudUpdate()
   return true
+end
+
+function M.respawnStarterCar()
+  local ok = applyStarterVehicle(true)
+  if ok then
+    setEvent("info", "CARRO: " .. string.upper(cfg.starterVehicleModel or "ETKC"), 0)
+  end
+  pushHudUpdate()
+  return ok
+end
+
+function M.toggleAdaptiveFps()
+  local perf = getPerfExt()
+  if not perf then
+    return false
+  end
+  local cur = perf.getState()
+  local nextVal = not (cur and cur.adaptiveFpsEnabled)
+  perf.setAdaptive(nextVal)
+  state.statusMessage = nextVal and "Auto-FPS ligado" or "Auto-FPS desligado"
+  setEvent("info", nextVal and "AUTO-FPS ON" or "AUTO-FPS OFF", 0)
+  pushHudUpdate()
+  return nextVal
+end
+
+function M.setLocalTrafficCap(n)
+  local perf = getPerfExt()
+  if not perf then
+    return 0
+  end
+  local cap = perf.setLocalMaxTraffic(n)
+  state.statusMessage = cap > 0 and ("Limite local: " .. tostring(cap) .. " carros") or "Limite local: Auto (Sala)"
+  setEvent("info", cap > 0 and ("CAP LOCAL: " .. tostring(cap)) or "CAP LOCAL: AUTO", 0)
+
+  if state.trafficActive then
+    M.spawnTraffic()
+  else
+    pushHudUpdate()
+  end
+  return cap
+end
+
+function M.restoreOriginalGraphics()
+  local perf = getPerfExt()
+  if not perf then
+    return false
+  end
+  local ok = perf.restoreOriginalSettings()
+  state.statusMessage = "Gráficos originais restaurados"
+  setEvent("info", "GRÁFICOS RESTAURADOS", 0)
+  pushHudUpdate()
+  return ok
 end
 
 function M.resetRun()
@@ -583,9 +1722,14 @@ function M.resetRun()
   state.comboTimer = 0
   state.nearMisses = 0
   state.closeCalls = 0
-  vehicleCooldowns = {}
+  state.isWrongWay = false
+  state.isSpeedDemon = false
+  rt.wrongWayTimer = 0
+  rt.speedDemonAccum = 0
+  rt.recentPasses = {}
+  rt.vehicleCooldowns = {}
   state.lastEvent = nil
-  state.statusMessage = "Run reset"
+  state.statusMessage = "Run reiniciada"
 
   pushHudUpdate()
   sendScoreUpdate(true)
@@ -595,17 +1739,25 @@ function M.toggleActive()
   state.active = not state.active
   if not state.active then
     state.comboTimer = 0
-    state.statusMessage = "Scoring paused"
+    state.isWrongWay = false
+    state.isSpeedDemon = false
+    rt.wrongWayTimer = 0
+    rt.speedDemonAccum = 0
+    state.statusMessage = "Pontuação em pausa"
   else
-    state.statusMessage = "Scoring active"
+    state.statusMessage = "Pontuação ativa"
   end
   pushHudUpdate()
 end
 
 function M.requestState()
-  hudConnected = true
-  hudHintPending = false
+  rt.hudConnected = true
+  rt.hudHintPending = false
   state.isMultiplayer = isBeamMP()
+  if #state.spawnZones == 0 then
+    discoverNativeSpawnSpheres()
+    rebuildSpawnZonesList()
+  end
   pushHudUpdate()
 end
 
@@ -623,44 +1775,69 @@ end
 
 function M.onExtensionLoaded()
   loadDefaultConfig()
+  loadLocalSpawns()
   registerBeamMPHandlers()
   requestServerConfig()
-  logInfo("NoHesi extension loaded (MP=" .. tostring(state.isMultiplayer) .. ").")
+  discoverNativeSpawnSpheres()
+  rebuildSpawnZonesList()
+  logInfo("NoHesi v2.0 extension loaded (MP=" .. tostring(state.isMultiplayer) .. ", preset=" .. tostring(cfg.presetId) .. ").")
   pushHudUpdate()
 end
 
 function M.onExtensionUnloaded()
-  logInfo("NoHesi extension unloaded.")
+  logInfo("NoHesi v2.0 extension unloaded.")
 end
 
 function M.onWorldReadyState(readyState)
   if readyState == 2 then
-    lastPlayerId = -1
-    prevDamage = 0
-    vehicleCooldowns = {}
-    autoSpawnDone = false
-    autoSpawnPending = false
-    autoSpawnTimer = 0
-    hudHintPending = false
-    hudHintTimer = 0
-    hudHintShown = false
+    rt.lastPlayerId = -1
+    rt.prevDamage = 0
+    rt.vehicleCooldowns = {}
+    rt.recentPasses = {}
+    rt.wrongWayTimer = 0
+    rt.speedDemonAccum = 0
+    state.isWrongWay = false
+    state.isSpeedDemon = false
+
+    rt.autoSpawnDone = false
+    rt.autoSpawnPending = false
+    rt.autoSpawnTimer = 0
+
+    rt.starterAppliedForLevel = false
+    rt.starterPending = cfg.starterVehicleEnabled == true
+    rt.starterTimer = C.STARTER_VEHICLE_DELAY_SEC
+    rt.starterRetryCount = 0
+
+    rt.hudHintPending = false
+    rt.hudHintTimer = 0
+    rt.hudHintShown = false
+
+    discoverNativeSpawnSpheres()
+    rebuildSpawnZonesList()
+
     if cfg.autoSpawnTraffic then
-      autoSpawnPending = true
-      autoSpawnTimer = AUTO_SPAWN_DELAY_SEC
+      rt.autoSpawnPending = true
+      rt.autoSpawnTimer = C.AUTO_SPAWN_DELAY_SEC
     end
+
     requestServerConfig()
     pushHudUpdate()
   elseif readyState == 0 then
-    autoSpawnPending = false
-    autoSpawnTimer = 0
-    hudHintPending = false
-    hudHintTimer = 0
+    rt.autoSpawnPending = false
+    rt.autoSpawnTimer = 0
+    rt.starterAppliedForLevel = false
+    rt.starterPending = false
+    rt.starterTimer = 0
+    rt.pendingSpawnTeleport = nil
+    rt.hudHintPending = false
+    rt.hudHintTimer = 0
   end
 end
 
 function M.onVehicleResetted(vehId)
-  if vehId == lastPlayerId then
-    prevDamage = 0
+  if vehId == rt.lastPlayerId then
+    rt.prevDamage = 0
+    rt.lastCrashTime = rt.simTime
   end
 end
 
@@ -668,25 +1845,35 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
   local realDt = (type(dtReal) == "number" and dtReal > 0) and dtReal or 0
   local simDt = (type(dtSim) == "number" and dtSim > 0) and dtSim or 0
 
-  realTime = realTime + realDt
-  simTime = simTime + simDt
-  hudAccum = hudAccum + realDt
-  mpScoreAccum = mpScoreAccum + realDt
-  cooldownCleanupAccum = cooldownCleanupAccum + realDt
-  trafficCheckAccum = trafficCheckAccum + realDt
+  rt.realTime = rt.realTime + realDt
+  rt.simTime = rt.simTime + simDt
+  rt.hudAccum = rt.hudAccum + realDt
+  rt.mpScoreAccum = rt.mpScoreAccum + realDt
+  rt.cooldownCleanupAccum = rt.cooldownCleanupAccum + realDt
+  rt.trafficCheckAccum = rt.trafficCheckAccum + realDt
 
-  if cooldownCleanupAccum >= 10.0 then
-    cooldownCleanupAccum = 0
-    for vehId, ts in pairs(vehicleCooldowns) do
-      if (simTime - ts) >= (VEHICLE_COOLDOWN_SEC * 2) then
-        vehicleCooldowns[vehId] = nil
+  -- Adaptive FPS optimizer (per-player local)
+  local perf = getPerfExt()
+  if perf and type(perf.update) == "function" then
+    perf.update(realDt)
+  end
+
+  local hudInterval = (perf and type(perf.isLightHudMode) == "function" and perf.isLightHudMode())
+    and C.HUD_INTERVAL_LIGHT
+    or C.HUD_INTERVAL_NORMAL
+
+  if rt.cooldownCleanupAccum >= 10.0 then
+    rt.cooldownCleanupAccum = 0
+    for vehId, ts in pairs(rt.vehicleCooldowns) do
+      if (rt.simTime - ts) >= (C.VEHICLE_COOLDOWN_SEC * 2) then
+        rt.vehicleCooldowns[vehId] = nil
       end
     end
   end
 
   if not be or not map or not map.objects then
-    if hudAccum >= HUD_UPDATE_INTERVAL then
-      hudAccum = 0
+    if rt.hudAccum >= hudInterval then
+      rt.hudAccum = 0
       state.speedKmh = 0
       pushHudUpdate()
     end
@@ -696,8 +1883,8 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
   local playerId = be:getPlayerVehicleID(0)
   if not playerId or playerId < 0 then
     state.speedKmh = 0
-    if hudAccum >= HUD_UPDATE_INTERVAL then
-      hudAccum = 0
+    if rt.hudAccum >= hudInterval then
+      rt.hudAccum = 0
       pushHudUpdate()
     end
     return
@@ -706,23 +1893,54 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
   local playerObj = map.objects[playerId]
   if not playerObj or not playerObj.pos or not playerObj.vel then
     state.speedKmh = 0
-    if hudAccum >= HUD_UPDATE_INTERVAL then
-      hudAccum = 0
+    if rt.hudAccum >= hudInterval then
+      rt.hudAccum = 0
       pushHudUpdate()
     end
     return
   end
 
-  if playerId ~= lastPlayerId then
-    lastPlayerId = playerId
-    prevDamage = tonumber(playerObj.damage) or 0
-    vehicleCooldowns = {}
+  if playerId ~= rt.lastPlayerId then
+    rt.lastPlayerId = playerId
+    rt.prevDamage = tonumber(playerObj.damage) or 0
+    rt.vehicleCooldowns = {}
   end
 
   local stepDt = math.min(realDt, 0.25)
 
-  -- Auto-spawn traffic once per map session after player vehicle & map settle
-  if cfg.autoSpawnTraffic and not autoSpawnDone and not autoSpawnPending then
+  -- 1. Pending initial formation spawn teleport (if assigned by server)
+  if rt.pendingSpawnTeleport then
+    local zoneToTp = rt.pendingSpawnTeleport
+    rt.pendingSpawnTeleport = nil
+    teleportVehicleToZone(zoneToTp)
+  end
+
+  -- 2. Auto-Starter Vehicle (once per map session, free to change via Ctrl+E afterwards)
+  if rt.starterPending and not rt.starterAppliedForLevel then
+    if not cfg.starterVehicleEnabled or not cfg.starterVehicleModel or cfg.starterVehicleModel == "" then
+      rt.starterPending = false
+      rt.starterAppliedForLevel = true
+    else
+      rt.starterTimer = rt.starterTimer - stepDt
+      if rt.starterTimer <= 0 then
+        local applied = applyStarterVehicle(false)
+        if applied then
+          rt.starterPending = false
+        else
+          rt.starterRetryCount = rt.starterRetryCount + 1
+          if rt.starterRetryCount >= 5 then
+            rt.starterPending = false
+            rt.starterAppliedForLevel = true
+          else
+            rt.starterTimer = 1.0
+          end
+        end
+      end
+    end
+  end
+
+  -- 3. Auto-spawn smart traffic once per map session after player & map settle
+  if cfg.autoSpawnTraffic and not rt.autoSpawnDone and not rt.autoSpawnPending then
     local alreadyHasTraffic = state.trafficActive
     if not alreadyHasTraffic and gameplay_traffic and type(gameplay_traffic.getTrafficList) == "function" then
       local ok, tList = pcall(gameplay_traffic.getTrafficList)
@@ -734,54 +1952,54 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
     end
 
     if alreadyHasTraffic then
-      autoSpawnDone = true
+      rt.autoSpawnDone = true
     else
-      autoSpawnPending = true
-      autoSpawnTimer = AUTO_SPAWN_DELAY_SEC
+      rt.autoSpawnPending = true
+      rt.autoSpawnTimer = C.AUTO_SPAWN_DELAY_SEC
     end
-  elseif not cfg.autoSpawnTraffic and not hudConnected and not hudHintShown and not hudHintPending then
-    hudHintPending = true
-    hudHintTimer = HUD_HINT_DELAY_SEC
+  elseif not cfg.autoSpawnTraffic and not rt.hudConnected and not rt.hudHintShown and not rt.hudHintPending then
+    rt.hudHintPending = true
+    rt.hudHintTimer = C.HUD_HINT_DELAY_SEC
   end
 
-  if autoSpawnPending then
-    if not cfg.autoSpawnTraffic or autoSpawnDone then
-      autoSpawnPending = false
-      autoSpawnTimer = 0
+  if rt.autoSpawnPending then
+    if not cfg.autoSpawnTraffic or rt.autoSpawnDone then
+      rt.autoSpawnPending = false
+      rt.autoSpawnTimer = 0
     else
-      autoSpawnTimer = autoSpawnTimer - stepDt
-      if autoSpawnTimer <= 0 then
-        autoSpawnPending = false
-        autoSpawnDone = true
+      rt.autoSpawnTimer = rt.autoSpawnTimer - stepDt
+      if rt.autoSpawnTimer <= 0 then
+        rt.autoSpawnPending = false
+        rt.autoSpawnDone = true
         if not state.trafficActive and (cfg.trafficCount or 0) > 0 then
           showUiMessage(
-            "NoHesi ativo! Tráfego a carregar... Acelera acima de " .. tostring(math.floor(cfg.minScoreSpeedKmh)) .. " km/h!",
+            "NoHesi v2 ativo! Tráfego inteligente a arrancar... Acelera >" .. tostring(math.floor(cfg.minScoreSpeedKmh)) .. " km/h!",
             6,
             "nohesi",
             "info"
           )
           M.spawnTraffic()
         end
-        if not hudConnected and not hudHintShown and not hudHintPending then
-          hudHintPending = true
-          hudHintTimer = HUD_HINT_DELAY_SEC
+        if not rt.hudConnected and not rt.hudHintShown and not rt.hudHintPending then
+          rt.hudHintPending = true
+          rt.hudHintTimer = C.HUD_HINT_DELAY_SEC
         end
       end
     end
   end
 
-  -- Single non-intrusive HUD tip 10s after spawn if NoHesi HUD app isn't connected
-  if hudHintPending then
-    if hudConnected or hudHintShown then
-      hudHintPending = false
-      hudHintTimer = 0
+  -- 4. One-time HUD tip if user hasn't added NoHesi HUD yet
+  if rt.hudHintPending then
+    if rt.hudConnected or rt.hudHintShown then
+      rt.hudHintPending = false
+      rt.hudHintTimer = 0
     else
-      hudHintTimer = hudHintTimer - stepDt
-      if hudHintTimer <= 0 then
-        hudHintPending = false
-        hudHintShown = true
+      rt.hudHintTimer = rt.hudHintTimer - stepDt
+      if rt.hudHintTimer <= 0 then
+        rt.hudHintPending = false
+        rt.hudHintShown = true
         showUiMessage(
-          "Dica NoHesi: adiciona 'NoHesi HUD' em ESC > Aplicações de Interface para ver a Leaderboard!",
+          "Dica NoHesi: adiciona 'NoHesi HUD' e 'NoHesi Speedo' em ESC > Aplicações de Interface!",
           7,
           "nohesi_tip",
           "info"
@@ -790,6 +2008,7 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
     end
   end
 
+  -- 5. Player kinematics
   local vel = playerObj.vel
   local speedMs
   if type(vel.length) == "function" then
@@ -801,9 +2020,17 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
   local speedKmh = speedMs * 3.6
   state.speedKmh = speedKmh
 
-  -- Periodic refresh of traffic active count even when below scoring speed
-  if trafficCheckAccum >= 1.0 then
-    trafficCheckAccum = 0
+  local dirX, dirY, dirZ = extractNormalizedDir(playerObj)
+  local playerDirTbl = dirX and { x = dirX, y = dirY, z = dirZ } or nil
+
+  -- 6. Smart AI Traffic Supervisor (lane speed variance & highway recycling)
+  local trafficExt = getTrafficExt()
+  if trafficExt and type(trafficExt.update) == "function" then
+    trafficExt.update(simDt, cfg, playerObj.pos, playerDirTbl)
+  end
+
+  if rt.trafficCheckAccum >= 1.0 then
+    rt.trafficCheckAccum = 0
     if gameplay_traffic and type(gameplay_traffic.getTrafficList) == "function" then
       local ok, tList = pcall(gameplay_traffic.getTrafficList)
       if ok and type(tList) == "table" then
@@ -813,22 +2040,48 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
     end
   end
 
-  -- Crash detection via damage delta
-  local curDamage = tonumber(playerObj.damage) or 0
-  local damageDelta = curDamage - prevDamage
-  prevDamage = curDamage
+  if rt.wrongWayTimer > 0 then
+    rt.wrongWayTimer = math.max(0, rt.wrongWayTimer - simDt)
+    if rt.wrongWayTimer <= 0 then
+      state.isWrongWay = false
+    end
+  end
 
-  if state.active and simDt > 0 and damageDelta > CRASH_DAMAGE_THRESHOLD and (simTime - lastCrashTime) > CRASH_COOLDOWN_SEC then
+  -- 7. Crash detection & continuous scoring
+  local curDamage = tonumber(playerObj.damage) or 0
+  local damageDelta = curDamage - rt.prevDamage
+  rt.prevDamage = curDamage
+
+  if state.active and simDt > 0 and damageDelta > C.CRASH_DAMAGE_THRESHOLD and (rt.simTime - rt.lastCrashTime) > C.CRASH_COOLDOWN_SEC then
     triggerCrash()
   elseif state.active and simDt > 0 then
-    -- Continuous high-speed points
     if speedKmh >= cfg.minScoreSpeedKmh then
       local speedRate = 25.0 + (speedKmh - cfg.minScoreSpeedKmh) * 0.45
       state.score = state.score + (speedRate * state.multiplier * simDt)
       state.bestScore = math.max(state.bestScore, math.floor(state.score))
     end
 
-    -- Combo multiplier decay
+    if speedKmh >= C.SPEED_DEMON_KMH then
+      state.isSpeedDemon = true
+      rt.speedDemonAccum = rt.speedDemonAccum + simDt
+      if rt.speedDemonAccum >= C.SPEED_DEMON_TICK_SEC then
+        rt.speedDemonAccum = rt.speedDemonAccum - C.SPEED_DEMON_TICK_SEC
+        local pts = math.floor(400 * state.multiplier)
+        state.score = state.score + pts
+        state.multiplier = round2(math.min(C.MAX_MULTIPLIER, state.multiplier + 0.25))
+        state.comboTimer = cfg.multiplierDecaySec
+        state.bestScore = math.max(state.bestScore, math.floor(state.score))
+
+        setEvent("speed_demon", "SPEED DEMON!", pts)
+        sendNearMissEvent("speed_demon", pts, state.multiplier, speedKmh)
+        sendScoreUpdate(true)
+        pushHudUpdate()
+      end
+    else
+      state.isSpeedDemon = false
+      rt.speedDemonAccum = 0
+    end
+
     if state.comboTimer > 0 then
       state.comboTimer = math.max(0, state.comboTimer - simDt)
       if state.comboTimer <= 0 then
@@ -837,18 +2090,20 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
       end
     end
 
-    -- Near-miss & close-call detection
-    checkNearMisses(playerId, playerObj, speedKmh)
+    checkNearMisses(playerId, playerObj, speedKmh, dirX, dirY, dirZ)
+  else
+    state.isSpeedDemon = false
+    rt.speedDemonAccum = 0
   end
 
-  -- Throttled HUD updates (~15 Hz)
-  if hudAccum >= HUD_UPDATE_INTERVAL then
-    hudAccum = 0
+  -- 8. Throttled HUD updates (15 Hz normal / 10 Hz light mode)
+  if rt.hudAccum >= hudInterval then
+    rt.hudAccum = 0
     pushHudUpdate()
   end
 
-  -- Throttled BeamMP server score sync (~1 Hz)
-  if state.isMultiplayer and mpScoreAccum >= MP_SCORE_INTERVAL then
+  -- 9. Throttled BeamMP server score sync (~1 Hz)
+  if state.isMultiplayer and rt.mpScoreAccum >= C.MP_SCORE_INTERVAL then
     sendScoreUpdate(false)
   end
 end

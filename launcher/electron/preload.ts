@@ -5,7 +5,10 @@ import type {
   DetectionResult,
   DownloadBeamMPServerResult,
   DownloadProgress,
+  ImportMapResult,
+  InstalledMapInfo,
   LaunchBeamMPResult,
+  LocalPerformanceSettings,
   LogEntry,
   ModSyncResult,
   ModSyncStatus,
@@ -30,8 +33,17 @@ const api: NoHesiAPI = {
       ipcRenderer.invoke('config:saveServerConfig', cfg),
     saveNoHesiSettings: (settings: NoHesiSettings): Promise<PersistedAppConfig> =>
       ipcRenderer.invoke('config:saveNoHesiSettings', settings),
+    saveLocalPerformance: (perf: LocalPerformanceSettings): Promise<PersistedAppConfig> =>
+      ipcRenderer.invoke('config:saveLocalPerformance', perf),
     saveRecentServers: (servers: RecentServer[]): Promise<PersistedAppConfig> =>
       ipcRenderer.invoke('config:saveRecentServers', servers),
+  },
+  maps: {
+    listInstalled: (): Promise<InstalledMapInfo[]> => ipcRenderer.invoke('maps:listInstalled'),
+    browseAndImportZip: (): Promise<ImportMapResult> =>
+      ipcRenderer.invoke('maps:browseAndImportZip'),
+    importZipPath: (zipPath: string): Promise<ImportMapResult> =>
+      ipcRenderer.invoke('maps:importZipPath', zipPath),
   },
   setup: {
     autoDetect: (): Promise<{ paths: AppPaths; status: DetectionResult }> =>

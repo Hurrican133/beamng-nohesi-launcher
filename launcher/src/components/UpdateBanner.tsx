@@ -49,14 +49,14 @@ export const UpdateBanner: React.FC = () => {
   const notesPreview = getNotesPreview(updateState.releaseNotes);
 
   return (
-    <div className="shrink-0 border-b border-[#00E5FF]/30 bg-gradient-to-r from-[#0D1A26] via-[#121926] to-[#1A1220] px-5 py-2.5 shadow-md shadow-black/30">
-      <div className="mx-auto flex max-w-[1180px] flex-wrap items-center justify-between gap-3">
+    <div className="shrink-0 border-b border-[#00E5FF]/30 bg-gradient-to-r from-[#091826]/95 via-[#131229]/95 to-[#1E0E20]/95 px-5 py-2.5 shadow-lg shadow-black/40 backdrop-blur-md">
+      <div className="mx-auto flex max-w-[1220px] flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-1 items-center gap-3">
           <div
             className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${
               isReady
-                ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
-                : 'border-[#00E5FF]/40 bg-[#00E5FF]/15 text-[#00E5FF]'
+                ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-300'
+                : 'border-[#00E5FF]/45 bg-gradient-to-br from-[#00E5FF]/20 to-[#A855F7]/20 text-[#00E5FF]'
             }`}
           >
             {isDownloading ? (
@@ -109,9 +109,9 @@ export const UpdateBanner: React.FC = () => {
                       : ''}
                   </span>
                 </div>
-                <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[#191F2C]">
+                <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[#171E2F]">
                   <div
-                    className="h-full rounded-full bg-gradient-to-r from-[#00E5FF] to-[#33ECFF] transition-all duration-150"
+                    className="h-full rounded-full bg-gradient-to-r from-[#00E5FF] via-[#A855F7] to-[#FF2E55] transition-all duration-150"
                     style={{
                       width: `${Math.max(2, Math.min(100, updateState.downloadPercent))}%`,
                     }}
@@ -134,7 +134,7 @@ export const UpdateBanner: React.FC = () => {
             <button
               type="button"
               onClick={() => downloadUpdate()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#00E5FF] px-3.5 py-1.5 text-xs font-bold text-[#0B0D12] shadow-md shadow-[#00E5FF]/20 transition-all hover:bg-[#33ECFF]"
+              className="cta-shimmer inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#00E5FF] to-[#38BDF8] px-3.5 py-1.5 text-xs font-bold text-[#07090E] shadow-md shadow-[#00E5FF]/25 transition-all hover:brightness-110"
             >
               <ArrowDownToLine className="h-3.5 w-3.5" />
               <span>Descarregar Atualização</span>
@@ -156,7 +156,7 @@ export const UpdateBanner: React.FC = () => {
             <button
               type="button"
               onClick={() => installUpdateAndRestart()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-400 px-3.5 py-1.5 text-xs font-bold text-[#0B0D12] shadow-md shadow-emerald-400/20 transition-all hover:bg-emerald-300"
+              className="cta-shimmer inline-flex items-center gap-1.5 rounded-lg bg-emerald-400 px-3.5 py-1.5 text-xs font-bold text-[#07090E] shadow-md shadow-emerald-400/25 transition-all hover:bg-emerald-300"
             >
               <RotateCw className="h-3.5 w-3.5" />
               <span>Instalar & Reiniciar</span>
@@ -168,7 +168,7 @@ export const UpdateBanner: React.FC = () => {
               type="button"
               onClick={() => dismissUpdateBanner()}
               title="Dispensar aviso"
-              className="flex h-7 w-7 items-center justify-center rounded-lg border border-transparent text-slate-400 transition-colors hover:border-[#242C3D] hover:bg-[#191F2C] hover:text-slate-200"
+              className="flex h-7 w-7 items-center justify-center rounded-lg border border-transparent text-slate-400 transition-colors hover:border-slate-400/20 hover:bg-[#171E2F] hover:text-slate-200"
             >
               <X className="h-3.5 w-3.5" />
             </button>

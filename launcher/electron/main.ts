@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import type {
   AppPaths,
+  LocalPerformanceSettings,
   LogEntry,
   NearMissEvent,
   NetworkStatus,
@@ -20,7 +21,9 @@ import {
   launchSolo,
   openExternalUrl,
   openLocalPath,
+  writeLocalPerfFile,
 } from './services/gameLauncher';
+import { importMapZip, scanInstalledMaps } from './services/mapManager';
 import { getModSyncStatus, syncModAll } from './services/modSync';
 import { NetworkHelper } from './services/networkHelper';
 import { ServerManager } from './services/serverManager';
@@ -170,8 +173,55 @@ function registerIpcHandlers(): void {
     return store.saveNoHesiSettings(settings);
   });
 
+  ipcMain.handle('config:saveLocalPerformance', (_event, perf: LocalPerformanceSettings) => {
+    const updated = store.saveLocalPerformance(perf);
+    if (updated.paths.beamngUserDir) {
+      writeLocalPerfFile(updated.paths.beamngUserDir, updated.localPerformance);
+    }
+    return updated;
+  });
+
   ipcMain.handle('config:saveRecentServers', (_event, servers: RecentServer[]) => {
     return store.saveRecentServers(servers);
+  });
+
+  // Custom & Shutoko Map Importer
+  ipcMain.handle('maps:listInstalled', () => {
+    const cfg = store.get();
+    return scanInstalledMaps(cfg.paths);
+  });
+
+  ipcMain.handle('maps:browseAndImportZip', async () => {
+    if (!mainWindow) {
+      return {
+        ok: false,
+        copiedTargets: [],
+        warnings: [],
+        error: 'Janela principal indisponível.',
+      };
+    }
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Importar Mapa BeamNG (.zip) — Shutoko / Mapa Custom',
+      properties: ['openFile'],
+      filters: [
+        { name: 'Mapas BeamNG (.zip)', extensions: ['zip'] },
+        { name: 'Todos os Ficheiros', extensions: ['*'] },
+      ],
+    });
+    if (result.canceled || result.filePaths.length === 0) {
+      return {
+        ok: false,
+        copiedTargets: [],
+        warnings: [],
+      };
+    }
+    const cfg = store.get();
+    return importMapZip(result.filePaths[0], cfg.paths);
+  });
+
+  ipcMain.handle('maps:importZipPath', (_event, zipPath: string) => {
+    const cfg = store.get();
+    return importMapZip(zipPath, cfg.paths);
   });
 
   // Setup & Detection
@@ -228,6 +278,9 @@ function registerIpcHandlers(): void {
   ipcMain.handle('mod:syncAll', () => {
     const cfg = store.get();
     const result = syncModAll(cfg.paths, cfg.nohesiSettings);
+    if (cfg.paths.beamngUserDir) {
+      writeLocalPerfFile(cfg.paths.beamngUserDir, cfg.localPerformance);
+    }
     if (result.ok) {
       store.setLastModSyncAt(result.status.lastSyncedAt ?? Date.now());
     }
@@ -268,7 +321,7 @@ function registerIpcHandlers(): void {
   // Game Launchers & Network
   ipcMain.handle('game:launchBeamMP', (_event, connectAddress?: string) => {
     const cfg = store.get();
-    return launchBeamMP(cfg.paths.beammpLauncherExe, connectAddress);
+    return launchBeamMP(cfg, connectAddress);
   });
 
   ipcMain.handle('game:launchSolo', () => {

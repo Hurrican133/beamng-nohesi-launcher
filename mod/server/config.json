@@ -1,8 +1,8 @@
 {
+  "presetId": "nohesi_classic",
   "mapId": "west_coast_usa",
   "customMapPath": "",
   "trafficCount": 12,
-  "autoSpawnTraffic": true,
   "trafficSpeedKmh": 110,
   "trafficRisk": 0.6,
   "trafficAiMode": "traffic",
@@ -10,5 +10,13 @@
   "nearMissDistanceM": 2.6,
   "closeCallDistanceM": 1.6,
   "multiplierDecaySec": 5.0,
-  "crashResetsCombo": true
+  "crashResetsCombo": true,
+  "autoSpawnTraffic": true,
+  "smartTrafficVariance": true,
+  "smartTrafficRecycle": true,
+  "simpleTrafficVehicles": false,
+  "starterVehicleEnabled": true,
+  "starterVehicleModel": "etkc",
+  "starterVehicleConfig": "",
+  "activeSpawnZoneId": "default"
 }
