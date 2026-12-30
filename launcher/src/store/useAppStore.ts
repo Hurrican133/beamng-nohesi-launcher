@@ -28,6 +28,8 @@ import {
   DEFAULT_NOHESI_SETTINGS,
   detectActivePreset,
   getGameplayPreset,
+  getGfxBackendShortLabel,
+  getPerfProfileShortLabel,
   getStarterVehicleLabel,
 } from '../constants/presets';
 
@@ -1182,10 +1184,24 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   saveLocalPerformance: async (patch) => {
     const current = get().config.localPerformance;
+    let nextBackend = patch.gfxBackend ?? current.gfxBackend ?? 'auto';
+    let nextUseVulkan = patch.useVulkan ?? current.useVulkan;
+    if (patch.gfxBackend !== undefined) {
+      nextUseVulkan = patch.gfxBackend === 'vulkan';
+    } else if (patch.useVulkan !== undefined) {
+      nextBackend = patch.useVulkan ? 'vulkan' : 'auto';
+    }
+
     const merged: LocalPerformanceSettings = {
+      ...DEFAULT_LOCAL_PERFORMANCE,
       ...current,
       ...patch,
-      targetFps: Math.min(60, Math.max(25, Math.round(patch.targetFps ?? current.targetFps))),
+      gfxBackend: nextBackend,
+      useVulkan: nextUseVulkan,
+      perfProfile: patch.perfProfile ?? current.perfProfile ?? 'auto',
+      preOptimizeBeforeLaunch:
+        patch.preOptimizeBeforeLaunch ?? current.preOptimizeBeforeLaunch ?? true,
+      targetFps: Math.min(144, Math.max(30, Math.round(patch.targetFps ?? current.targetFps))),
       localMaxTraffic:
         (patch.localMaxTraffic ?? current.localMaxTraffic) <= 0
           ? 0
@@ -1202,12 +1218,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             localPerformance: merged,
           },
         }));
+        const backendLabel = getGfxBackendShortLabel(merged.gfxBackend, merged.useVulkan);
+        const profileLabel = getPerfProfileShortLabel(merged.perfProfile);
         get().addToast({
           kind: 'success',
           title: 'Performance local atualizada (Preview)',
-          message: merged.useVulkan
-            ? `Vulkan ON · Auto-FPS ${merged.adaptiveFpsEnabled ? `${merged.targetFps} FPS` : 'OFF'}`
-            : `DirectX11 · Auto-FPS ${merged.adaptiveFpsEnabled ? `${merged.targetFps} FPS` : 'OFF'}`,
+          message: `${profileLabel} · ${backendLabel} · Auto-FPS ${merged.adaptiveFpsEnabled ? `${merged.targetFps} FPS` : 'OFF'}`,
         });
         return true;
       }
@@ -2161,7 +2177,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const api = window.nohesi;
     set((s) => ({ isBusy: { ...s.isBusy, launchingGame: true } }));
     try {
-      const useVulkan = get().config.localPerformance.useVulkan;
+      const perf = get().config.localPerformance;
+      const backendTag = getGfxBackendShortLabel(perf.gfxBackend, perf.useVulkan);
+      const hasExplicitBackend = perf.gfxBackend && perf.gfxBackend !== 'auto';
       if (!api) {
         if (connectAddress && navigator.clipboard) {
           await navigator.clipboard.writeText(connectAddress).catch(() => {});
@@ -2170,8 +2188,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           kind: 'success',
           title: connectAddress ? 'IP copiado & BeamMP simulado' : 'BeamMP simulado (Preview)',
           message: connectAddress
-            ? `Cola ${connectAddress} no Direct Connect do BeamMP${useVulkan ? ' (Modo Vulkan -gfx vk)' : ''}.`
-            : `BeamMP-Launcher.exe seria iniciado aqui${useVulkan ? ' com Vulkan (-gfx vk)' : ''}.`,
+            ? `Cola ${connectAddress} no Direct Connect do BeamMP (${backendTag}).`
+            : `BeamMP-Launcher.exe seria iniciado aqui (${backendTag}).`,
         });
         return;
       }
@@ -2185,9 +2203,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             : 'BeamMP-Launcher iniciado!',
           message:
             res.copiedToClipboard && connectAddress
-              ? `Cola ${connectAddress} em Multiplayer → Direct Connect (Ctrl+V).${useVulkan ? ' · Vulkan ativo' : ''}`
-              : useVulkan
-                ? 'Modo Vulkan (-gfx vk) ativado.'
+              ? `Cola ${connectAddress} em Multiplayer → Direct Connect (Ctrl+V). · ${backendTag}`
+              : hasExplicitBackend
+                ? `Motor gráfico: ${backendTag}.`
                 : undefined,
         });
       } else {
@@ -2206,12 +2224,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const api = window.nohesi;
     set((s) => ({ isBusy: { ...s.isBusy, launchingGame: true } }));
     try {
-      const useVulkan = get().config.localPerformance.useVulkan;
+      const perf = get().config.localPerformance;
+      const backendTag = getGfxBackendShortLabel(perf.gfxBackend, perf.useVulkan);
       if (!api) {
         get().addToast({
           kind: 'success',
           title: 'Modo Solo iniciado (Preview)',
-          message: `NoHesi.zip sincronizado para BeamNG/mods${useVulkan ? ' · Vulkan (-gfx vk)' : ''}.`,
+          message: `NoHesi.zip sincronizado para BeamNG/mods · ${backendTag}.`,
         });
         return;
       }
@@ -2222,7 +2241,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         set({ modStatus });
         get().addToast({
           kind: 'success',
-          title: `BeamNG.drive iniciado (Modo Solo${useVulkan ? ' · Vulkan' : ''})`,
+          title: `BeamNG.drive iniciado (Modo Solo · ${backendTag})`,
           message: 'NoHesi.zip sincronizado automaticamente na pasta mods.',
         });
       } else {

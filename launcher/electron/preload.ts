@@ -2,9 +2,11 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type {
   ActionResult,
   AppPaths,
+  ApplyPreLaunchPerfResult,
   DetectionResult,
   DownloadBeamMPServerResult,
   DownloadProgress,
+  HardwareInfo,
   ImportMapResult,
   InstalledMapInfo,
   LaunchBeamMPResult,
@@ -16,14 +18,27 @@ import type {
   NearMissEvent,
   NetworkStatus,
   NoHesiAPI,
+  NoHesiPerfAPI,
   NoHesiSettings,
+  PerfBackupStatus,
   PersistedAppConfig,
   RecentServer,
+  RestoreGraphicsBackupResult,
   ServerConfig,
   ServerState,
   SetUpdateRepoResult,
   UpdateState,
 } from '../src/types/ipc';
+
+const perfApi: NoHesiPerfAPI = {
+  detectHardware: (): Promise<HardwareInfo> => ipcRenderer.invoke('perf:detectHardware'),
+  applyPreLaunchPerf: (): Promise<ApplyPreLaunchPerfResult> =>
+    ipcRenderer.invoke('perf:applyPreLaunchPerf'),
+  restoreGraphicsBackup: (): Promise<RestoreGraphicsBackupResult> =>
+    ipcRenderer.invoke('perf:restoreGraphicsBackup'),
+  getPerfBackupStatus: (): Promise<PerfBackupStatus> =>
+    ipcRenderer.invoke('perf:getPerfBackupStatus'),
+};
 
 const api: NoHesiAPI = {
   config: {
@@ -39,6 +54,7 @@ const api: NoHesiAPI = {
     saveRecentServers: (servers: RecentServer[]): Promise<PersistedAppConfig> =>
       ipcRenderer.invoke('config:saveRecentServers', servers),
   },
+  perf: perfApi,
   maps: {
     listInstalled: (): Promise<InstalledMapInfo[]> => ipcRenderer.invoke('maps:listInstalled'),
     browseAndImportZip: (): Promise<ImportMapResult> =>
@@ -166,3 +182,4 @@ const api: NoHesiAPI = {
 };
 
 contextBridge.exposeInMainWorld('nohesi', api);
+contextBridge.exposeInMainWorld('nohesiApi', perfApi);

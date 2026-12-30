@@ -1,8 +1,10 @@
 import type {
   BonusEventKind,
   GameplayPresetId,
+  GfxBackend,
   LocalPerformanceSettings,
   NoHesiSettings,
+  PerfProfileId,
 } from '../types/ipc';
 import { MAP_BANNERS } from '../assets/banners';
 
@@ -313,13 +315,113 @@ export function getSpawnZonesForMap(mapId: string): SpawnZonePreset[] {
 }
 
 export const LOCAL_TRAFFIC_CAP_OPTIONS = [
-  { value: 0, label: 'Usar da Sala' },
+  { value: 0, label: 'Auto' },
   { value: 6, label: '6 carros' },
   { value: 8, label: '8 carros' },
-  { value: 10, label: '10 carros' },
   { value: 12, label: '12 carros' },
-  { value: 16, label: '16 carros' },
 ] as const;
+
+export const TARGET_FPS_OPTIONS = [60, 70, 90, 120] as const;
+
+export interface PerfProfileDef {
+  id: PerfProfileId;
+  title: string;
+  shortLabel: string;
+  badge: string;
+  description: string;
+  accent: 'cyan' | 'emerald' | 'violet' | 'amber';
+}
+
+export const PERF_PROFILES: PerfProfileDef[] = [
+  {
+    id: 'auto',
+    title: 'Auto (Recomendado)',
+    shortLabel: 'Auto',
+    badge: 'Inteligente',
+    description:
+      'Deteta automaticamente o PC (ex: ativa 70+ FPS na GTX 1650 e mantém Qualidade num PC forte).',
+    accent: 'cyan',
+  },
+  {
+    id: 'quality',
+    title: 'Qualidade',
+    shortLabel: 'Qualidade',
+    badge: 'Original',
+    description: 'Gráficos originais do BeamNG sem cortes (PCs fortes).',
+    accent: 'emerald',
+  },
+  {
+    id: 'balanced_70',
+    title: '70+ FPS Equilibrado',
+    shortLabel: '70+ FPS',
+    badge: 'GTX 1650 / 16 GB',
+    description:
+      'Ideal para GTX 1650 / 16 GB RAM: 1080p nítido com FSR 3, tráfego moderno leve e Shutoko otimizada.',
+    accent: 'violet',
+  },
+  {
+    id: 'ultra_fps',
+    title: 'Ultra FPS',
+    shortLabel: 'Ultra FPS',
+    badge: '90+ FPS',
+    description: 'Máxima fluidez (90+ FPS / PCs muito fracos).',
+    accent: 'amber',
+  },
+];
+
+export interface GfxBackendDef {
+  id: GfxBackend;
+  label: string;
+  shortLabel: string;
+  flagHint: string;
+}
+
+export const GFX_BACKENDS: GfxBackendDef[] = [
+  { id: 'auto', label: 'Auto', shortLabel: 'Auto', flagHint: 'Auto (DX12 / Vulkan)' },
+  {
+    id: 'd3d12',
+    label: 'DirectX 12 (Estável 4GB+)',
+    shortLabel: 'DirectX 12',
+    flagHint: '-gfx d3d12',
+  },
+  { id: 'vulkan', label: 'Vulkan (Máx. CPU)', shortLabel: 'Vulkan', flagHint: '-gfx vk' },
+  { id: 'dx11', label: 'DirectX 11 (Legado)', shortLabel: 'DirectX 11', flagHint: '-gfx dx11' },
+];
+
+export function getPerfProfileLabel(id?: PerfProfileId | string | null): string {
+  const found = PERF_PROFILES.find((p) => p.id === id);
+  return found ? found.title : 'Auto (Recomendado)';
+}
+
+export function getPerfProfileShortLabel(id?: PerfProfileId | string | null): string {
+  const found = PERF_PROFILES.find((p) => p.id === id);
+  return found ? found.shortLabel : 'Auto';
+}
+
+export function getGfxBackendLabel(backend?: GfxBackend | string | null, useVulkan?: boolean): string {
+  const resolved: GfxBackend =
+    backend === 'd3d12' || backend === 'vulkan' || backend === 'dx11' || backend === 'auto'
+      ? backend
+      : useVulkan
+        ? 'vulkan'
+        : 'auto';
+  const found = GFX_BACKENDS.find((b) => b.id === resolved);
+  return found ? found.label : 'Auto';
+}
+
+export function getGfxBackendShortLabel(
+  backend?: GfxBackend | string | null,
+  useVulkan?: boolean
+): string {
+  const resolved: GfxBackend =
+    backend === 'd3d12' || backend === 'vulkan' || backend === 'dx11' || backend === 'auto'
+      ? backend
+      : useVulkan
+        ? 'vulkan'
+        : 'auto';
+  const found = GFX_BACKENDS.find((b) => b.id === resolved);
+  return found ? found.shortLabel : 'Auto';
+}
 
 export const BONUS_EVENT_META: Record<
   BonusEventKind,
@@ -390,8 +492,11 @@ export const DEFAULT_NOHESI_SETTINGS: NoHesiSettings = {
 export const DEFAULT_LOCAL_PERFORMANCE: LocalPerformanceSettings = {
   useVulkan: false,
   adaptiveFpsEnabled: true,
-  targetFps: 40,
+  targetFps: 70,
   localMaxTraffic: 0,
   forceSimpleTraffic: false,
   lightHudMode: false,
+  perfProfile: 'auto',
+  gfxBackend: 'auto',
+  preOptimizeBeforeLaunch: true,
 };

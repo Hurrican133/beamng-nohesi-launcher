@@ -11,24 +11,31 @@ import {
   FolderArchive,
   Gauge,
   Globe,
+  HardDrive,
   KeyRound,
   Link2,
   Loader2,
   Map,
   MapPin,
+  Monitor,
   RefreshCw,
   RotateCcw,
   Save,
   Server,
   Shield,
+  Sliders,
   Sparkles,
   X,
   Zap,
 } from 'lucide-react';
 import type {
   GameplayPresetId,
+  GfxBackend,
+  HardwareInfo,
   LocalPerformanceSettings,
   NoHesiSettings,
+  PerfBackupStatus,
+  PerfProfileId,
   ServerConfig,
 } from '../types/ipc';
 import { useAppStore } from '../store/useAppStore';
@@ -36,9 +43,14 @@ import {
   BUILTIN_MAPS,
   detectActivePreset,
   getGameplayPreset,
+  getGfxBackendShortLabel,
+  getPerfProfileLabel,
   getSpawnZonesForMap,
+  GFX_BACKENDS,
   LOCAL_TRAFFIC_CAP_OPTIONS,
+  PERF_PROFILES,
   STARTER_VEHICLES,
+  TARGET_FPS_OPTIONS,
 } from '../constants/presets';
 import { GameplayPresetBar } from '../components/GameplayPresetBar';
 import { StatusBadge } from '../components/StatusBadge';
@@ -72,12 +84,44 @@ export const SettingsScreen: React.FC = () => {
   const saveShutokoDownloadUrl = useAppStore((s) => s.saveShutokoDownloadUrl);
   const refreshInstalledMaps = useAppStore((s) => s.refreshInstalledMaps);
   const openExternalUrl = useAppStore((s) => s.openExternalUrl);
+  const addToast = useAppStore((s) => s.addToast);
 
   const [nohesiDraft, setNohesiDraft] = useState<NoHesiSettings>(config.nohesiSettings);
   const [serverDraft, setServerDraft] = useState<ServerConfig>(config.serverConfig);
   const [perfDraft, setPerfDraft] = useState<LocalPerformanceSettings>(config.localPerformance);
   const [shutokoUrlDraft, setShutokoUrlDraft] = useState<string>(config.shutokoDownloadUrl || '');
   const [showAuthKey, setShowAuthKey] = useState(false);
+
+  const [hardwareInfo, setHardwareInfo] = useState<HardwareInfo | null>(null);
+  const [loadingHardware, setLoadingHardware] = useState(false);
+  const [backupStatus, setBackupStatus] = useState<PerfBackupStatus | null>(null);
+  const [applyingPreLaunch, setApplyingPreLaunch] = useState(false);
+  const [restoringGraphics, setRestoringGraphics] = useState(false);
+
+  // Detect hardware & graphics backup status on mount
+  const loadPerfDiagnostics = async () => {
+    const perfApi = window.nohesiApi ?? window.nohesi?.perf;
+    if (!perfApi) return;
+    setLoadingHardware(true);
+    try {
+      const [hw, status] = await Promise.all([
+        typeof perfApi.detectHardware === 'function'
+          ? perfApi.detectHardware().catch(() => null)
+          : Promise.resolve(null),
+        typeof perfApi.getPerfBackupStatus === 'function'
+          ? perfApi.getPerfBackupStatus().catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      if (hw) setHardwareInfo(hw);
+      if (status) setBackupStatus(status);
+    } finally {
+      setLoadingHardware(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadPerfDiagnostics();
+  }, []);
 
   // Sync draft when persisted config updates from Electron init/save/import
   useEffect(() => {
@@ -160,9 +204,127 @@ export const SettingsScreen: React.FC = () => {
   };
 
   const handleUpdatePerfImmediate = async (patch: Partial<LocalPerformanceSettings>) => {
-    const next = { ...perfDraft, ...patch };
+    let nextBackend: GfxBackend = patch.gfxBackend ?? perfDraft.gfxBackend ?? 'auto';
+    let nextUseVulkan = patch.useVulkan ?? perfDraft.useVulkan;
+    if (patch.gfxBackend !== undefined) {
+      nextUseVulkan = patch.gfxBackend === 'vulkan';
+    } else if (patch.useVulkan !== undefined) {
+      nextBackend = patch.useVulkan ? 'vulkan' : 'auto';
+    }
+    const next: LocalPerformanceSettings = {
+      ...perfDraft,
+      ...patch,
+      gfxBackend: nextBackend,
+      useVulkan: nextUseVulkan,
+    };
     setPerfDraft(next);
     await saveLocalPerformance(next);
+  };
+
+  const handleApplyPreLaunchNow = async () => {
+    const perfApi = window.nohesiApi ?? window.nohesi?.perf;
+    if (!perfApi || typeof perfApi.applyPreLaunchPerf !== 'function') {
+      addToast({
+        kind: 'info',
+        title: 'Disponível na app Electron',
+        message: 'A pré-otimização de ficheiros do BeamNG requer o Launcher instalado.',
+      });
+      return;
+    }
+
+    setApplyingPreLaunch(true);
+    try {
+      if (isPerfDirty) {
+        await saveLocalPerformance(perfDraft);
+      }
+      const res = await perfApi.applyPreLaunchPerf();
+      const status =
+        typeof perfApi.getPerfBackupStatus === 'function'
+          ? await perfApi.getPerfBackupStatus().catch(() => null)
+          : null;
+      if (status) setBackupStatus(status);
+
+      if (res.ok) {
+        if (res.applied) {
+          addToast({
+            kind: 'success',
+            title: `Perfil aplicado: ${getPerfProfileLabel(res.resolvedProfile)}`,
+            message:
+              'Gráficos do BeamNG pré-otimizados com backup de segurança criado automaticamente.',
+          });
+        } else {
+          addToast({
+            kind: 'info',
+            title: `Perfil ${getPerfProfileLabel(res.resolvedProfile)} ativo`,
+            message: 'Nenhuma redução gráfica necessária — o BeamNG mantém as definições originais.',
+          });
+        }
+      } else {
+        addToast({
+          kind: 'error',
+          title: 'Não foi possível aplicar o perfil',
+          message: res.error || 'Verifica o caminho da pasta de utilizador do BeamNG em Setup.',
+        });
+      }
+    } catch (err) {
+      addToast({
+        kind: 'error',
+        title: 'Erro ao pré-otimizar gráficos',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setApplyingPreLaunch(false);
+    }
+  };
+
+  const handleRestoreGraphicsBackup = async () => {
+    const perfApi = window.nohesiApi ?? window.nohesi?.perf;
+    if (!perfApi || typeof perfApi.restoreGraphicsBackup !== 'function') {
+      addToast({
+        kind: 'info',
+        title: 'Disponível na app Electron',
+        message: 'O restauro de backup do BeamNG requer o Launcher instalado.',
+      });
+      return;
+    }
+
+    setRestoringGraphics(true);
+    try {
+      const res = await perfApi.restoreGraphicsBackup();
+      const status =
+        typeof perfApi.getPerfBackupStatus === 'function'
+          ? await perfApi.getPerfBackupStatus().catch(() => null)
+          : null;
+      if (status) setBackupStatus(status);
+
+      if (res.ok && res.restored) {
+        addToast({
+          kind: 'success',
+          title: 'Gráficos originais restaurados!',
+          message: 'settings.json e cloud/settings.json repostos a partir do backup pristine.',
+        });
+      } else if (res.ok) {
+        addToast({
+          kind: 'info',
+          title: 'Sem backup pendente',
+          message: 'Os teus gráficos do BeamNG já estão no estado original.',
+        });
+      } else {
+        addToast({
+          kind: 'error',
+          title: 'Erro ao restaurar gráficos',
+          message: res.error || 'Não foi possível restaurar o backup.',
+        });
+      }
+    } catch (err) {
+      addToast({
+        kind: 'error',
+        title: 'Erro ao restaurar backup',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setRestoringGraphics(false);
+    }
   };
 
   const handleReset = () => {
@@ -1245,7 +1407,7 @@ export const SettingsScreen: React.FC = () => {
             </section>
           </div>
 
-          {/* Section 5: Performance & PC Fraco (Local — Só no Teu PC) */}
+          {/* Section 5: Performance & Hardware Auto-Optimization (Local — Só no Teu PC) */}
           <section className="glass-card relative overflow-hidden rounded-2xl border-[#A855F7]/35 p-5">
             <div className="pointer-events-none absolute top-0 right-0 left-0 h-[2px] bg-gradient-to-r from-[#00E5FF] via-[#A855F7] to-emerald-400" />
 
@@ -1254,7 +1416,7 @@ export const SettingsScreen: React.FC = () => {
                 <div className="flex flex-wrap items-center gap-2">
                   <Cpu className="h-4 w-4 text-[#C084FC]" />
                   <h2 className="text-sm font-bold tracking-wide text-slate-100 uppercase">
-                    Performance &amp; PC Fraco
+                    Performance &amp; Otimização Automática de Hardware
                   </h2>
                   <StatusBadge label="Local · Só no Teu PC" tone="violet" size="xs" />
                   {savingPerf && (
@@ -1265,121 +1427,367 @@ export const SettingsScreen: React.FC = () => {
                   )}
                 </div>
                 <p className="mt-1 text-xs text-slate-400">
-                  Estas opções aplicam-se <strong>apenas ao teu computador</strong> (escritas em{' '}
-                  <code className="text-slate-300">nohesi_local_perf.json</code>) e nunca forçam
-                  redução gráfica nos teus amigos.
+                  Deteta a tua GPU/VRAM, CPU e RAM para manter 70+ FPS estáveis na Shutoko C1 e
+                  autoestradas — aplicado <strong>apenas no teu computador</strong>, com backup
+                  automático dos teus gráficos originais.
                 </p>
+              </div>
+
+              <button
+                type="button"
+                disabled={loadingHardware}
+                onClick={() => void loadPerfDiagnostics()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-400/20 bg-[#101521] px-2.5 py-1.5 text-[11px] font-semibold text-slate-300 transition-colors hover:border-[#00E5FF]/45 hover:text-[#00E5FF] disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${loadingHardware ? 'animate-spin' : ''}`} />
+                <span>Re-detetar PC</span>
+              </button>
+            </div>
+
+            {/* Detected Hardware Banner */}
+            <div className="mt-4 rounded-xl border border-[#00E5FF]/30 bg-gradient-to-r from-[#0B111E] via-[#101728] to-[#16122A] p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-3">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#00E5FF]/35 bg-[#00E5FF]/12 text-[#00E5FF]">
+                    <Monitor className="h-4.5 w-4.5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[10px] font-bold tracking-wider text-slate-400 uppercase">
+                        Hardware Detetado
+                      </span>
+                      {hardwareInfo && (
+                        <span className="rounded-full border border-emerald-400/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                          Recomendado: {getPerfProfileLabel(hardwareInfo.recommendedProfile)} ·{' '}
+                          {getGfxBackendShortLabel(hardwareInfo.recommendedBackend)}
+                        </span>
+                      )}
+                    </div>
+
+                    {hardwareInfo ? (
+                      <div className="telemetry-num mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-bold text-slate-100">
+                        <span className="truncate">
+                          {hardwareInfo.gpuName}
+                          {hardwareInfo.gpuVramMB > 0
+                            ? ` (${
+                                hardwareInfo.gpuVramMB >= 1024
+                                  ? `${Math.round(hardwareInfo.gpuVramMB / 1024)} GB VRAM`
+                                  : `${hardwareInfo.gpuVramMB} MB VRAM`
+                              })`
+                            : ''}
+                        </span>
+                        <span className="text-slate-600">·</span>
+                        <span className="text-slate-300">
+                          {hardwareInfo.cpuCores}C/{hardwareInfo.cpuThreads}T
+                        </span>
+                        <span className="text-slate-600">·</span>
+                        <span className="text-slate-300">{hardwareInfo.ramGB} GB RAM</span>
+                      </div>
+                    ) : (
+                      <div className="mt-1 text-xs text-slate-400">
+                        {loadingHardware
+                          ? 'A ler GPU, VRAM, CPU e RAM do sistema...'
+                          : 'Deteção automática ativa ao abrir no Launcher Electron.'}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {backupStatus?.hasBackup && (
+                  <div className="flex items-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-500/12 px-2.5 py-1 text-[11px] font-semibold text-amber-200">
+                    <HardDrive className="h-3.5 w-3.5 text-amber-300" />
+                    <span>
+                      Backup original guardado
+                      {backupStatus.activeProfile
+                        ? ` (${getPerfProfileLabel(backupStatus.activeProfile)})`
+                        : ''}
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
 
+            {/* 4 Crisp Performance Profile Cards */}
+            <div className="mt-4">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <span className="text-xs font-bold tracking-wide text-slate-200 uppercase">
+                  Perfil de Performance
+                </span>
+                {perfDraft.perfProfile === 'auto' && hardwareInfo && (
+                  <span className="telemetry-num text-[11px] font-semibold text-[#00E5FF]">
+                    Auto ativo → {getPerfProfileLabel(hardwareInfo.recommendedProfile)}
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
+                {PERF_PROFILES.map((prof) => {
+                  const selected = (perfDraft.perfProfile || 'auto') === prof.id;
+                  const isHwRecommended =
+                    prof.id !== 'auto' && hardwareInfo?.recommendedProfile === prof.id;
+                  const activeRing =
+                    prof.accent === 'cyan'
+                      ? 'border-[#00E5FF] bg-[#00E5FF]/12 glow-cyan'
+                      : prof.accent === 'emerald'
+                        ? 'border-emerald-400 bg-emerald-500/12 shadow-[0_0_20px_-6px_rgba(16,185,129,0.45)]'
+                        : prof.accent === 'violet'
+                          ? 'border-[#A855F7] bg-[#A855F7]/14 glow-violet'
+                          : 'border-amber-400 bg-amber-500/12 shadow-[0_0_20px_-6px_rgba(245,158,11,0.4)]';
+                  const badgeStyle =
+                    prof.accent === 'cyan'
+                      ? 'border-[#00E5FF]/40 bg-[#00E5FF]/15 text-[#00E5FF]'
+                      : prof.accent === 'emerald'
+                        ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
+                        : prof.accent === 'violet'
+                          ? 'border-[#A855F7]/45 bg-[#A855F7]/20 text-[#E9D5FF]'
+                          : 'border-amber-400/45 bg-amber-500/15 text-amber-200';
+
+                  return (
+                    <button
+                      key={prof.id}
+                      type="button"
+                      disabled={savingPerf}
+                      onClick={() =>
+                        void handleUpdatePerfImmediate({ perfProfile: prof.id as PerfProfileId })
+                      }
+                      className={`flex flex-col justify-between rounded-xl border p-3.5 text-left transition-all disabled:opacity-55 ${
+                        selected
+                          ? activeRing
+                          : 'border-slate-400/15 bg-[#07090E]/80 hover:border-slate-300/35 hover:bg-[#101521]/90'
+                      }`}
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span
+                            className={`rounded-full border px-2 py-0.5 text-[10px] font-bold tracking-wider uppercase ${badgeStyle}`}
+                          >
+                            {isHwRecommended ? 'Ideal p/ teu PC' : prof.badge}
+                          </span>
+                          {selected && (
+                            <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#00E5FF] text-[#07090E]">
+                              <Check className="h-3 w-3 stroke-[3]" />
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-2.5 text-xs font-extrabold text-white">
+                          {prof.title}
+                        </div>
+                        <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+                          {prof.description}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Middle Grid: Target FPS + Renderer | Pre-Optimize + Backup Actions */}
             <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
-              {/* Left Column: Vulkan + Adaptive FPS + Target FPS Slider */}
+              {/* Left Column: Alvo de FPS + Motor Gráfico + Auto-FPS */}
               <div className="space-y-3">
-                {/* Vulkan Toggle */}
-                <div className="flex items-center justify-between gap-3 rounded-xl border border-[#A855F7]/30 bg-[#07090E]/80 px-3.5 py-3">
-                  <div>
+                {/* Alvo de FPS Pills (60 / 70 / 90 / 120) */}
+                <div className="rounded-xl border border-slate-400/15 bg-[#07090E]/80 p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-100">Alvo de FPS</span>
+                    <span className="telemetry-num rounded-md border border-emerald-400/40 bg-emerald-500/12 px-2 py-0.5 text-[11px] font-bold text-emerald-300">
+                      {perfDraft.targetFps} FPS
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-slate-400">
+                    Define o patamar de fluidez que o otimizador adaptativo mantém em tempo real.
+                  </p>
+                  <div className="mt-2.5 grid grid-cols-4 gap-2">
+                    {TARGET_FPS_OPTIONS.map((fpsVal) => {
+                      const active = perfDraft.targetFps === fpsVal;
+                      return (
+                        <button
+                          key={fpsVal}
+                          type="button"
+                          disabled={savingPerf}
+                          onClick={() => void handleUpdatePerfImmediate({ targetFps: fpsVal })}
+                          className={`telemetry-num rounded-lg border px-2 py-2 text-xs font-extrabold transition-all ${
+                            active
+                              ? 'border-emerald-400 bg-emerald-500/18 text-emerald-200 shadow-sm shadow-emerald-500/20'
+                              : 'border-slate-400/15 bg-[#101521] text-slate-300 hover:border-slate-300/35 hover:text-white'
+                          }`}
+                        >
+                          {fpsVal} FPS
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Motor Gráfico (Renderer) Selector */}
+                <div className="rounded-xl border border-[#A855F7]/30 bg-[#07090E]/80 p-3.5">
+                  <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-xs font-bold text-slate-100">
                       <Zap className="h-3.5 w-3.5 text-[#C084FC]" />
-                      <span>Modo Vulkan (-gfx vk)</span>
+                      <span>Motor Gráfico (Renderer)</span>
                     </div>
-                    <div className="mt-0.5 text-[11px] text-slate-400">
-                      Reduz peso no CPU com tráfego denso — abre o BeamNG em Vulkan no Modo Solo e
-                      BeamMP.
+                    <span className="telemetry-num text-[10px] font-semibold text-[#C084FC]">
+                      {perfDraft.gfxBackend === 'auto' && hardwareInfo
+                        ? `Auto → ${getGfxBackendShortLabel(hardwareInfo.recommendedBackend)}`
+                        : getGfxBackendShortLabel(perfDraft.gfxBackend, perfDraft.useVulkan)}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-slate-400">
+                    DirectX 12 e Vulkan ativam Texture Streaming + FSR 3 no BeamNG v0.41 (DX12 é o
+                    mais seguro em GPUs de 4 GB VRAM).
+                  </p>
+                  <div className="mt-2.5 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                    {GFX_BACKENDS.map((bk) => {
+                      const currentBackend =
+                        perfDraft.gfxBackend || (perfDraft.useVulkan ? 'vulkan' : 'auto');
+                      const active = currentBackend === bk.id;
+                      return (
+                        <button
+                          key={bk.id}
+                          type="button"
+                          disabled={savingPerf}
+                          onClick={() =>
+                            void handleUpdatePerfImmediate({
+                              gfxBackend: bk.id,
+                              useVulkan: bk.id === 'vulkan',
+                            })
+                          }
+                          className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-all ${
+                            active
+                              ? 'border-[#A855F7] bg-[#A855F7]/18 text-white shadow-sm shadow-[#A855F7]/20'
+                              : 'border-slate-400/15 bg-[#101521] text-slate-300 hover:border-slate-300/35'
+                          }`}
+                        >
+                          <span className="text-[11px] font-bold">{bk.label}</span>
+                          <span className="telemetry-num shrink-0 text-[10px] text-slate-400">
+                            {bk.id === 'auto' ? 'Auto' : bk.flagHint}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Adaptive FPS Toggle */}
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-400/15 bg-[#07090E]/80 px-3.5 py-2.5">
+                  <div>
+                    <div className="text-xs font-bold text-slate-100">
+                      Modo Adaptativo Automático de FPS
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Ajusta alcance de visão, sombras e FSR 3 em tempo real se o FPS ou VRAM
+                      caírem.
                     </div>
                   </div>
                   <button
                     type="button"
                     role="switch"
-                    aria-checked={perfDraft.useVulkan}
+                    aria-checked={perfDraft.adaptiveFpsEnabled}
                     disabled={savingPerf}
-                    onClick={() => handleUpdatePerfImmediate({ useVulkan: !perfDraft.useVulkan })}
+                    onClick={() =>
+                      void handleUpdatePerfImmediate({
+                        adaptiveFpsEnabled: !perfDraft.adaptiveFpsEnabled,
+                      })
+                    }
                     className={`relative h-6 w-11 shrink-0 cursor-pointer rounded-full border transition-colors ${
-                      perfDraft.useVulkan
-                        ? 'border-[#A855F7] bg-[#A855F7]'
+                      perfDraft.adaptiveFpsEnabled
+                        ? 'border-emerald-400 bg-emerald-500'
                         : 'border-slate-400/25 bg-[#171E2F]'
                     }`}
                   >
                     <span
-                      className={`block h-4 w-4 rounded-full bg-white transition-transform ${
-                        perfDraft.useVulkan ? 'translate-x-5' : 'translate-x-1'
+                      className={`block h-4 w-4 rounded-full bg-[#07090E] transition-transform ${
+                        perfDraft.adaptiveFpsEnabled ? 'translate-x-5' : 'translate-x-1'
                       }`}
                     />
                   </button>
                 </div>
+              </div>
 
-                {/* Adaptive FPS Toggle + Target FPS Slider */}
-                <div className="rounded-xl border border-slate-400/15 bg-[#07090E]/80 p-3.5">
+              {/* Right Column: Pre-Optimize + Backup/Restore + Local Traffic Cap + Toggles */}
+              <div className="space-y-3">
+                {/* Pre-Optimize Before Launch + Action Buttons */}
+                <div className="rounded-xl border border-[#00E5FF]/25 bg-[#07090E]/80 p-3.5">
                   <div className="flex items-center justify-between gap-3">
                     <div>
-                      <div className="text-xs font-bold text-slate-100">
-                        Modo Adaptativo Automático de FPS
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-slate-100">
+                        <Sliders className="h-3.5 w-3.5 text-[#00E5FF]" />
+                        <span>Pré-otimizar gráficos do BeamNG antes de abrir</span>
                       </div>
                       <div className="mt-0.5 text-[11px] text-slate-400">
-                        Se o FPS cair abaixo do alvo, ativa Boost N1/N2 automaticamente (com backup
-                        e restauro de 1 clique no HUD).
+                        Aplica texturas, iluminação Low + FSR 3 e cache sem freeze ao iniciar o jogo
+                        (com backup 100% reversível).
                       </div>
                     </div>
                     <button
                       type="button"
                       role="switch"
-                      aria-checked={perfDraft.adaptiveFpsEnabled}
+                      aria-checked={perfDraft.preOptimizeBeforeLaunch !== false}
                       disabled={savingPerf}
                       onClick={() =>
-                        handleUpdatePerfImmediate({
-                          adaptiveFpsEnabled: !perfDraft.adaptiveFpsEnabled,
+                        void handleUpdatePerfImmediate({
+                          preOptimizeBeforeLaunch: !(perfDraft.preOptimizeBeforeLaunch !== false),
                         })
                       }
                       className={`relative h-6 w-11 shrink-0 cursor-pointer rounded-full border transition-colors ${
-                        perfDraft.adaptiveFpsEnabled
-                          ? 'border-emerald-400 bg-emerald-500'
+                        perfDraft.preOptimizeBeforeLaunch !== false
+                          ? 'border-[#00E5FF] bg-[#00E5FF]'
                           : 'border-slate-400/25 bg-[#171E2F]'
                       }`}
                     >
                       <span
                         className={`block h-4 w-4 rounded-full bg-[#07090E] transition-transform ${
-                          perfDraft.adaptiveFpsEnabled ? 'translate-x-5' : 'translate-x-1'
+                          perfDraft.preOptimizeBeforeLaunch !== false
+                            ? 'translate-x-5'
+                            : 'translate-x-1'
                         }`}
                       />
                     </button>
                   </div>
 
-                  <div
-                    className={`mt-3.5 border-t border-slate-400/10 pt-3 transition-opacity ${
-                      perfDraft.adaptiveFpsEnabled ? 'opacity-100' : 'opacity-45'
-                    }`}
-                  >
-                    <div className="mb-2 flex items-center justify-between text-xs">
-                      <span className="font-semibold text-slate-200">FPS Alvo Mínimo</span>
-                      <span className="telemetry-num rounded-md border border-emerald-400/40 bg-emerald-500/12 px-2 py-0.5 font-bold text-emerald-300">
-                        {perfDraft.targetFps} FPS
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={30}
-                      max={60}
-                      step={5}
-                      value={perfDraft.targetFps}
-                      onChange={(e) =>
-                        setPerfDraft((p) => ({ ...p, targetFps: Number(e.target.value) }))
+                  <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-400/10 pt-3">
+                    <button
+                      type="button"
+                      disabled={applyingPreLaunch || restoringGraphics}
+                      onClick={() => void handleApplyPreLaunchNow()}
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#00E5FF]/50 bg-[#00E5FF]/15 px-3 py-2 text-xs font-bold text-[#00E5FF] transition-colors hover:bg-[#00E5FF]/25 disabled:opacity-50"
+                    >
+                      {applyingPreLaunch ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-3.5 w-3.5" />
+                      )}
+                      <span>{applyingPreLaunch ? 'A aplicar...' : 'Aplicar Perfil Agora'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={restoringGraphics || applyingPreLaunch || !backupStatus?.hasBackup}
+                      onClick={() => void handleRestoreGraphicsBackup()}
+                      title={
+                        backupStatus?.hasBackup
+                          ? 'Repor settings.json e cloud/settings.json originais do BeamNG'
+                          : 'Nenhum backup gráfico ativo — os teus gráficos estão originais'
                       }
-                      onMouseUp={() => void saveLocalPerformance(perfDraft)}
-                      onTouchEnd={() => void saveLocalPerformance(perfDraft)}
-                      onKeyUp={() => void saveLocalPerformance(perfDraft)}
-                      className="nohesi-slider emerald"
-                    />
-                    <div className="telemetry-num mt-1 flex justify-between text-[10px] text-slate-500">
-                      <span>30 FPS (PC Muito Fraco)</span>
-                      <span>40 FPS (Padrão)</span>
-                      <span>60 FPS (Fluido)</span>
-                    </div>
+                      className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                        backupStatus?.hasBackup
+                          ? 'border-[#FF2E55]/55 bg-[#FF2E55]/18 text-[#FF8CA0] hover:bg-[#FF2E55]/28'
+                          : 'border-slate-400/20 bg-[#101521] text-slate-400'
+                      }`}
+                    >
+                      {restoringGraphics ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <RotateCcw className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {restoringGraphics ? 'A restaurar...' : 'Restaurar Gráficos Originais'}
+                      </span>
+                    </button>
                   </div>
                 </div>
-              </div>
 
-              {/* Right Column: Local Traffic Cap + Light HUD + Force Simple Traffic */}
-              <div className="space-y-3">
-                {/* Local Traffic Cap Selector */}
+                {/* Local Traffic Cap Selector (Auto / 6 / 8 / 12) */}
                 <div className="rounded-xl border border-slate-400/15 bg-[#07090E]/80 p-3.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold text-slate-100">
@@ -1387,7 +1795,9 @@ export const SettingsScreen: React.FC = () => {
                     </span>
                     <span className="telemetry-num text-[11px] font-semibold text-[#00E5FF]">
                       {perfDraft.localMaxTraffic === 0
-                        ? `Sala (${nohesiDraft.trafficCount})`
+                        ? hardwareInfo && hardwareInfo.recommendedTrafficCap > 0
+                          ? `Auto (${hardwareInfo.recommendedTrafficCap} recomendado)`
+                          : `Auto (Sala: ${nohesiDraft.trafficCount})`
                         : `Máx ${perfDraft.localMaxTraffic} carros`}
                     </span>
                   </div>
@@ -1396,7 +1806,7 @@ export const SettingsScreen: React.FC = () => {
                     amigos.
                   </p>
 
-                  <div className="mt-2.5 grid grid-cols-3 gap-1.5 sm:grid-cols-6">
+                  <div className="mt-2.5 grid grid-cols-4 gap-2">
                     {LOCAL_TRAFFIC_CAP_OPTIONS.map((opt) => {
                       const active = perfDraft.localMaxTraffic === opt.value;
                       return (
@@ -1405,52 +1815,22 @@ export const SettingsScreen: React.FC = () => {
                           type="button"
                           disabled={savingPerf}
                           onClick={() =>
-                            handleUpdatePerfImmediate({ localMaxTraffic: opt.value })
+                            void handleUpdatePerfImmediate({ localMaxTraffic: opt.value })
                           }
-                          className={`telemetry-num rounded-lg border px-2 py-1.5 text-[11px] font-bold transition-all ${
+                          className={`telemetry-num rounded-lg border px-2 py-1.5 text-xs font-bold transition-all ${
                             active
                               ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
                               : 'border-slate-400/15 bg-[#101521] text-slate-300 hover:border-slate-300/35'
                           }`}
                         >
-                          {opt.value === 0 ? 'Sala' : opt.value}
+                          {opt.value === 0 ? 'Auto' : opt.value}
                         </button>
                       );
                     })}
                   </div>
                 </div>
 
-                {/* Light HUD Mode */}
-                <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-400/15 bg-[#07090E]/80 px-3.5 py-2.5">
-                  <div>
-                    <div className="text-xs font-bold text-slate-100">HUD Leve (10 Hz)</div>
-                    <div className="text-[11px] text-slate-400">
-                      Atualiza o HUD a 10 Hz em vez de 15 Hz para reduzir overhead da UI CEF.
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={perfDraft.lightHudMode}
-                    disabled={savingPerf}
-                    onClick={() =>
-                      handleUpdatePerfImmediate({ lightHudMode: !perfDraft.lightHudMode })
-                    }
-                    className={`relative h-6 w-11 shrink-0 cursor-pointer rounded-full border transition-colors ${
-                      perfDraft.lightHudMode
-                        ? 'border-[#00E5FF] bg-[#00E5FF]'
-                        : 'border-slate-400/25 bg-[#171E2F]'
-                    }`}
-                  >
-                    <span
-                      className={`block h-4 w-4 rounded-full bg-[#07090E] transition-transform ${
-                        perfDraft.lightHudMode ? 'translate-x-5' : 'translate-x-1'
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                {/* Force Simple Traffic Local */}
+                {/* Force Simple Traffic Local + Light HUD Mode */}
                 <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-400/15 bg-[#07090E]/80 px-3.5 py-2.5">
                   <div>
                     <div className="text-xs font-bold text-slate-100">
@@ -1466,7 +1846,7 @@ export const SettingsScreen: React.FC = () => {
                     aria-checked={perfDraft.forceSimpleTraffic}
                     disabled={savingPerf}
                     onClick={() =>
-                      handleUpdatePerfImmediate({
+                      void handleUpdatePerfImmediate({
                         forceSimpleTraffic: !perfDraft.forceSimpleTraffic,
                       })
                     }
@@ -1479,6 +1859,35 @@ export const SettingsScreen: React.FC = () => {
                     <span
                       className={`block h-4 w-4 rounded-full bg-[#07090E] transition-transform ${
                         perfDraft.forceSimpleTraffic ? 'translate-x-5' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-400/15 bg-[#07090E]/80 px-3.5 py-2.5">
+                  <div>
+                    <div className="text-xs font-bold text-slate-100">HUD Leve (10 Hz)</div>
+                    <div className="text-[11px] text-slate-400">
+                      Atualiza o HUD a 10 Hz em vez de 15 Hz para reduzir overhead da UI CEF.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={perfDraft.lightHudMode}
+                    disabled={savingPerf}
+                    onClick={() =>
+                      void handleUpdatePerfImmediate({ lightHudMode: !perfDraft.lightHudMode })
+                    }
+                    className={`relative h-6 w-11 shrink-0 cursor-pointer rounded-full border transition-colors ${
+                      perfDraft.lightHudMode
+                        ? 'border-[#00E5FF] bg-[#00E5FF]'
+                        : 'border-slate-400/25 bg-[#171E2F]'
+                    }`}
+                  >
+                    <span
+                      className={`block h-4 w-4 rounded-full bg-[#07090E] transition-transform ${
+                        perfDraft.lightHudMode ? 'translate-x-5' : 'translate-x-1'
                       }`}
                     />
                   </button>

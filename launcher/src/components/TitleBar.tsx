@@ -1,7 +1,12 @@
 import React from 'react';
 import { Flame, Gauge, Minus, Square, Users, X, Zap } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
-import { detectActivePreset, getGameplayPreset } from '../constants/presets';
+import {
+  detectActivePreset,
+  getGameplayPreset,
+  getGfxBackendShortLabel,
+  getPerfProfileShortLabel,
+} from '../constants/presets';
 import { StatusBadge, type BadgeTone } from './StatusBadge';
 
 const SERVER_STATUS_META: Record<
@@ -72,17 +77,17 @@ export const TitleBar: React.FC = () => {
       {/* Center / right telemetry pills + Windows controls */}
       <div className="app-no-drag flex items-center gap-2">
         <div className="flex items-center gap-1.5">
-          {localPerf.useVulkan && (
+          {(localPerf.gfxBackend && localPerf.gfxBackend !== 'auto') || localPerf.useVulkan ? (
             <button
               type="button"
               onClick={() => setActiveTab('settings')}
-              title="Modo Vulkan (-gfx vk) ativo — clicar para ajustar Performance"
-              className="hidden items-center gap-1 rounded-full border border-[#A855F7]/40 bg-[#A855F7]/15 px-2 py-0.5 text-[10px] font-bold tracking-wide text-[#C084FC] transition-colors hover:brightness-125 lg:inline-flex"
+              title={`Motor Gráfico: ${getGfxBackendShortLabel(localPerf.gfxBackend, localPerf.useVulkan)} · Perfil: ${getPerfProfileShortLabel(localPerf.perfProfile)}`}
+              className="hidden items-center gap-1 rounded-full border border-[#A855F7]/40 bg-[#A855F7]/15 px-2 py-0.5 text-[10px] font-bold tracking-wide text-[#C084FC] uppercase transition-colors hover:brightness-125 lg:inline-flex"
             >
               <Zap className="h-2.5 w-2.5" />
-              <span>VULKAN</span>
+              <span>{getGfxBackendShortLabel(localPerf.gfxBackend, localPerf.useVulkan)}</span>
             </button>
-          )}
+          ) : null}
 
           <div className="hidden sm:block">
             <StatusBadge

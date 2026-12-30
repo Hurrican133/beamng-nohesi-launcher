@@ -169,6 +169,9 @@ export const nohesiMain = {
   toggleAdaptiveFps: () => callNoHesiMain("toggleAdaptiveFps"),
   setLocalTrafficCap: n => callNoHesiMain("setLocalTrafficCap", n),
   restoreOriginalGraphics: () => callNoHesiMain("restoreOriginalGraphics"),
+  setPerfProfile: profileId =>
+    callLuaExtension("nohesi_main", "setPerfProfile", [String(profileId || "auto")], HEAVY_TIMEOUT_MS),
+  setTargetFps: fps => callNoHesiMain("setTargetFps", Math.floor(Number(fps) || 70)),
   setTrafficAiStyle: style => callNoHesiMain("setTrafficAiStyle", style),
   setModernTrafficFleet: enabled =>
     callLuaExtension("nohesi_main", "setModernTrafficFleet", [!!enabled], HEAVY_TIMEOUT_MS),

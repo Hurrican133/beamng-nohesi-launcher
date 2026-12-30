@@ -562,28 +562,83 @@
         <!-- TAB 5: SISTEMA -->
         <section v-else-if="activeTab === 'system'" class="nh-panel nh-scroll-panel">
           <div class="nh-system-grid">
-            <!-- Left Column: Performance PC Fraco + HUD -->
+            <!-- Left Column: Performance & Hardware + HUD -->
             <div class="nh-system-col">
               <div class="nh-surface-card nh-perf-card">
                 <div class="nh-card-head">
                   <div>
-                    <span class="nh-kicker">DESEMPENHO LOCAL · PC FRACO</span>
+                    <span class="nh-kicker">DESEMPENHO &amp; HARDWARE · LOCAL</span>
                     <h3>Otimização &amp; HUD</h3>
                   </div>
                   <div class="nh-fps-readout nh-num" :class="fpsColorClass">
                     <strong>{{ nohesi.perf.fps || "--" }} FPS</strong>
-                    <span>{{ nohesi.perf.boostTier > 0 ? `Boost N${nohesi.perf.boostTier}` : "Base" }}</span>
+                    <span>{{ nohesi.perf.boostTier > 0 ? `Boost N${nohesi.perf.boostTier}` : resolvedProfileLabel }}</span>
                   </div>
                 </div>
 
-                <p class="nh-muted-copy">
-                  Ajustes locais para manter fluidez estável sem alterar as regras dos restantes jogadores.
-                </p>
+                <div class="nh-hw-line">
+                  <span class="nh-hw-spec nh-num" :title="hardwareTelemetryLine">
+                    {{ hardwareTelemetryLine }}
+                  </span>
+                  <span
+                    v-if="vramFreeLabel"
+                    class="nh-hw-vram nh-num"
+                    :class="vramStatusClass"
+                  >
+                    VRAM livre: {{ vramFreeLabel }}
+                  </span>
+                </div>
+
+                <div class="nh-setting-block">
+                  <div class="nh-field-row">
+                    <span class="nh-field-label">PERFIL DE PERFORMANCE</span>
+                    <span
+                      v-if="nohesi.perf.perfProfile === 'auto' && resolvedProfileLabel"
+                      class="nh-field-hint nh-num"
+                    >
+                      Auto → {{ resolvedProfileLabel }}
+                    </span>
+                  </div>
+                  <div class="nh-cap-row" role="radiogroup" aria-label="Perfil de Performance">
+                    <button
+                      v-for="prof in PERF_PROFILES"
+                      :key="prof.id"
+                      type="button"
+                      role="radio"
+                      :aria-checked="nohesi.perf.perfProfile === prof.id"
+                      :disabled="updatingPerfProfile"
+                      class="nh-cap-btn"
+                      :class="{ 'is-active': nohesi.perf.perfProfile === prof.id }"
+                      @click="setPerfProfile(prof)"
+                    >
+                      {{ prof.label }}
+                    </button>
+                  </div>
+                </div>
+
+                <div class="nh-setting-block">
+                  <span class="nh-field-label">ALVO FPS</span>
+                  <div class="nh-cap-row" role="radiogroup" aria-label="Alvo FPS">
+                    <button
+                      v-for="fpsOpt in TARGET_FPS_OPTIONS"
+                      :key="fpsOpt"
+                      type="button"
+                      role="radio"
+                      :aria-checked="nohesi.perf.targetFps === fpsOpt"
+                      :disabled="updatingTargetFps"
+                      class="nh-cap-btn nh-num"
+                      :class="{ 'is-active': nohesi.perf.targetFps === fpsOpt }"
+                      @click="setTargetFps(fpsOpt)"
+                    >
+                      {{ fpsOpt }} FPS
+                    </button>
+                  </div>
+                </div>
 
                 <div class="nh-setting-row">
                   <div class="nh-setting-copy">
                     <strong>Auto-FPS Adaptativo</strong>
-                    <span>Alvo: {{ nohesi.perf.targetFps }} FPS</span>
+                    <span>Alvo: {{ nohesi.perf.targetFps }} FPS · Escalamento sem stutter</span>
                   </div>
                   <button
                     type="button"
@@ -597,7 +652,15 @@
                 </div>
 
                 <div class="nh-setting-block">
-                  <span class="nh-field-label">LIMITE LOCAL DE TRÁFEGO</span>
+                  <div class="nh-field-row">
+                    <span class="nh-field-label">LIMITE LOCAL DE TRÁFEGO</span>
+                    <span
+                      v-if="nohesi.perf.localMaxTraffic === 0 && nohesi.perf.effectiveTrafficCap > 0"
+                      class="nh-field-hint nh-num"
+                    >
+                      Auto → máx {{ nohesi.perf.effectiveTrafficCap }}
+                    </span>
+                  </div>
                   <div class="nh-cap-row">
                     <button
                       v-for="cap in TRAFFIC_CAPS"
@@ -617,7 +680,7 @@
                     Reativar HUD NoHesi
                   </button>
                   <button type="button" class="nh-danger-btn" @click="restoreOriginalGraphics">
-                    Restaurar Gráficos
+                    Restaurar Gráficos Originais
                   </button>
                 </div>
               </div>
@@ -894,6 +957,15 @@ const TRAFFIC_CAPS = [
   { val: 12, label: "12" },
 ]
 
+const PERF_PROFILES = [
+  { id: "auto", label: "Auto" },
+  { id: "quality", label: "Qualidade" },
+  { id: "balanced_70", label: "70+ FPS" },
+  { id: "ultra_fps", label: "Ultra FPS" },
+]
+
+const TARGET_FPS_OPTIONS = [60, 70, 90, 120]
+
 const initialCache = getVehicleCache()
 
 const activeTab = ref("garage")
@@ -927,10 +999,22 @@ const nohesi = ref({
   perf: {
     fps: 0,
     boostTier: 0,
+    perfProfile: "auto",
+    resolvedProfile: "balanced_70",
     adaptiveFpsEnabled: true,
-    targetFps: 40,
+    targetFps: 70,
     localMaxTraffic: 0,
+    effectiveTrafficCap: 0,
     hasBackup: false,
+    hardware: {
+      gpuName: "",
+      gpuMemoryMB: 0,
+      cpuCores: 0,
+      ramGB: 0,
+      adapterType: "",
+      vramAvailableMB: 0,
+      recommendedProfile: "",
+    },
   },
 })
 
@@ -958,6 +1042,8 @@ const updatingAiStyle = ref(false)
 const updatingFleet = ref(false)
 const updatingSignals = ref(false)
 const updatingPolice = ref(false)
+const updatingPerfProfile = ref(false)
+const updatingTargetFps = ref(false)
 
 // Toast state
 const toast = ref({ visible: false, kind: "info", text: "" })
@@ -993,9 +1079,67 @@ function formatMult(val) {
 const fpsColorClass = computed(() => {
   const fps = Number(nohesi.value.perf.fps) || 0
   if (fps <= 0) return ""
-  if (fps >= 45) return "fps-good"
-  if (fps >= 30) return "fps-mid"
+  const target = Math.max(30, Number(nohesi.value.perf.targetFps) || 70)
+  if (fps >= Math.min(60, target - 5)) return "fps-good"
+  if (fps >= 40) return "fps-mid"
   return "fps-low"
+})
+
+const resolvedProfileLabel = computed(() => {
+  const resolved = nohesi.value.perf.resolvedProfile || nohesi.value.perf.perfProfile || "auto"
+  if (resolved === "quality") return "Qualidade"
+  if (resolved === "balanced_70") return "70+ FPS"
+  if (resolved === "ultra_fps") return "Ultra FPS"
+  return "Base"
+})
+
+function formatAdapterShort(raw) {
+  const s = String(raw || "").trim()
+  if (!s) return ""
+  const low = s.toLowerCase()
+  if (low.includes("d3d12") || low.includes("direct3d12") || low.includes("dx12")) return "D3D12"
+  if (low.includes("d3d11") || low.includes("direct3d11") || low.includes("dx11")) return "D3D11"
+  if (low.includes("vk") || low.includes("vulkan")) return "Vulkan"
+  return s
+}
+
+const hardwareTelemetryLine = computed(() => {
+  const hw = nohesi.value.perf.hardware || {}
+  const parts = []
+  if (hw.gpuName) {
+    parts.push(hw.gpuName.replace(/^NVIDIA\s+GeForce\s+/i, "NVIDIA "))
+  }
+  if (hw.gpuMemoryMB > 0) {
+    const gb = hw.gpuMemoryMB >= 1024 ? `${Math.round(hw.gpuMemoryMB / 1024)} GB VRAM` : `${hw.gpuMemoryMB} MB VRAM`
+    parts.push(gb)
+  }
+  if (hw.cpuCores > 0 && hw.ramGB > 0) {
+    parts.push(`${hw.cpuCores}C / ${hw.ramGB} GB RAM`)
+  } else if (hw.cpuCores > 0) {
+    parts.push(`${hw.cpuCores}C CPU`)
+  } else if (hw.ramGB > 0) {
+    parts.push(`${hw.ramGB} GB RAM`)
+  }
+  const adapter = formatAdapterShort(hw.adapterType)
+  if (adapter) {
+    parts.push(adapter)
+  }
+  return parts.length > 0 ? parts.join(" · ") : "Hardware a detetar..."
+})
+
+const vramFreeLabel = computed(() => {
+  const avail = Number(nohesi.value.perf.hardware?.vramAvailableMB) || 0
+  if (avail <= 0) return ""
+  if (avail >= 1024) return `${(avail / 1024).toFixed(1)} GB`
+  return `${Math.round(avail)} MB`
+})
+
+const vramStatusClass = computed(() => {
+  const avail = Number(nohesi.value.perf.hardware?.vramAvailableMB) || 0
+  if (avail <= 0) return ""
+  if (avail < 450) return "is-low"
+  if (avail < 900) return "is-mid"
+  return "is-good"
 })
 
 const currentPresetLabel = computed(() => {
@@ -1127,10 +1271,39 @@ function applyNoHesiPayload(data, options = {}) {
   if (data.perf && typeof data.perf === "object") {
     state.perf.fps = Math.floor(Number(data.perf.fps) || 0)
     state.perf.boostTier = Math.floor(Number(data.perf.boostTier) || 0)
+    if (
+      !updatingPerfProfile.value &&
+      typeof data.perf.perfProfile === "string" &&
+      data.perf.perfProfile
+    ) {
+      state.perf.perfProfile = data.perf.perfProfile
+    }
+    if (typeof data.perf.resolvedProfile === "string" && data.perf.resolvedProfile) {
+      state.perf.resolvedProfile = data.perf.resolvedProfile
+    }
     state.perf.adaptiveFpsEnabled = data.perf.adaptiveFpsEnabled !== false
-    state.perf.targetFps = Math.floor(Number(data.perf.targetFps) || 40)
+    if (
+      !updatingTargetFps.value &&
+      Number.isFinite(Number(data.perf.targetFps)) &&
+      Number(data.perf.targetFps) > 0
+    ) {
+      state.perf.targetFps = Math.floor(Number(data.perf.targetFps))
+    }
     state.perf.localMaxTraffic = Math.floor(Number(data.perf.localMaxTraffic) || 0)
+    state.perf.effectiveTrafficCap = Math.floor(Number(data.perf.effectiveTrafficCap) || 0)
     state.perf.hasBackup = !!data.perf.hasBackup
+    if (data.perf.hardware && typeof data.perf.hardware === "object") {
+      const hw = data.perf.hardware
+      state.perf.hardware = {
+        gpuName: typeof hw.gpuName === "string" ? hw.gpuName : "",
+        gpuMemoryMB: Math.floor(Number(hw.gpuMemoryMB) || 0),
+        cpuCores: Math.floor(Number(hw.cpuCores) || 0),
+        ramGB: Math.floor(Number(hw.ramGB) || 0),
+        adapterType: typeof hw.adapterType === "string" ? hw.adapterType : "",
+        vramAvailableMB: Math.floor(Number(hw.vramAvailableMB) || 0),
+        recommendedProfile: typeof hw.recommendedProfile === "string" ? hw.recommendedProfile : "",
+      }
+    }
   }
 }
 
@@ -1609,6 +1782,39 @@ async function saveCurrentSpawn() {
 }
 
 // System / Performance / HUD
+async function setPerfProfile(prof) {
+  if (!prof || updatingPerfProfile.value) return
+  const prev = nohesi.value.perf.perfProfile
+  nohesi.value.perf.perfProfile = prof.id
+  updatingPerfProfile.value = true
+  try {
+    await nohesiMain.setPerfProfile(prof.id)
+    showToast(`Perfil de performance: ${prof.label}`, "success")
+  } catch (err) {
+    nohesi.value.perf.perfProfile = prev
+    showToast("Não foi possível alterar o perfil de performance.", "error")
+  } finally {
+    updatingPerfProfile.value = false
+  }
+}
+
+async function setTargetFps(fps) {
+  const next = Math.floor(Number(fps) || 70)
+  if (updatingTargetFps.value || nohesi.value.perf.targetFps === next) return
+  const prev = nohesi.value.perf.targetFps
+  nohesi.value.perf.targetFps = next
+  updatingTargetFps.value = true
+  try {
+    await nohesiMain.setTargetFps(next)
+    showToast(`Alvo de FPS definido para ${next} FPS`, "info")
+  } catch (err) {
+    nohesi.value.perf.targetFps = prev
+    showToast("Não foi possível definir o alvo de FPS.", "error")
+  } finally {
+    updatingTargetFps.value = false
+  }
+}
+
 async function toggleAdaptiveFps() {
   try {
     await nohesiMain.toggleAdaptiveFps()
@@ -3223,6 +3429,67 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.nh-field-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nh-field-hint {
+  font-size: 11px;
+  font-weight: 600;
+  color: #94a3b8;
+}
+
+.nh-hw-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 11px;
+  border-radius: 7px;
+  background: #0d1016;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-left: 2px solid #e11d48;
+}
+
+.nh-hw-spec {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #e2e8f0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.nh-hw-vram {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: #171d28;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #cbd5e1;
+}
+
+.nh-hw-vram.is-good {
+  color: #10b981;
+  border-color: rgba(16, 185, 129, 0.35);
+}
+
+.nh-hw-vram.is-mid {
+  color: #f59e0b;
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
+.nh-hw-vram.is-low {
+  color: #fb7185;
+  border-color: rgba(225, 29, 72, 0.45);
 }
 
 .nh-cap-row {

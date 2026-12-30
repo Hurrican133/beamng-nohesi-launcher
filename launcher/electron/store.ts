@@ -3,8 +3,10 @@ import os from 'os';
 import path from 'path';
 import type {
   AppPaths,
+  GfxBackend,
   LocalPerformanceSettings,
   NoHesiSettings,
+  PerfProfileId,
   PersistedAppConfig,
   RecentServer,
   ServerConfig,
@@ -55,11 +57,28 @@ export const DEFAULT_NOHESI_SETTINGS: NoHesiSettings = {
 export const DEFAULT_LOCAL_PERFORMANCE: LocalPerformanceSettings = {
   useVulkan: false,
   adaptiveFpsEnabled: true,
-  targetFps: 40,
+  targetFps: 70,
   localMaxTraffic: 0,
   forceSimpleTraffic: false,
   lightHudMode: false,
+  perfProfile: 'auto',
+  gfxBackend: 'auto',
+  preOptimizeBeforeLaunch: true,
 };
+
+const VALID_PERF_PROFILES: ReadonlySet<PerfProfileId> = new Set([
+  'auto',
+  'quality',
+  'balanced_70',
+  'ultra_fps',
+]);
+
+const VALID_GFX_BACKENDS: ReadonlySet<GfxBackend> = new Set([
+  'auto',
+  'd3d12',
+  'vulkan',
+  'dx11',
+]);
 
 export function normalizeLocalPerformance(
   raw?: Partial<LocalPerformanceSettings> | null
@@ -69,10 +88,15 @@ export function normalizeLocalPerformance(
     return { ...base };
   }
 
+  const isLegacyConfig = raw.perfProfile === undefined && raw.gfxBackend === undefined;
+
   const rawTargetFps = Number(raw.targetFps);
-  const targetFps = Number.isFinite(rawTargetFps)
-    ? Math.max(25, Math.min(60, Math.round(rawTargetFps)))
-    : base.targetFps;
+  let targetFps = base.targetFps;
+  if (isLegacyConfig && rawTargetFps === 40) {
+    targetFps = base.targetFps; // Migrate legacy default 40 -> 70
+  } else if (Number.isFinite(rawTargetFps)) {
+    targetFps = Math.max(30, Math.min(144, Math.round(rawTargetFps)));
+  }
 
   const rawLocalMax = Number(raw.localMaxTraffic);
   let localMaxTraffic = base.localMaxTraffic;
@@ -80,8 +104,32 @@ export function normalizeLocalPerformance(
     localMaxTraffic = rawLocalMax <= 0 ? 0 : Math.max(4, Math.min(24, Math.round(rawLocalMax)));
   }
 
+  const perfProfile: PerfProfileId =
+    raw.perfProfile && VALID_PERF_PROFILES.has(raw.perfProfile)
+      ? raw.perfProfile
+      : base.perfProfile;
+
+  const gfxBackend: GfxBackend =
+    raw.gfxBackend && VALID_GFX_BACKENDS.has(raw.gfxBackend)
+      ? raw.gfxBackend
+      : base.gfxBackend;
+
+  const preOptimizeBeforeLaunch =
+    typeof raw.preOptimizeBeforeLaunch === 'boolean'
+      ? raw.preOptimizeBeforeLaunch
+      : base.preOptimizeBeforeLaunch;
+
+  const useVulkan =
+    gfxBackend === 'vulkan'
+      ? true
+      : gfxBackend === 'd3d12' || gfxBackend === 'dx11'
+        ? false
+        : typeof raw.useVulkan === 'boolean'
+          ? raw.useVulkan
+          : base.useVulkan;
+
   return {
-    useVulkan: typeof raw.useVulkan === 'boolean' ? raw.useVulkan : base.useVulkan,
+    useVulkan,
     adaptiveFpsEnabled:
       typeof raw.adaptiveFpsEnabled === 'boolean'
         ? raw.adaptiveFpsEnabled
@@ -93,6 +141,9 @@ export function normalizeLocalPerformance(
         ? raw.forceSimpleTraffic
         : base.forceSimpleTraffic,
     lightHudMode: typeof raw.lightHudMode === 'boolean' ? raw.lightHudMode : base.lightHudMode,
+    perfProfile,
+    gfxBackend,
+    preOptimizeBeforeLaunch,
   };
 }
 

@@ -4,11 +4,15 @@ import os from 'os';
 import path from 'path';
 import type {
   ActionResult,
+  GfxBackend,
+  HardwareInfo,
   LaunchBeamMPResult,
   LocalPerformanceSettings,
   PersistedAppConfig,
 } from '../../src/types/ipc';
 import { normalizeLocalPerformance } from '../store';
+import { applyPreLaunchPerfProfile } from './beamngPerfConfig';
+import { detectHardware } from './hardwareDetector';
 import { syncModAll } from './modSync';
 
 function getElectronModule(): typeof import('electron') | null {
@@ -108,10 +112,28 @@ export function writeLocalPerfFile(
   }
 }
 
-export function launchBeamMP(
+export function resolveGfxLaunchArgs(
+  backend: GfxBackend | undefined,
+  hwInfo: HardwareInfo
+): string[] {
+  const resolved: Exclude<GfxBackend, 'auto'> =
+    backend === 'd3d12' || backend === 'vulkan' || backend === 'dx11'
+      ? backend
+      : hwInfo.recommendedBackend;
+
+  if (resolved === 'vulkan') {
+    return ['-gfx', 'vk'];
+  }
+  if (resolved === 'dx11') {
+    return ['-gfx', 'dx11'];
+  }
+  return ['-gfx', 'd3d12', '-gfxfallback'];
+}
+
+export async function launchBeamMP(
   configOrExe: PersistedAppConfig | string,
   connectAddress?: string
-): LaunchBeamMPResult {
+): Promise<LaunchBeamMPResult> {
   let copiedToClipboard = false;
   const trimmedAddress = connectAddress?.trim();
 
@@ -135,8 +157,13 @@ export function launchBeamMP(
   const beamngInstallDir = isConfig ? (configOrExe.paths?.beamngInstallDir || '').trim() : '';
   const localPerf = isConfig ? normalizeLocalPerformance(configOrExe.localPerformance) : null;
 
+  const hwInfo = isConfig ? await detectHardware() : null;
+
   if (beamngUserDir && localPerf) {
     writeLocalPerfFile(beamngUserDir, localPerf);
+    if (localPerf.preOptimizeBeforeLaunch !== false && hwInfo) {
+      applyPreLaunchPerfProfile(beamngUserDir, localPerf, hwInfo);
+    }
   }
 
   if (!exe || !fs.existsSync(exe)) {
@@ -148,15 +175,17 @@ export function launchBeamMP(
     };
   }
 
-  const vulkanExe = beamngInstallDir
+  const directGameExe = beamngInstallDir
     ? path.join(beamngInstallDir, 'Bin64', 'BeamNG.drive.x64.exe')
     : '';
-  const shouldLaunchVulkan = Boolean(
-    localPerf?.useVulkan && vulkanExe && fs.existsSync(vulkanExe)
+  const gfxArgs =
+    localPerf && hwInfo ? resolveGfxLaunchArgs(localPerf.gfxBackend, hwInfo) : [];
+  const shouldLaunchDirectGfx = Boolean(
+    gfxArgs.length > 0 && directGameExe && fs.existsSync(directGameExe)
   );
 
   try {
-    if (shouldLaunchVulkan) {
+    if (shouldLaunchDirectGfx) {
       const launcherChild = spawn(exe, ['--no-launch'], {
         cwd: path.dirname(exe),
         detached: true,
@@ -167,7 +196,7 @@ export function launchBeamMP(
 
       setTimeout(() => {
         try {
-          const gameChild = spawn(vulkanExe, ['-gfx', 'vk'], {
+          const gameChild = spawn(directGameExe, gfxArgs, {
             cwd: beamngInstallDir,
             detached: true,
             stdio: 'ignore',
@@ -175,7 +204,7 @@ export function launchBeamMP(
           });
           gameChild.unref();
         } catch {
-          // Best-effort delayed Vulkan launch
+          // Best-effort delayed GFX launch
         }
       }, 1500);
 
@@ -199,7 +228,7 @@ export function launchBeamMP(
   }
 }
 
-export function launchSolo(config: PersistedAppConfig): ActionResult {
+export async function launchSolo(config: PersistedAppConfig): Promise<ActionResult> {
   const installDir = (config.paths.beamngInstallDir || '').trim();
   if (!installDir || !fs.existsSync(installDir)) {
     return {
@@ -210,19 +239,19 @@ export function launchSolo(config: PersistedAppConfig): ActionResult {
   }
 
   const localPerf = normalizeLocalPerformance(config.localPerformance);
+  const hwInfo = await detectHardware();
+
   if (config.paths.beamngUserDir) {
     writeLocalPerfFile(config.paths.beamngUserDir, localPerf);
+    if (localPerf.preOptimizeBeforeLaunch !== false) {
+      applyPreLaunchPerfProfile(config.paths.beamngUserDir, localPerf, hwInfo);
+    }
   }
 
-  const exeCandidates = localPerf.useVulkan
-    ? [
-        path.join(installDir, 'Bin64', 'BeamNG.drive.x64.exe'),
-        path.join(installDir, 'BeamNG.drive.exe'),
-      ]
-    : [
-        path.join(installDir, 'BeamNG.drive.exe'),
-        path.join(installDir, 'Bin64', 'BeamNG.drive.x64.exe'),
-      ];
+  const exeCandidates = [
+    path.join(installDir, 'Bin64', 'BeamNG.drive.x64.exe'),
+    path.join(installDir, 'BeamNG.drive.exe'),
+  ];
   const gameExe = exeCandidates.find((p) => fs.existsSync(p));
   if (!gameExe) {
     return {
@@ -241,7 +270,7 @@ export function launchSolo(config: PersistedAppConfig): ActionResult {
   }
 
   try {
-    const launchArgs = localPerf.useVulkan ? ['-gfx', 'vk'] : [];
+    const launchArgs = resolveGfxLaunchArgs(localPerf.gfxBackend, hwInfo);
     const child = spawn(gameExe, launchArgs, {
       cwd: installDir,
       detached: true,

@@ -66,13 +66,53 @@ export interface NoHesiSettings {
   activeSpawnZoneId: string;
 }
 
+export type PerfProfileId = 'auto' | 'quality' | 'balanced_70' | 'ultra_fps';
+
+export type GfxBackend = 'auto' | 'd3d12' | 'vulkan' | 'dx11';
+
+export interface HardwareInfo {
+  cpuName: string;
+  cpuCores: number;
+  cpuThreads: number;
+  ramGB: number;
+  gpuName: string;
+  gpuVramMB: number;
+  recommendedProfile: Exclude<PerfProfileId, 'auto'>;
+  recommendedBackend: Exclude<GfxBackend, 'auto'>;
+  recommendedTrafficCap: number;
+  summary: string;
+}
+
+export interface PerfBackupStatus {
+  hasBackup: boolean;
+  backupPath: string;
+  savedAt: number | null;
+  activeProfile: string | null;
+}
+
+export interface ApplyPreLaunchPerfResult {
+  ok: boolean;
+  applied: boolean;
+  resolvedProfile: string;
+  error?: string;
+}
+
+export interface RestoreGraphicsBackupResult {
+  ok: boolean;
+  restored: boolean;
+  error?: string;
+}
+
 export interface LocalPerformanceSettings {
   useVulkan: boolean;
   adaptiveFpsEnabled: boolean;
   targetFps: number;
-  localMaxTraffic: number; // 0 = use server setting, 6..20 = local PC cap
+  localMaxTraffic: number; // 0 = auto/server setting, 4..24 = local PC cap
   forceSimpleTraffic: boolean;
   lightHudMode: boolean;
+  perfProfile: PerfProfileId;
+  gfxBackend: GfxBackend;
+  preOptimizeBeforeLaunch: boolean;
 }
 
 export interface SpawnPointInfo {
@@ -280,6 +320,13 @@ export interface SetUpdateRepoResult {
   error?: string;
 }
 
+export interface NoHesiPerfAPI {
+  detectHardware: () => Promise<HardwareInfo>;
+  applyPreLaunchPerf: () => Promise<ApplyPreLaunchPerfResult>;
+  restoreGraphicsBackup: () => Promise<RestoreGraphicsBackupResult>;
+  getPerfBackupStatus: () => Promise<PerfBackupStatus>;
+}
+
 export interface NoHesiAPI {
   config: {
     get: () => Promise<PersistedAppConfig>;
@@ -289,6 +336,7 @@ export interface NoHesiAPI {
     saveLocalPerformance: (perf: LocalPerformanceSettings) => Promise<PersistedAppConfig>;
     saveRecentServers: (servers: RecentServer[]) => Promise<PersistedAppConfig>;
   };
+  perf: NoHesiPerfAPI;
   maps: {
     listInstalled: () => Promise<InstalledMapInfo[]>;
     browseAndImportZip: () => Promise<ImportMapResult>;
@@ -356,5 +404,6 @@ export interface NoHesiAPI {
 declare global {
   interface Window {
     nohesi?: NoHesiAPI;
+    nohesiApi?: NoHesiPerfAPI;
   }
 }

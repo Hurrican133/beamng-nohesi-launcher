@@ -984,12 +984,24 @@ local function buildHudPayload()
   local perfState = (perf and type(perf.getState) == "function") and perf.getState() or {
     fps = 0,
     boostTier = 0,
+    perfProfile = "auto",
+    resolvedProfile = "balanced_70",
     adaptiveFpsEnabled = true,
-    targetFps = 40,
+    targetFps = 70,
     localMaxTraffic = 0,
+    effectiveTrafficCap = 0,
     forceSimpleTraffic = false,
     lightHudMode = false,
     hasBackup = false,
+    hardware = {
+      gpuName = "",
+      gpuMemoryMB = 0,
+      cpuCores = 0,
+      ramGB = 0,
+      adapterType = "Unknown",
+      vramAvailableMB = 0,
+      recommendedProfile = "balanced_70",
+    },
   }
 
   state.rivalDelta = computeRivalDelta()
@@ -1480,6 +1492,28 @@ end
 -- Public Commands (HUD Quick Panel & Lua API)
 -- ============================================================================
 
+local function resolveEffectiveTrafficCount(requestedCount)
+  local base = math.floor(tonumber(requestedCount) or 12)
+  if base <= 0 then
+    return 0
+  end
+
+  local perf = getPerfExt()
+  if perf then
+    if type(perf.getEffectiveTrafficCount) == "function" then
+      return perf.getEffectiveTrafficCount(base)
+    end
+    if type(perf.getEffectiveTrafficCap) == "function" then
+      local cap = math.floor(tonumber(perf.getEffectiveTrafficCap()) or 0)
+      if cap > 0 then
+        base = math.min(base, cap)
+      end
+    end
+  end
+
+  return math.max(1, base)
+end
+
 function M.spawnTraffic()
   rt.autoSpawnPending = false
   rt.autoSpawnTimer = 0
@@ -1495,19 +1529,23 @@ function M.spawnTraffic()
       pcall(extensions.load, "gameplay_traffic")
     end
     if gameplay_traffic and type(gameplay_traffic.setupTraffic) == "function" then
-      local count = math.max(1, math.floor(cfg.trafficCount or 12))
-      local perf = getPerfExt()
-      local useSimple = (cfg and cfg.simpleTrafficVehicles == true)
-      if perf and type(perf.shouldUseSimpleTraffic) == "function" then
-        useSimple = perf.shouldUseSimpleTraffic(cfg and cfg.simpleTrafficVehicles)
-      end
-      local opts = {
-        simpleVehs = useSimple,
-      }
-      local callOk, callRes = pcall(gameplay_traffic.setupTraffic, count, opts)
-      if callOk and callRes ~= false then
-        ok = true
-        spawnedCount = count
+      local count = resolveEffectiveTrafficCount(cfg.trafficCount or 12)
+      if count > 0 then
+        local perf = getPerfExt()
+        local useSimple = (cfg and cfg.simpleTrafficVehicles == true)
+        if perf and type(perf.shouldUseSimpleTraffic) == "function" then
+          useSimple = perf.shouldUseSimpleTraffic(cfg and cfg.simpleTrafficVehicles)
+        elseif perf and type(perf.shouldForceSimpleTraffic) == "function" and perf.shouldForceSimpleTraffic() then
+          useSimple = true
+        end
+        local opts = {
+          simpleVehs = useSimple,
+        }
+        local callOk, callRes = pcall(gameplay_traffic.setupTraffic, count, opts)
+        if callOk and callRes ~= false then
+          ok = true
+          spawnedCount = count
+        end
       end
     end
   end
@@ -1799,6 +1837,55 @@ function M.respawnStarterCar()
   return ok
 end
 
+function M.setPerfProfile(profileId)
+  local perf = getPerfExt()
+  if not perf or type(perf.setPerfProfile) ~= "function" then
+    return { ok = false, perfProfile = "auto", resolvedProfile = "balanced_70" }
+  end
+
+  local prevSimple = (type(perf.shouldForceSimpleTraffic) == "function") and perf.shouldForceSimpleTraffic() or false
+  local prevCap = (type(perf.getEffectiveTrafficCap) == "function") and perf.getEffectiveTrafficCap() or 0
+
+  local profile, resolved = perf.setPerfProfile(profileId)
+
+  local newSimple = (type(perf.shouldForceSimpleTraffic) == "function") and perf.shouldForceSimpleTraffic() or false
+  local newCap = (type(perf.getEffectiveTrafficCap) == "function") and perf.getEffectiveTrafficCap() or 0
+
+  local labels = {
+    auto = "Auto",
+    quality = "Qualidade",
+    balanced_70 = "70+ FPS",
+    ultra_fps = "Ultra FPS",
+  }
+  local lbl = labels[profile] or tostring(profile)
+  state.statusMessage = "Perfil FPS: " .. lbl
+  setEvent("info", "PERFIL: " .. string.upper(lbl), 0)
+
+  if state.trafficActive and (prevSimple ~= newSimple or prevCap ~= newCap) then
+    M.spawnTraffic()
+  else
+    pushHudUpdate()
+  end
+
+  return {
+    ok = true,
+    perfProfile = profile,
+    resolvedProfile = resolved,
+  }
+end
+
+function M.setTargetFps(fps)
+  local perf = getPerfExt()
+  if not perf or type(perf.setTargetFps) ~= "function" then
+    return 70
+  end
+  local target = perf.setTargetFps(fps)
+  state.statusMessage = "Alvo FPS: " .. tostring(target) .. " FPS"
+  setEvent("info", "ALVO: " .. tostring(target) .. " FPS", 0)
+  pushHudUpdate()
+  return target
+end
+
 function M.toggleAdaptiveFps()
   local perf = getPerfExt()
   if not perf then
@@ -1947,6 +2034,11 @@ end
 
 function M.onWorldReadyState(readyState)
   if readyState == 2 then
+    local perf = getPerfExt()
+    if perf and type(perf.onMissionLoaded) == "function" then
+      pcall(perf.onMissionLoaded)
+    end
+
     rt.lastPlayerId = -1
     rt.prevDamage = 0
     rt.vehicleCooldowns = {}
@@ -1984,6 +2076,11 @@ function M.onWorldReadyState(readyState)
     requestServerConfig()
     pushHudUpdate()
   elseif readyState == 0 then
+    local perf = getPerfExt()
+    if perf and type(perf.onMissionUnloaded) == "function" then
+      pcall(perf.onMissionUnloaded)
+    end
+
     rt.autoSpawnPending = false
     rt.autoSpawnTimer = 0
     rt.starterAppliedForLevel = false

@@ -44,6 +44,9 @@ import {
   BUILTIN_MAPS,
   detectActivePreset,
   getGameplayPreset,
+  getGfxBackendLabel,
+  getGfxBackendShortLabel,
+  getPerfProfileShortLabel,
   getStarterVehicleLabel,
   STARTER_VEHICLES,
 } from '../constants/presets';
@@ -811,25 +814,35 @@ export const HomeScreen: React.FC = () => {
             </select>
           </div>
 
-          {/* Local Performance Quick Pills (Vulkan & Auto-FPS) */}
+          {/* Local Performance Quick Pills (Renderer & Auto-FPS) */}
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               disabled={savingPerf}
-              onClick={() => saveLocalPerformance({ useVulkan: !localPerf.useVulkan })}
-              title="Lançar BeamNG em modo Vulkan (-gfx vk) — reduz peso no CPU com tráfego denso"
+              onClick={() => {
+                const order = ['auto', 'd3d12', 'vulkan', 'dx11'] as const;
+                const current = localPerf.gfxBackend || (localPerf.useVulkan ? 'vulkan' : 'auto');
+                const idx = order.indexOf(current);
+                const next = order[(idx + 1) % order.length];
+                void saveLocalPerformance({ gfxBackend: next, useVulkan: next === 'vulkan' });
+              }}
+              title="Alternar Motor Gráfico (Auto / DirectX 12 / Vulkan / DirectX 11)"
               className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition-all disabled:opacity-50 ${
-                localPerf.useVulkan
+                localPerf.gfxBackend === 'vulkan' || localPerf.gfxBackend === 'd3d12'
                   ? 'border-[#A855F7]/70 bg-[#A855F7]/20 text-[#E9D5FF] shadow-sm shadow-[#A855F7]/25'
                   : 'border-slate-400/20 bg-[#101521] text-slate-300 hover:border-[#A855F7]/45 hover:text-[#C084FC]'
               }`}
             >
               <Zap
                 className={`h-3.5 w-3.5 ${
-                  localPerf.useVulkan ? 'text-[#C084FC]' : 'text-slate-400'
+                  localPerf.gfxBackend === 'vulkan' || localPerf.gfxBackend === 'd3d12'
+                    ? 'text-[#C084FC]'
+                    : 'text-slate-400'
                 }`}
               />
-              <span>Vulkan (-gfx vk): {localPerf.useVulkan ? 'ON' : 'OFF'}</span>
+              <span>
+                Motor: {getGfxBackendShortLabel(localPerf.gfxBackend, localPerf.useVulkan)}
+              </span>
             </button>
 
             <button
@@ -838,7 +851,7 @@ export const HomeScreen: React.FC = () => {
               onClick={() =>
                 saveLocalPerformance({ adaptiveFpsEnabled: !localPerf.adaptiveFpsEnabled })
               }
-              title="Modo Adaptativo de FPS para PCs fracos (só no teu PC — nunca afeta amigos)"
+              title="Modo Adaptativo de FPS para o teu PC (nunca afeta amigos)"
               className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition-all disabled:opacity-50 ${
                 localPerf.adaptiveFpsEnabled
                   ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
@@ -847,8 +860,8 @@ export const HomeScreen: React.FC = () => {
             >
               <Cpu className="h-3.5 w-3.5" />
               <span>
-                Auto-FPS PC Fraco:{' '}
-                {localPerf.adaptiveFpsEnabled ? `ON (${localPerf.targetFps} FPS)` : 'OFF'}
+                {getPerfProfileShortLabel(localPerf.perfProfile)} ·{' '}
+                {localPerf.adaptiveFpsEnabled ? `${localPerf.targetFps} FPS` : 'Fixo'}
               </span>
             </button>
 
@@ -1022,7 +1035,8 @@ export const HomeScreen: React.FC = () => {
                 >
                   <Play className="h-3.5 w-3.5 fill-current" />
                   <span>
-                    Entrar no Jogo (BeamMP{localPerf.useVulkan ? ' · Vulkan' : ''})
+                    Entrar no Jogo (BeamMP ·{' '}
+                    {getGfxBackendShortLabel(localPerf.gfxBackend, localPerf.useVulkan)})
                   </span>
                 </button>
               </div>
@@ -1302,10 +1316,12 @@ export const HomeScreen: React.FC = () => {
                 <span className="text-slate-400">Motor Gráfico Local</span>
                 <span
                   className={`telemetry-num font-semibold ${
-                    localPerf.useVulkan ? 'text-[#C084FC]' : 'text-slate-300'
+                    localPerf.gfxBackend === 'vulkan' || localPerf.gfxBackend === 'd3d12'
+                      ? 'text-[#C084FC]'
+                      : 'text-slate-200'
                   }`}
                 >
-                  {localPerf.useVulkan ? 'Vulkan (-gfx vk)' : 'DirectX 11'}
+                  {getGfxBackendLabel(localPerf.gfxBackend, localPerf.useVulkan)}
                 </span>
               </div>
             </div>

@@ -16,6 +16,11 @@ import type {
   UpdateState,
 } from '../src/types/ipc';
 import { downloadBeamMPServer } from './services/beammpDownloader';
+import {
+  applyPreLaunchPerfProfile,
+  getPerfBackupStatus,
+  restoreBeamngGraphicsBackup,
+} from './services/beamngPerfConfig';
 import { autoDetectPaths, checkPaths } from './services/detector';
 import {
   getLanIp,
@@ -25,6 +30,7 @@ import {
   openLocalPath,
   writeLocalPerfFile,
 } from './services/gameLauncher';
+import { detectHardware } from './services/hardwareDetector';
 import { MapHubWindowController } from './services/mapHubWindow';
 import {
   importMapZip,
@@ -194,6 +200,28 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('config:saveRecentServers', (_event, servers: RecentServer[]) => {
     return store.saveRecentServers(servers);
+  });
+
+  // Hardware Detection & Pre-Launch BeamNG Graphics Optimizer
+  ipcMain.handle('perf:detectHardware', () => detectHardware());
+
+  ipcMain.handle('perf:applyPreLaunchPerf', async () => {
+    const cfg = store.get();
+    const hwInfo = await detectHardware();
+    if (cfg.paths.beamngUserDir) {
+      writeLocalPerfFile(cfg.paths.beamngUserDir, cfg.localPerformance);
+    }
+    return applyPreLaunchPerfProfile(cfg.paths.beamngUserDir, cfg.localPerformance, hwInfo);
+  });
+
+  ipcMain.handle('perf:restoreGraphicsBackup', () => {
+    const cfg = store.get();
+    return restoreBeamngGraphicsBackup(cfg.paths.beamngUserDir);
+  });
+
+  ipcMain.handle('perf:getPerfBackupStatus', () => {
+    const cfg = store.get();
+    return getPerfBackupStatus(cfg.paths.beamngUserDir);
   });
 
   // Custom & Shutoko Map Importer
@@ -398,14 +426,14 @@ function registerIpcHandlers(): void {
   ipcMain.handle('server:sendCommand', (_event, cmd: string) => serverManager.sendCommand(cmd));
 
   // Game Launchers & Network
-  ipcMain.handle('game:launchBeamMP', (_event, connectAddress?: string) => {
+  ipcMain.handle('game:launchBeamMP', async (_event, connectAddress?: string) => {
     const cfg = store.get();
     return launchBeamMP(cfg, connectAddress);
   });
 
-  ipcMain.handle('game:launchSolo', () => {
+  ipcMain.handle('game:launchSolo', async () => {
     const cfg = store.get();
-    const res = launchSolo(cfg);
+    const res = await launchSolo(cfg);
     if (res.ok) {
       store.setLastModSyncAt(Date.now());
     }
@@ -560,6 +588,7 @@ if (!gotLock) {
     serverManager.setNetworkInfo(getLanIp(), initialPort);
     networkHelper.setPort(initialPort);
     registerIpcHandlers();
+    void detectHardware();
     createWindow();
 
     app.on('activate', () => {
