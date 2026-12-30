@@ -115,13 +115,13 @@ local function getCurrentRouteName()
   return ""
 end
 
-local function navigateRoute(routeName)
+local function navigateRoute(routeName, params)
   local target = trim(routeName)
   if target == "" then
     return false
   end
   if type(extensions) == "table" and extensions.ui_router and type(extensions.ui_router.navigate) == "function" then
-    local ok, err = pcall(extensions.ui_router.navigate, target)
+    local ok, err = pcall(extensions.ui_router.navigate, target, type(params) == "table" and params or {})
     if not ok then
       logWarn("ui_router.navigate('" .. target .. "') failed: " .. tostring(err))
       return false
@@ -976,13 +976,36 @@ end
 
 function M.applyNoHesiLayout()
   local applied = false
-  if type(extensions) == "table" and extensions.ui_appLayouts and type(extensions.ui_appLayouts.setUsedLayout) == "function" then
-    local ok = pcall(extensions.ui_appLayouts.setUsedLayout, "nohesi")
-    if ok then
-      applied = true
+  if type(extensions) == "table" and extensions.ui_appLayouts then
+    local layoutsExt = extensions.ui_appLayouts
+    local targetFilename = nil
+    if type(layoutsExt.getAvailableLayouts) == "function" then
+      local okList, list = pcall(layoutsExt.getAvailableLayouts)
+      if okList and type(list) == "table" then
+        for i = 1, #list do
+          local lay = list[i]
+          if type(lay) == "table" and (lay.type == "nohesi" or (type(lay.filename) == "string" and lay.filename:lower():find("nohesi", 1, true))) then
+            targetFilename = lay.filename
+            break
+          end
+        end
+      end
+    end
+
+    if type(layoutsExt.setUsedLayout) == "function" then
+      local ok, res = pcall(layoutsExt.setUsedLayout, targetFilename or "nohesi")
+      if ok and res ~= nil then
+        applied = true
+      else
+        local ok2, res2 = pcall(layoutsExt.setUsedLayout, "nohesi")
+        if ok2 and res2 ~= nil then
+          applied = true
+        end
+      end
     end
   end
-  if type(guihooks) == "table" and type(guihooks.trigger) == "function" then
+
+  if not applied and type(guihooks) == "table" and type(guihooks.trigger) == "function" then
     local ok = pcall(guihooks.trigger, "appContainer:loadLayoutByType", "nohesi")
     if ok then
       applied = true
@@ -1023,7 +1046,12 @@ end
 
 function M.onExtensionLoaded()
   ensureLastServerLoaded()
-  logInfo("NoHesi OS v3.0 GE Lua backend loaded.")
+  logInfo("NoHesi OS v3.0.1 GE Lua backend loaded.")
+  if type(guihooks) == "table" and type(guihooks.trigger) == "function" then
+    pcall(guihooks.trigger, "NoHesiOsReady", {
+      shouldAutoOpen = M.shouldAutoOpenNoHesiMain(),
+    })
+  end
 end
 
 function M.onExtensionUnloaded()

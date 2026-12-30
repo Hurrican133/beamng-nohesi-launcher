@@ -1,15 +1,16 @@
 {
   "name": "NoHesi Speedo",
   "author": "NoHesi",
-  "version": "2.0",
+  "version": "3.0",
   "description": "No Hesi (NoHesi) Night Highway Neon SVG Tachometer, Speedometer & Boost Gauge",
   "directive": "noHesiSpeedo",
   "domElement": "<no-hesi-speedo></no-hesi-speedo>",
+  "vue": true,
   "types": [
     "ui.apps.categories.gameplay",
     "ui.apps.categories.vehicle_info"
   ],
-  "category": "Gameplay",
+  "category": "Dashboard",
   "isAuxiliary": false,
   "interactive": "no",
   "preserveAspectRatio": true,

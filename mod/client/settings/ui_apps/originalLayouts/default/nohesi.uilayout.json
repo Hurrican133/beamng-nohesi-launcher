@@ -1,0 +1,79 @@
+{
+  "version": 0.60,
+  "title": "NoHesi",
+  "type": "nohesi",
+  "apps": [
+    {
+      "appName": "noHesiHud",
+      "appVersion": 3,
+      "placement": {
+        "top": "14px",
+        "left": "0",
+        "right": "0",
+        "margin": "auto",
+        "position": "absolute",
+        "width": "560px",
+        "height": "230px"
+      }
+    },
+    {
+      "appName": "noHesiSpeedo",
+      "appVersion": 3,
+      "placement": {
+        "bottom": "18px",
+        "right": "20px",
+        "position": "absolute",
+        "width": "250px",
+        "height": "250px"
+      },
+      "settings": {
+        "noCockpit": true
+      }
+    },
+    {
+      "appName": "navigation",
+      "appVersion": 5,
+      "placement": {
+        "bottom": "5px",
+        "left": "5px",
+        "width": "300px",
+        "height": "350px"
+      }
+    },
+    {
+      "appName": "damageApp",
+      "appVersion": 2,
+      "placement": {
+        "bottom": "355px",
+        "left": "5px",
+        "position": "absolute",
+        "width": "158px",
+        "height": "280px"
+      }
+    },
+    {
+      "appName": "topCenterApps",
+      "appVersion": 1,
+      "placement": {
+        "top": "250px",
+        "left": "0",
+        "right": "0",
+        "margin": "auto",
+        "position": "absolute",
+        "width": "700px",
+        "height": "140px"
+      }
+    },
+    {
+      "appName": "beammpChat2",
+      "appVersion": 1,
+      "placement": {
+        "bottom": "0px",
+        "left": "315px",
+        "position": "absolute",
+        "width": "520px",
+        "height": "160px"
+      }
+    }
+  ]
+}
