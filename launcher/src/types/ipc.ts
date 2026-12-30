@@ -100,6 +100,27 @@ export interface ImportMapResult {
   error?: string;
 }
 
+export type MapInstallStatus =
+  | 'idle'
+  | 'scanning-downloads'
+  | 'watching-downloads'
+  | 'resolving-url'
+  | 'downloading'
+  | 'installing'
+  | 'done'
+  | 'error';
+
+export interface MapInstallState {
+  status: MapInstallStatus;
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  message: string;
+  watchDir?: string;
+  installedMap?: InstalledMapInfo;
+  error?: string;
+}
+
 export type InviteMethod = 'upnp-public' | 'radmin' | 'tailscale' | 'zerotier' | 'lan';
 
 export interface VpnInterface {
@@ -138,6 +159,7 @@ export interface PersistedAppConfig {
   recentServers: RecentServer[];
   lastModSyncAt?: number;
   updateRepo: string;
+  shutokoDownloadUrl: string;
 }
 
 export interface ModSyncStatus {
@@ -270,6 +292,11 @@ export interface NoHesiAPI {
     listInstalled: () => Promise<InstalledMapInfo[]>;
     browseAndImportZip: () => Promise<ImportMapResult>;
     importZipPath: (zipPath: string) => Promise<ImportMapResult>;
+    autoInstallShutoko: () => Promise<ImportMapResult & { watching?: boolean }>;
+    cancelAutoInstall: () => Promise<ActionResult>;
+    getInstallState: () => Promise<MapInstallState>;
+    setShutokoDownloadUrl: (url: string) => Promise<{ ok: boolean; url: string; error?: string }>;
+    onInstallStateChanged: (cb: (state: MapInstallState) => void) => () => void;
   };
   setup: {
     autoDetect: () => Promise<{ paths: AppPaths; status: DetectionResult }>;

@@ -4,7 +4,6 @@ import {
   Check,
   CheckCircle2,
   Cpu,
-  Download,
   ExternalLink,
   Eye,
   EyeOff,
@@ -12,6 +11,7 @@ import {
   FolderArchive,
   Gauge,
   KeyRound,
+  Link2,
   Loader2,
   Map,
   MapPin,
@@ -21,6 +21,7 @@ import {
   Server,
   Shield,
   Sparkles,
+  X,
   Zap,
 } from 'lucide-react';
 import type {
@@ -36,28 +37,45 @@ import {
   getGameplayPreset,
   getSpawnZonesForMap,
   LOCAL_TRAFFIC_CAP_OPTIONS,
-  SHUTOKO_OFFICIAL_URL,
   STARTER_VEHICLES,
 } from '../constants/presets';
 import { GameplayPresetBar } from '../components/GameplayPresetBar';
 import { StatusBadge } from '../components/StatusBadge';
 
+function formatDownloadedMb(downloadedBytes: number, totalBytes: number): string {
+  const dlMb = downloadedBytes / (1024 * 1024);
+  if (totalBytes > 0) {
+    const totMb = totalBytes / (1024 * 1024);
+    return `${dlMb.toFixed(dlMb >= 100 ? 0 : 1)} / ${totMb.toFixed(totMb >= 100 ? 0 : 1)} MB`;
+  }
+  if (downloadedBytes > 0) {
+    return `${dlMb.toFixed(1)} MB`;
+  }
+  return '';
+}
+
 export const SettingsScreen: React.FC = () => {
   const config = useAppStore((s) => s.config);
   const installedMaps = useAppStore((s) => s.installedMaps);
+  const mapInstallState = useAppStore((s) => s.mapInstallState);
   const importingMap = useAppStore((s) => s.importingMap);
+  const savingShutokoUrl = useAppStore((s) => s.savingShutokoUrl);
   const savingPerf = useAppStore((s) => s.savingPerf);
   const isBusy = useAppStore((s) => s.isBusy);
 
   const saveAllSettings = useAppStore((s) => s.saveAllSettings);
   const saveLocalPerformance = useAppStore((s) => s.saveLocalPerformance);
   const importMapZip = useAppStore((s) => s.importMapZip);
+  const autoInstallShutoko = useAppStore((s) => s.autoInstallShutoko);
+  const cancelMapInstall = useAppStore((s) => s.cancelMapInstall);
+  const saveShutokoDownloadUrl = useAppStore((s) => s.saveShutokoDownloadUrl);
   const refreshInstalledMaps = useAppStore((s) => s.refreshInstalledMaps);
   const openExternalUrl = useAppStore((s) => s.openExternalUrl);
 
   const [nohesiDraft, setNohesiDraft] = useState<NoHesiSettings>(config.nohesiSettings);
   const [serverDraft, setServerDraft] = useState<ServerConfig>(config.serverConfig);
   const [perfDraft, setPerfDraft] = useState<LocalPerformanceSettings>(config.localPerformance);
+  const [shutokoUrlDraft, setShutokoUrlDraft] = useState<string>(config.shutokoDownloadUrl || '');
   const [showAuthKey, setShowAuthKey] = useState(false);
 
   // Sync draft when persisted config updates from Electron init/save/import
@@ -69,6 +87,30 @@ export const SettingsScreen: React.FC = () => {
   useEffect(() => {
     setPerfDraft(config.localPerformance);
   }, [config.localPerformance]);
+
+  useEffect(() => {
+    setShutokoUrlDraft(config.shutokoDownloadUrl || '');
+  }, [config.shutokoDownloadUrl]);
+
+  const isShutokoBusy =
+    mapInstallState.status === 'scanning-downloads' ||
+    mapInstallState.status === 'resolving-url' ||
+    mapInstallState.status === 'downloading' ||
+    mapInstallState.status === 'installing';
+  const isShutokoWatching = mapInstallState.status === 'watching-downloads';
+  const shutokoMbProgress = formatDownloadedMb(
+    mapInstallState.downloadedBytes,
+    mapInstallState.totalBytes
+  );
+  const detectedShutokoMap = useMemo(
+    () => installedMaps.find((m) => m.isShutoko) || installedMaps[0] || null,
+    [installedMaps]
+  );
+
+  const handleSaveShutokoUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await saveShutokoDownloadUrl(shutokoUrlDraft);
+  };
 
   const draftPresetId = useMemo(() => detectActivePreset(nohesiDraft), [nohesiDraft]);
 
@@ -202,31 +244,140 @@ export const SettingsScreen: React.FC = () => {
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                {isShutokoWatching ? (
+                  <span className="inline-flex items-center gap-2 rounded-xl border border-[#A855F7]/65 bg-[#A855F7]/20 px-3 py-2 text-xs font-bold text-[#F3E8FF] shadow-md shadow-[#A855F7]/25">
+                    <span className="relative flex h-2.5 w-2.5">
+                      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#C084FC] opacity-80" />
+                      <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-[#E9D5FF]" />
+                    </span>
+                    <span>A vigiar Transferências...</span>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isShutokoBusy || importingMap}
+                    onClick={() => autoInstallShutoko()}
+                    className="cta-shimmer inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#A855F7] via-[#9333EA] to-[#00E5FF]/90 px-3.5 py-2 text-xs font-extrabold text-white shadow-lg shadow-[#A855F7]/30 transition-all hover:brightness-110 disabled:opacity-55"
+                  >
+                    {isShutokoBusy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {isShutokoBusy
+                        ? mapInstallState.status === 'downloading'
+                          ? `A transferir (${Math.round(mapInstallState.percent)}%)...`
+                          : 'A instalar Shutoko...'
+                        : 'Instalar Shutoko Automaticamente'}
+                    </span>
+                  </button>
+                )}
+
+                {(isShutokoBusy || isShutokoWatching) && (
+                  <button
+                    type="button"
+                    onClick={() => cancelMapInstall()}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#FF2E55]/45 bg-[#FF2E55]/15 px-3 py-2 text-xs font-bold text-[#FF8CA0] transition-colors hover:bg-[#FF2E55]/25"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    <span>Cancelar</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
-                  disabled={importingMap}
+                  disabled={importingMap || isShutokoBusy}
                   onClick={() => importMapZip()}
-                  className="cta-shimmer inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#A855F7] to-[#7E22CE] px-3.5 py-2 text-xs font-bold text-white shadow-lg shadow-[#A855F7]/25 transition-all hover:brightness-110 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-400/20 bg-[#171E2F] px-3 py-2 text-xs font-semibold text-slate-200 transition-colors hover:border-[#00E5FF]/50 hover:text-[#00E5FF] disabled:opacity-50"
                 >
                   {importingMap ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
                     <FolderArchive className="h-3.5 w-3.5" />
                   )}
-                  <span>{importingMap ? 'A importar .zip...' : 'Importar Mapa (.zip)'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => openExternalUrl(SHUTOKO_OFFICIAL_URL)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-400/20 bg-[#171E2F] px-3 py-2 text-xs font-semibold text-slate-200 transition-colors hover:border-[#00E5FF]/50 hover:text-[#00E5FF]"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>Baixar Shutoko Oficial (Fórum BeamNG)</span>
-                  <ExternalLink className="h-3 w-3" />
+                  <span>{importingMap ? 'A importar...' : 'Importar outro .zip'}</span>
                 </button>
               </div>
             </div>
+
+            {/* Live Shutoko Auto-Install Progress / Watcher Banner */}
+            {(isShutokoBusy || isShutokoWatching || (mapInstallState.status === 'error' && mapInstallState.error)) && (
+              <div
+                className={`mt-3.5 rounded-xl border p-3.5 ${
+                  mapInstallState.status === 'error'
+                    ? 'border-[#FF2E55]/45 bg-[#FF2E55]/10'
+                    : 'border-[#A855F7]/50 bg-gradient-to-r from-[#A855F7]/15 via-[#101521]/90 to-[#00E5FF]/10'
+                }`}
+              >
+                {isShutokoBusy ? (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2 font-bold text-slate-100">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[#00E5FF]" />
+                        <span>
+                          {mapInstallState.message ||
+                            (mapInstallState.status === 'downloading'
+                              ? 'A transferir Shutoko Expressway...'
+                              : mapInstallState.status === 'installing'
+                                ? 'A instalar mapa no Servidor e BeamNG...'
+                                : 'A verificar Transferências e links...')}
+                        </span>
+                      </div>
+                      {mapInstallState.status === 'downloading' && (
+                        <span className="telemetry-num font-bold text-[#00E5FF]">
+                          {Math.round(mapInstallState.percent)}%
+                          {shutokoMbProgress ? ` · ${shutokoMbProgress}` : ''}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="h-2.5 w-full overflow-hidden rounded-full border border-[#A855F7]/35 bg-[#07090E]/90">
+                      {mapInstallState.status === 'downloading' &&
+                      mapInstallState.totalBytes > 0 ? (
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-[#A855F7] via-[#C084FC] to-[#00E5FF] shadow-[0_0_14px_rgba(0,229,255,0.65)] transition-all duration-200"
+                          style={{
+                            width: `${Math.max(4, Math.min(100, mapInstallState.percent))}%`,
+                          }}
+                        />
+                      ) : (
+                        <div className="speed-line-bar h-full w-full opacity-95" />
+                      )}
+                    </div>
+                  </div>
+                ) : isShutokoWatching ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 text-xs font-bold text-[#F3E8FF]">
+                        <span className="h-2 w-2 animate-pulse rounded-full bg-[#C084FC] shadow-[0_0_10px_rgba(168,85,247,0.9)]" />
+                        <span>A aguardar download em Transferências...</span>
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-slate-300">
+                        Mal o <code className="text-[#00E5FF]">.zip</code> do Shutoko termine no
+                        browser, o Launcher importa e seleciona o mapa sozinho!
+                        {mapInstallState.watchDir ? (
+                          <span className="telemetry-num ml-1.5 text-slate-400">
+                            ({mapInstallState.watchDir})
+                          </span>
+                        ) : null}
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#FF8CA0]">
+                    <span>{mapInstallState.error}</span>
+                    <button
+                      type="button"
+                      onClick={() => autoInstallShutoko()}
+                      className="rounded-lg border border-[#FF2E55]/45 bg-[#FF2E55]/15 px-2.5 py-1 text-[11px] font-bold text-white transition-colors hover:bg-[#FF2E55]/30"
+                    >
+                      Tentar novamente
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* 4 Visual Map Banner Cards */}
             <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -250,6 +401,10 @@ export const SettingsScreen: React.FC = () => {
                       setNohesiDraft((prev) => ({
                         ...prev,
                         mapId: preset.id,
+                        customMapPath:
+                          isCustom && !prev.customMapPath.trim() && detectedShutokoMap
+                            ? detectedShutokoMap.levelPath
+                            : prev.customMapPath,
                         activeSpawnZoneId: 'default',
                       }))
                     }
@@ -267,21 +422,28 @@ export const SettingsScreen: React.FC = () => {
                     <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#07090E]/95 via-[#07090E]/60 to-[#07090E]/25" />
 
                     <div className="relative flex items-center justify-between gap-2">
-                      <span
-                        className={`rounded-full border px-2 py-0.5 text-[10px] font-bold tracking-wider uppercase backdrop-blur-md ${
-                          preset.accent === 'cyan'
-                            ? 'border-[#00E5FF]/40 bg-[#00E5FF]/20 text-[#00E5FF]'
-                            : preset.accent === 'crimson'
-                              ? 'border-[#FF2E55]/45 bg-[#FF2E55]/20 text-[#FF8CA0]'
-                              : preset.accent === 'amber'
-                                ? 'border-amber-400/45 bg-amber-500/20 text-amber-200'
-                                : 'border-[#A855F7]/45 bg-[#A855F7]/25 text-[#E9D5FF]'
-                        }`}
-                      >
-                        {isCustom && installedMaps.some((m) => m.isShutoko)
-                          ? 'Shutoko OK'
-                          : preset.badge}
-                      </span>
+                      {isCustom && detectedShutokoMap ? (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/60 bg-emerald-500/25 px-2 py-0.5 text-[10px] font-extrabold tracking-wider text-emerald-200 uppercase shadow-[0_0_14px_-2px_rgba(16,185,129,0.7)] backdrop-blur-md">
+                          <CheckCircle2 className="h-3 w-3 text-emerald-300" />
+                          <span>
+                            {detectedShutokoMap.isShutoko ? 'Shutoko Pronto' : 'Mapa Pronto'}
+                          </span>
+                        </span>
+                      ) : (
+                        <span
+                          className={`rounded-full border px-2 py-0.5 text-[10px] font-bold tracking-wider uppercase backdrop-blur-md ${
+                            preset.accent === 'cyan'
+                              ? 'border-[#00E5FF]/40 bg-[#00E5FF]/20 text-[#00E5FF]'
+                              : preset.accent === 'crimson'
+                                ? 'border-[#FF2E55]/45 bg-[#FF2E55]/20 text-[#FF8CA0]'
+                                : preset.accent === 'amber'
+                                  ? 'border-amber-400/45 bg-amber-500/20 text-amber-200'
+                                  : 'border-[#A855F7]/45 bg-[#A855F7]/25 text-[#E9D5FF]'
+                          }`}
+                        >
+                          {preset.badge}
+                        </span>
+                      )}
 
                       {selected && (
                         <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#00E5FF] text-[#07090E] shadow-md shadow-[#00E5FF]/50">
@@ -360,8 +522,8 @@ export const SettingsScreen: React.FC = () => {
                   Nenhum mapa custom detetado em{' '}
                   <code className="text-slate-300">Resources/Client</code> ou{' '}
                   <code className="text-slate-300">BeamNG/mods</code>. Clica em{' '}
-                  <strong className="text-[#C084FC]">Importar Mapa (.zip)</strong> acima após
-                  descarregares o Shutoko do fórum oficial do BeamNG.
+                  <strong className="text-[#C084FC]">Instalar Shutoko Automaticamente</strong> acima
+                  ou importa um ficheiro <code className="text-[#C084FC]">.zip</code> manualmente.
                 </p>
               ) : (
                 <div className="mt-2.5 space-y-2">
@@ -458,6 +620,57 @@ export const SettingsScreen: React.FC = () => {
                 </div>
               )}
             </div>
+
+            {/* Direct Auto-Download URL for Shutoko (Optional) */}
+            <form
+              onSubmit={handleSaveShutokoUrl}
+              className="mt-4 rounded-xl border border-slate-400/15 bg-[#07090E]/80 p-3.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Link2 className="h-4 w-4 shrink-0 text-[#00E5FF]" />
+                  <label
+                    htmlFor="shutoko-direct-url"
+                    className="text-xs font-bold text-slate-100"
+                  >
+                    Link Direto Automático do Shutoko (Opcional)
+                  </label>
+                  {config.shutokoDownloadUrl && (
+                    <StatusBadge label="Configurado" tone="emerald" size="xs" />
+                  )}
+                </div>
+              </div>
+
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+                Se colocares aqui um link direto HTTPS para o .zip (ou subires o .zip numa release
+                &apos;maps&apos; do teu GitHub), tu e os teus amigos descarregam o Shutoko 100%
+                dentro do Launcher em 1 clique!
+              </p>
+
+              <div className="mt-2.5 flex flex-col gap-2 sm:flex-row">
+                <input
+                  id="shutoko-direct-url"
+                  type="text"
+                  inputMode="url"
+                  value={shutokoUrlDraft}
+                  onChange={(e) => setShutokoUrlDraft(e.target.value)}
+                  placeholder="https://github.com/teu-user/repo/releases/download/maps/shutoko.zip"
+                  className="telemetry-num flex-1 rounded-lg border border-slate-400/20 bg-[#101521] px-3 py-2 text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-[#A855F7]"
+                />
+                <button
+                  type="submit"
+                  disabled={savingShutokoUrl}
+                  className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[#A855F7]/50 bg-[#A855F7]/20 px-3.5 py-2 text-xs font-bold text-[#E9D5FF] transition-colors hover:bg-[#A855F7]/30 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  {savingShutokoUrl ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Save className="h-3.5 w-3.5" />
+                  )}
+                  <span>{savingShutokoUrl ? 'A guardar...' : 'Guardar Link'}</span>
+                </button>
+              </div>
+            </form>
           </section>
 
           {/* Section 2: Carro Inicial da Sala */}

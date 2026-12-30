@@ -3,8 +3,10 @@ import fs from 'fs';
 import path from 'path';
 import type {
   AppPaths,
+  InstalledMapInfo,
   LocalPerformanceSettings,
   LogEntry,
+  MapInstallState,
   NearMissEvent,
   NetworkStatus,
   NoHesiSettings,
@@ -23,7 +25,12 @@ import {
   openLocalPath,
   writeLocalPerfFile,
 } from './services/gameLauncher';
-import { importMapZip, scanInstalledMaps } from './services/mapManager';
+import {
+  importMapZip,
+  scanInstalledMaps,
+  ShutokoAutoInstaller,
+  validateDirectMapUrl,
+} from './services/mapManager';
 import { getModSyncStatus, syncModAll } from './services/modSync';
 import { NetworkHelper } from './services/networkHelper';
 import { ServerManager } from './services/serverManager';
@@ -35,6 +42,7 @@ let store: ConfigStore;
 let appUpdater: AppUpdater;
 const serverManager = new ServerManager();
 const networkHelper = new NetworkHelper();
+const shutokoInstaller = new ShutokoAutoInstaller();
 let isQuitting = false;
 let didInitialUpdateCheck = false;
 
@@ -224,6 +232,48 @@ function registerIpcHandlers(): void {
     return importMapZip(zipPath, cfg.paths);
   });
 
+  ipcMain.handle('maps:autoInstallShutoko', () => {
+    const cfg = store.get();
+    const effectiveRepo = appUpdater?.getState().repo || cfg.updateRepo;
+    return shutokoInstaller.autoInstall(
+      cfg.paths,
+      cfg.shutokoDownloadUrl,
+      effectiveRepo,
+      (map: InstalledMapInfo) => {
+        const latest = store.get();
+        store.saveNoHesiSettings({
+          ...latest.nohesiSettings,
+          mapId: 'custom',
+          customMapPath: map.levelPath,
+        });
+      }
+    );
+  });
+
+  ipcMain.handle('maps:cancelAutoInstall', () => {
+    shutokoInstaller.cancel();
+    return { ok: true };
+  });
+
+  ipcMain.handle('maps:getInstallState', () => shutokoInstaller.getState());
+
+  ipcMain.handle('maps:setShutokoDownloadUrl', (_event, url: string) => {
+    const validated = validateDirectMapUrl(url);
+    if (validated === null) {
+      return {
+        ok: false,
+        url: store.get().shutokoDownloadUrl,
+        error:
+          'Link inválido. Insere um link direto HTTPS válido (ex: https://.../shutoko.zip) ou deixa vazio para limpar.',
+      };
+    }
+    store.saveShutokoDownloadUrl(validated);
+    return {
+      ok: true,
+      url: validated,
+    };
+  });
+
   // Setup & Detection
   ipcMain.handle('setup:autoDetect', () => {
     const current = store.get();
@@ -386,6 +436,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('updater:download', () => appUpdater.downloadUpdate());
 
   ipcMain.handle('updater:installAndRestart', async () => {
+    shutokoInstaller.cancel();
     if (serverManager.getState().status !== 'stopped') {
       await serverManager.stop();
     }
@@ -439,6 +490,10 @@ networkHelper.on('statusChanged', (status: NetworkStatus) => {
   sendToRenderer('network:statusChanged', status);
 });
 
+shutokoInstaller.on('stateChanged', (state: MapInstallState) => {
+  sendToRenderer('maps:installStateChanged', state);
+});
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
@@ -485,6 +540,7 @@ if (!gotLock) {
   });
 
   app.on('before-quit', (event) => {
+    shutokoInstaller.cancel();
     if (isQuitting) return;
     const needsServerStop = serverManager.getState().status !== 'stopped';
     const needsUpnpTeardown = networkHelper.hasActiveUpnpMapping();

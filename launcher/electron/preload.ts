@@ -10,6 +10,7 @@ import type {
   LaunchBeamMPResult,
   LocalPerformanceSettings,
   LogEntry,
+  MapInstallState,
   ModSyncResult,
   ModSyncStatus,
   NearMissEvent,
@@ -44,6 +45,23 @@ const api: NoHesiAPI = {
       ipcRenderer.invoke('maps:browseAndImportZip'),
     importZipPath: (zipPath: string): Promise<ImportMapResult> =>
       ipcRenderer.invoke('maps:importZipPath', zipPath),
+    autoInstallShutoko: (): Promise<ImportMapResult & { watching?: boolean }> =>
+      ipcRenderer.invoke('maps:autoInstallShutoko'),
+    cancelAutoInstall: (): Promise<ActionResult> =>
+      ipcRenderer.invoke('maps:cancelAutoInstall'),
+    getInstallState: (): Promise<MapInstallState> =>
+      ipcRenderer.invoke('maps:getInstallState'),
+    setShutokoDownloadUrl: (
+      url: string
+    ): Promise<{ ok: boolean; url: string; error?: string }> =>
+      ipcRenderer.invoke('maps:setShutokoDownloadUrl', url),
+    onInstallStateChanged: (cb: (state: MapInstallState) => void): (() => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, state: MapInstallState) => cb(state);
+      ipcRenderer.on('maps:installStateChanged', listener);
+      return () => {
+        ipcRenderer.removeListener('maps:installStateChanged', listener);
+      };
+    },
   },
   setup: {
     autoDetect: (): Promise<{ paths: AppPaths; status: DetectionResult }> =>

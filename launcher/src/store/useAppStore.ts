@@ -9,6 +9,7 @@ import type {
   InviteMethod,
   LocalPerformanceSettings,
   LogEntry,
+  MapInstallState,
   ModSyncResult,
   ModSyncStatus,
   NearMissEvent,
@@ -107,6 +108,7 @@ function normalizeConfig(raw: PersistedAppConfig): PersistedAppConfig {
     ...raw,
     nohesiSettings: mergedNoHesi,
     localPerformance: mergedPerf,
+    shutokoDownloadUrl: typeof raw.shutokoDownloadUrl === 'string' ? raw.shutokoDownloadUrl : '',
   };
 }
 
@@ -132,6 +134,15 @@ const DEFAULT_CONFIG: PersistedAppConfig = {
   localPerformance: { ...DEFAULT_LOCAL_PERFORMANCE },
   recentServers: [],
   updateRepo: '',
+  shutokoDownloadUrl: '',
+};
+
+const DEFAULT_MAP_INSTALL_STATE: MapInstallState = {
+  status: 'idle',
+  percent: 0,
+  downloadedBytes: 0,
+  totalBytes: 0,
+  message: '',
 };
 
 const EMPTY_DETECTION: DetectionResult = {
@@ -239,6 +250,7 @@ const PREVIEW_CONFIG: PersistedAppConfig = {
   ],
   lastModSyncAt: Date.now() - 1000 * 60 * 8,
   updateRepo: 'Hurrican133/beamng-nohesi-launcher',
+  shutokoDownloadUrl: '',
 };
 
 const PREVIEW_DETECTION: DetectionResult = {
@@ -412,6 +424,7 @@ const PREVIEW_NEAR_MISSES: NearMissEvent[] = [
 
 let unsubscribeIPC: (() => void) | null = null;
 let mockLogId = 100;
+let previewInstallRunId = 0;
 
 interface AppStoreState {
   activeTab: NavTab;
@@ -439,7 +452,9 @@ interface AppStoreState {
   nearMissFeed: NearMissEvent[];
   toasts: ToastItem[];
   installedMaps: InstalledMapInfo[];
+  mapInstallState: MapInstallState;
   importingMap: boolean;
+  savingShutokoUrl: boolean;
   savingPerf: boolean;
 
   setActiveTab: (tab: NavTab) => void;
@@ -479,6 +494,11 @@ interface AppStoreState {
   saveLocalPerformance: (patch: Partial<LocalPerformanceSettings>) => Promise<boolean>;
   refreshInstalledMaps: () => Promise<InstalledMapInfo[]>;
   importMapZip: (zipPath?: string) => Promise<ImportMapResult | null>;
+  autoInstallShutoko: () => Promise<(ImportMapResult & { watching?: boolean }) | null>;
+  cancelMapInstall: () => Promise<boolean>;
+  saveShutokoDownloadUrl: (
+    url: string
+  ) => Promise<{ ok: boolean; url: string; error?: string }>;
 
   startServer: (navigateToConsole?: boolean) => Promise<boolean>;
   stopServer: () => Promise<boolean>;
@@ -529,7 +549,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   nearMissFeed: [],
   toasts: [],
   installedMaps: [],
+  mapInstallState: DEFAULT_MAP_INSTALL_STATE,
   importingMap: false,
+  savingShutokoUrl: false,
   savingPerf: false,
 
   setActiveTab: (tab) => set({ activeTab: tab }),
@@ -567,6 +589,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         logs: PREVIEW_LOGS,
         nearMissFeed: PREVIEW_NEAR_MISSES,
         installedMaps: [],
+        mapInstallState: DEFAULT_MAP_INSTALL_STATE,
       });
       return;
     }
@@ -611,6 +634,53 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       set({ networkStatus });
     });
 
+    const unsubMapInstall = api.maps?.onInstallStateChanged
+      ? api.maps.onInstallStateChanged((nextInstallState) => {
+          const prev = get().mapInstallState;
+          set({ mapInstallState: nextInstallState });
+
+          if (
+            nextInstallState.status === 'done' &&
+            nextInstallState.installedMap &&
+            (prev.status !== 'done' ||
+              prev.installedMap?.levelPath !== nextInstallState.installedMap.levelPath)
+          ) {
+            void (async () => {
+              try {
+                const [refreshedConfig, refreshedMaps, refreshedModStatus] = await Promise.all([
+                  api.config.get(),
+                  api.maps.listInstalled().catch(() => get().installedMaps),
+                  api.mod.getStatus().catch(() => get().modStatus),
+                ]);
+                set({
+                  config: normalizeConfig(refreshedConfig),
+                  installedMaps: refreshedMaps,
+                  modStatus: refreshedModStatus,
+                });
+              } catch {
+                // Keep existing state if background refresh fails
+              }
+            })();
+
+            get().addToast({
+              kind: 'success',
+              title: 'Shutoko instalado automaticamente e selecionado!',
+              message: `${nextInstallState.installedMap.title} (${nextInstallState.installedMap.levelPath})`,
+            });
+          } else if (
+            nextInstallState.status === 'error' &&
+            nextInstallState.error &&
+            (prev.status !== 'error' || prev.error !== nextInstallState.error)
+          ) {
+            get().addToast({
+              kind: 'error',
+              title: 'Erro ao instalar Shutoko',
+              message: nextInstallState.error,
+            });
+          }
+        })
+      : () => {};
+
     unsubscribeIPC = () => {
       unsubState();
       unsubLog();
@@ -618,6 +688,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       unsubDownload();
       unsubUpdater();
       unsubNetwork();
+      unsubMapInstall();
     };
 
     try {
@@ -637,19 +708,30 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         detection = await api.setup.checkPaths(config.paths);
       }
 
-      const [modStatus, serverState, logs, lanIp, updateState, networkStatus, installedMaps] =
-        await Promise.all([
-          api.mod.getStatus(),
-          api.server.getState(),
-          api.server.getLogs(),
-          api.game.getLanIp(),
-          api.updater.getState(),
-          api.network.getStatus().catch(() => ({
-            ...EMPTY_NETWORK_STATUS,
-            port: config.serverConfig.port,
-          })),
-          api.maps ? api.maps.listInstalled().catch(() => []) : Promise.resolve([]),
-        ]);
+      const [
+        modStatus,
+        serverState,
+        logs,
+        lanIp,
+        updateState,
+        networkStatus,
+        installedMaps,
+        mapInstallState,
+      ] = await Promise.all([
+        api.mod.getStatus(),
+        api.server.getState(),
+        api.server.getLogs(),
+        api.game.getLanIp(),
+        api.updater.getState(),
+        api.network.getStatus().catch(() => ({
+          ...EMPTY_NETWORK_STATUS,
+          port: config.serverConfig.port,
+        })),
+        api.maps ? api.maps.listInstalled().catch(() => []) : Promise.resolve([]),
+        api.maps?.getInstallState
+          ? api.maps.getInstallState().catch(() => DEFAULT_MAP_INSTALL_STATE)
+          : Promise.resolve(DEFAULT_MAP_INSTALL_STATE),
+      ]);
 
       set({
         isInitialized: true,
@@ -660,6 +742,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         updateState,
         networkStatus,
         installedMaps,
+        mapInstallState,
         serverState: {
           ...serverState,
           lanAddress: serverState.lanAddress || lanIp || '127.0.0.1',
@@ -1267,6 +1350,336 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       return null;
     } finally {
       set({ importingMap: false });
+    }
+  },
+
+  autoInstallShutoko: async () => {
+    const api = window.nohesi;
+    const currentStatus = get().mapInstallState.status;
+    if (
+      currentStatus === 'scanning-downloads' ||
+      currentStatus === 'resolving-url' ||
+      currentStatus === 'downloading' ||
+      currentStatus === 'installing'
+    ) {
+      return null;
+    }
+
+    try {
+      if (!api || !api.maps?.autoInstallShutoko) {
+        const runId = ++previewInstallRunId;
+        const existingShutoko = get().installedMaps.find((m) => m.isShutoko);
+        if (existingShutoko) {
+          await get().selectMapPreset('custom', existingShutoko.levelPath);
+          set({
+            mapInstallState: {
+              status: 'done',
+              percent: 100,
+              downloadedBytes: 0,
+              totalBytes: 0,
+              message: 'Shutoko pronto e selecionado (Preview).',
+              installedMap: existingShutoko,
+            },
+          });
+          return {
+            ok: true,
+            map: existingShutoko,
+            copiedTargets: [],
+            warnings: [],
+          };
+        }
+
+        const directUrl = get().config.shutokoDownloadUrl.trim();
+        if (directUrl) {
+          const fakeTotal = 840 * 1024 * 1024;
+          set({
+            mapInstallState: {
+              status: 'resolving-url',
+              percent: 0,
+              downloadedBytes: 0,
+              totalBytes: 0,
+              message: 'A ligar ao link direto do Shutoko (Preview)...',
+            },
+          });
+          await new Promise((r) => window.setTimeout(r, 260));
+          if (runId !== previewInstallRunId) return null;
+
+          for (const pct of [22, 56, 84, 100]) {
+            set({
+              mapInstallState: {
+                status: 'downloading',
+                percent: pct,
+                downloadedBytes: Math.round((fakeTotal * pct) / 100),
+                totalBytes: fakeTotal,
+                message: 'A transferir Shutoko Expressway (Preview)...',
+              },
+            });
+            await new Promise((r) => window.setTimeout(r, 260));
+            if (runId !== previewInstallRunId) return null;
+          }
+
+          set({
+            mapInstallState: {
+              status: 'installing',
+              percent: 100,
+              downloadedBytes: fakeTotal,
+              totalBytes: fakeTotal,
+              message: 'A instalar em Resources/Client e BeamNG/mods...',
+            },
+          });
+          await new Promise((r) => window.setTimeout(r, 300));
+          if (runId !== previewInstallRunId) return null;
+
+          const mockMap: InstalledMapInfo = {
+            id: 'shutoko_revival_project',
+            title: 'Shuto Expressway (C1 / Wangan)',
+            levelPath: '/levels/shutoko_revival_project/info.json',
+            zipName: 'shutoko_revival_project.zip',
+            sourcePath: 'C:\\Downloads\\shutoko_revival_project.zip',
+            inServerClient: true,
+            inBeamngMods: true,
+            isShutoko: true,
+            spawnPoints: [
+              { objectname: 'tatsumi_pa', title: 'Tatsumi PA' },
+              { objectname: 'shibaura_pa', title: 'Shibaura PA' },
+              { objectname: 'daikoku_pa', title: 'Daikoku PA' },
+            ],
+          };
+
+          set((s) => ({
+            installedMaps: [
+              mockMap,
+              ...s.installedMaps.filter((m) => m.levelPath !== mockMap.levelPath),
+            ],
+            mapInstallState: {
+              status: 'done',
+              percent: 100,
+              downloadedBytes: fakeTotal,
+              totalBytes: fakeTotal,
+              message: 'Shutoko instalado com sucesso!',
+              installedMap: mockMap,
+            },
+          }));
+          await get().selectMapPreset('custom', mockMap.levelPath);
+          get().addToast({
+            kind: 'success',
+            title: 'Shutoko instalado automaticamente e selecionado!',
+            message: `${mockMap.title} (Preview)`,
+          });
+          return {
+            ok: true,
+            map: mockMap,
+            copiedTargets: [
+              'Resources/Client/shutoko_revival_project.zip',
+              'mods/shutoko_revival_project.zip',
+            ],
+            warnings: [],
+          };
+        }
+
+        set({
+          mapInstallState: {
+            status: 'scanning-downloads',
+            percent: 0,
+            downloadedBytes: 0,
+            totalBytes: 0,
+            message: 'A procurar Shutoko na pasta Transferências...',
+          },
+        });
+        await new Promise((r) => window.setTimeout(r, 320));
+        if (runId !== previewInstallRunId) return null;
+
+        set({
+          mapInstallState: {
+            status: 'watching-downloads',
+            percent: 0,
+            downloadedBytes: 0,
+            totalBytes: 0,
+            watchDir: 'C:\\Users\\Jogador\\Downloads',
+            message: 'A aguardar download do Shutoko em Transferências...',
+          },
+        });
+        get().addToast({
+          kind: 'info',
+          title: 'A vigiar pasta Transferências (Preview)',
+          message: 'Descarrega o .zip do Shutoko no browser — instala sozinho mal termine!',
+        });
+        return {
+          ok: true,
+          watching: true,
+          copiedTargets: [],
+          warnings: [],
+        };
+      }
+
+      const prevInstall = get().mapInstallState;
+      const prevToastError = prevInstall.error;
+      const result = await api.maps.autoInstallShutoko();
+
+      if (result.watching) {
+        get().addToast({
+          kind: 'info',
+          title: 'Página oficial do Shutoko aberta',
+          message:
+            'Descarrega o .zip no browser — o Launcher deteta e instala sozinho mal termine!',
+        });
+        return result;
+      }
+
+      if (result.ok && result.map) {
+        const [refreshedConfig, refreshedMaps, refreshedModStatus] = await Promise.all([
+          api.config.get(),
+          api.maps.listInstalled().catch(() => get().installedMaps),
+          api.mod.getStatus().catch(() => get().modStatus),
+        ]);
+        set({
+          config: normalizeConfig(refreshedConfig),
+          installedMaps: refreshedMaps,
+          modStatus: refreshedModStatus,
+        });
+        if (
+          prevInstall.status === 'done' &&
+          prevInstall.installedMap?.levelPath === result.map.levelPath
+        ) {
+          get().addToast({
+            kind: 'success',
+            title: 'Shutoko pronto e selecionado!',
+            message: `${result.map.title} (${result.map.levelPath})`,
+          });
+        }
+        return result;
+      }
+
+      if (!result.ok && result.error && !/cancel/i.test(result.error)) {
+        const latestState = get().mapInstallState;
+        if (latestState.status !== 'error' || latestState.error !== result.error || latestState.error === prevToastError) {
+          get().addToast({
+            kind: 'error',
+            title: 'Falha ao instalar Shutoko',
+            message: result.error,
+          });
+        }
+      }
+
+      return result;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({
+        mapInstallState: {
+          status: 'error',
+          percent: 0,
+          downloadedBytes: 0,
+          totalBytes: 0,
+          message: msg,
+          error: msg,
+        },
+      });
+      get().addToast({
+        kind: 'error',
+        title: 'Erro ao instalar Shutoko',
+        message: msg,
+      });
+      return null;
+    }
+  },
+
+  cancelMapInstall: async () => {
+    const api = window.nohesi;
+    if (!api || !api.maps?.cancelAutoInstall) {
+      previewInstallRunId += 1;
+      set({ mapInstallState: DEFAULT_MAP_INSTALL_STATE });
+      get().addToast({
+        kind: 'info',
+        title: 'Instalação do Shutoko cancelada (Preview)',
+      });
+      return true;
+    }
+
+    try {
+      const res = await api.maps.cancelAutoInstall();
+      const nextState = await api.maps
+        .getInstallState()
+        .catch(() => DEFAULT_MAP_INSTALL_STATE);
+      set({ mapInstallState: nextState });
+      if (res.ok) {
+        get().addToast({
+          kind: 'info',
+          title: 'Instalação do Shutoko cancelada',
+        });
+      }
+      return res.ok;
+    } catch (err) {
+      get().addToast({
+        kind: 'error',
+        title: 'Erro ao cancelar instalação',
+        message: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    }
+  },
+
+  saveShutokoDownloadUrl: async (url) => {
+    const api = window.nohesi;
+    set({ savingShutokoUrl: true });
+    try {
+      if (!api || !api.maps?.setShutokoDownloadUrl) {
+        const trimmed = url.trim();
+        if (trimmed && !/^https:\/\//i.test(trimmed)) {
+          const error = 'O link direto tem de começar por https:// (ou deixa vazio para remover).';
+          get().addToast({
+            kind: 'error',
+            title: 'Link direto inválido',
+            message: error,
+          });
+          return { ok: false, url: get().config.shutokoDownloadUrl, error };
+        }
+        set((s) => ({
+          config: {
+            ...s.config,
+            shutokoDownloadUrl: trimmed,
+          },
+        }));
+        get().addToast({
+          kind: 'success',
+          title: trimmed
+            ? 'Link direto do Shutoko guardado! (Preview)'
+            : 'Link direto do Shutoko removido (Preview)',
+          message: trimmed || 'O Launcher vai usar Transferências / GitHub Releases.',
+        });
+        return { ok: true, url: trimmed };
+      }
+
+      const res = await api.maps.setShutokoDownloadUrl(url);
+      if (res.ok) {
+        const refreshed = await api.config.get();
+        set({ config: normalizeConfig(refreshed) });
+        get().addToast({
+          kind: 'success',
+          title: res.url
+            ? 'Link direto do Shutoko guardado!'
+            : 'Link direto do Shutoko removido',
+          message:
+            res.url ||
+            'O Launcher vai procurar automaticamente em Transferências ou GitHub Releases.',
+        });
+      } else {
+        get().addToast({
+          kind: 'error',
+          title: 'Link direto inválido',
+          message: res.error || 'Indica um URL HTTPS válido para o ficheiro .zip.',
+        });
+      }
+      return res;
+    } catch (err) {
+      const error = err instanceof Error ? err.message : String(err);
+      get().addToast({
+        kind: 'error',
+        title: 'Erro ao guardar link do Shutoko',
+        message: error,
+      });
+      return { ok: false, url: get().config.shutokoDownloadUrl, error };
+    } finally {
+      set({ savingShutokoUrl: false });
     }
   },
 

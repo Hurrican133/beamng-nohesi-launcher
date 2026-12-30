@@ -105,6 +105,7 @@ export function createDefaultConfig(): PersistedAppConfig {
     recentServers: [],
     lastModSyncAt: undefined,
     updateRepo: '',
+    shutokoDownloadUrl: '',
   };
 }
 
@@ -190,6 +191,8 @@ function mergeConfig(raw: Partial<PersistedAppConfig> | null | undefined): Persi
     recentServers,
     lastModSyncAt: typeof raw.lastModSyncAt === 'number' ? raw.lastModSyncAt : undefined,
     updateRepo: typeof raw.updateRepo === 'string' ? raw.updateRepo.trim() : '',
+    shutokoDownloadUrl:
+      typeof raw.shutokoDownloadUrl === 'string' ? raw.shutokoDownloadUrl.trim() : '',
   };
 }
 
@@ -320,6 +323,14 @@ export class ConfigStore {
     return this.save({
       ...current,
       updateRepo: (repo || '').trim(),
+    });
+  }
+
+  public saveShutokoDownloadUrl(url: string): PersistedAppConfig {
+    const current = this.get();
+    return this.save({
+      ...current,
+      shutokoDownloadUrl: (url || '').trim(),
     });
   }
 }

@@ -6,8 +6,48 @@ param(
 $ErrorActionPreference = 'Stop'
 $RootDir = $RootDir.Trim('"', "'").TrimEnd('\', '/')
 
-# 1. Prefer any Portable .exe in release\
 $releaseDir = Join-Path $RootDir 'release'
+$launcherDir = Join-Path $RootDir 'launcher'
+$launcherPkg = Join-Path $launcherDir 'package.json'
+$expectedVer = ''
+
+if (Test-Path $launcherPkg) {
+    try {
+        $expectedVer = (Get-Content -Raw -Encoding UTF8 $launcherPkg | ConvertFrom-Json).version
+    } catch {
+        $expectedVer = ''
+    }
+}
+
+# 1. If we know the project version, prefer an exact-version Portable .exe in release\
+if ($expectedVer -and (Test-Path $releaseDir)) {
+    $exactPortable = Get-ChildItem -Path $releaseDir -Filter "*$expectedVer*Portable*.exe" -File -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending |
+        Select-Object -First 1
+    if ($exactPortable) {
+        if ($DryRun) {
+            Write-Host "[DRY-RUN] Launching exact-version portable: $($exactPortable.FullName)"
+            exit 0
+        }
+        Start-Process -FilePath $exactPortable.FullName
+        exit 0
+    }
+}
+
+# 2. If a fresh local compiled Electron build exists in launcher\, prefer it over any stale older .exe in release\
+$electronExe = Join-Path $launcherDir 'node_modules\electron\dist\electron.exe'
+$mainJs = Join-Path $launcherDir 'dist-electron\electron\main.js'
+$indexHtml = Join-Path $launcherDir 'dist\index.html'
+if ((Test-Path $electronExe) -and (Test-Path $mainJs) -and (Test-Path $indexHtml)) {
+    if ($DryRun) {
+        Write-Host "[DRY-RUN] Launching fresh local Electron build ($expectedVer): $electronExe $launcherDir"
+        exit 0
+    }
+    Start-Process -FilePath $electronExe -ArgumentList "`"$launcherDir`""
+    exit 0
+}
+
+# 3. Otherwise prefer the newest Portable .exe in release\ (e.g. non-dev / friend PC)
 if (Test-Path $releaseDir) {
     $portable = Get-ChildItem -Path $releaseDir -Filter '*Portable*.exe' -File -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending |
@@ -22,7 +62,7 @@ if (Test-Path $releaseDir) {
     }
 }
 
-# 2. Check installed Windows version in %LOCALAPPDATA%\Programs
+# 4. Check installed Windows version in %LOCALAPPDATA%\Programs
 $installedExe = Join-Path $env:LOCALAPPDATA 'Programs\beamng-nohesi-launcher\BeamNG NoHesi Launcher.exe'
 if ($env:LOCALAPPDATA -and (Test-Path $installedExe)) {
     if ($DryRun) {
@@ -33,21 +73,7 @@ if ($env:LOCALAPPDATA -and (Test-Path $installedExe)) {
     exit 0
 }
 
-# 3. Check if already built locally in launcher\ (developer checkout)
-$launcherDir = Join-Path $RootDir 'launcher'
-$electronExe = Join-Path $launcherDir 'node_modules\electron\dist\electron.exe'
-$mainJs = Join-Path $launcherDir 'dist-electron\electron\main.js'
-$indexHtml = Join-Path $launcherDir 'dist\index.html'
-if ((Test-Path $electronExe) -and (Test-Path $mainJs) -and (Test-Path $indexHtml)) {
-    if ($DryRun) {
-        Write-Host "[DRY-RUN] Launching dev Electron: $electronExe $launcherDir"
-        exit 0
-    }
-    Start-Process -FilePath $electronExe -ArgumentList "`"$launcherDir`""
-    exit 0
-}
-
-# 4. Auto-download latest Portable .exe from GitHub Releases (works on any Windows PC without Node.js!)
+# 5. Auto-download latest Portable .exe from GitHub Releases (works on any Windows PC without Node.js!)
 Write-Host '============================================================' -ForegroundColor Cyan
 Write-Host '  BeamNG NoHesi Launcher - Download Automatico' -ForegroundColor Cyan
 Write-Host '============================================================' -ForegroundColor Cyan

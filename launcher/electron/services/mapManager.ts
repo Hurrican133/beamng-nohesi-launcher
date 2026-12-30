@@ -1,19 +1,36 @@
 import AdmZip from 'adm-zip';
+import { EventEmitter } from 'events';
 import fs from 'fs';
+import http from 'http';
+import https from 'https';
+import os from 'os';
 import path from 'path';
 import zlib from 'zlib';
 import type {
   AppPaths,
   ImportMapResult,
   InstalledMapInfo,
+  MapInstallState,
   SpawnPointInfo,
 } from '../../src/types/ipc';
+
+export const SHUTOKO_OFFICIAL_URL =
+  'https://www.beamng.com/threads/tokyos-shuto-expressway-metropolitan-expressway.61259/';
 
 const LEVEL_INFO_REGEX = /^levels\/([^/]+)\/info\.json$/i;
 const SHUTOKO_REGEX = /shuto|shutoko|c1|tokyo|wangan|srp/i;
 const ADM_ZIP_MAX_BYTES = 128 * 1024 * 1024; // 128 MB threshold before switching to streaming CD reader
 const MAX_CENTRAL_DIR_BYTES = 64 * 1024 * 1024;
 const MAX_INFO_JSON_BYTES = 16 * 1024 * 1024;
+const MIN_SHUTOKO_ZIP_BYTES = 100 * 1024; // 100 KB
+const MAX_NON_MATCHING_ZIPS = 10;
+const USER_AGENT = 'BeamNG-NoHesi-Launcher';
+const MAX_REDIRECTS = 10;
+const GITHUB_LOOKUP_TIMEOUT_MS = 5_000;
+const DOWNLOAD_IDLE_TIMEOUT_MS = 30_000;
+const PROGRESS_THROTTLE_MS = 120;
+const DEFAULT_WATCH_POLL_MS = 2_500;
+const DEFAULT_WATCH_MAX_MS = 20 * 60 * 1000; // 20 minutes
 
 const EOCD_SIG = 0x06054b50;
 const ZIP64_LOCATOR_SIG = 0x07064b50;
@@ -740,4 +757,1319 @@ export function importMapZip(zipPath: string, paths: AppPaths): ImportMapResult 
     copiedTargets,
     warnings,
   };
+}
+
+interface DirZipCandidate {
+  zipPath: string;
+  name: string;
+  size: number;
+  mtimeMs: number;
+  priorityMatch: boolean;
+}
+
+function listZipCandidatesInDir(dirPath: string): DirZipCandidate[] {
+  const trimmedDir = (dirPath || '').trim();
+  if (!trimmedDir) return [];
+
+  let entries: fs.Dirent[];
+  try {
+    if (!fs.existsSync(trimmedDir) || !fs.statSync(trimmedDir).isDirectory()) {
+      return [];
+    }
+    entries = fs.readdirSync(trimmedDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const matching: DirZipCandidate[] = [];
+  const nonMatching: DirZipCandidate[] = [];
+
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const lower = entry.name.toLowerCase();
+    if (
+      !lower.endsWith('.zip') ||
+      lower.endsWith('.crdownload') ||
+      lower.endsWith('.part') ||
+      lower.endsWith('.tmp') ||
+      lower === 'nohesi.zip'
+    ) {
+      continue;
+    }
+
+    const fullPath = path.join(trimmedDir, entry.name);
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(fullPath);
+    } catch {
+      continue;
+    }
+
+    if (!stat.isFile() || stat.size < MIN_SHUTOKO_ZIP_BYTES) {
+      continue;
+    }
+
+    const candidate: DirZipCandidate = {
+      zipPath: fullPath,
+      name: entry.name,
+      size: stat.size,
+      mtimeMs: stat.mtimeMs,
+      priorityMatch: SHUTOKO_REGEX.test(entry.name),
+    };
+
+    if (candidate.priorityMatch) {
+      matching.push(candidate);
+    } else {
+      nonMatching.push(candidate);
+    }
+  }
+
+  matching.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  nonMatching.sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+  return [...matching, ...nonMatching.slice(0, MAX_NON_MATCHING_ZIPS)];
+}
+
+/**
+ * Pure testable helper: scans top-level `.zip` files in `dirPath` (skipping partial downloads,
+ * `NoHesi.zip`, and files < 100 KB), prioritizing Shutoko-like filenames and newest modification
+ * times (capping non-matching zips checked to top 10 newest), returning the first valid Shutoko map.
+ */
+export function findShutokoZipInDir(
+  dirPath: string
+): { zipPath: string; map: InstalledMapInfo } | null {
+  const candidates = listZipCandidatesInDir(dirPath);
+  for (const candidate of candidates) {
+    const res = inspectMapZip(candidate.zipPath);
+    if (res.ok && res.map && res.map.isShutoko === true) {
+      return { zipPath: candidate.zipPath, map: res.map };
+    }
+  }
+  return null;
+}
+
+/**
+ * Pure testable helper: validates a direct map download URL.
+ * Accepts empty string (`''`) to clear the custom URL, or a valid `https://` URL.
+ * Rejects `http:`, `javascript:`, `file:`, and malformed URLs (`null`).
+ */
+export function validateDirectMapUrl(raw: string): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/[\r\n\0]/.test(trimmed)) return null;
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return null;
+    if (!parsed.hostname) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function getElectronModule(): typeof import('electron') | null {
+  try {
+    // Lazy require so mapManager remains unit-testable outside Electron runtime
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    return require('electron') as typeof import('electron');
+  } catch {
+    return null;
+  }
+}
+
+function getDefaultDownloadsDir(): string {
+  const electron = getElectronModule();
+  try {
+    if (electron?.app?.getPath) {
+      const downloadsPath = electron.app.getPath('downloads');
+      if (downloadsPath) return downloadsPath;
+    }
+  } catch {
+    // Fall back to os.homedir()/Downloads
+  }
+  return path.join(os.homedir(), 'Downloads');
+}
+
+async function openExternalUrlSafe(url: string): Promise<void> {
+  const electron = getElectronModule();
+  if (electron?.shell?.openExternal) {
+    await electron.shell.openExternal(url);
+  }
+}
+
+function readLauncherPackageMapConfig(): {
+  nohesiShutokoUrl?: string;
+  nohesiUpdateRepo?: string;
+} {
+  const electron = getElectronModule();
+  const candidates: string[] = [];
+  if (electron?.app?.getAppPath) {
+    candidates.push(path.join(electron.app.getAppPath(), 'package.json'));
+  }
+  candidates.push(
+    path.resolve(__dirname, '../../../package.json'),
+    path.resolve(__dirname, '../../package.json'),
+    path.resolve(process.cwd(), 'package.json')
+  );
+
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) {
+        const parsed = JSON.parse(fs.readFileSync(candidate, 'utf-8')) as {
+          nohesiShutokoUrl?: string;
+          nohesiUpdateRepo?: string;
+        };
+        if (parsed && typeof parsed === 'object') {
+          return parsed;
+        }
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  return {};
+}
+
+function normalizeGitHubRepoSlug(raw?: string): string {
+  const trimmed = String(raw ?? '')
+    .trim()
+    .replace(/\/+$/, '');
+  if (!trimmed) return '';
+
+  const slugRe = /^[A-Za-z0-9_.-]+$/;
+  const validatePair = (owner: string, repo: string): string => {
+    const cleanRepo = repo.replace(/\.git$/i, '');
+    if (
+      owner &&
+      cleanRepo &&
+      owner !== '.' &&
+      owner !== '..' &&
+      cleanRepo !== '.' &&
+      cleanRepo !== '..' &&
+      slugRe.test(owner) &&
+      slugRe.test(cleanRepo)
+    ) {
+      return `${owner}/${cleanRepo}`;
+    }
+    return '';
+  };
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const host = parsed.hostname.toLowerCase();
+      if (host !== 'github.com' && host !== 'www.github.com') return '';
+      const parts = parsed.pathname.replace(/^\/+|\/+$/g, '').split('/');
+      return parts.length === 2 ? validatePair(parts[0], parts[1]) : '';
+    } catch {
+      return '';
+    }
+  }
+
+  const parts = trimmed.split('/');
+  return parts.length === 2 ? validatePair(parts[0], parts[1]) : '';
+}
+
+function sanitizeZipFileName(rawName: string | undefined, fallback = 'shutoko_expressway.zip'): string {
+  if (!rawName) return fallback;
+  let decoded = rawName;
+  try {
+    decoded = decodeURIComponent(rawName);
+  } catch {
+    decoded = rawName;
+  }
+
+  const base = path
+    .basename(decoded)
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+    .trim();
+
+  if (!base || base === '.' || base === '..') {
+    return fallback;
+  }
+  if (!base.toLowerCase().endsWith('.zip')) {
+    return fallback;
+  }
+  if (base.toLowerCase() === 'nohesi.zip') {
+    return fallback;
+  }
+  return base;
+}
+
+function extractFileNameFromContentDisposition(header: string | undefined): string | null {
+  if (!header) return null;
+  const utf8Match = header.match(/filename\*\s*=\s*UTF-8''([^;\r\n]+)/i);
+  if (utf8Match?.[1]) {
+    const cleaned = sanitizeZipFileName(utf8Match[1].replace(/^["']|["']$/g, ''), '');
+    if (cleaned) return cleaned;
+  }
+  const plainMatch = header.match(/filename\s*=\s*(?:"([^"]+)"|([^;\r\n]+))/i);
+  const raw = plainMatch?.[1] || plainMatch?.[2];
+  if (raw) {
+    const cleaned = sanitizeZipFileName(raw.trim(), '');
+    if (cleaned) return cleaned;
+  }
+  return null;
+}
+
+function deriveZipFileNameFromUrl(urlStr: string): string {
+  try {
+    const parsed = new URL(urlStr);
+    const seg = path.basename(parsed.pathname);
+    return sanitizeZipFileName(seg, 'shutoko_expressway.zip');
+  } catch {
+    return 'shutoko_expressway.zip';
+  }
+}
+
+function safeUnlinkFile(targetPath: string): void {
+  try {
+    if (targetPath && fs.existsSync(targetPath)) {
+      fs.unlinkSync(targetPath);
+    }
+  } catch {
+    // ignore cleanup errors
+  }
+}
+
+class DownloadCancelledError extends Error {
+  constructor() {
+    super('Instalação cancelada.');
+    this.name = 'DownloadCancelledError';
+  }
+}
+
+interface ResolvedDirectDownload {
+  url: string;
+  fileName: string;
+  expectedSize: number;
+}
+
+interface GitHubMapsRelease {
+  assets?: Array<{
+    name?: string;
+    browser_download_url?: string;
+    size?: number;
+  }>;
+}
+
+function fetchHttpsJson<T>(
+  urlStr: string,
+  timeoutMs: number,
+  signal: AbortSignal,
+  onRequest?: (req: http.ClientRequest | null) => void,
+  redirectDepth = 0
+): Promise<T | null> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DownloadCancelledError());
+      return;
+    }
+    if (redirectDepth > MAX_REDIRECTS) {
+      resolve(null);
+      return;
+    }
+
+    let parsed: URL;
+    try {
+      parsed = new URL(urlStr);
+    } catch {
+      resolve(null);
+      return;
+    }
+
+    if (parsed.protocol !== 'https:') {
+      resolve(null);
+      return;
+    }
+
+    let settled = false;
+    const finishResolve = (val: T | null) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', onAbort);
+      onRequest?.(null);
+      resolve(val);
+    };
+    const finishReject = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', onAbort);
+      onRequest?.(null);
+      reject(err);
+    };
+
+    const req = https.get(
+      urlStr,
+      {
+        headers: {
+          'User-Agent': USER_AGENT,
+          Accept: 'application/vnd.github+json',
+        },
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const status = res.statusCode ?? 0;
+
+        if (status >= 300 && status < 400 && res.headers.location) {
+          res.resume();
+          const nextUrl = new URL(res.headers.location, urlStr).toString();
+          signal.removeEventListener('abort', onAbort);
+          onRequest?.(null);
+          fetchHttpsJson<T>(nextUrl, timeoutMs, signal, onRequest, redirectDepth + 1).then(
+            finishResolve,
+            finishReject
+          );
+          return;
+        }
+
+        if (status < 200 || status >= 300) {
+          res.resume();
+          finishResolve(null);
+          return;
+        }
+
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => {
+          try {
+            const parsedJson = JSON.parse(Buffer.concat(chunks).toString('utf-8')) as T;
+            finishResolve(parsedJson);
+          } catch {
+            finishResolve(null);
+          }
+        });
+        res.on('error', () => {
+          if (signal.aborted) {
+            finishReject(new DownloadCancelledError());
+          } else {
+            finishResolve(null);
+          }
+        });
+      }
+    );
+
+    const onAbort = () => {
+      req.destroy(new DownloadCancelledError());
+      finishReject(new DownloadCancelledError());
+    };
+
+    signal.addEventListener('abort', onAbort, { once: true });
+    onRequest?.(req);
+
+    req.on('timeout', () => {
+      req.destroy();
+      finishResolve(null);
+    });
+    req.on('error', () => {
+      if (signal.aborted) {
+        finishReject(new DownloadCancelledError());
+      } else {
+        finishResolve(null);
+      }
+    });
+  });
+}
+
+function downloadHttpsZipWithRedirects(
+  urlStr: string,
+  tmpDestPath: string,
+  fallbackTotalBytes: number,
+  signal: AbortSignal,
+  onProgress: (downloadedBytes: number, totalBytes: number) => void,
+  onRequest?: (req: http.ClientRequest | null) => void,
+  redirectDepth = 0
+): Promise<{ downloadedBytes: number; expectedBytes: number; suggestedFileName?: string }> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DownloadCancelledError());
+      return;
+    }
+    if (redirectDepth > MAX_REDIRECTS) {
+      reject(new Error('Demasiados redirecionamentos durante a transferência do mapa.'));
+      return;
+    }
+
+    let parsed: URL;
+    try {
+      parsed = new URL(urlStr);
+    } catch {
+      reject(new Error('URL de transferência inválido.'));
+      return;
+    }
+
+    if (parsed.protocol !== 'https:') {
+      reject(new Error('Apenas ligações diretas HTTPS são permitidas para transferência de mapas.'));
+      return;
+    }
+
+    let settled = false;
+    let activeRes: http.IncomingMessage | null = null;
+    let fileStream: fs.WriteStream | null = null;
+
+    const cleanupListeners = () => {
+      signal.removeEventListener('abort', onAbort);
+      onRequest?.(null);
+    };
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanupListeners();
+      try {
+        fileStream?.destroy();
+      } catch {
+        // ignore
+      }
+      try {
+        activeRes?.destroy();
+      } catch {
+        // ignore
+      }
+      reject(err);
+    };
+
+    const req = https.get(
+      urlStr,
+      {
+        headers: {
+          'User-Agent': USER_AGENT,
+        },
+        timeout: DOWNLOAD_IDLE_TIMEOUT_MS,
+      },
+      (res) => {
+        activeRes = res;
+        const status = res.statusCode ?? 0;
+
+        if (status >= 300 && status < 400 && res.headers.location) {
+          res.resume();
+          let nextUrl: string;
+          try {
+            nextUrl = new URL(res.headers.location, urlStr).toString();
+          } catch {
+            fail(new Error('Redirecionamento inválido recebido do servidor.'));
+            return;
+          }
+          cleanupListeners();
+          downloadHttpsZipWithRedirects(
+            nextUrl,
+            tmpDestPath,
+            fallbackTotalBytes,
+            signal,
+            onProgress,
+            onRequest,
+            redirectDepth + 1
+          ).then(
+            (result) => {
+              if (!settled) {
+                settled = true;
+                resolve(result);
+              }
+            },
+            (err) => {
+              if (!settled) {
+                settled = true;
+                reject(err);
+              }
+            }
+          );
+          return;
+        }
+
+        if (status < 200 || status >= 300) {
+          res.resume();
+          fail(new Error(`Falha ao transferir o mapa Shutoko (HTTP ${status}).`));
+          return;
+        }
+
+        const contentType = String(res.headers['content-type'] ?? '').toLowerCase();
+        if (contentType.includes('text/html')) {
+          res.resume();
+          fail(
+            new Error(
+              'O link configurado aponta para uma página web (HTML) e não para um ficheiro .zip direto.'
+            )
+          );
+          return;
+        }
+
+        const suggestedFileName =
+          extractFileNameFromContentDisposition(
+            typeof res.headers['content-disposition'] === 'string'
+              ? res.headers['content-disposition']
+              : undefined
+          ) ?? undefined;
+
+        const headerLen = Number.parseInt(String(res.headers['content-length'] ?? '0'), 10);
+        const expectedBytes = Number.isFinite(headerLen) && headerLen > 0 ? headerLen : 0;
+        const totalBytes = expectedBytes > 0 ? expectedBytes : fallbackTotalBytes;
+
+        let downloadedBytes = 0;
+        fileStream = fs.createWriteStream(tmpDestPath);
+
+        res.on('data', (chunk: Buffer) => {
+          if (settled) return;
+          downloadedBytes += chunk.length;
+          onProgress(downloadedBytes, totalBytes);
+        });
+
+        res.on('aborted', () => {
+          if (signal.aborted) {
+            fail(new DownloadCancelledError());
+          } else {
+            fail(new Error('Transferência interrompida inesperadamente pelo servidor.'));
+          }
+        });
+
+        res.on('error', (err) => {
+          if (signal.aborted) {
+            fail(new DownloadCancelledError());
+          } else {
+            fail(new Error(`Erro durante a transferência: ${err.message}`));
+          }
+        });
+
+        fileStream.on('error', (err) => {
+          fail(new Error(`Erro ao gravar ficheiro temporário em disco: ${err.message}`));
+        });
+
+        fileStream.on('finish', () => {
+          if (settled) return;
+          if (signal.aborted) {
+            fail(new DownloadCancelledError());
+            return;
+          }
+          const streamToClose = fileStream;
+          streamToClose?.close(() => {
+            if (settled) return;
+            settled = true;
+            cleanupListeners();
+            resolve({
+              downloadedBytes,
+              expectedBytes,
+              suggestedFileName,
+            });
+          });
+        });
+
+        res.pipe(fileStream);
+      }
+    );
+
+    const onAbort = () => {
+      req.destroy(new DownloadCancelledError());
+      fail(new DownloadCancelledError());
+    };
+
+    signal.addEventListener('abort', onAbort, { once: true });
+    onRequest?.(req);
+
+    req.on('timeout', () => {
+      req.destroy(new Error('Tempo limite excedido durante a transferência do mapa.'));
+    });
+
+    req.on('error', (err) => {
+      if (signal.aborted || err instanceof DownloadCancelledError) {
+        fail(new DownloadCancelledError());
+      } else {
+        fail(new Error(`Falha de rede durante a transferência: ${err.message}`));
+      }
+    });
+  });
+}
+
+function createIdleInstallState(): MapInstallState {
+  return {
+    status: 'idle',
+    percent: 0,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    message: '',
+  };
+}
+
+export interface ShutokoAutoInstallerOptions {
+  getDownloadsDir?: () => string;
+  openExternal?: (url: string) => Promise<void> | void;
+  watchPollIntervalMs?: number;
+  watchMaxDurationMs?: number;
+  tempDir?: string;
+}
+
+/**
+ * Orchestrates 1-Click Automatic Shutoko Installation:
+ * 1) Already installed in BeamNG/Server
+ * 2) Already downloaded in Windows Downloads folder
+ * 3) Direct HTTPS URL (configured URL -> package.json `nohesiShutokoUrl` -> GitHub `maps` release)
+ * 4) Zero-Effort fallback: opens official BeamNG Shutoko thread & watches Downloads folder
+ *    for a newly finished Shutoko `.zip`, installing it automatically once file size stabilizes.
+ */
+export class ShutokoAutoInstaller extends EventEmitter {
+  private state: MapInstallState = createIdleInstallState();
+  private readonly options: ShutokoAutoInstallerOptions;
+  private activeAbortController: AbortController | null = null;
+  private activeRequest: http.ClientRequest | null = null;
+  private watchTimer: NodeJS.Timeout | null = null;
+  private activeRunId = 0;
+  private isBusy = false;
+
+  constructor(options: ShutokoAutoInstallerOptions = {}) {
+    super();
+    this.options = options;
+  }
+
+  public getState(): MapInstallState {
+    return {
+      ...this.state,
+      ...(this.state.installedMap
+        ? {
+            installedMap: {
+              ...this.state.installedMap,
+              spawnPoints: this.state.installedMap.spawnPoints.map((sp) => ({ ...sp })),
+            },
+          }
+        : {}),
+    };
+  }
+
+  private setState(next: MapInstallState): MapInstallState {
+    this.state = { ...next };
+    const snapshot = this.getState();
+    this.emit('stateChanged', snapshot);
+    return snapshot;
+  }
+
+  private stopWatcher(): void {
+    if (this.watchTimer) {
+      clearInterval(this.watchTimer);
+      this.watchTimer = null;
+    }
+  }
+
+  private resolveDownloadsDir(): string {
+    if (this.options.getDownloadsDir) {
+      return this.options.getDownloadsDir();
+    }
+    return getDefaultDownloadsDir();
+  }
+
+  private async openOfficialPage(): Promise<void> {
+    try {
+      if (this.options.openExternal) {
+        await this.options.openExternal(SHUTOKO_OFFICIAL_URL);
+      } else {
+        await openExternalUrlSafe(SHUTOKO_OFFICIAL_URL);
+      }
+    } catch {
+      // Opening browser should never break watcher fallback
+    }
+  }
+
+  private invokeInstalledCallback(
+    onInstalled: ((map: InstalledMapInfo) => void) | undefined,
+    map: InstalledMapInfo
+  ): void {
+    if (!onInstalled) return;
+    try {
+      onInstalled(map);
+    } catch {
+      // Never propagate consumer callback errors
+    }
+  }
+
+  public cancel(): void {
+    this.activeRunId += 1;
+    this.isBusy = false;
+    this.stopWatcher();
+
+    if (this.activeAbortController) {
+      try {
+        this.activeAbortController.abort();
+      } catch {
+        // ignore
+      }
+      this.activeAbortController = null;
+    }
+
+    if (this.activeRequest) {
+      try {
+        this.activeRequest.destroy();
+      } catch {
+        // ignore
+      }
+      this.activeRequest = null;
+    }
+
+    this.setState(createIdleInstallState());
+  }
+
+  private async resolveDirectDownloadSource(
+    configuredUrl: string | undefined,
+    updateRepo: string | undefined,
+    signal: AbortSignal
+  ): Promise<ResolvedDirectDownload | null> {
+    // Priority 1: User-configured HTTPS URL
+    const validConfigured = validateDirectMapUrl(configuredUrl || '');
+    if (validConfigured) {
+      return {
+        url: validConfigured,
+        fileName: deriveZipFileNameFromUrl(validConfigured),
+        expectedSize: 0,
+      };
+    }
+
+    // Priority 2: Bundled launcher/package.json nohesiShutokoUrl
+    const pkgConfig = readLauncherPackageMapConfig();
+    const validPkgUrl = validateDirectMapUrl(pkgConfig.nohesiShutokoUrl || '');
+    if (validPkgUrl) {
+      return {
+        url: validPkgUrl,
+        fileName: deriveZipFileNameFromUrl(validPkgUrl),
+        expectedSize: 0,
+      };
+    }
+
+    // Priority 3: GitHub release tagged `maps` (5s timeout, silent fallback on 404/error)
+    const repoSlug =
+      normalizeGitHubRepoSlug(updateRepo) || normalizeGitHubRepoSlug(pkgConfig.nohesiUpdateRepo);
+    if (!repoSlug) {
+      return null;
+    }
+
+    const apiUrl = `https://api.github.com/repos/${repoSlug}/releases/tags/maps`;
+    const release = await fetchHttpsJson<GitHubMapsRelease>(
+      apiUrl,
+      GITHUB_LOOKUP_TIMEOUT_MS,
+      signal,
+      (req) => {
+        this.activeRequest = req;
+      }
+    );
+
+    if (!release || !Array.isArray(release.assets) || release.assets.length === 0) {
+      return null;
+    }
+
+    const zipAssets = release.assets
+      .map((asset) => {
+        const name = typeof asset?.name === 'string' ? asset.name.trim() : '';
+        const validUrl = validateDirectMapUrl(asset?.browser_download_url || '');
+        const size = typeof asset?.size === 'number' && asset.size > 0 ? asset.size : 0;
+        return { name, validUrl, size };
+      })
+      .filter(
+        (asset): asset is { name: string; validUrl: string; size: number } =>
+          Boolean(
+            asset.name &&
+              asset.name.toLowerCase().endsWith('.zip') &&
+              asset.name.toLowerCase() !== 'nohesi.zip' &&
+              asset.validUrl
+          )
+      );
+
+    if (zipAssets.length === 0) {
+      return null;
+    }
+
+    const preferred = zipAssets.find((a) => SHUTOKO_REGEX.test(a.name)) ?? zipAssets[0];
+    return {
+      url: preferred.validUrl,
+      fileName: sanitizeZipFileName(preferred.name, 'shutoko_expressway.zip'),
+      expectedSize: preferred.size,
+    };
+  }
+
+  private startDownloadsWatcher(
+    runId: number,
+    downloadsDir: string,
+    paths: AppPaths,
+    onInstalled?: (map: InstalledMapInfo) => void
+  ): void {
+    this.stopWatcher();
+
+    const pollIntervalMs = Math.max(25, this.options.watchPollIntervalMs ?? DEFAULT_WATCH_POLL_MS);
+    const maxDurationMs = Math.max(
+      pollIntervalMs * 2,
+      this.options.watchMaxDurationMs ?? DEFAULT_WATCH_MAX_MS
+    );
+    const startedAt = Date.now();
+
+    const tracked = new Map<string, { size: number; stableTicks: number }>();
+    const rejectedSignatures = new Map<string, string>();
+    let pollInFlight = false;
+
+    this.setState({
+      status: 'watching-downloads',
+      percent: 0,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      message: 'A vigiar pasta Transferências...',
+      watchDir: downloadsDir,
+    });
+
+    this.watchTimer = setInterval(() => {
+      if (pollInFlight) return;
+      if (runId !== this.activeRunId) {
+        this.stopWatcher();
+        return;
+      }
+
+      if (Date.now() - startedAt >= maxDurationMs) {
+        this.stopWatcher();
+        if (runId === this.activeRunId) {
+          this.setState({
+            status: 'idle',
+            percent: 0,
+            downloadedBytes: 0,
+            totalBytes: 0,
+            message: 'Vigilância da pasta Transferências terminada (tempo limite atingido).',
+          });
+        }
+        return;
+      }
+
+      pollInFlight = true;
+      try {
+        const candidates = listZipCandidatesInDir(downloadsDir);
+        const presentKeys = new Set<string>();
+
+        for (const candidate of candidates) {
+          const key = path.resolve(candidate.zipPath).toLowerCase();
+          presentKeys.add(key);
+
+          const signature = `${candidate.size}|${candidate.mtimeMs}`;
+          if (rejectedSignatures.get(key) === signature) {
+            continue;
+          }
+
+          const prev = tracked.get(key);
+          if (prev && prev.size === candidate.size) {
+            prev.stableTicks += 1;
+          } else {
+            tracked.set(key, { size: candidate.size, stableTicks: 1 });
+          }
+
+          const entry = tracked.get(key);
+          if (!entry || entry.stableTicks < 2) {
+            continue;
+          }
+
+          const inspected = inspectMapZip(candidate.zipPath);
+          if (inspected.ok && inspected.map) {
+            if (inspected.map.isShutoko === true) {
+              this.stopWatcher();
+              this.isBusy = true;
+
+              this.setState({
+                status: 'installing',
+                percent: 90,
+                downloadedBytes: candidate.size,
+                totalBytes: candidate.size,
+                message: `Shutoko detetado (${candidate.name})! A instalar...`,
+                watchDir: downloadsDir,
+              });
+
+              const zipToInstall = candidate.zipPath;
+              const zipSize = candidate.size;
+
+              setImmediate(() => {
+                try {
+                  if (runId !== this.activeRunId) {
+                    return;
+                  }
+                  const importRes = importMapZip(zipToInstall, paths);
+                  if (runId !== this.activeRunId) {
+                    return;
+                  }
+                  if (importRes.ok && importRes.map) {
+                    this.invokeInstalledCallback(onInstalled, importRes.map);
+                    this.setState({
+                      status: 'done',
+                      percent: 100,
+                      downloadedBytes: zipSize,
+                      totalBytes: zipSize,
+                      message: `${importRes.map.title} instalado automaticamente!`,
+                      installedMap: importRes.map,
+                    });
+                  } else {
+                    const errMsg = importRes.error || 'Falha ao instalar o mapa Shutoko.';
+                    this.setState({
+                      status: 'error',
+                      percent: 0,
+                      downloadedBytes: 0,
+                      totalBytes: 0,
+                      message: errMsg,
+                      error: errMsg,
+                    });
+                  }
+                } finally {
+                  if (runId === this.activeRunId) {
+                    this.isBusy = false;
+                  }
+                }
+              });
+              return;
+            }
+
+            // Valid zip, but not Shutoko — cache rejection for this size+mtime
+            rejectedSignatures.set(key, signature);
+          } else if (entry.stableTicks >= 4) {
+            // Consistently invalid/non-map zip across multiple stable ticks
+            rejectedSignatures.set(key, signature);
+          }
+        }
+
+        // Prune removed or renamed entries
+        for (const key of Array.from(tracked.keys())) {
+          if (!presentKeys.has(key)) {
+            tracked.delete(key);
+            rejectedSignatures.delete(key);
+          }
+        }
+      } finally {
+        pollInFlight = false;
+      }
+    }, pollIntervalMs);
+  }
+
+  public async autoInstall(
+    paths: AppPaths,
+    configuredUrl?: string,
+    updateRepo?: string,
+    onInstalled?: (map: InstalledMapInfo) => void
+  ): Promise<ImportMapResult & { watching?: boolean }> {
+    // Allow re-triggering cleanly if currently watching Downloads; reject if actively downloading/installing
+    if (this.state.status === 'watching-downloads') {
+      this.stopWatcher();
+    } else if (this.isBusy) {
+      return {
+        ok: false,
+        copiedTargets: [],
+        warnings: [],
+        error: 'Já existe uma instalação do Shutoko em curso.',
+      };
+    }
+
+    const runId = ++this.activeRunId;
+    this.isBusy = true;
+
+    const abortController = new AbortController();
+    this.activeAbortController = abortController;
+
+    const releaseRun = () => {
+      if (this.activeAbortController === abortController) {
+        this.activeAbortController = null;
+      }
+      this.activeRequest = null;
+      if (runId === this.activeRunId) {
+        this.isBusy = false;
+      }
+    };
+
+    try {
+      // Step 1: Already installed?
+      const installedMaps = scanInstalledMaps(paths);
+      const existingShutoko = installedMaps.find((m) => m.isShutoko);
+      if (existingShutoko) {
+        this.invokeInstalledCallback(onInstalled, existingShutoko);
+        this.setState({
+          status: 'done',
+          percent: 100,
+          downloadedBytes: 0,
+          totalBytes: 0,
+          message: `${existingShutoko.title} já está instalado!`,
+          installedMap: existingShutoko,
+        });
+        releaseRun();
+        return {
+          ok: true,
+          map: existingShutoko,
+          copiedTargets: [],
+          warnings: [],
+        };
+      }
+
+      // Ensure at least one installation target path is configured before scanning/downloading
+      const hasServerPath = Boolean((paths?.beammpServerExe || '').trim());
+      const hasUserDirPath = Boolean((paths?.beamngUserDir || '').trim());
+      if (!hasServerPath && !hasUserDirPath) {
+        const errMsg =
+          'Configura primeiro a pasta de utilizador do BeamNG ou o BeamMP-Server.exe em Setup & Mod antes de instalar o Shutoko.';
+        this.setState({
+          status: 'error',
+          percent: 0,
+          downloadedBytes: 0,
+          totalBytes: 0,
+          message: errMsg,
+          error: errMsg,
+        });
+        releaseRun();
+        return {
+          ok: false,
+          copiedTargets: [],
+          warnings: [],
+          error: errMsg,
+        };
+      }
+
+      // Step 2: Already in Windows Downloads?
+      const downloadsDir = this.resolveDownloadsDir();
+      this.setState({
+        status: 'scanning-downloads',
+        percent: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        message: 'A procurar o Shutoko na pasta Transferências...',
+        watchDir: downloadsDir,
+      });
+
+      const foundInDownloads = findShutokoZipInDir(downloadsDir);
+      if (runId !== this.activeRunId || abortController.signal.aborted) {
+        releaseRun();
+        return {
+          ok: false,
+          copiedTargets: [],
+          warnings: [],
+          error: 'Instalação cancelada.',
+        };
+      }
+
+      if (foundInDownloads) {
+        this.setState({
+          status: 'installing',
+          percent: 90,
+          downloadedBytes: 0,
+          totalBytes: 0,
+          message: `A instalar ${foundInDownloads.map.title} a partir de Transferências...`,
+          watchDir: downloadsDir,
+        });
+
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        if (runId !== this.activeRunId || abortController.signal.aborted) {
+          releaseRun();
+          return {
+            ok: false,
+            copiedTargets: [],
+            warnings: [],
+            error: 'Instalação cancelada.',
+          };
+        }
+
+        const importRes = importMapZip(foundInDownloads.zipPath, paths);
+        if (importRes.ok && importRes.map) {
+          this.invokeInstalledCallback(onInstalled, importRes.map);
+          this.setState({
+            status: 'done',
+            percent: 100,
+            downloadedBytes: 0,
+            totalBytes: 0,
+            message: `${importRes.map.title} instalado com sucesso!`,
+            installedMap: importRes.map,
+          });
+        } else {
+          const errMsg = importRes.error || 'Falha ao instalar o mapa Shutoko.';
+          this.setState({
+            status: 'error',
+            percent: 0,
+            downloadedBytes: 0,
+            totalBytes: 0,
+            message: errMsg,
+            error: errMsg,
+          });
+        }
+
+        releaseRun();
+        return importRes;
+      }
+
+      // Step 3: Direct HTTPS download URL (configuredUrl -> package.json -> GitHub `maps` release)
+      this.setState({
+        status: 'resolving-url',
+        percent: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        message: 'A verificar link direto para transferência automática...',
+      });
+
+      const directSource = await this.resolveDirectDownloadSource(
+        configuredUrl,
+        updateRepo,
+        abortController.signal
+      );
+
+      if (runId !== this.activeRunId || abortController.signal.aborted) {
+        releaseRun();
+        return {
+          ok: false,
+          copiedTargets: [],
+          warnings: [],
+          error: 'Instalação cancelada.',
+        };
+      }
+
+      if (directSource) {
+        const dlDir = this.options.tempDir || path.join(os.tmpdir(), 'nohesi-map-dl');
+        fs.mkdirSync(dlDir, { recursive: true });
+
+        let finalZipPath = path.join(dlDir, directSource.fileName);
+        const partialTmpPath = `${finalZipPath}.tmp`;
+        safeUnlinkFile(partialTmpPath);
+        safeUnlinkFile(finalZipPath);
+
+        try {
+          this.setState({
+            status: 'downloading',
+            percent: 0,
+            downloadedBytes: 0,
+            totalBytes: directSource.expectedSize,
+            message: `A transferir ${directSource.fileName}...`,
+          });
+
+          let lastEmitAt = 0;
+          const { downloadedBytes, expectedBytes, suggestedFileName } =
+            await downloadHttpsZipWithRedirects(
+              directSource.url,
+              partialTmpPath,
+              directSource.expectedSize,
+              abortController.signal,
+              (downloaded, total) => {
+                if (runId !== this.activeRunId || abortController.signal.aborted) return;
+                const now = Date.now();
+                if (now - lastEmitAt >= PROGRESS_THROTTLE_MS) {
+                  lastEmitAt = now;
+                  const percent =
+                    total > 0 ? Math.min(99, Math.round((downloaded / total) * 100)) : 0;
+                  this.setState({
+                    status: 'downloading',
+                    percent,
+                    downloadedBytes: downloaded,
+                    totalBytes: total,
+                    message: `A transferir ${directSource.fileName}...`,
+                  });
+                }
+              },
+              (req) => {
+                this.activeRequest = req;
+              }
+            );
+
+          if (runId !== this.activeRunId || abortController.signal.aborted) {
+            throw new DownloadCancelledError();
+          }
+
+          if (downloadedBytes <= 0) {
+            throw new Error('O ficheiro transferido está vazio.');
+          }
+          if (expectedBytes > 0 && downloadedBytes !== expectedBytes) {
+            throw new Error(
+              `Transferência incompleta (${downloadedBytes} de ${expectedBytes} bytes recebidos).`
+            );
+          }
+
+          if (suggestedFileName) {
+            finalZipPath = path.join(dlDir, suggestedFileName);
+            safeUnlinkFile(finalZipPath);
+          }
+          fs.renameSync(partialTmpPath, finalZipPath);
+
+          this.setState({
+            status: 'installing',
+            percent: 100,
+            downloadedBytes,
+            totalBytes: downloadedBytes,
+            message: 'Transferência concluída! A instalar Shutoko no Servidor e no BeamNG...',
+          });
+
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          if (runId !== this.activeRunId || abortController.signal.aborted) {
+            throw new DownloadCancelledError();
+          }
+
+          const importRes = importMapZip(finalZipPath, paths);
+          if (importRes.ok && importRes.map) {
+            this.invokeInstalledCallback(onInstalled, importRes.map);
+            this.setState({
+              status: 'done',
+              percent: 100,
+              downloadedBytes,
+              totalBytes: downloadedBytes,
+              message: `${importRes.map.title} instalado com sucesso!`,
+              installedMap: importRes.map,
+            });
+          } else {
+            const errMsg = importRes.error || 'Falha ao instalar o mapa transferido.';
+            this.setState({
+              status: 'error',
+              percent: 0,
+              downloadedBytes: 0,
+              totalBytes: 0,
+              message: errMsg,
+              error: errMsg,
+            });
+          }
+
+          return importRes;
+        } finally {
+          safeUnlinkFile(partialTmpPath);
+          safeUnlinkFile(finalZipPath);
+          releaseRun();
+        }
+      }
+
+      // Step 4: Zero-Effort Downloads Watcher Fallback
+      await this.openOfficialPage();
+
+      if (runId !== this.activeRunId || abortController.signal.aborted) {
+        releaseRun();
+        return {
+          ok: false,
+          copiedTargets: [],
+          warnings: [],
+          error: 'Instalação cancelada.',
+        };
+      }
+
+      releaseRun();
+      this.startDownloadsWatcher(runId, downloadsDir, paths, onInstalled);
+
+      return {
+        ok: true,
+        watching: true,
+        copiedTargets: [],
+        warnings: [],
+      };
+    } catch (err) {
+      releaseRun();
+      if (
+        err instanceof DownloadCancelledError ||
+        runId !== this.activeRunId ||
+        abortController.signal.aborted
+      ) {
+        return {
+          ok: false,
+          copiedTargets: [],
+          warnings: [],
+          error: 'Instalação cancelada.',
+        };
+      }
+
+      const errMsg = err instanceof Error ? err.message : String(err);
+      this.setState({
+        status: 'error',
+        percent: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        message: errMsg,
+        error: errMsg,
+      });
+      return {
+        ok: false,
+        copiedTargets: [],
+        warnings: [],
+        error: errMsg,
+      };
+    }
+  }
 }
