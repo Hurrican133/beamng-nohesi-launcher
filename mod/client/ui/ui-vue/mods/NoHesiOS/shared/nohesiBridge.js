@@ -169,4 +169,11 @@ export const nohesiMain = {
   toggleAdaptiveFps: () => callNoHesiMain("toggleAdaptiveFps"),
   setLocalTrafficCap: n => callNoHesiMain("setLocalTrafficCap", n),
   restoreOriginalGraphics: () => callNoHesiMain("restoreOriginalGraphics"),
+  setTrafficAiStyle: style => callNoHesiMain("setTrafficAiStyle", style),
+  setModernTrafficFleet: enabled =>
+    callLuaExtension("nohesi_main", "setModernTrafficFleet", [!!enabled], HEAVY_TIMEOUT_MS),
+  setTrafficSignalsAndLights: enabled =>
+    callNoHesiMain("setTrafficSignalsAndLights", !!enabled),
+  setTrafficPolice: enabled =>
+    callLuaExtension("nohesi_main", "setTrafficPolice", [!!enabled], HEAVY_TIMEOUT_MS),
 }

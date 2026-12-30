@@ -41,6 +41,7 @@ local PRESETS = {
     trafficSpeedKmh = 90,
     trafficRisk = 0.35,
     trafficAiMode = "traffic",
+    trafficAiStyle = "realistic",
     minScoreSpeedKmh = 60,
     nearMissDistanceM = 3.2,
     closeCallDistanceM = 2.0,
@@ -57,6 +58,7 @@ local PRESETS = {
     trafficSpeedKmh = 110,
     trafficRisk = 0.60,
     trafficAiMode = "traffic",
+    trafficAiStyle = "highway_flow",
     minScoreSpeedKmh = 80,
     nearMissDistanceM = 2.6,
     closeCallDistanceM = 1.6,
@@ -73,6 +75,7 @@ local PRESETS = {
     trafficSpeedKmh = 135,
     trafficRisk = 0.80,
     trafficAiMode = "traffic",
+    trafficAiStyle = "highway_flow",
     minScoreSpeedKmh = 110,
     nearMissDistanceM = 2.2,
     closeCallDistanceM = 1.3,
@@ -88,7 +91,8 @@ local PRESETS = {
     trafficCount = 20,
     trafficSpeedKmh = 150,
     trafficRisk = 0.95,
-    trafficAiMode = "random",
+    trafficAiMode = "traffic",
+    trafficAiStyle = "aggressive",
     minScoreSpeedKmh = 120,
     nearMissDistanceM = 2.0,
     closeCallDistanceM = 1.2,
@@ -108,6 +112,10 @@ local DEFAULT_CFG = {
   trafficSpeedKmh = 110,
   trafficRisk = 0.6,
   trafficAiMode = "traffic",
+  trafficAiStyle = "highway_flow",
+  modernTrafficFleet = true,
+  trafficSignalsAndLights = true,
+  trafficPoliceEnabled = false,
   minScoreSpeedKmh = 80,
   nearMissDistanceM = 2.6,
   closeCallDistanceM = 1.6,
@@ -360,8 +368,24 @@ local function mergeConfig(source)
   if tonumber(source.trafficRisk) then
     cfg.trafficRisk = clamp(tonumber(source.trafficRisk), 0.05, 1.5)
   end
-  if source.trafficAiMode == "traffic" or source.trafficAiMode == "random" then
-    cfg.trafficAiMode = source.trafficAiMode
+  if type(source.trafficAiMode) == "string" then
+    -- Always enforce "traffic" mode ("random" breaks lane keeping & forward braking in BeamNG v0.41)
+    cfg.trafficAiMode = "traffic"
+  end
+  if source.trafficAiStyle == "realistic"
+    or source.trafficAiStyle == "highway_flow"
+    or source.trafficAiStyle == "aggressive"
+  then
+    cfg.trafficAiStyle = source.trafficAiStyle
+  end
+  if type(source.modernTrafficFleet) == "boolean" then
+    cfg.modernTrafficFleet = source.modernTrafficFleet
+  end
+  if type(source.trafficSignalsAndLights) == "boolean" then
+    cfg.trafficSignalsAndLights = source.trafficSignalsAndLights
+  end
+  if type(source.trafficPoliceEnabled) == "boolean" then
+    cfg.trafficPoliceEnabled = source.trafficPoliceEnabled
   end
   if tonumber(source.minScoreSpeedKmh) then
     cfg.minScoreSpeedKmh = clamp(tonumber(source.minScoreSpeedKmh), 20, 250)
@@ -989,6 +1013,10 @@ local function buildHudPayload()
     trafficCount = state.trafficCountActive,
     configuredTrafficCount = cfg.trafficCount,
     trafficSpeedKmh = math.floor(cfg.trafficSpeedKmh),
+    trafficAiStyle = cfg.trafficAiStyle or "highway_flow",
+    modernTrafficFleet = cfg.modernTrafficFleet ~= false,
+    trafficSignalsAndLights = cfg.trafficSignalsAndLights ~= false,
+    trafficPoliceEnabled = cfg.trafficPoliceEnabled == true,
     presetId = cfg.presetId or "nohesi_classic",
     starterVehicleEnabled = cfg.starterVehicleEnabled == true,
     starterVehicleModel = cfg.starterVehicleModel or "etkc",
@@ -1582,6 +1610,78 @@ function M.adjustTrafficSpeed(delta)
   return cfg.trafficSpeedKmh
 end
 
+function M.setTrafficAiStyle(style)
+  if style ~= "realistic" and style ~= "highway_flow" and style ~= "aggressive" then
+    return false
+  end
+
+  cfg.trafficAiStyle = style
+  cfg.presetId = "custom"
+
+  local trafficExt = getTrafficExt()
+  if state.trafficActive and trafficExt and type(trafficExt.applyTrafficVars) == "function" then
+    trafficExt.applyTrafficVars(cfg)
+  end
+
+  local styleLabels = {
+    realistic = "Realista",
+    highway_flow = "Fluido Autoestrada",
+    aggressive = "Agressivo",
+  }
+  local label = styleLabels[style] or style
+  state.statusMessage = "Perfil IA: " .. label
+  setEvent("info", "IA: " .. string.upper(label), 0)
+  logInfo("Updated traffic AI style: " .. tostring(style))
+  pushHudUpdate()
+  return cfg.trafficAiStyle
+end
+
+function M.setModernTrafficFleet(enabled)
+  local flag = (enabled == true)
+  cfg.modernTrafficFleet = flag
+  state.statusMessage = flag and "Frota Moderna ativada" or "Frota Clássica ativada"
+  setEvent("info", flag and "FROTA MODERNA ON" or "FROTA MODERNA OFF", 0)
+  logInfo("Updated modernTrafficFleet: " .. tostring(flag))
+
+  if state.trafficActive then
+    M.spawnTraffic()
+  else
+    pushHudUpdate()
+  end
+  return cfg.modernTrafficFleet
+end
+
+function M.setTrafficSignalsAndLights(enabled)
+  local flag = (enabled == true)
+  cfg.trafficSignalsAndLights = flag
+
+  local trafficExt = getTrafficExt()
+  if trafficExt and type(trafficExt.setSignalsAndLightsEnabled) == "function" then
+    trafficExt.setSignalsAndLightsEnabled(flag)
+  end
+
+  state.statusMessage = flag and "Piscas & Luzes IA ativados" or "Piscas & Luzes IA desativados"
+  setEvent("info", flag and "LUZES IA ON" or "LUZES IA OFF", 0)
+  logInfo("Updated trafficSignalsAndLights: " .. tostring(flag))
+  pushHudUpdate()
+  return cfg.trafficSignalsAndLights
+end
+
+function M.setTrafficPolice(enabled)
+  local flag = (enabled == true)
+  cfg.trafficPoliceEnabled = flag
+  state.statusMessage = flag and "Polícia IA ativada" or "Polícia IA desativada"
+  setEvent("info", flag and "POLÍCIA IA ON" or "POLÍCIA IA OFF", 0)
+  logInfo("Updated trafficPoliceEnabled: " .. tostring(flag))
+
+  if state.trafficActive then
+    M.spawnTraffic()
+  else
+    pushHudUpdate()
+  end
+  return cfg.trafficPoliceEnabled
+end
+
 function M.teleportToSpawn(zoneId)
   if #state.spawnZones == 0 then
     discoverNativeSpawnSpheres()
@@ -2112,10 +2212,10 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
   local dirX, dirY, dirZ = extractNormalizedDir(playerObj)
   local playerDirTbl = dirX and { x = dirX, y = dirY, z = dirZ } or nil
 
-  -- 6. Smart AI Traffic Supervisor (lane speed variance & highway recycling)
+  -- 6. Smart AI Traffic Supervisor (lane discipline, corridor lock, signals/lights & rolling recycling)
   local trafficExt = getTrafficExt()
   if trafficExt and type(trafficExt.update) == "function" then
-    trafficExt.update(simDt, cfg, playerObj.pos, playerDirTbl)
+    trafficExt.update(simDt, cfg, playerObj.pos, playerDirTbl, playerObj.vel)
   end
 
   if rt.trafficCheckAccum >= 1.0 then

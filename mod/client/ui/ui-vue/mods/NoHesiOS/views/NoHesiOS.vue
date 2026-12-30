@@ -341,6 +341,93 @@
             </div>
           </div>
 
+          <div class="nh-surface-card nh-ai-rules-card">
+            <div class="nh-ai-rules-head">
+              <div class="nh-ai-rules-title-wrap">
+                <span class="nh-ai-accent-bar" aria-hidden="true" />
+                <div>
+                  <span class="nh-kicker">REGRAS &amp; COMPORTAMENTO DA IA</span>
+                  <h3>Condução Inteligente da Autoestrada</h3>
+                </div>
+              </div>
+              <span class="nh-ai-style-badge">{{ currentAiStyleLabel }}</span>
+            </div>
+
+            <div class="nh-ai-style-block">
+              <span class="nh-field-label">PERFIL DE CONDUÇÃO IA</span>
+              <div class="nh-ai-seg-grid" role="radiogroup" aria-label="Perfil de Condução IA">
+                <button
+                  v-for="style in TRAFFIC_AI_STYLES"
+                  :key="style.id"
+                  type="button"
+                  role="radio"
+                  :aria-checked="nohesi.trafficAiStyle === style.id"
+                  class="nh-ai-seg-btn"
+                  :class="{ 'is-active': nohesi.trafficAiStyle === style.id }"
+                  @click="setTrafficAiStyle(style)"
+                >
+                  <span class="nh-ai-seg-title">{{ style.label }}</span>
+                  <span class="nh-ai-seg-desc">{{ style.desc }}</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="nh-ai-toggle-grid">
+              <button
+                type="button"
+                role="switch"
+                :aria-checked="nohesi.modernTrafficFleet"
+                :disabled="updatingFleet"
+                class="nh-ai-toggle-card"
+                :class="{ 'is-on': nohesi.modernTrafficFleet }"
+                @click="toggleModernTrafficFleet"
+              >
+                <div class="nh-ai-toggle-top">
+                  <strong>Frota Moderna</strong>
+                  <span class="nh-ai-state-pill" :class="{ 'is-on': nohesi.modernTrafficFleet }">
+                    {{ nohesi.modernTrafficFleet ? "ON" : "OFF" }}
+                  </span>
+                </div>
+                <p>Carros modernos de autoestrada (sem clássicos dos anos 60)</p>
+              </button>
+
+              <button
+                type="button"
+                role="switch"
+                :aria-checked="nohesi.trafficSignalsAndLights"
+                class="nh-ai-toggle-card"
+                :class="{ 'is-on': nohesi.trafficSignalsAndLights }"
+                @click="toggleTrafficSignalsAndLights"
+              >
+                <div class="nh-ai-toggle-top">
+                  <strong>Piscas &amp; Luzes IA</strong>
+                  <span class="nh-ai-state-pill" :class="{ 'is-on': nohesi.trafficSignalsAndLights }">
+                    {{ nohesi.trafficSignalsAndLights ? "ON" : "OFF" }}
+                  </span>
+                </div>
+                <p>Piscas, 4 piscas em travagem/acidente e faróis automáticos</p>
+              </button>
+
+              <button
+                type="button"
+                role="switch"
+                :aria-checked="nohesi.trafficPoliceEnabled"
+                :disabled="updatingPolice"
+                class="nh-ai-toggle-card nh-ai-police-card"
+                :class="{ 'is-on': nohesi.trafficPoliceEnabled }"
+                @click="toggleTrafficPolice"
+              >
+                <div class="nh-ai-toggle-top">
+                  <strong>Polícia IA</strong>
+                  <span class="nh-ai-state-pill" :class="{ 'is-on': nohesi.trafficPoliceEnabled }">
+                    {{ nohesi.trafficPoliceEnabled ? "ON" : "OFF" }}
+                  </span>
+                </div>
+                <p>Patrulhas modernas e perseguições opcionais</p>
+              </button>
+            </div>
+          </div>
+
           <div class="nh-action-row">
             <button type="button" class="nh-primary-btn" @click="spawnTraffic">
               Gerar Tráfego
@@ -719,6 +806,7 @@ const TRAFFIC_PRESETS = [
     tag: "FLUIDO",
     cars: 8,
     speed: 90,
+    aiStyle: "realistic",
     desc: "Tráfego leve para condução noturna sem pressão. Batidas não apagam o combo.",
   },
   {
@@ -727,6 +815,7 @@ const TRAFFIC_PRESETS = [
     tag: "EQUILIBRADO",
     cars: 12,
     speed: 110,
+    aiStyle: "highway_flow",
     desc: "Ritmo clássico de autoestrada para ultrapassagens limpas em velocidade.",
   },
   {
@@ -735,6 +824,7 @@ const TRAFFIC_PRESETS = [
     tag: "DENSO",
     cars: 18,
     speed: 135,
+    aiStyle: "highway_flow",
     desc: "Espaços curtos, velocidades elevadas e margem mínima de erro.",
   },
   {
@@ -743,7 +833,26 @@ const TRAFFIC_PRESETS = [
     tag: "EXTREMO",
     cars: 20,
     speed: 150,
+    aiStyle: "aggressive",
     desc: "Tráfego agressivo e imprevisível. Máximo risco e intensidade.",
+  },
+]
+
+const TRAFFIC_AI_STYLES = [
+  {
+    id: "realistic",
+    label: "Realista",
+    desc: "Faixas rigorosas, semáforos e limites",
+  },
+  {
+    id: "highway_flow",
+    label: "Fluido Autoestrada",
+    desc: "Fluxo rápido e previsível na Shutoko",
+  },
+  {
+    id: "aggressive",
+    label: "Agressivo",
+    desc: "Mais velocidade e trocas de faixa sinalizadas",
   },
 ]
 
@@ -806,6 +915,10 @@ const nohesi = ref({
   trafficCount: 0,
   configuredTrafficCount: 12,
   trafficSpeedKmh: 110,
+  trafficAiStyle: "highway_flow",
+  modernTrafficFleet: true,
+  trafficSignalsAndLights: true,
+  trafficPoliceEnabled: false,
   presetId: "nohesi_classic",
   activeSpawnZoneId: "default",
   isMultiplayer: false,
@@ -841,6 +954,10 @@ const carConfigs = ref([])
 const visibleConfigLimit = ref(INITIAL_VISIBLE_CONFIGS)
 const loadingConfigs = ref(false)
 const spawningVehicle = ref(false)
+const updatingAiStyle = ref(false)
+const updatingFleet = ref(false)
+const updatingSignals = ref(false)
+const updatingPolice = ref(false)
 
 // Toast state
 const toast = ref({ visible: false, kind: "info", text: "" })
@@ -884,6 +1001,11 @@ const fpsColorClass = computed(() => {
 const currentPresetLabel = computed(() => {
   const found = TRAFFIC_PRESETS.find(p => p.id === nohesi.value.presetId)
   return found ? found.title : nohesi.value.presetId
+})
+
+const currentAiStyleLabel = computed(() => {
+  const found = TRAFFIC_AI_STYLES.find(s => s.id === nohesi.value.trafficAiStyle)
+  return found ? found.label : "Fluido Autoestrada"
 })
 
 const formattedClock = computed(() => {
@@ -978,6 +1100,18 @@ function applyNoHesiPayload(data, options = {}) {
   state.trafficCount = Math.floor(Number(data.trafficCount) || 0)
   state.configuredTrafficCount = Math.floor(Number(data.configuredTrafficCount) || 12)
   state.trafficSpeedKmh = Math.floor(Number(data.trafficSpeedKmh) || 110)
+  if (!updatingAiStyle.value && typeof data.trafficAiStyle === "string" && data.trafficAiStyle) {
+    state.trafficAiStyle = data.trafficAiStyle
+  }
+  if (!updatingFleet.value && data.modernTrafficFleet !== undefined) {
+    state.modernTrafficFleet = data.modernTrafficFleet !== false
+  }
+  if (!updatingSignals.value && data.trafficSignalsAndLights !== undefined) {
+    state.trafficSignalsAndLights = data.trafficSignalsAndLights !== false
+  }
+  if (!updatingPolice.value && data.trafficPoliceEnabled !== undefined) {
+    state.trafficPoliceEnabled = !!data.trafficPoliceEnabled
+  }
   state.presetId = data.presetId || "nohesi_classic"
   state.activeSpawnZoneId = data.activeSpawnZoneId || "default"
   state.isMultiplayer = !!data.isMultiplayer
@@ -1234,12 +1368,112 @@ async function toggleHazards() {
 
 // Traffic
 async function applyPreset(presetId, title) {
+  const prevPresetId = nohesi.value.presetId
+  const prevAiStyle = nohesi.value.trafficAiStyle
+  const preset = TRAFFIC_PRESETS.find(p => p.id === presetId)
   nohesi.value.presetId = presetId
+  if (preset?.aiStyle) {
+    nohesi.value.trafficAiStyle = preset.aiStyle
+  }
   try {
     await nohesiMain.applyPreset(presetId)
     showToast(`Preset aplicado: ${title}`, "success")
   } catch (err) {
+    nohesi.value.presetId = prevPresetId
+    nohesi.value.trafficAiStyle = prevAiStyle
     showToast("Não foi possível aplicar o preset.", "error")
+  }
+}
+
+async function setTrafficAiStyle(style) {
+  if (!style || updatingAiStyle.value || nohesi.value.trafficAiStyle === style.id) return
+  const prev = nohesi.value.trafficAiStyle
+  nohesi.value.trafficAiStyle = style.id
+  updatingAiStyle.value = true
+  try {
+    await nohesiMain.setTrafficAiStyle(style.id)
+    showToast(`Perfil IA: ${style.label}`, "success")
+  } catch (err) {
+    nohesi.value.trafficAiStyle = prev
+    showToast("Não foi possível alterar o perfil da IA.", "error")
+  } finally {
+    updatingAiStyle.value = false
+  }
+}
+
+async function toggleModernTrafficFleet() {
+  if (updatingFleet.value) return
+  const prev = nohesi.value.modernTrafficFleet
+  const next = !prev
+  const wasActive = nohesi.value.trafficActive
+  nohesi.value.modernTrafficFleet = next
+  updatingFleet.value = true
+  if (wasActive) {
+    showToast(
+      next
+        ? "Frota Moderna ativada — a atualizar tráfego..."
+        : "Frota Moderna desativada — a atualizar tráfego...",
+      "info"
+    )
+  }
+  try {
+    await nohesiMain.setModernTrafficFleet(next)
+    if (!wasActive) {
+      showToast(next ? "Frota Moderna ativada" : "Frota Moderna desativada", next ? "success" : "info")
+    }
+  } catch (err) {
+    nohesi.value.modernTrafficFleet = prev
+    showToast("Não foi possível atualizar a Frota Moderna.", "error")
+  } finally {
+    updatingFleet.value = false
+  }
+}
+
+async function toggleTrafficSignalsAndLights() {
+  if (updatingSignals.value) return
+  const prev = nohesi.value.trafficSignalsAndLights
+  const next = !prev
+  nohesi.value.trafficSignalsAndLights = next
+  updatingSignals.value = true
+  try {
+    await nohesiMain.setTrafficSignalsAndLights(next)
+    showToast(
+      next ? "Piscas & Luzes IA ativados" : "Piscas & Luzes IA desativados",
+      next ? "success" : "info"
+    )
+  } catch (err) {
+    nohesi.value.trafficSignalsAndLights = prev
+    showToast("Não foi possível atualizar Piscas & Luzes IA.", "error")
+  } finally {
+    updatingSignals.value = false
+  }
+}
+
+async function toggleTrafficPolice() {
+  if (updatingPolice.value) return
+  const prev = nohesi.value.trafficPoliceEnabled
+  const next = !prev
+  const wasActive = nohesi.value.trafficActive
+  nohesi.value.trafficPoliceEnabled = next
+  updatingPolice.value = true
+  if (wasActive) {
+    showToast(
+      next
+        ? "Polícia IA ativada — a atualizar tráfego..."
+        : "Polícia IA desativada — a atualizar tráfego...",
+      "info"
+    )
+  }
+  try {
+    await nohesiMain.setTrafficPolice(next)
+    if (!wasActive) {
+      showToast(next ? "Polícia IA ativada" : "Polícia IA desativada", next ? "success" : "info")
+    }
+  } catch (err) {
+    nohesi.value.trafficPoliceEnabled = prev
+    showToast("Não foi possível atualizar a Polícia IA.", "error")
+  } finally {
+    updatingPolice.value = false
   }
 }
 
@@ -2439,6 +2673,197 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+/* Regras & Comportamento da IA */
+.nh-ai-rules-card {
+  gap: 12px;
+  padding: 14px 16px;
+}
+
+.nh-ai-rules-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.nh-ai-rules-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.nh-ai-accent-bar {
+  width: 2px;
+  height: 28px;
+  background: #e11d48;
+  border-radius: 1px;
+  flex-shrink: 0;
+}
+
+.nh-ai-rules-head h3 {
+  margin: 1px 0 0;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: #ffffff;
+  letter-spacing: -0.01em;
+}
+
+.nh-ai-style-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 3px 9px;
+  border-radius: 5px;
+  background: #141821;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #cbd5e1;
+  flex-shrink: 0;
+}
+
+.nh-ai-style-block {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.nh-ai-seg-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  border-radius: 8px;
+  background: #0d1015;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.nh-ai-seg-btn {
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #cbd5e1;
+  padding: 8px 11px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.nh-ai-seg-btn:hover {
+  background: #141821;
+  color: #ffffff;
+}
+
+.nh-ai-seg-btn.is-active {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #090b0e;
+}
+
+.nh-ai-seg-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: inherit;
+  line-height: 1.25;
+}
+
+.nh-ai-seg-desc {
+  font-size: 11px;
+  line-height: 1.3;
+  color: #64748b;
+}
+
+.nh-ai-seg-btn:hover .nh-ai-seg-desc {
+  color: #94a3b8;
+}
+
+.nh-ai-seg-btn.is-active .nh-ai-seg-desc {
+  color: #334155;
+}
+
+.nh-ai-toggle-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.nh-ai-toggle-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-top: 2px solid transparent;
+  background: #0d1015;
+  color: #f4f6f8;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, opacity 0.14s ease;
+}
+
+.nh-ai-toggle-card:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.28);
+  background: #141821;
+}
+
+.nh-ai-toggle-card.is-on {
+  border-color: rgba(255, 255, 255, 0.26);
+  background: #141821;
+}
+
+.nh-ai-police-card.is-on {
+  border-color: rgba(225, 29, 72, 0.45);
+  border-top-color: #e11d48;
+}
+
+.nh-ai-toggle-card:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.nh-ai-toggle-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nh-ai-toggle-top strong {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #f4f6f8;
+}
+
+.nh-ai-state-pill {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #151a24;
+  color: #64748b;
+  flex-shrink: 0;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.nh-ai-state-pill.is-on {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #090b0e;
+}
+
+.nh-ai-toggle-card p {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: #94a3b8;
 }
 
 /* ==================== TAB 3: AMBIENTE ==================== */
