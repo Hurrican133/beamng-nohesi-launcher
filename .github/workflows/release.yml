@@ -1,0 +1,96 @@
+name: Release BeamNG NoHesi Launcher
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag de release opcional (ex: v1.0.1). Se vazio, usa v<versao> do launcher/package.json.'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+          cache-dependency-path: launcher/package-lock.json
+
+      - name: Install launcher dependencies
+        working-directory: launcher
+        run: npm ci
+
+      - name: Build launcher (Electron + Renderer)
+        working-directory: launcher
+        run: npm run build
+
+      - name: Generate standalone dist-mod/NoHesi.zip
+        shell: pwsh
+        run: |
+          node -e "
+            const fs = require('fs');
+            const path = require('path');
+            const { buildClientModZip } = require('./launcher/dist-electron/electron/services/modSync.js');
+            const { DEFAULT_NOHESI_SETTINGS } = require('./launcher/dist-electron/electron/store.js');
+            const clientDir = path.resolve('mod/client');
+            const outDir = path.resolve('dist-mod');
+            fs.mkdirSync(outDir, { recursive: true });
+            const zipBuf = buildClientModZip(clientDir, DEFAULT_NOHESI_SETTINGS);
+            const outPath = path.join(outDir, 'NoHesi.zip');
+            fs.writeFileSync(outPath, zipBuf);
+            console.log('Generated', outPath, zipBuf.length, 'bytes');
+          "
+
+      - name: Package Windows NSIS & Portable installers
+        working-directory: launcher
+        run: npx electron-builder --win --publish never
+
+      - name: Resolve release tag name
+        id: release_meta
+        shell: pwsh
+        run: |
+          $tag = ""
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $tag = "${{ github.ref_name }}"
+          } elseif ("${{ inputs.tag }}" -ne "") {
+            $tag = "${{ inputs.tag }}"
+          } else {
+            $ver = node -p "require('./launcher/package.json').version"
+            $tag = "v$ver"
+          }
+          if (-not $tag.StartsWith("v")) {
+            $tag = "v$tag"
+          }
+          Write-Output "tag_name=$tag" >> $env:GITHUB_OUTPUT
+          Write-Host "Release tag: $tag"
+
+      - name: List generated release artifacts
+        shell: pwsh
+        run: |
+          Get-ChildItem -Path release -ErrorAction SilentlyContinue | Format-Table Name, Length
+          Get-ChildItem -Path dist-mod -ErrorAction SilentlyContinue | Format-Table Name, Length
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release_meta.outputs.tag_name }}
+          name: BeamNG NoHesi Launcher ${{ steps.release_meta.outputs.tag_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: false
+          files: |
+            release/*.exe
+            release/*.blockmap
+            dist-mod/NoHesi.zip

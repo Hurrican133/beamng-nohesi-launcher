@@ -1,0 +1,9 @@
+node_modules/
+launcher/node_modules/
+launcher/dist/
+launcher/dist-electron/
+release/
+dist-mod/
+*.log
+.DS_Store
+Thumbs.db

@@ -1,0 +1,13 @@
+{
+  "mapId": "west_coast_usa",
+  "customMapPath": "",
+  "trafficCount": 12,
+  "trafficSpeedKmh": 110,
+  "trafficRisk": 0.6,
+  "trafficAiMode": "traffic",
+  "minScoreSpeedKmh": 80,
+  "nearMissDistanceM": 2.6,
+  "closeCallDistanceM": 1.6,
+  "multiplierDecaySec": 5.0,
+  "crashResetsCombo": true
+}

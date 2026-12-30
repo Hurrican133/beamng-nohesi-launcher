@@ -1,0 +1,17 @@
+{
+  "name": "NoHesi HUD",
+  "author": "NoHesi",
+  "version": "1.0",
+  "description": "NoHesi Score, Multiplier, Near-Miss & Leaderboard HUD",
+  "directive": "noHesiHud",
+  "domElement": "<no-hesi-hud></no-hesi-hud>",
+  "types": [
+    "ui.apps.categories.gameplay"
+  ],
+  "css": {
+    "width": "390px",
+    "height": "270px",
+    "top": "30px",
+    "right": "30px"
+  }
+}

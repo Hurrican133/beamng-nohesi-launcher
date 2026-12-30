@@ -1,0 +1,123 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type {
+  ActionResult,
+  AppPaths,
+  DetectionResult,
+  DownloadBeamMPServerResult,
+  DownloadProgress,
+  LaunchBeamMPResult,
+  LogEntry,
+  ModSyncResult,
+  ModSyncStatus,
+  NearMissEvent,
+  NoHesiAPI,
+  NoHesiSettings,
+  PersistedAppConfig,
+  RecentServer,
+  ServerConfig,
+  ServerState,
+  SetUpdateRepoResult,
+  UpdateState,
+} from '../src/types/ipc';
+
+const api: NoHesiAPI = {
+  config: {
+    get: (): Promise<PersistedAppConfig> => ipcRenderer.invoke('config:get'),
+    savePaths: (paths: AppPaths): Promise<PersistedAppConfig> =>
+      ipcRenderer.invoke('config:savePaths', paths),
+    saveServerConfig: (cfg: ServerConfig): Promise<PersistedAppConfig> =>
+      ipcRenderer.invoke('config:saveServerConfig', cfg),
+    saveNoHesiSettings: (settings: NoHesiSettings): Promise<PersistedAppConfig> =>
+      ipcRenderer.invoke('config:saveNoHesiSettings', settings),
+    saveRecentServers: (servers: RecentServer[]): Promise<PersistedAppConfig> =>
+      ipcRenderer.invoke('config:saveRecentServers', servers),
+  },
+  setup: {
+    autoDetect: (): Promise<{ paths: AppPaths; status: DetectionResult }> =>
+      ipcRenderer.invoke('setup:autoDetect'),
+    checkPaths: (paths: AppPaths): Promise<DetectionResult> =>
+      ipcRenderer.invoke('setup:checkPaths', paths),
+    browsePath: (kind: 'file' | 'folder', title?: string): Promise<string | null> =>
+      ipcRenderer.invoke('setup:browsePath', kind, title),
+    downloadBeamMPServer: (): Promise<DownloadBeamMPServerResult> =>
+      ipcRenderer.invoke('setup:downloadBeamMPServer'),
+    onDownloadProgress: (cb: (progress: DownloadProgress) => void): (() => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, progress: DownloadProgress) =>
+        cb(progress);
+      ipcRenderer.on('setup:downloadProgress', listener);
+      return () => {
+        ipcRenderer.removeListener('setup:downloadProgress', listener);
+      };
+    },
+  },
+  mod: {
+    getStatus: (): Promise<ModSyncStatus> => ipcRenderer.invoke('mod:getStatus'),
+    syncAll: (): Promise<ModSyncResult> => ipcRenderer.invoke('mod:syncAll'),
+  },
+  server: {
+    getState: (): Promise<ServerState> => ipcRenderer.invoke('server:getState'),
+    getLogs: (): Promise<LogEntry[]> => ipcRenderer.invoke('server:getLogs'),
+    start: (): Promise<ActionResult> => ipcRenderer.invoke('server:start'),
+    stop: (): Promise<ActionResult> => ipcRenderer.invoke('server:stop'),
+    restart: (): Promise<ActionResult> => ipcRenderer.invoke('server:restart'),
+    sendCommand: (cmd: string): Promise<ActionResult> =>
+      ipcRenderer.invoke('server:sendCommand', cmd),
+    onStateChanged: (cb: (state: ServerState) => void): (() => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, state: ServerState) => cb(state);
+      ipcRenderer.on('server:stateChanged', listener);
+      return () => {
+        ipcRenderer.removeListener('server:stateChanged', listener);
+      };
+    },
+    onLog: (cb: (entry: LogEntry) => void): (() => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, entry: LogEntry) => cb(entry);
+      ipcRenderer.on('server:log', listener);
+      return () => {
+        ipcRenderer.removeListener('server:log', listener);
+      };
+    },
+    onNearMiss: (cb: (ev: NearMissEvent) => void): (() => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, ev: NearMissEvent) => cb(ev);
+      ipcRenderer.on('server:nearMiss', listener);
+      return () => {
+        ipcRenderer.removeListener('server:nearMiss', listener);
+      };
+    },
+  },
+  game: {
+    launchBeamMP: (connectAddress?: string): Promise<LaunchBeamMPResult> =>
+      ipcRenderer.invoke('game:launchBeamMP', connectAddress),
+    launchSolo: (): Promise<ActionResult> => ipcRenderer.invoke('game:launchSolo'),
+    getLanIp: (): Promise<string> => ipcRenderer.invoke('game:getLanIp'),
+  },
+  updater: {
+    getState: (): Promise<UpdateState> => ipcRenderer.invoke('updater:getState'),
+    setRepo: (repo: string): Promise<SetUpdateRepoResult> =>
+      ipcRenderer.invoke('updater:setRepo', repo),
+    check: (): Promise<UpdateState> => ipcRenderer.invoke('updater:check'),
+    download: (): Promise<ActionResult> => ipcRenderer.invoke('updater:download'),
+    installAndRestart: (): Promise<ActionResult> =>
+      ipcRenderer.invoke('updater:installAndRestart'),
+    onStateChanged: (cb: (state: UpdateState) => void): (() => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, state: UpdateState) => cb(state);
+      ipcRenderer.on('updater:stateChanged', listener);
+      return () => {
+        ipcRenderer.removeListener('updater:stateChanged', listener);
+      };
+    },
+  },
+  util: {
+    copyText: (text: string): Promise<void> => ipcRenderer.invoke('util:copyText', text),
+    openExternal: (url: string): Promise<ActionResult> =>
+      ipcRenderer.invoke('util:openExternal', url),
+    openPath: (targetPath: string): Promise<ActionResult> =>
+      ipcRenderer.invoke('util:openPath', targetPath),
+  },
+  window: {
+    minimize: (): Promise<void> => ipcRenderer.invoke('window:minimize'),
+    maximizeToggle: (): Promise<void> => ipcRenderer.invoke('window:maximizeToggle'),
+    close: (): Promise<void> => ipcRenderer.invoke('window:close'),
+  },
+};
+
+contextBridge.exposeInMainWorld('nohesi', api);

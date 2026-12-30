@@ -1,0 +1,34 @@
+appId: com.nohesi.beamng.launcher
+productName: BeamNG NoHesi Launcher
+copyright: Copyright © 2026 BeamNG NoHesi
+directories:
+  output: ../release
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - build/icon.ico
+  - build/icon.png
+  - package.json
+extraResources:
+  - from: ../mod
+    to: mod
+    filter:
+      - "**/*"
+win:
+  icon: build/icon.ico
+  signAndEditExecutable: false
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: BeamNG NoHesi Launcher
+portable:
+  artifactName: BeamNG-NoHesi-Launcher-${version}-Portable.exe

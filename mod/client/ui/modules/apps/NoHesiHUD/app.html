@@ -1,0 +1,462 @@
+<div class="nohesi-hud" ng-class="{'is-paused': !state.active}">
+  <style>
+    .nohesi-hud {
+      width: 100%;
+      height: 100%;
+      box-sizing: border-box;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: linear-gradient(155deg, rgba(11, 13, 18, 0.90) 0%, rgba(18, 22, 31, 0.86) 100%);
+      border: 1px solid rgba(36, 44, 61, 0.95);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+      color: #E8EEF8;
+      font-family: 'Segoe UI', Roboto, Arial, sans-serif;
+      user-select: none;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .nohesi-hud.is-paused {
+      border-color: rgba(255, 184, 0, 0.45);
+    }
+
+    .nohesi-hud .nh-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    }
+
+    .nohesi-hud .nh-brand {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 1.4px;
+      color: #00E5FF;
+      text-transform: uppercase;
+    }
+
+    .nohesi-hud .nh-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #00E5FF;
+      box-shadow: 0 0 8px #00E5FF;
+    }
+
+    .nohesi-hud.is-paused .nh-dot {
+      background: #FFB800;
+      box-shadow: 0 0 6px #FFB800;
+    }
+
+    .nohesi-hud .nh-pill {
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.6px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: rgba(0, 229, 255, 0.14);
+      border: 1px solid rgba(0, 229, 255, 0.35);
+      color: #7DF3FF;
+    }
+
+    .nohesi-hud .nh-header-stats {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .nohesi-hud .nh-best {
+      font-size: 10px;
+      color: #8D9BB3;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+
+    .nohesi-hud .nh-best strong {
+      color: #D6E1F5;
+      font-size: 11px;
+      margin-left: 3px;
+    }
+
+    .nohesi-hud .nh-speed {
+      font-size: 13px;
+      font-weight: 800;
+      color: #FFFFFF;
+      font-family: Consolas, 'Courier New', monospace;
+    }
+
+    .nohesi-hud .nh-speed.is-fast {
+      color: #00E5FF;
+    }
+
+    .nohesi-hud .nh-speed span {
+      font-size: 9px;
+      font-weight: 600;
+      color: #7C8BA6;
+      margin-left: 2px;
+    }
+
+    .nohesi-hud .nh-score-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 6px;
+    }
+
+    .nohesi-hud .nh-score-block {
+      display: flex;
+      flex-direction: column;
+      line-height: 1.05;
+    }
+
+    .nohesi-hud .nh-score-label {
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 1px;
+      color: #7C8BA6;
+      text-transform: uppercase;
+    }
+
+    .nohesi-hud .nh-score-value {
+      font-size: 30px;
+      font-weight: 900;
+      letter-spacing: -0.5px;
+      color: #FFFFFF;
+      font-variant-numeric: tabular-nums;
+      font-family: Consolas, 'Courier New', monospace;
+      text-shadow: 0 2px 12px rgba(0, 229, 255, 0.25);
+    }
+
+    .nohesi-hud .nh-mult-badge {
+      padding: 4px 10px;
+      border-radius: 7px;
+      font-size: 19px;
+      font-weight: 900;
+      font-family: Consolas, 'Courier New', monospace;
+      font-variant-numeric: tabular-nums;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(25, 31, 44, 0.9);
+      color: #9FB0CC;
+      transition: transform 0.15s ease, color 0.2s ease, border-color 0.2s ease;
+    }
+
+    .nohesi-hud .nh-mult-badge.tier-low {
+      color: #00E5FF;
+      border-color: rgba(0, 229, 255, 0.55);
+      background: rgba(0, 229, 255, 0.12);
+      box-shadow: 0 0 12px rgba(0, 229, 255, 0.22);
+    }
+
+    .nohesi-hud .nh-mult-badge.tier-mid {
+      color: #FFB800;
+      border-color: rgba(255, 184, 0, 0.65);
+      background: rgba(255, 184, 0, 0.14);
+      box-shadow: 0 0 14px rgba(255, 184, 0, 0.26);
+    }
+
+    .nohesi-hud .nh-mult-badge.tier-max {
+      color: #FF2E55;
+      border-color: rgba(255, 46, 85, 0.75);
+      background: rgba(255, 46, 85, 0.16);
+      box-shadow: 0 0 16px rgba(255, 46, 85, 0.35);
+      transform: scale(1.04);
+    }
+
+    .nohesi-hud .nh-combo-track {
+      width: 100%;
+      height: 5px;
+      margin-top: 5px;
+      border-radius: 99px;
+      background: rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+    }
+
+    .nohesi-hud .nh-combo-fill {
+      height: 100%;
+      border-radius: 99px;
+      background: linear-gradient(90deg, #00E5FF 0%, #33F0FF 60%, #FF2E55 100%);
+      transition: width 0.08s linear;
+    }
+
+    .nohesi-hud .nh-toast {
+      position: absolute;
+      top: 42px;
+      left: 50%;
+      transform: translateX(-50%) translateY(-6px) scale(0.95);
+      opacity: 0;
+      pointer-events: none;
+      padding: 4px 12px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.8px;
+      white-space: nowrap;
+      transition: opacity 0.18s ease, transform 0.18s ease;
+      z-index: 5;
+    }
+
+    .nohesi-hud .nh-toast.is-visible {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0) scale(1);
+    }
+
+    .nohesi-hud .nh-toast.kind-near_miss {
+      background: rgba(0, 229, 255, 0.22);
+      border: 1px solid #00E5FF;
+      color: #E0FBFF;
+      box-shadow: 0 0 14px rgba(0, 229, 255, 0.4);
+    }
+
+    .nohesi-hud .nh-toast.kind-close_call {
+      background: rgba(255, 184, 0, 0.25);
+      border: 1px solid #FFB800;
+      color: #FFF4D1;
+      box-shadow: 0 0 16px rgba(255, 184, 0, 0.45);
+    }
+
+    .nohesi-hud .nh-toast.kind-crash {
+      background: rgba(255, 46, 85, 0.28);
+      border: 1px solid #FF2E55;
+      color: #FFE0E6;
+      box-shadow: 0 0 16px rgba(255, 46, 85, 0.5);
+    }
+
+    .nohesi-hud .nh-toast.kind-info {
+      background: rgba(25, 31, 44, 0.92);
+      border: 1px solid rgba(141, 155, 179, 0.5);
+      color: #D6E1F5;
+    }
+
+    .nohesi-hud .nh-middle {
+      flex: 1;
+      margin: 6px 0;
+      padding: 5px 7px;
+      border-radius: 6px;
+      background: rgba(11, 13, 18, 0.55);
+      border: 1px solid rgba(255, 255, 255, 0.05);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+
+    .nohesi-hud .nh-lb-title {
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.9px;
+      text-transform: uppercase;
+      color: #7C8BA6;
+      margin-bottom: 3px;
+      display: flex;
+      justify-content: space-between;
+    }
+
+    .nohesi-hud .nh-lb-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10.5px;
+      line-height: 1.38;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .nohesi-hud .nh-lb-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    .nohesi-hud .nh-lb-rank {
+      width: 14px;
+      font-weight: 800;
+      color: #00E5FF;
+      font-family: Consolas, 'Courier New', monospace;
+    }
+
+    .nohesi-hud .nh-lb-name {
+      color: #DCE6F7;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 155px;
+    }
+
+    .nohesi-hud .nh-lb-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-family: Consolas, 'Courier New', monospace;
+    }
+
+    .nohesi-hud .nh-lb-mult {
+      font-size: 9.5px;
+      color: #FFB800;
+    }
+
+    .nohesi-hud .nh-lb-score {
+      font-weight: 700;
+      color: #FFFFFF;
+    }
+
+    .nohesi-hud .nh-solo-stats {
+      display: flex;
+      justify-content: space-around;
+      align-items: center;
+      gap: 8px;
+      text-align: center;
+    }
+
+    .nohesi-hud .nh-stat-box {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .nohesi-hud .nh-stat-k {
+      font-size: 9px;
+      letter-spacing: 0.6px;
+      text-transform: uppercase;
+      color: #7C8BA6;
+    }
+
+    .nohesi-hud .nh-stat-v {
+      font-size: 13px;
+      font-weight: 800;
+      color: #E8EEF8;
+      font-family: Consolas, 'Courier New', monospace;
+    }
+
+    .nohesi-hud .nh-actions {
+      display: flex;
+      gap: 5px;
+    }
+
+    .nohesi-hud .nh-btn {
+      flex: 1;
+      height: 24px;
+      border-radius: 5px;
+      border: 1px solid rgba(52, 65, 89, 0.9);
+      background: rgba(25, 31, 44, 0.92);
+      color: #D6E1F5;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.4px;
+      cursor: pointer;
+      transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+      padding: 0 4px;
+      text-transform: uppercase;
+    }
+
+    .nohesi-hud .nh-btn:hover {
+      background: rgba(0, 229, 255, 0.16);
+      border-color: rgba(0, 229, 255, 0.6);
+      color: #FFFFFF;
+    }
+
+    .nohesi-hud .nh-btn.btn-primary {
+      border-color: rgba(0, 229, 255, 0.55);
+      color: #00E5FF;
+    }
+
+    .nohesi-hud .nh-btn.btn-danger:hover {
+      background: rgba(255, 46, 85, 0.18);
+      border-color: rgba(255, 46, 85, 0.65);
+      color: #FF8AA0;
+    }
+  </style>
+
+  <!-- Floating Event Toast -->
+  <div class="nh-toast" ng-class="{'is-visible': toast.visible, 'kind-near_miss': toast.kind === 'near_miss', 'kind-close_call': toast.kind === 'close_call', 'kind-crash': toast.kind === 'crash', 'kind-info': toast.kind === 'info'}">
+    <span>{{ toast.label }}</span>
+    <span ng-if="toast.points > 0"> +{{ formatNumber(toast.points) }}</span>
+  </div>
+
+  <!-- Header -->
+  <div class="nh-header">
+    <div class="nh-brand">
+      <span class="nh-dot"></span>
+      <span>NOHESI</span>
+      <span class="nh-pill">{{ state.isMultiplayer ? 'MP' : 'SOLO' }}</span>
+    </div>
+    <div class="nh-header-stats">
+      <span class="nh-best">BEST<strong>{{ formatNumber(state.bestScore) }}</strong></span>
+      <span class="nh-speed" ng-class="{'is-fast': state.speedKmh >= state.minScoreSpeedKmh}">
+        {{ state.speedKmh }}<span>KM/H</span>
+      </span>
+    </div>
+  </div>
+
+  <!-- Score & Multiplier -->
+  <div>
+    <div class="nh-score-row">
+      <div class="nh-score-block">
+        <span class="nh-score-label">{{ state.active ? 'SCORE' : 'PAUSED' }}</span>
+        <span class="nh-score-value">{{ formatNumber(state.score) }}</span>
+      </div>
+      <div class="nh-mult-badge" ng-class="getMultTier()">
+        {{ formatMult(state.multiplier) }}
+      </div>
+    </div>
+    <div class="nh-combo-track">
+      <div class="nh-combo-fill" ng-style="{ width: state.comboPct + '%' }"></div>
+    </div>
+  </div>
+
+  <!-- Leaderboard (MP) or Run Telemetry (Solo) -->
+  <div class="nh-middle">
+    <div ng-if="topLeaderboard.length > 0">
+      <div class="nh-lb-title">
+        <span>TOP 5 LEADERBOARD</span>
+        <span>{{ state.nearMisses }} NM</span>
+      </div>
+      <div class="nh-lb-row" ng-repeat="entry in topLeaderboard track by $index">
+        <div class="nh-lb-left">
+          <span class="nh-lb-rank">#{{ $index + 1 }}</span>
+          <span class="nh-lb-name">{{ entry.name }}</span>
+        </div>
+        <div class="nh-lb-right">
+          <span class="nh-lb-mult">{{ formatMult(entry.multiplier) }}</span>
+          <span class="nh-lb-score">{{ formatNumber(entry.bestScore || entry.score) }}</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="nh-solo-stats" ng-if="topLeaderboard.length === 0">
+      <div class="nh-stat-box">
+        <span class="nh-stat-k">Near Miss</span>
+        <span class="nh-stat-v">{{ state.nearMisses }}</span>
+      </div>
+      <div class="nh-stat-box">
+        <span class="nh-stat-k">Close Call</span>
+        <span class="nh-stat-v">{{ state.closeCalls }}</span>
+      </div>
+      <div class="nh-stat-box">
+        <span class="nh-stat-k">Traffic</span>
+        <span class="nh-stat-v">{{ state.trafficActive ? state.trafficCount : 'OFF' }}</span>
+      </div>
+      <div class="nh-stat-box">
+        <span class="nh-stat-k">Min Speed</span>
+        <span class="nh-stat-v">{{ state.minScoreSpeedKmh }}</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Controls -->
+  <div class="nh-actions">
+    <button type="button" class="nh-btn btn-primary" ng-click="spawnTraffic()">Traffic</button>
+    <button type="button" class="nh-btn btn-danger" ng-click="clearTraffic()">Clear</button>
+    <button type="button" class="nh-btn" ng-click="resetRun()">Reset</button>
+    <button type="button" class="nh-btn" ng-click="toggleActive()">{{ state.active ? 'Pause' : 'Resume' }}</button>
+  </div>
+</div>

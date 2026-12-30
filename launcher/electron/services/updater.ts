@@ -1,0 +1,795 @@
+import { spawn } from 'child_process';
+import { EventEmitter } from 'events';
+import fs from 'fs';
+import http from 'http';
+import https from 'https';
+import os from 'os';
+import path from 'path';
+import type { ActionResult, SetUpdateRepoResult, UpdateState } from '../../src/types/ipc';
+
+const USER_AGENT = 'BeamNG-NoHesi-Launcher';
+const MAX_REDIRECTS = 10;
+const REQUEST_TIMEOUT_MS = 30_000;
+const MIN_VALID_EXE_BYTES = 50 * 1024;
+const SLUG_RE = /^[A-Za-z0-9_.-]+$/;
+
+export interface ReleaseAsset {
+  name: string;
+  browser_download_url: string;
+  size?: number;
+}
+
+interface GitHubReleaseResponse {
+  tag_name?: string;
+  body?: string;
+  html_url?: string;
+  assets?: Array<{
+    name?: string;
+    browser_download_url?: string;
+    size?: number;
+  }>;
+}
+
+/**
+ * Strips leading `v`/`V` and compares numeric `major.minor.patch`.
+ * Returns `-1` if a < b, `0` if equal, `1` if a > b.
+ */
+export function compareSemver(a: string, b: string): number {
+  const parseParts = (raw: string): [number, number, number] => {
+    const cleaned = String(raw ?? '')
+      .trim()
+      .replace(/^v/i, '')
+      .split(/[+-]/)[0];
+    const segments = cleaned.split('.');
+    const major = Number.parseInt(segments[0] ?? '0', 10);
+    const minor = Number.parseInt(segments[1] ?? '0', 10);
+    const patch = Number.parseInt(segments[2] ?? '0', 10);
+    return [
+      Number.isFinite(major) && major >= 0 ? major : 0,
+      Number.isFinite(minor) && minor >= 0 ? minor : 0,
+      Number.isFinite(patch) && patch >= 0 ? patch : 0,
+    ];
+  };
+
+  const [aMaj, aMin, aPat] = parseParts(a);
+  const [bMaj, bMin, bPat] = parseParts(b);
+
+  if (aMaj !== bMaj) return aMaj > bMaj ? 1 : -1;
+  if (aMin !== bMin) return aMin > bMin ? 1 : -1;
+  if (aPat !== bPat) return aPat > bPat ? 1 : -1;
+  return 0;
+}
+
+function isValidSlugSegment(segment: string): boolean {
+  if (!segment || segment === '.' || segment === '..') return false;
+  return SLUG_RE.test(segment);
+}
+
+/**
+ * Accepts `owner/repo` or `https://github.com/owner/repo(.git)?` (also supports
+ * `http://`, `www.github.com`, trailing slash, or `git@github.com:owner/repo.git`).
+ * Returns normalized `owner/repo` or `null` if invalid.
+ */
+export function normalizeGitHubRepo(input: string): string | null {
+  if (typeof input !== 'string') return null;
+  let trimmed = input.trim();
+  if (!trimmed) return null;
+
+  // Strip trailing slashes
+  trimmed = trimmed.replace(/\/+$/, '');
+
+  // Handle SSH form: git@github.com:owner/repo(.git)?
+  const sshMatch = trimmed.match(/^git@github\.com:([^/]+)\/([^/]+)$/i);
+  if (sshMatch) {
+    const owner = sshMatch[1];
+    const repo = sshMatch[2].replace(/\.git$/i, '');
+    return isValidSlugSegment(owner) && isValidSlugSegment(repo) ? `${owner}/${repo}` : null;
+  }
+
+  // Handle full URL form
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const host = parsed.hostname.toLowerCase();
+      if (host !== 'github.com' && host !== 'www.github.com') {
+        return null;
+      }
+      const parts = parsed.pathname.replace(/^\/+|\/+$/g, '').split('/');
+      if (parts.length !== 2) return null;
+      const owner = parts[0];
+      const repo = parts[1].replace(/\.git$/i, '');
+      return isValidSlugSegment(owner) && isValidSlugSegment(repo) ? `${owner}/${repo}` : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // Handle bare github.com/owner/repo
+  if (/^(www\.)?github\.com\//i.test(trimmed)) {
+    const rest = trimmed.replace(/^(www\.)?github\.com\//i, '');
+    const parts = rest.split('/');
+    if (parts.length !== 2) return null;
+    const owner = parts[0];
+    const repo = parts[1].replace(/\.git$/i, '');
+    return isValidSlugSegment(owner) && isValidSlugSegment(repo) ? `${owner}/${repo}` : null;
+  }
+
+  // Handle owner/repo(.git)?
+  const parts = trimmed.split('/');
+  if (parts.length !== 2) return null;
+  const owner = parts[0];
+  const repo = parts[1].replace(/\.git$/i, '');
+  return isValidSlugSegment(owner) && isValidSlugSegment(repo) ? `${owner}/${repo}` : null;
+}
+
+/**
+ * Selects the best Windows `.exe` release asset:
+ * - Portable mode: prefers `*Portable*.exe`, then any non-Setup `.exe`, then any `.exe`.
+ * - NSIS installed mode: prefers `*Setup*.exe`, then any non-Portable `.exe`, then any `.exe`.
+ */
+export function selectReleaseAsset(
+  assets: ReleaseAsset[],
+  isPortable: boolean
+): ReleaseAsset | null {
+  if (!Array.isArray(assets) || assets.length === 0) return null;
+
+  const exeAssets = assets.filter(
+    (a): a is ReleaseAsset =>
+      Boolean(
+        a &&
+          typeof a.name === 'string' &&
+          typeof a.browser_download_url === 'string' &&
+          a.browser_download_url.trim().length > 0 &&
+          a.name.toLowerCase().endsWith('.exe')
+      )
+  );
+
+  if (exeAssets.length === 0) return null;
+
+  if (isPortable) {
+    const portable = exeAssets.find((a) => /portable/i.test(a.name));
+    if (portable) return portable;
+    const nonSetup = exeAssets.find((a) => !/setup/i.test(a.name));
+    return nonSetup ?? exeAssets[0];
+  }
+
+  const setup = exeAssets.find((a) => /setup/i.test(a.name));
+  if (setup) return setup;
+  const nonPortable = exeAssets.find((a) => !/portable/i.test(a.name));
+  return nonPortable ?? exeAssets[0];
+}
+
+function getElectronApp(): typeof import('electron').app | null {
+  try {
+    // Lazy require so pure helpers remain testable outside Electron runtime
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const electron = require('electron') as typeof import('electron');
+    return electron?.app ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function readLauncherPackageJson(): { version?: string; nohesiUpdateRepo?: string } {
+  const electronApp = getElectronApp();
+  const candidates: string[] = [];
+  if (electronApp?.getAppPath) {
+    candidates.push(path.join(electronApp.getAppPath(), 'package.json'));
+  }
+  candidates.push(
+    path.resolve(__dirname, '../../../package.json'),
+    path.resolve(__dirname, '../../package.json'),
+    path.resolve(process.cwd(), 'package.json')
+  );
+
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) {
+        const parsed = JSON.parse(fs.readFileSync(candidate, 'utf-8')) as {
+          version?: string;
+          nohesiUpdateRepo?: string;
+        };
+        if (parsed && typeof parsed === 'object') {
+          return parsed;
+        }
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  return {};
+}
+
+function getClientForUrl(urlStr: string): typeof https | typeof http {
+  const parsed = new URL(urlStr);
+  return parsed.protocol === 'http:' ? http : https;
+}
+
+class HttpStatusError extends Error {
+  public readonly statusCode: number;
+  constructor(statusCode: number, message: string) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+}
+
+function fetchJson<T>(urlStr: string, redirectDepth = 0): Promise<T> {
+  return new Promise((resolve, reject) => {
+    if (redirectDepth > MAX_REDIRECTS) {
+      reject(new Error('Demasiados redirecionamentos ao consultar o GitHub.'));
+      return;
+    }
+
+    const client = getClientForUrl(urlStr);
+    const req = client.get(
+      urlStr,
+      {
+        headers: {
+          'User-Agent': USER_AGENT,
+          Accept: 'application/vnd.github+json',
+        },
+        timeout: REQUEST_TIMEOUT_MS,
+      },
+      (res) => {
+        const status = res.statusCode ?? 0;
+
+        if (status >= 300 && status < 400 && res.headers.location) {
+          res.resume();
+          const nextUrl = new URL(res.headers.location, urlStr).toString();
+          fetchJson<T>(nextUrl, redirectDepth + 1).then(resolve, reject);
+          return;
+        }
+
+        if (status < 200 || status >= 300) {
+          res.resume();
+          if (status === 404) {
+            reject(new HttpStatusError(404, 'Nenhuma release publicada ainda neste repositório.'));
+            return;
+          }
+          if (status === 403 || status === 429) {
+            reject(
+              new HttpStatusError(
+                status,
+                `Limite de pedidos da API do GitHub atingido (HTTP ${status}). Tenta novamente dentro de alguns minutos.`
+              )
+            );
+            return;
+          }
+          reject(new HttpStatusError(status, `Erro ao consultar GitHub Releases (HTTP ${status}).`));
+          return;
+        }
+
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => {
+          try {
+            const raw = Buffer.concat(chunks).toString('utf-8');
+            resolve(JSON.parse(raw) as T);
+          } catch (err) {
+            reject(
+              new Error(
+                `Resposta inválida da API do GitHub: ${
+                  err instanceof Error ? err.message : String(err)
+                }`
+              )
+            );
+          }
+        });
+        res.on('error', reject);
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error('Tempo limite excedido ao contactar o GitHub.'));
+    });
+    req.on('error', (err) => {
+      reject(new Error(`Falha de ligação à internet: ${err.message}`));
+    });
+  });
+}
+
+function downloadFileWithRedirects(
+  urlStr: string,
+  tmpDestPath: string,
+  fallbackTotalBytes: number,
+  onChunk: (downloadedBytes: number, totalBytes: number) => void,
+  redirectDepth = 0
+): Promise<{ downloadedBytes: number; expectedBytes: number }> {
+  return new Promise((resolve, reject) => {
+    if (redirectDepth > MAX_REDIRECTS) {
+      reject(new Error('Demasiados redirecionamentos durante a transferência.'));
+      return;
+    }
+
+    const client = getClientForUrl(urlStr);
+    const req = client.get(
+      urlStr,
+      {
+        headers: {
+          'User-Agent': USER_AGENT,
+        },
+        timeout: REQUEST_TIMEOUT_MS,
+      },
+      (res) => {
+        const status = res.statusCode ?? 0;
+
+        if (status >= 300 && status < 400 && res.headers.location) {
+          res.resume();
+          const nextUrl = new URL(res.headers.location, urlStr).toString();
+          downloadFileWithRedirects(
+            nextUrl,
+            tmpDestPath,
+            fallbackTotalBytes,
+            onChunk,
+            redirectDepth + 1
+          ).then(resolve, reject);
+          return;
+        }
+
+        if (status < 200 || status >= 300) {
+          res.resume();
+          reject(new Error(`Falha ao transferir atualização (HTTP ${status}).`));
+          return;
+        }
+
+        const headerLen = Number.parseInt(String(res.headers['content-length'] ?? '0'), 10);
+        const totalBytes =
+          Number.isFinite(headerLen) && headerLen > 0 ? headerLen : fallbackTotalBytes;
+
+        let downloadedBytes = 0;
+        let settled = false;
+        const fileStream = fs.createWriteStream(tmpDestPath);
+
+        const fail = (err: Error) => {
+          if (settled) return;
+          settled = true;
+          fileStream.destroy();
+          res.destroy();
+          reject(err);
+        };
+
+        res.on('data', (chunk: Buffer) => {
+          downloadedBytes += chunk.length;
+          onChunk(downloadedBytes, totalBytes);
+        });
+
+        res.on('error', (err) => fail(new Error(`Erro durante a transferência: ${err.message}`)));
+        fileStream.on('error', (err) =>
+          fail(new Error(`Erro ao gravar ficheiro em disco: ${err.message}`))
+        );
+
+        fileStream.on('finish', () => {
+          if (settled) return;
+          settled = true;
+          fileStream.close(() => {
+            resolve({
+              downloadedBytes,
+              expectedBytes: Number.isFinite(headerLen) && headerLen > 0 ? headerLen : 0,
+            });
+          });
+        });
+
+        res.pipe(fileStream);
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error('Tempo limite excedido durante a transferência da atualização.'));
+    });
+    req.on('error', (err) => {
+      reject(new Error(`Falha de rede durante a transferência: ${err.message}`));
+    });
+  });
+}
+
+function safeUnlink(targetPath: string): void {
+  try {
+    if (fs.existsSync(targetPath)) {
+      fs.unlinkSync(targetPath);
+    }
+  } catch {
+    // ignore cleanup errors
+  }
+}
+
+function escapeBatchPath(filePath: string): string {
+  return filePath.replace(/%/g, '%%');
+}
+
+export class AppUpdater extends EventEmitter {
+  private state: UpdateState;
+  private configuredRepo: string;
+  private readonly defaultRepo: string;
+  private isDownloading = false;
+
+  constructor(initialConfiguredRepo = '') {
+    super();
+
+    const electronApp = getElectronApp();
+    const pkg = readLauncherPackageJson();
+    const currentVersion =
+      (electronApp?.getVersion ? electronApp.getVersion() : pkg.version) || '1.0.0';
+    const isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
+
+    this.defaultRepo = normalizeGitHubRepo(pkg.nohesiUpdateRepo || '') || '';
+    this.configuredRepo = normalizeGitHubRepo(initialConfiguredRepo || '') || '';
+    const effectiveRepo = this.configuredRepo || this.defaultRepo;
+
+    this.state = {
+      status: effectiveRepo ? 'idle' : 'not-configured',
+      repo: effectiveRepo,
+      currentVersion,
+      downloadPercent: 0,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      isPortable,
+    };
+  }
+
+  public getState(): UpdateState {
+    return { ...this.state };
+  }
+
+  private updateState(patch: Partial<UpdateState>): UpdateState {
+    this.state = {
+      ...this.state,
+      ...patch,
+    };
+    this.emit('stateChanged', this.getState());
+    return this.getState();
+  }
+
+  public setRepo(input: string): SetUpdateRepoResult {
+    const trimmed = String(input ?? '').trim();
+
+    if (!trimmed) {
+      this.configuredRepo = '';
+      const effective = this.defaultRepo;
+      this.updateState({
+        repo: effective,
+        status: effective ? 'idle' : 'not-configured',
+        latestVersion: undefined,
+        releaseNotes: undefined,
+        releaseUrl: undefined,
+        assetName: undefined,
+        assetSize: undefined,
+        downloadUrl: undefined,
+        downloadedFilePath: undefined,
+        downloadPercent: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        error: undefined,
+      });
+      return { ok: true, repo: '' };
+    }
+
+    const normalized = normalizeGitHubRepo(trimmed);
+    if (!normalized) {
+      return {
+        ok: false,
+        repo: this.state.repo,
+        error:
+          'Repositório inválido. Usa o formato utilizador/repositorio ou https://github.com/utilizador/repositorio.',
+      };
+    }
+
+    this.configuredRepo = normalized;
+    this.updateState({
+      repo: normalized,
+      status: 'idle',
+      latestVersion: undefined,
+      releaseNotes: undefined,
+      releaseUrl: undefined,
+      assetName: undefined,
+      assetSize: undefined,
+      downloadUrl: undefined,
+      downloadedFilePath: undefined,
+      downloadPercent: 0,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      error: undefined,
+    });
+    return { ok: true, repo: normalized };
+  }
+
+  public async checkForUpdates(repoInput?: string): Promise<UpdateState> {
+    if (this.isDownloading) {
+      return this.getState();
+    }
+
+    const rawCandidate =
+      (typeof repoInput === 'string' && repoInput.trim()) ||
+      this.configuredRepo ||
+      this.defaultRepo ||
+      '';
+
+    if (!rawCandidate) {
+      return this.updateState({
+        status: 'not-configured',
+        repo: '',
+        error: undefined,
+        checkedAt: Date.now(),
+      });
+    }
+
+    const normalized = normalizeGitHubRepo(rawCandidate);
+    if (!normalized) {
+      return this.updateState({
+        status: 'error',
+        error:
+          'Repositório GitHub inválido. Usa utilizador/repositorio ou https://github.com/utilizador/repositorio.',
+        checkedAt: Date.now(),
+      });
+    }
+
+    this.updateState({
+      status: 'checking',
+      repo: normalized,
+      error: undefined,
+    });
+
+    const apiUrl = `https://api.github.com/repos/${normalized}/releases/latest`;
+
+    try {
+      const release = await fetchJson<GitHubReleaseResponse>(apiUrl);
+      const rawTag = String(release.tag_name ?? '').trim();
+      const latestVersion = rawTag.replace(/^v/i, '') || this.state.currentVersion;
+      const assets: ReleaseAsset[] = Array.isArray(release.assets)
+        ? release.assets
+            .filter(
+              (a): a is { name: string; browser_download_url: string; size?: number } =>
+                Boolean(a && typeof a.name === 'string' && typeof a.browser_download_url === 'string')
+            )
+            .map((a) => ({
+              name: a.name,
+              browser_download_url: a.browser_download_url,
+              size: typeof a.size === 'number' ? a.size : undefined,
+            }))
+        : [];
+
+      const cmp = compareSemver(latestVersion, this.state.currentVersion);
+      if (cmp > 0) {
+        const chosenAsset = selectReleaseAsset(assets, this.state.isPortable);
+        if (chosenAsset) {
+          return this.updateState({
+            status: 'available',
+            repo: normalized,
+            latestVersion,
+            releaseNotes: typeof release.body === 'string' ? release.body.trim() : '',
+            releaseUrl: typeof release.html_url === 'string' ? release.html_url : undefined,
+            assetName: chosenAsset.name,
+            assetSize: chosenAsset.size ?? 0,
+            downloadUrl: chosenAsset.browser_download_url,
+            downloadedFilePath: undefined,
+            downloadPercent: 0,
+            downloadedBytes: 0,
+            totalBytes: chosenAsset.size ?? 0,
+            error: undefined,
+            checkedAt: Date.now(),
+          });
+        }
+      }
+
+      return this.updateState({
+        status: 'up-to-date',
+        repo: normalized,
+        latestVersion,
+        releaseNotes: typeof release.body === 'string' ? release.body.trim() : undefined,
+        releaseUrl: typeof release.html_url === 'string' ? release.html_url : undefined,
+        assetName: undefined,
+        assetSize: undefined,
+        downloadUrl: undefined,
+        downloadedFilePath: undefined,
+        downloadPercent: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        error: undefined,
+        checkedAt: Date.now(),
+      });
+    } catch (err) {
+      if (err instanceof HttpStatusError && err.statusCode === 404) {
+        return this.updateState({
+          status: 'up-to-date',
+          repo: normalized,
+          latestVersion: this.state.currentVersion,
+          error: undefined,
+          checkedAt: Date.now(),
+        });
+      }
+
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      return this.updateState({
+        status: 'error',
+        repo: normalized,
+        error: errorMsg,
+        checkedAt: Date.now(),
+      });
+    }
+  }
+
+  public async downloadUpdate(): Promise<ActionResult> {
+    if (this.isDownloading) {
+      return { ok: false, error: 'Já existe uma transferência de atualização em curso.' };
+    }
+
+    if (
+      this.state.status === 'ready' &&
+      this.state.downloadedFilePath &&
+      fs.existsSync(this.state.downloadedFilePath)
+    ) {
+      return { ok: true };
+    }
+
+    const downloadUrl = this.state.downloadUrl;
+    const assetName = this.state.assetName;
+    if (!downloadUrl || !assetName) {
+      return { ok: false, error: 'Nenhuma atualização disponível para transferir.' };
+    }
+
+    this.isDownloading = true;
+    const updatesDir = path.join(os.tmpdir(), 'nohesi-updates');
+    const safeAssetName = path.basename(assetName);
+    const finalPath = path.join(updatesDir, safeAssetName);
+    const tmpPath = `${finalPath}.tmp`;
+
+    try {
+      fs.mkdirSync(updatesDir, { recursive: true });
+      safeUnlink(tmpPath);
+
+      const fallbackSize = this.state.assetSize ?? 0;
+      this.updateState({
+        status: 'downloading',
+        downloadPercent: 0,
+        downloadedBytes: 0,
+        totalBytes: fallbackSize,
+        downloadedFilePath: undefined,
+        error: undefined,
+      });
+
+      let lastEmitAt = 0;
+      let lastPercent = -1;
+
+      const { downloadedBytes, expectedBytes } = await downloadFileWithRedirects(
+        downloadUrl,
+        tmpPath,
+        fallbackSize,
+        (downloaded, total) => {
+          const now = Date.now();
+          const percent = total > 0 ? Math.min(99, Math.round((downloaded / total) * 100)) : 0;
+          if (now - lastEmitAt >= 80 || percent !== lastPercent) {
+            lastEmitAt = now;
+            lastPercent = percent;
+            this.updateState({
+              status: 'downloading',
+              downloadPercent: percent,
+              downloadedBytes: downloaded,
+              totalBytes: total,
+            });
+          }
+        }
+      );
+
+      if (downloadedBytes < MIN_VALID_EXE_BYTES) {
+        throw new Error('O ficheiro de atualização transferido parece incompleto ou corrompido.');
+      }
+      if (expectedBytes > 0 && downloadedBytes !== expectedBytes) {
+        throw new Error(
+          `Transferência incompleta (${downloadedBytes} de ${expectedBytes} bytes recebidos).`
+        );
+      }
+
+      safeUnlink(finalPath);
+      fs.renameSync(tmpPath, finalPath);
+
+      this.updateState({
+        status: 'ready',
+        downloadPercent: 100,
+        downloadedBytes,
+        totalBytes: downloadedBytes,
+        downloadedFilePath: finalPath,
+        error: undefined,
+      });
+
+      return { ok: true };
+    } catch (err) {
+      safeUnlink(tmpPath);
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      this.updateState({
+        status: 'error',
+        error: errorMsg,
+      });
+      return { ok: false, error: errorMsg };
+    } finally {
+      this.isDownloading = false;
+    }
+  }
+
+  public async installUpdateAndRestart(): Promise<ActionResult> {
+    const filePath = this.state.downloadedFilePath;
+    if (this.state.status !== 'ready' || !filePath || !fs.existsSync(filePath)) {
+      return {
+        ok: false,
+        error: 'O ficheiro de atualização ainda não foi transferido.',
+      };
+    }
+
+    const electronApp = getElectronApp();
+    const portableTarget = process.env.PORTABLE_EXECUTABLE_FILE;
+
+    try {
+      if (this.state.isPortable && portableTarget) {
+        const updatesDir = path.join(os.tmpdir(), 'nohesi-updates');
+        fs.mkdirSync(updatesDir, { recursive: true });
+        const scriptPath = path.join(updatesDir, 'apply-portable-update.cmd');
+
+        const safeSource = escapeBatchPath(filePath);
+        const safeTarget = escapeBatchPath(portableTarget);
+        const pid = process.pid;
+
+        const scriptLines = [
+          '@echo off',
+          'setlocal EnableExtensions',
+          `set "PID=${pid}"`,
+          `set "SRC=${safeSource}"`,
+          `set "DST=${safeTarget}"`,
+          'set /a WAIT_TRIES=0',
+          ':wait_exit',
+          'tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul',
+          'if not errorlevel 1 (',
+          '  set /a WAIT_TRIES+=1',
+          '  if %WAIT_TRIES% LSS 20 (',
+          '    ping 127.0.0.1 -n 2 >nul',
+          '    goto wait_exit',
+          '  )',
+          ')',
+          'ping 127.0.0.1 -n 2 >nul',
+          'set /a COPY_TRIES=0',
+          ':copy_retry',
+          'copy /Y "%SRC%" "%DST%" >nul 2>&1',
+          'if errorlevel 1 (',
+          '  set /a COPY_TRIES+=1',
+          '  if %COPY_TRIES% LSS 15 (',
+          '    ping 127.0.0.1 -n 2 >nul',
+          '    goto copy_retry',
+          '  )',
+          '  exit /b 1',
+          ')',
+          'del /F /Q "%SRC%" >nul 2>&1',
+          'start "" "%DST%"',
+          '(goto) 2>nul & del /F /Q "%~f0"',
+          '',
+        ];
+
+        fs.writeFileSync(scriptPath, scriptLines.join('\r\n'), 'utf-8');
+
+        const child = spawn('cmd.exe', ['/c', scriptPath], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+        child.unref();
+      } else {
+        const child = spawn(filePath, [], {
+          detached: true,
+          stdio: 'ignore',
+        });
+        child.unref();
+      }
+
+      if (electronApp?.quit) {
+        setTimeout(() => {
+          electronApp.quit();
+        }, 150);
+      }
+
+      return { ok: true };
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      this.updateState({
+        status: 'error',
+        error: `Falha ao iniciar instalação da atualização: ${errorMsg}`,
+      });
+      return { ok: false, error: errorMsg };
+    }
+  }
+}
