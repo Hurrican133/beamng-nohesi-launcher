@@ -96,6 +96,9 @@ local S = {
   pendingRedirectToMain = false,
   redirectRetries = 0,
   redirectDelay = 0,
+  pendingNavigateToPlay = false,
+  playNavRetries = 0,
+  playNavDelay = 0,
   pendingHudReapply = false,
   hudReapplyDelay = 0,
   userOverrodeHudLayout = false,
@@ -201,6 +204,57 @@ end
 local function clearMissionPauseRoute()
   setPauseRoute(nil)
   S.pauseRouteActive = false
+end
+
+local function isStuckMenuRoute(routeName)
+  return routeName == "nohesiMain"
+    or routeName == "menu"
+    or routeName == "nohesiOptions"
+    or routeName == ""
+end
+
+local function clearPendingPlayNav()
+  S.pendingNavigateToPlay = false
+  S.playNavRetries = 0
+  S.playNavDelay = 0
+end
+
+local function ensureGameplayRoute()
+  if not isInMission() or not S.vueRoutesReady then
+    return false
+  end
+
+  setPauseRoute("nohesiOS")
+
+  local route = getCurrentRouteName()
+  if isStuckMenuRoute(route) then
+    if type(extensions) == "table" and extensions.ui_router and type(extensions.ui_router.navigate) == "function" then
+      local okNav, res = pcall(extensions.ui_router.navigate, "play", {})
+      local blocked = okNav
+        and type(res) == "table"
+        and res.result == false
+        and res.reason == "active_navigation_not_cancellable"
+      local failed = (not okNav) or (type(res) == "table" and res.result == false)
+      local afterRoute = getCurrentRouteName()
+      if blocked or failed or afterRoute ~= "play" then
+        S.pendingNavigateToPlay = true
+        S.playNavRetries = 0
+        S.playNavDelay = 0.12
+        return false
+      end
+      clearPendingPlayNav()
+      logInfo("Transitioned gameplay route from '" .. tostring(route) .. "' -> 'play'.")
+      return true
+    else
+      S.pendingNavigateToPlay = true
+      S.playNavRetries = 0
+      S.playNavDelay = 0.12
+      return false
+    end
+  end
+
+  clearPendingPlayNav()
+  return true
 end
 
 local function normalizePreviewUrl(raw)
@@ -428,12 +482,46 @@ end
 function M.openMainMenu()
   S.useVanillaMenu = false
   S.pendingRedirectToMain = false
+  S.redirectRetries = 0
+  S.redirectDelay = 0
+  clearPendingPlayNav()
+
+  if isInMission() then
+    local onUnloaded = function()
+      S.useVanillaMenu = false
+      clearPendingPlayNav()
+      if S.vueRoutesReady then
+        local navOk, navRes = navigateRoute("nohesiMain", {})
+        if not navOk and type(navRes) == "table" and navRes.reason == "active_navigation_not_cancellable" then
+          S.pendingRedirectToMain = true
+          S.redirectRetries = 0
+          S.redirectDelay = 0.12
+        end
+      end
+    end
+
+    if type(returnToMainMenu) == "function" then
+      local ok, err = pcall(returnToMainMenu, onUnloaded)
+      if ok then
+        return true
+      end
+      logWarn("returnToMainMenu() failed: " .. tostring(err))
+    elseif type(endActiveGameMode) == "function" then
+      local ok, err = pcall(endActiveGameMode, onUnloaded)
+      if ok then
+        return true
+      end
+      logWarn("endActiveGameMode() failed: " .. tostring(err))
+    end
+  end
+
   return (navigateRoute("nohesiMain", {}))
 end
 
 function M.openVanillaMenu()
   S.useVanillaMenu = true
   S.pendingRedirectToMain = false
+  clearPendingPlayNav()
   return (navigateRoute("menu", {}))
 end
 
@@ -505,6 +593,7 @@ function M.onVueRoutesUnregistered()
   S.pendingRedirectToMain = false
   S.redirectRetries = 0
   S.redirectDelay = 0
+  clearPendingPlayNav()
   clearMissionPauseRoute()
   logInfo("Vue routes unregistered.")
   return { ok = true }
@@ -810,6 +899,12 @@ function M.startSolo(levelName, spawnPointName, starterModel)
   end
 
   S.useVanillaMenu = false
+  S.pendingRedirectToMain = false
+  S.redirectRetries = 0
+  S.redirectDelay = 0
+  S.pendingNavigateToPlay = true
+  S.playNavRetries = 0
+  S.playNavDelay = 0.05
 
   local sp = trim(tostring(spawnPointName or ""))
   local spArg = (sp ~= "" and sp or nil)
@@ -826,6 +921,7 @@ function M.startSolo(levelName, spawnPointName, starterModel)
       logInfo("Starting solo freeroam: " .. lvl .. (spArg and (" @ " .. spArg) or ""))
       return { ok = true }
     end
+    clearPendingPlayNav()
     local errMsg = (not ok) and tostring(res) or ("Não foi possível iniciar o mapa '" .. lvl .. "'.")
     logWarn("freeroam_freeroam.startFreeroamByName failed: " .. errMsg)
     return { ok = false, error = errMsg }
@@ -837,10 +933,12 @@ function M.startSolo(levelName, spawnPointName, starterModel)
     if ok and res ~= false then
       return { ok = true }
     end
+    clearPendingPlayNav()
     local errMsg = (not ok) and tostring(res) or ("Não foi possível carregar o nível '" .. lvl .. "'.")
     return { ok = false, error = errMsg }
   end
 
+  clearPendingPlayNav()
   return { ok = false, error = "Sistema de lançamento freeroam indisponível." }
 end
 
@@ -1544,6 +1642,7 @@ function M.onAfterRouteChange(entry)
 
   if toName == "nohesiOS" or toName == "play" then
     S.allowVanillaOptions = false
+    clearPendingPlayNav()
   end
 
   if toName == "menu" then
@@ -1590,8 +1689,18 @@ end
 
 function M.onClientEndMission()
   clearMissionPauseRoute()
+  clearPendingPlayNav()
   S.pendingHudReapply = false
   S.hudReapplyDelay = 0
+end
+
+function M.onLoadingScreenFadeout()
+  if isInMission() then
+    if S.vueRoutesReady then
+      setPauseRoute("nohesiOS")
+    end
+    ensureGameplayRoute()
+  end
 end
 
 function M.onWorldReadyState(readyState)
@@ -1605,9 +1714,11 @@ function M.onWorldReadyState(readyState)
     if S.vueRoutesReady then
       setPauseRoute("nohesiOS")
     end
+    ensureGameplayRoute()
     registerNoHesiRadialEntries()
   elseif readyState == 0 then
     clearMissionPauseRoute()
+    clearPendingPlayNav()
     S.pendingHudReapply = false
     S.hudReapplyDelay = 0
   end
@@ -1669,6 +1780,44 @@ function M.onUpdate(dtReal)
       end
     end
   end
+
+  -- 3. Deferred transition to "play" while in-mission (prevents router staying stuck on menu routes)
+  if S.pendingNavigateToPlay then
+    if isInMission() and S.vueRoutesReady then
+      if S.playNavDelay > 0 then
+        S.playNavDelay = math.max(0, S.playNavDelay - dt)
+      else
+        local route = getCurrentRouteName()
+        if route == "play" or route == "nohesiOS" then
+          clearPendingPlayNav()
+        elseif isStuckMenuRoute(route) then
+          if S.playNavRetries < 16
+            and type(extensions) == "table"
+            and extensions.ui_router
+            and type(extensions.ui_router.navigate) == "function"
+          then
+            local okNav, res = pcall(extensions.ui_router.navigate, "play", {})
+            local afterRoute = getCurrentRouteName()
+            if okNav and not (type(res) == "table" and res.result == false) and afterRoute == "play" then
+              clearPendingPlayNav()
+            else
+              S.playNavRetries = S.playNavRetries + 1
+              if S.playNavRetries >= 16 then
+                clearPendingPlayNav()
+              else
+                S.playNavDelay = 0.15
+                S.pendingNavigateToPlay = true
+              end
+            end
+          else
+            clearPendingPlayNav()
+          end
+        else
+          clearPendingPlayNav()
+        end
+      end
+    end
+  end
 end
 
 function M.onExtensionLoaded()
@@ -1698,6 +1847,7 @@ end
 function M.onExtensionUnloaded()
   clearMissionPauseRoute()
   S.pendingRedirectToMain = false
+  clearPendingPlayNav()
   S.pendingHudReapply = false
   logInfo("NoHesi OS v3.0.2 GE Lua backend unloaded.")
 end

@@ -1043,7 +1043,8 @@ function onKeyDown(event) {
     return
   }
 
-  openVanillaMenu()
+  setCEFTyping(false)
+  nohesiOs.closeHub().catch(() => {})
 }
 
 onMounted(() => {
