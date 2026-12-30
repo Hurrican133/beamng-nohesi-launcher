@@ -1,6 +1,6 @@
 {
   "name": "beamng-nohesi-launcher",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "nohesiUpdateRepo": "Hurrican133/beamng-nohesi-launcher",
   "description": "Desktop launcher for BeamNG.drive & BeamMP NoHesi multiplayer mod",
