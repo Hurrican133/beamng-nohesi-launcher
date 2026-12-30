@@ -478,7 +478,7 @@
             @click="connectServer"
           >
             <span class="nh-cta-main">
-              {{ (connectingMp || joiningMp) ? "A LIGAR AO SERVIDOR..." : "ENTRAR NO SERVIDOR" }}
+              {{ mpCtaLabel }}
             </span>
             <span class="nh-cta-meta nh-mono">{{ displayAddress }}</span>
           </button>
@@ -564,6 +564,15 @@ const joiningMp = ref(false)
 const cancellingMp = ref(false)
 let receivedLoadingInfoThisJoin = false
 const mpFeedback = ref({ kind: "info", text: "", showLoginHint: false })
+
+const JOIN_WATCHDOG_MS = 15000
+const JOIN_POLL_MS = 2000
+let joinWatchdogTimer = null
+let joinPollTimer = null
+let joinPollInFlight = false
+let joinAttemptId = 0
+let suppressCancelEchoUntil = 0
+let isUnmounted = false
 
 // Solo state
 const levels = ref([])
@@ -664,6 +673,12 @@ const displayAddress = computed(() => {
   const ip = serverIp.value || "127.0.0.1"
   const port = serverPort.value || "30814"
   return `${ip}:${port}`
+})
+
+const mpCtaLabel = computed(() => {
+  if (connectingMp.value || joiningMp.value) return "A LIGAR AO SERVIDOR..."
+  if (mpFeedback.value.kind === "error") return "TENTAR NOVAMENTE"
+  return "ENTRAR NO SERVIDOR"
 })
 
 const featuredLevels = computed(() => {
@@ -859,7 +874,132 @@ async function pasteFromClipboard() {
   }
 }
 
+function clearJoinWatchdog() {
+  if (joinWatchdogTimer) {
+    clearTimeout(joinWatchdogTimer)
+    joinWatchdogTimer = null
+  }
+}
+
+function clearJoinPoll() {
+  if (joinPollTimer) {
+    clearInterval(joinPollTimer)
+    joinPollTimer = null
+  }
+  joinPollInFlight = false
+}
+
+function clearJoinTimers() {
+  joinAttemptId += 1
+  clearJoinWatchdog()
+  clearJoinPoll()
+}
+
+function armJoinWatchdog(timeoutMs = JOIN_WATCHDOG_MS) {
+  clearJoinWatchdog()
+  const attemptId = joinAttemptId
+  joinWatchdogTimer = setTimeout(() => {
+    joinWatchdogTimer = null
+    if (isUnmounted || !joiningMp.value || attemptId !== joinAttemptId) return
+    clearJoinTimers()
+    suppressCancelEchoUntil = Date.now() + 2500
+    joiningMp.value = false
+    connectingMp.value = false
+    cancellingMp.value = false
+    mpFeedback.value = {
+      kind: "error",
+      text: "A ligação ao servidor encravou ou foi interrompida antes de carregar os recursos. Verifica se o servidor está ativo e tenta novamente.",
+      showLoginHint: beammp.value.available,
+    }
+    nohesiOs.cancelMultiplayerJoin().catch(() => {})
+  }, timeoutMs)
+}
+
+async function pollBeamMPJoinState() {
+  if (isUnmounted || !joiningMp.value || joinPollInFlight) return
+  const attemptId = joinAttemptId
+  joinPollInFlight = true
+  try {
+    const state = await nohesiOs.getBeamMPJoinState()
+    if (isUnmounted || !joiningMp.value || attemptId !== joinAttemptId) return
+    if (!state || typeof state !== "object") return
+
+    if (state.inMission === true) {
+      clearJoinTimers()
+      joiningMp.value = false
+      cancellingMp.value = false
+      return
+    }
+
+    if (state.launcherConnected === false) {
+      clearJoinTimers()
+      joiningMp.value = false
+      cancellingMp.value = false
+      beammp.value.launcherConnected = false
+      mpFeedback.value = {
+        kind: "error",
+        text: "Ligação ao BeamMP-Launcher perdida. Reinicia pelo Launcher NoHesi.",
+        showLoginHint: false,
+      }
+      return
+    }
+
+    if (typeof state.available === "boolean") {
+      beammp.value.available = state.available
+    }
+    if (typeof state.launcherConnected === "boolean") {
+      beammp.value.launcherConnected = state.launcherConnected
+    }
+    if (typeof state.loggedIn === "boolean") {
+      beammp.value.loggedIn = state.loggedIn
+    }
+  } catch (err) {
+    // ignore transient bridge errors while polling join state
+  } finally {
+    joinPollInFlight = false
+  }
+}
+
+function startJoinPoll() {
+  if (joinPollTimer) return
+  joinPollTimer = setInterval(() => {
+    pollBeamMPJoinState()
+  }, JOIN_POLL_MS)
+}
+
+function formatBeamMPError(msg, lower) {
+  if (/\b(timeout|timed out|unreachable)\b/i.test(lower)) {
+    return "Não foi possível alcançar o servidor (tempo esgotado). Verifica o IP, a porta e se o servidor está ativo."
+  }
+  if (/\b(refused|cannot|could not|unable)\b/i.test(lower)) {
+    return "Não foi possível ligar ao servidor. Verifica o endereço IP/porta e se o servidor está online."
+  }
+  if (/\b(terminated|aborted|closed|disconnected|lost)\b/i.test(lower)) {
+    return "A ligação ao servidor foi encerrada ou interrompida. Tenta novamente."
+  }
+  if (/\b(version|mismatch)\b/i.test(lower)) {
+    return `Incompatibilidade de versão com o servidor (${msg}).`
+  }
+  if (/\bfull\b/i.test(lower)) {
+    return "O servidor está cheio neste momento. Tenta novamente mais tarde."
+  }
+  if (/\bbanned\b/i.test(lower)) {
+    return "Ligação recusada: acesso bloqueado neste servidor."
+  }
+  if (/\b(kick|kicked)\b/i.test(lower)) {
+    return "Foste desconectado do servidor."
+  }
+  if (/\b(denied|rejected|wrong|invalid)\b/i.test(lower)) {
+    return `Ligação recusada pelo servidor (${msg}).`
+  }
+  if (/\bnot found\b/i.test(lower)) {
+    return "Servidor ou recursos não encontrados. Verifica o endereço e tenta novamente."
+  }
+  return `Erro na ligação ao servidor: ${msg}`
+}
+
 function onBeamMPLoadingInfo(payload) {
+  if (isUnmounted) return
   const rawMsg = typeof payload === "string" ? payload : (payload?.message || "")
   const msg = String(rawMsg || "").trim()
   if (!msg) return
@@ -870,6 +1010,7 @@ function onBeamMPLoadingInfo(payload) {
 
   const lower = msg.toLowerCase()
   if (lower === "done") {
+    clearJoinTimers()
     joiningMp.value = false
     cancellingMp.value = false
     mpFeedback.value = {
@@ -887,6 +1028,8 @@ function onBeamMPLoadingInfo(payload) {
     const pctText = Number.isFinite(pctNum) ? `${Math.round(pctNum)}%` : `${pctStr}%`
     const speedSuffix = speed ? ` · ${speed.trim()}` : ""
     joiningMp.value = true
+    armJoinWatchdog(JOIN_WATCHDOG_MS)
+    startJoinPoll()
     mpFeedback.value = {
       kind: "info",
       text: `A transferir recurso ${idx}: ${modName.trim()} (${pctText})${speedSuffix}`,
@@ -895,8 +1038,10 @@ function onBeamMPLoadingInfo(payload) {
     return
   }
 
-  if (lower.startsWith("downloading resource")) {
+  if (lower.startsWith("downloading resource") && !/\b(error|failed|cancel|cancelled|canceled|aborted|timeout|timed out)\b/i.test(lower)) {
     joiningMp.value = true
+    armJoinWatchdog(JOIN_WATCHDOG_MS)
+    startJoinPoll()
     mpFeedback.value = {
       kind: "info",
       text: msg.replace(/^downloading resource/i, "A transferir recurso"),
@@ -905,30 +1050,64 @@ function onBeamMPLoadingInfo(payload) {
     return
   }
 
-  const isErrorOrCancel = /\b(error|failed|fail|not found|cancel|cancelled|canceled|denied|rejected|disconnected|lost|timeout|timed out|refused|kick|kicked|banned|full|invalid|mismatch)\b/i.test(lower)
+  const isErrorOrCancel = /\b(error|failed|fail|not found|cancel|cancelled|canceled|denied|rejected|disconnected|lost|timeout|timed out|refused|kick|kicked|banned|full|invalid|mismatch|terminated|aborted|closed|unreachable|unable|cannot|could not|version|wrong)\b/i.test(lower)
   if (isErrorOrCancel) {
+    if (!joiningMp.value && Date.now() < suppressCancelEchoUntil) {
+      return
+    }
+    clearJoinTimers()
     joiningMp.value = false
     cancellingMp.value = false
     const isCancel = /\b(cancel|cancelled|canceled)\b/i.test(lower)
     mpFeedback.value = {
       kind: isCancel ? "warn" : "error",
-      text: isCancel ? "Ligação cancelada." : msg,
+      text: isCancel ? "Ligação cancelada." : formatBeamMPError(msg, lower),
       showLoginHint: !isCancel && beammp.value.available,
+    }
+    return
+  }
+
+  if (lower === "start") {
+    const wasJoining = joiningMp.value
+    joiningMp.value = true
+    if (!wasJoining && !joinWatchdogTimer) {
+      armJoinWatchdog(JOIN_WATCHDOG_MS)
+    }
+    startJoinPoll()
+    mpFeedback.value = {
+      kind: "info",
+      text: "A iniciar ligação e verificação de recursos...",
+      showLoginHint: false,
     }
     return
   }
 
   joiningMp.value = true
   let cleanText = msg
-  if (lower.startsWith("connecting")) {
+  let isMeaningfulProgress = false
+  if (lower.startsWith("checking resources")) {
+    cleanText = "A verificar recursos do servidor..."
+    isMeaningfulProgress = true
+  } else if (lower.startsWith("syncing")) {
+    cleanText = "A sincronizar mods do servidor..."
+    isMeaningfulProgress = true
+  } else if (lower.startsWith("connecting")) {
     cleanText = "A ligar ao servidor..."
   } else if (lower.startsWith("loading")) {
     cleanText = msg.replace(/^loading/i, "A carregar")
+    isMeaningfulProgress = true
   } else if (lower.startsWith("checking")) {
     cleanText = msg.replace(/^checking/i, "A verificar")
+    isMeaningfulProgress = true
   } else if (lower.startsWith("downloading")) {
     cleanText = msg.replace(/^downloading/i, "A transferir")
+    isMeaningfulProgress = true
   }
+
+  if (isMeaningfulProgress || !joinWatchdogTimer) {
+    armJoinWatchdog(JOIN_WATCHDOG_MS)
+  }
+  startJoinPoll()
 
   mpFeedback.value = {
     kind: "info",
@@ -948,18 +1127,20 @@ function onBeamMPDownloadSecurityPrompt() {
 }
 
 function onBeamMPServerJoined() {
+  clearJoinTimers()
   joiningMp.value = false
   cancellingMp.value = false
 }
 
 function onBeamMPLauncherConnectionLost() {
   beammp.value.launcherConnected = false
+  clearJoinTimers()
   if (joiningMp.value) {
     joiningMp.value = false
     cancellingMp.value = false
     mpFeedback.value = {
       kind: "error",
-      text: "Ligação ao BeamMP-Launcher perdida.",
+      text: "Ligação ao BeamMP-Launcher perdida. Reinicia pelo Launcher NoHesi.",
       showLoginHint: false,
     }
   }
@@ -968,11 +1149,14 @@ function onBeamMPLauncherConnectionLost() {
 async function cancelMpJoin() {
   if (cancellingMp.value) return
   cancellingMp.value = true
+  clearJoinTimers()
+  suppressCancelEchoUntil = Date.now() + 2500
   try {
     await nohesiOs.cancelMultiplayerJoin()
   } catch (err) {
     // ignore cancel RPC errors and still reset local UI state cleanly
   } finally {
+    clearJoinTimers()
     joiningMp.value = false
     connectingMp.value = false
     cancellingMp.value = false
@@ -1012,6 +1196,8 @@ async function connectServer() {
   }
 
   setCEFTyping(false)
+  clearJoinTimers()
+  suppressCancelEchoUntil = 0
   connectingMp.value = true
   joiningMp.value = true
   cancellingMp.value = false
@@ -1022,9 +1208,13 @@ async function connectServer() {
     showLoginHint: false,
   }
 
+  armJoinWatchdog(JOIN_WATCHDOG_MS)
+  startJoinPoll()
+
   try {
     const res = await nohesiOs.connectBeamMP(finalIp, finalPort, "NoHesi Server")
     if (!res?.ok) {
+      clearJoinTimers()
       joiningMp.value = false
       mpFeedback.value = {
         kind: "error",
@@ -1039,6 +1229,7 @@ async function connectServer() {
       }
     }
   } catch (err) {
+    clearJoinTimers()
     joiningMp.value = false
     mpFeedback.value = {
       kind: "error",
@@ -1232,6 +1423,8 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  isUnmounted = true
+  clearJoinTimers()
   mainBg?.value?.play?.()
   window.removeEventListener("keydown", onKeyDown)
   events?.off?.("LoadingInfo", onBeamMPLoadingInfo)

@@ -148,6 +148,7 @@ export const nohesiOs = {
   openBeamMPMenu: (target = "") => callNoHesiOs("openBeamMPMenu", target),
   quitGame: () => callNoHesiOs("quitGame"),
   getBeamMPStatus: () => callNoHesiOs("getBeamMPStatus"),
+  getBeamMPJoinState: () => callNoHesiOs("getBeamMPJoinState"),
   getClipboardText: () => callNoHesiOs("getClipboardText"),
   connectBeamMP: (ip, port, name = "NoHesi Server") => callNoHesiOs("connectBeamMP", ip, port, name),
   cancelMultiplayerJoin: () => callNoHesiOs("cancelMultiplayerJoin"),

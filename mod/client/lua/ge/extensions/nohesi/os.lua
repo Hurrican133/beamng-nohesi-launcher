@@ -897,15 +897,11 @@ end
 -- 2. 1-Click BeamMP Direct Connect & Clipboard
 -- ============================================================================
 
-function M.getBeamMPStatus()
-  ensureLastServerLoaded()
-  local mpNet = getBeamMPNet()
-  local available = (mpNet ~= nil)
-
+local function probeBeamMPConnectionFlags(mpNet)
   local launcherConnected = false
   local loggedIn = false
 
-  if available then
+  if mpNet ~= nil then
     local lc = probeBoolField(mpNet, {
       "isLauncherConnected",
       "launcherConnected",
@@ -942,6 +938,15 @@ function M.getBeamMPStatus()
     end
   end
 
+  return launcherConnected, loggedIn
+end
+
+function M.getBeamMPStatus()
+  ensureLastServerLoaded()
+  local mpNet = getBeamMPNet()
+  local available = (mpNet ~= nil)
+  local launcherConnected, loggedIn = probeBeamMPConnectionFlags(mpNet)
+
   return {
     available = available,
     launcherConnected = launcherConnected,
@@ -949,6 +954,34 @@ function M.getBeamMPStatus()
     lastIp = S.lastServer.ip,
     lastPort = S.lastServer.port,
     lastName = S.lastServer.name,
+  }
+end
+
+function M.getBeamMPJoinState()
+  local mpNet = getBeamMPNet()
+  local available = (mpNet ~= nil)
+  local launcherConnected, loggedIn = probeBeamMPConnectionFlags(mpNet)
+
+  local isMpSession = false
+  local isGoingMpSession = false
+  if available then
+    if type(mpNet.isMPSession) == "function" then
+      local okMp, resMp = pcall(mpNet.isMPSession)
+      isMpSession = (okMp and resMp == true)
+    end
+    if type(mpNet.isGoingMPSession) == "function" then
+      local okGoing, resGoing = pcall(mpNet.isGoingMPSession)
+      isGoingMpSession = (okGoing and resGoing == true)
+    end
+  end
+
+  return {
+    available = available,
+    launcherConnected = launcherConnected,
+    loggedIn = loggedIn,
+    isMpSession = isMpSession,
+    isGoingMpSession = isGoingMpSession,
+    inMission = isInMission(),
   }
 end
 
@@ -1029,6 +1062,13 @@ function M.connectBeamMP(ip, port, name)
   local mpNet = getBeamMPNet()
   if mpNet and type(mpNet.connectToServer) == "function" then
     S.useVanillaMenu = false
+    if (not isInMission()) and type(mpNet.isGoingMPSession) == "function" then
+      local okGoing, isGoing = pcall(mpNet.isGoingMPSession)
+      if okGoing and isGoing == true and type(mpNet.leaveServer) == "function" then
+        logInfo("Clearing stale BeamMP half-open session before direct connect.")
+        pcall(mpNet.leaveServer, false)
+      end
+    end
     local ok, res = pcall(mpNet.connectToServer, cleanIp, portNum, srvName, true)
     if ok and res ~= false then
       persistLastServer(cleanIp, portNum, srvName)

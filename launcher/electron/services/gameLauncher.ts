@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from 'child_process';
+import { type ChildProcess, spawn, spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -130,6 +130,134 @@ export function resolveGfxLaunchArgs(
   return ['-gfx', 'd3d12', '-gfxfallback'];
 }
 
+const PROCESS_TOOL_TIMEOUT_MS = 5000;
+
+export type ManagedProcessName = 'BeamNG.drive.x64.exe' | 'BeamMP-Launcher.exe';
+
+const ALLOWED_PROCESS_NAMES: ReadonlySet<string> = new Set<ManagedProcessName>([
+  'BeamNG.drive.x64.exe',
+  'BeamMP-Launcher.exe',
+]);
+
+let pendingDirectGameTimer: NodeJS.Timeout | null = null;
+
+function getSystem32ToolPath(toolName: 'tasklist.exe' | 'taskkill.exe'): string {
+  const systemRoot = (process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows').trim();
+  return path.join(systemRoot, 'System32', toolName);
+}
+
+/**
+ * Checks whether a known BeamNG / BeamMP Windows process is currently running
+ * via `%SystemRoot%\System32\tasklist.exe` directly (no shell).
+ */
+export function isProcessRunning(
+  imageName: 'BeamNG.drive.x64.exe' | 'BeamMP-Launcher.exe'
+): boolean {
+  if (process.platform !== 'win32' || !ALLOWED_PROCESS_NAMES.has(imageName)) {
+    return false;
+  }
+
+  try {
+    const tasklistPath = getSystem32ToolPath('tasklist.exe');
+    const result = spawnSync(
+      tasklistPath,
+      ['/FI', `IMAGENAME eq ${imageName}`, '/NH', '/FO', 'CSV'],
+      {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: PROCESS_TOOL_TIMEOUT_MS,
+      }
+    );
+
+    if (result.error || result.status !== 0 || typeof result.stdout !== 'string') {
+      return false;
+    }
+
+    const targetLower = imageName.toLowerCase();
+    const lines = result.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+
+    return lines.some((line) => {
+      if (!line.startsWith('"')) return false;
+      const closingQuoteIdx = line.indexOf('"', 1);
+      if (closingQuoteIdx === -1) return false;
+      const firstColumn = line.slice(1, closingQuoteIdx).trim().toLowerCase();
+      return firstColumn === targetLower;
+    });
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Force-terminates any stale `BeamMP-Launcher.exe` process trees via
+ * `%SystemRoot%\System32\taskkill.exe` so TCP port 4444 is freed cleanly.
+ */
+export function killStaleBeamMPLaunchers(): void {
+  if (process.platform !== 'win32') {
+    return;
+  }
+
+  try {
+    const taskkillPath = getSystem32ToolPath('taskkill.exe');
+    spawnSync(taskkillPath, ['/IM', 'BeamMP-Launcher.exe', '/T', '/F'], {
+      windowsHide: true,
+      stdio: 'ignore',
+      timeout: PROCESS_TOOL_TIMEOUT_MS,
+    });
+  } catch {
+    // Ignore errors (e.g. process already exited)
+  }
+}
+
+/**
+ * Force-terminates a specific Windows process tree by PID via
+ * `%SystemRoot%\System32\taskkill.exe`.
+ */
+export function killProcessByPid(pid: number): void {
+  if (process.platform !== 'win32') {
+    return;
+  }
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return;
+  }
+
+  try {
+    const taskkillPath = getSystem32ToolPath('taskkill.exe');
+    spawnSync(taskkillPath, ['/PID', String(pid), '/T', '/F'], {
+      windowsHide: true,
+      stdio: 'ignore',
+      timeout: PROCESS_TOOL_TIMEOUT_MS,
+    });
+  } catch {
+    // Ignore errors (e.g. process already exited)
+  }
+}
+
+/**
+ * Polls every 150ms until `imageName` is no longer running (or `maxWaitMs` elapses)
+ * so its listening sockets (e.g. BeamMP TCP port 4444) are fully released.
+ */
+export async function waitForProcessToExit(
+  imageName: 'BeamMP-Launcher.exe',
+  maxWaitMs = 2000
+): Promise<void> {
+  if (process.platform !== 'win32') {
+    return;
+  }
+
+  const deadline = Date.now() + Math.max(0, maxWaitMs);
+  while (isProcessRunning(imageName)) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      return;
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, Math.min(150, remaining)));
+  }
+}
+
 function attachSpawnErrorHandler(child: ChildProcess, label: string): void {
   child.on('error', (err) => {
     console.error(`[gameLauncher] Failed to spawn ${label}:`, err.message);
@@ -198,6 +326,49 @@ export async function launchBeamMP(
   );
 
   try {
+    const beamngRunning = isProcessRunning('BeamNG.drive.x64.exe');
+    const beammpRunning = isProcessRunning('BeamMP-Launcher.exe');
+
+    if (beamngRunning) {
+      if (pendingDirectGameTimer) {
+        clearTimeout(pendingDirectGameTimer);
+        pendingDirectGameTimer = null;
+      }
+
+      if (beammpRunning) {
+        console.log(
+          '[gameLauncher] BeamNG.drive.x64.exe and BeamMP-Launcher.exe are already running; skipping duplicate spawn.'
+        );
+        return { ok: true, copiedToClipboard };
+      }
+
+      console.log(
+        '[gameLauncher] BeamNG.drive.x64.exe is already running; spawning BeamMP-Launcher.exe --no-launch only.'
+      );
+      const launcherOnlyChild = spawn(exe, ['--no-launch'], {
+        cwd: path.dirname(exe),
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: false,
+      });
+      attachSpawnErrorHandler(launcherOnlyChild, 'BeamMP-Launcher.exe (--no-launch)');
+      launcherOnlyChild.unref();
+      return { ok: true, copiedToClipboard };
+    }
+
+    if (pendingDirectGameTimer) {
+      clearTimeout(pendingDirectGameTimer);
+      pendingDirectGameTimer = null;
+    }
+
+    if (beammpRunning) {
+      console.log(
+        '[gameLauncher] Stale BeamMP-Launcher.exe detected with BeamNG closed; terminating before launch.'
+      );
+      killStaleBeamMPLaunchers();
+      await waitForProcessToExit('BeamMP-Launcher.exe', 2000);
+    }
+
     if (shouldLaunchDirectGfx) {
       const launcherChild = spawn(exe, ['--no-launch'], {
         cwd: path.dirname(exe),
@@ -206,9 +377,18 @@ export async function launchBeamMP(
         windowsHide: false,
       });
       attachSpawnErrorHandler(launcherChild, 'BeamMP-Launcher.exe (--no-launch)');
+      const launcherPid = launcherChild.pid;
+      let launcherExited = false;
+      launcherChild.once('exit', () => {
+        launcherExited = true;
+      });
       launcherChild.unref();
 
-      setTimeout(() => {
+      pendingDirectGameTimer = setTimeout(() => {
+        pendingDirectGameTimer = null;
+        if (isProcessRunning('BeamNG.drive.x64.exe')) {
+          return;
+        }
         try {
           const gameChild = spawn(directGameExe, gfxArgs, {
             cwd: beamngInstallDir,
@@ -217,12 +397,35 @@ export async function launchBeamMP(
             windowsHide: false,
           });
           attachSpawnErrorHandler(gameChild, 'BeamNG.drive.x64.exe (direct GFX)');
+          gameChild.once('error', () => {
+            if (launcherPid && !launcherExited && !isProcessRunning('BeamNG.drive.x64.exe')) {
+              killProcessByPid(launcherPid);
+            }
+          });
+          gameChild.once('exit', () => {
+            if (!launcherPid || launcherExited) {
+              return;
+            }
+            const cleanupTimer = setTimeout(() => {
+              if (
+                !launcherExited &&
+                !isProcessRunning('BeamNG.drive.x64.exe') &&
+                isProcessRunning('BeamMP-Launcher.exe')
+              ) {
+                killProcessByPid(launcherPid);
+              }
+            }, 1500);
+            cleanupTimer.unref();
+          });
           gameChild.unref();
         } catch (err) {
           console.error(
             '[gameLauncher] Delayed BeamNG direct GFX spawn failed:',
             err instanceof Error ? err.message : String(err)
           );
+          if (launcherPid && !launcherExited && !isProcessRunning('BeamNG.drive.x64.exe')) {
+            killProcessByPid(launcherPid);
+          }
         }
       }, 1500);
 
