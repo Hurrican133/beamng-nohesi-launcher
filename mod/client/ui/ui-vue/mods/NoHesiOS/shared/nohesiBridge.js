@@ -155,7 +155,8 @@ export const nohesiOs = {
   getLevelCatalog: () => callLuaExtension("nohesi_os", "getLevelCatalog", [], HEAVY_TIMEOUT_MS),
   startSolo: (levelName, spawnPointName = "", starterModel = "etkc") =>
     callLuaExtension("nohesi_os", "startSolo", [levelName, spawnPointName, starterModel], HEAVY_TIMEOUT_MS),
-  getVehicleCatalog: () => callLuaExtension("nohesi_os", "getVehicleCatalog", [], HEAVY_TIMEOUT_MS),
+  getVehicleCatalog: (forceRefresh = false) =>
+    callLuaExtension("nohesi_os", "getVehicleCatalog", [Boolean(forceRefresh)], HEAVY_TIMEOUT_MS),
   getVehicleConfigs: modelKey => callLuaExtension("nohesi_os", "getVehicleConfigs", [modelKey], HEAVY_TIMEOUT_MS),
   spawnVehicle: (modelKey, configKey = "") =>
     callLuaExtension("nohesi_os", "spawnVehicle", [modelKey, configKey], HEAVY_TIMEOUT_MS),

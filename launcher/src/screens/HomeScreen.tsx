@@ -67,6 +67,13 @@ function formatDownloadedMb(downloadedBytes: number, totalBytes: number): string
   return '';
 }
 
+function formatCarPackVehicleLabel(v: { key: string; name: string; brand: string }): string {
+  const name = v.name || v.key;
+  return v.brand && !name.toLowerCase().startsWith(v.brand.toLowerCase())
+    ? `${v.brand} ${name}`
+    : name;
+}
+
 function resolveHeroBanner(mapId: string): string {
   if (mapId in MAP_BANNERS) {
     return MAP_BANNERS[mapId as MapBannerKey] || HERO_BANNER;
@@ -82,6 +89,8 @@ export const HomeScreen: React.FC = () => {
   const networkStatus = useAppStore((s) => s.networkStatus);
   const installedMaps = useAppStore((s) => s.installedMaps);
   const mapInstallState = useAppStore((s) => s.mapInstallState);
+  const installedCarPacks = useAppStore((s) => s.installedCarPacks);
+  const carPackInstallState = useAppStore((s) => s.carPackInstallState);
   const importingMap = useAppStore((s) => s.importingMap);
   const upnpBusy = useAppStore((s) => s.upnpBusy);
   const firewallBusy = useAppStore((s) => s.firewallBusy);
@@ -100,6 +109,9 @@ export const HomeScreen: React.FC = () => {
   const importMapZip = useAppStore((s) => s.importMapZip);
   const autoInstallShutoko = useAppStore((s) => s.autoInstallShutoko);
   const cancelMapInstall = useAppStore((s) => s.cancelMapInstall);
+  const openCarPackHub = useAppStore((s) => s.openCarPackHub);
+  const browseAndImportCarPack = useAppStore((s) => s.browseAndImportCarPack);
+  const cancelCarPackInstall = useAppStore((s) => s.cancelCarPackInstall);
   const addRecentServer = useAppStore((s) => s.addRecentServer);
   const removeRecentServer = useAppStore((s) => s.removeRecentServer);
   const toggleFavoriteServer = useAppStore((s) => s.toggleFavoriteServer);
@@ -112,6 +124,7 @@ export const HomeScreen: React.FC = () => {
 
   const [dockMode, setDockMode] = useState<DockMode>('host');
   const [mapHubOpen, setMapHubOpen] = useState(false);
+  const [importingCarPack, setImportingCarPack] = useState(false);
   const [friendAddress, setFriendAddress] = useState('');
   const [friendLabel, setFriendLabel] = useState('');
   const [extractedNotice, setExtractedNotice] = useState<string | null>(null);
@@ -145,6 +158,41 @@ export const HomeScreen: React.FC = () => {
   const isShutokoBrowsingHub = mapInstallState.status === 'browsing-hub';
   const isShutokoWatching = mapInstallState.status === 'watching-downloads';
   const isShutokoActive = isShutokoBusy || isShutokoBrowsingHub || isShutokoWatching;
+
+  const totalCarPackVehicles = useMemo(
+    () => installedCarPacks.reduce((sum, pack) => sum + (pack.vehicleCount || 0), 0),
+    [installedCarPacks]
+  );
+  const hasJapanPack = installedCarPacks.some((p) => p.isJapanCarPack);
+  const uniqueCarPackVehicles = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Array<{ key: string; name: string; brand: string }> = [];
+    for (const pack of installedCarPacks) {
+      for (const veh of pack.vehicles || []) {
+        const key = (veh.key || '').trim();
+        if (!key) continue;
+        const normKey = key.toLowerCase();
+        if (seen.has(normKey)) continue;
+        seen.add(normKey);
+        list.push({
+          key,
+          name: (veh.name || key).trim(),
+          brand: (veh.brand || '').trim(),
+        });
+      }
+    }
+    return list;
+  }, [installedCarPacks]);
+  const isCarPackBusy =
+    carPackInstallState.status === 'downloading' ||
+    carPackInstallState.status === 'installing';
+  const isCarPackBrowsing = carPackInstallState.status === 'browsing-hub';
+  const showCarPackStatusBar =
+    isCarPackBusy || isCarPackBrowsing || carPackInstallState.status === 'error';
+  const carPackMbProgress = formatDownloadedMb(
+    carPackInstallState.downloadedBytes,
+    carPackInstallState.totalBytes
+  );
 
   const activePort = serverState.port || config.serverConfig.port;
   const inviteMethodLabel =
@@ -199,15 +247,25 @@ export const HomeScreen: React.FC = () => {
 
   const hasMissingRequirements = missingLabels.length > 0;
 
-  const isKnownStarterModel = STARTER_VEHICLES.some(
+  const isBuiltinStarterModel = STARTER_VEHICLES.some(
     (v) => v.model === config.nohesiSettings.starterVehicleModel
   );
+  const matchedCarPackVehicle = useMemo(() => {
+    if (isBuiltinStarterModel) return null;
+    const target = config.nohesiSettings.starterVehicleModel.trim().toLowerCase();
+    if (!target) return null;
+    return uniqueCarPackVehicles.find((v) => v.key.toLowerCase() === target) || null;
+  }, [isBuiltinStarterModel, uniqueCarPackVehicles, config.nohesiSettings.starterVehicleModel]);
+
+  const isKnownStarterModel = isBuiltinStarterModel || Boolean(matchedCarPackVehicle);
   const starterSelectValue = !config.nohesiSettings.starterVehicleEnabled
     ? '__off__'
-    : config.nohesiSettings.starterVehicleModel || 'etkc';
+    : matchedCarPackVehicle?.key || config.nohesiSettings.starterVehicleModel || 'etkc';
 
   const starterDisplayLabel = config.nohesiSettings.starterVehicleEnabled
-    ? getStarterVehicleLabel(config.nohesiSettings.starterVehicleModel)
+    ? matchedCarPackVehicle
+      ? formatCarPackVehicleLabel(matchedCarPackVehicle)
+      : getStarterVehicleLabel(config.nohesiSettings.starterVehicleModel)
     : 'Carro Livre';
 
   const perfSummaryLabel = `${getPerfProfileShortLabel(localPerf.perfProfile)} · ${
@@ -239,6 +297,16 @@ export const HomeScreen: React.FC = () => {
       return;
     }
     void setStarterVehicle(val, '', true);
+  };
+
+  const handleBrowseImportCarPack = async () => {
+    if (importingCarPack || isCarPackBusy) return;
+    setImportingCarPack(true);
+    try {
+      await browseAndImportCarPack();
+    } finally {
+      setImportingCarPack(false);
+    }
   };
 
   const handleAddressPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
@@ -679,6 +747,15 @@ export const HomeScreen: React.FC = () => {
                       {veh.label} ({veh.tag})
                     </option>
                   ))}
+                  {uniqueCarPackVehicles.length > 0 && (
+                    <optgroup label="Car Packs Instalados">
+                      {uniqueCarPackVehicles.map((v) => (
+                        <option key={v.key} value={v.key}>
+                          {formatCarPackVehicleLabel(v)}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                   {config.nohesiSettings.starterVehicleEnabled && !isKnownStarterModel && (
                     <option value={config.nohesiSettings.starterVehicleModel}>
                       {getStarterVehicleLabel(config.nohesiSettings.starterVehicleModel)}
@@ -709,6 +786,188 @@ export const HomeScreen: React.FC = () => {
                   </button>
                 </div>
               </div>
+            </div>
+
+            {/* Car Packs · Japan JDM Quick Strip */}
+            <div className="mt-3.5 border-t border-white/[0.07] pt-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-[200px] flex-1 space-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className="h-2.5 w-[2px] shrink-0 bg-[#E11D48]" />
+                    <span className="text-[10px] font-semibold tracking-[0.14em] text-slate-400 uppercase">
+                      CAR PACKS · JAPAN JDM
+                    </span>
+                  </div>
+
+                  {installedCarPacks.length > 0 ? (
+                    <div className="flex items-center gap-2 text-xs text-slate-200">
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#10B981]" />
+                      <span className="telemetry-num leading-snug">
+                        {installedCarPacks.length} pack
+                        {installedCarPacks.length > 1 ? 's' : ''} · {totalCarPackVehicles} carros
+                        (Mods + Servidor)
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="flex items-start gap-2 text-[11px] leading-snug text-slate-400">
+                      <span className="mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full bg-slate-500" />
+                      <span>
+                        Não instalado · abre o Modland no Launcher (só na Garagem, FPS intactos)
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isCarPackBusy || importingCarPack}
+                    onClick={() => void openCarPackHub()}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                      !hasJapanPack || isCarPackBrowsing
+                        ? 'bg-white text-[#090B0E] hover:bg-slate-200'
+                        : 'border border-white/15 bg-[#141821] text-[#F4F6F8] hover:border-white/30 hover:bg-[#1B212D]'
+                    }`}
+                  >
+                    {isCarPackBusy ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : isCarPackBrowsing ? (
+                      <Globe className="h-3 w-3" />
+                    ) : (
+                      <Download className="h-3 w-3" />
+                    )}
+                    <span>
+                      {isCarPackBrowsing
+                        ? 'Mostrar Janela'
+                        : hasJapanPack
+                          ? 'Adicionar Pack'
+                          : 'Instalar Japan Pack'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isCarPackBusy || importingCarPack}
+                    onClick={() => void handleBrowseImportCarPack()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#141821] px-2.5 py-1.5 text-[11px] font-medium text-slate-200 transition-colors hover:border-white/25 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {importingCarPack ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <FolderArchive className="h-3 w-3 text-slate-400" />
+                    )}
+                    <span>Importar .zip</span>
+                  </button>
+
+                  {installedCarPacks.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('settings')}
+                      className="inline-flex items-center gap-0.5 px-1 text-[11px] font-medium text-slate-400 transition-colors hover:text-white"
+                    >
+                      <span>Gerir</span>
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {showCarPackStatusBar && (
+                <div
+                  className={`mt-3 rounded-lg border px-3.5 py-2.5 ${
+                    carPackInstallState.status === 'error'
+                      ? 'border-[#E11D48]/35 bg-[#E11D48]/[0.08]'
+                      : 'border-white/[0.08] bg-[#090B0E]'
+                  }`}
+                >
+                  {isCarPackBusy && (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <div className="flex min-w-0 items-center gap-2 text-[#F4F6F8]">
+                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-slate-300" />
+                          <span className="truncate font-medium">
+                            {carPackInstallState.message ||
+                              (carPackInstallState.status === 'downloading'
+                                ? 'A transferir Car Pack...'
+                                : 'A instalar Car Pack em Mods + Servidor...')}
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-3">
+                          {carPackInstallState.status === 'downloading' && (
+                            <span className="telemetry-num text-[11px] text-slate-300">
+                              {Math.round(carPackInstallState.percent)}%
+                              {carPackMbProgress ? ` · ${carPackMbProgress}` : ''}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void cancelCarPackInstall()}
+                            className="text-[11px] font-medium text-slate-400 transition-colors hover:text-[#F43F5E]"
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#141821]">
+                        <div
+                          className={`h-full rounded-full bg-white transition-all duration-200 ${
+                            carPackInstallState.status === 'downloading' &&
+                            carPackInstallState.totalBytes > 0
+                              ? ''
+                              : 'animate-pulse'
+                          }`}
+                          style={{
+                            width:
+                              carPackInstallState.status === 'downloading' &&
+                              carPackInstallState.totalBytes > 0
+                                ? `${Math.max(4, Math.min(100, carPackInstallState.percent))}%`
+                                : '35%',
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {isCarPackBrowsing && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex min-w-0 items-center gap-2 text-slate-200">
+                        <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-[#10B981]" />
+                        <span className="truncate">
+                          {carPackInstallState.message ||
+                            'Modland aberto no Launcher — inicia o download na janela para instalar automaticamente.'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void cancelCarPackInstall()}
+                        className="shrink-0 text-[11px] font-medium text-slate-400 transition-colors hover:text-[#F43F5E]"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  )}
+
+                  {carPackInstallState.status === 'error' && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex min-w-0 items-center gap-2 text-[#FDA4AF]">
+                        <span className="h-2 w-2 shrink-0 rounded-full bg-[#E11D48]" />
+                        <span className="truncate">
+                          {carPackInstallState.error ||
+                            carPackInstallState.message ||
+                            'Não foi possível concluir a instalação do Car Pack.'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void cancelCarPackInstall()}
+                        className="shrink-0 text-[11px] font-medium text-slate-300 transition-colors hover:text-white"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </section>
         </div>

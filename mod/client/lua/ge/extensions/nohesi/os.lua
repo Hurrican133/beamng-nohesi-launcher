@@ -12,6 +12,29 @@ local C = {
   DEFAULT_PORT = 30814,
   DEFAULT_NAME = "NoHesi Server",
   FALLBACK_PREVIEW = "/ui/images/appDefault.png",
+  EXCLUDED_VEHICLE_KEYS = {
+    simple_traffic = true,
+    unicycle = true,
+    common = true,
+    props = true,
+    traffic = true,
+  },
+  EXCLUDED_VEHICLE_TYPES = {
+    prop = true,
+    trailer = true,
+    auxiliary = true,
+    simpletraffic = true,
+    traffic = true,
+    unicycle = true,
+    boat = true,
+    aircraft = true,
+    plane = true,
+    helicopter = true,
+    static = true,
+    unknown_prop = true,
+    rail = true,
+    train = true,
+  },
   JDM_KEYS = {
     bx = true,
     sunburst2 = true,
@@ -91,6 +114,72 @@ local C = {
     gr86 = true,
     brz = true,
     lfa = true,
+  },
+  JDM_MOD_CHASSIS_TOKENS = {
+    s13 = true,
+    s14 = true,
+    s15 = true,
+    r31 = true,
+    r32 = true,
+    r33 = true,
+    r34 = true,
+    r35 = true,
+    bnr32 = true,
+    bnr33 = true,
+    bnr34 = true,
+    er34 = true,
+    rps13 = true,
+    jza80 = true,
+    a80 = true,
+    a90 = true,
+    fd3s = true,
+    fc3s = true,
+    ek9 = true,
+    eg6 = true,
+    dc2 = true,
+    dc5 = true,
+    ap1 = true,
+    ap2 = true,
+    gc8 = true,
+    gdb = true,
+    grb = true,
+    z31 = true,
+    z32 = true,
+    z33 = true,
+    z34 = true,
+    rz34 = true,
+    evo = true,
+    evo6 = true,
+    evo7 = true,
+    evo8 = true,
+    evo9 = true,
+    evo10 = true,
+    evox = true,
+    gtr = true,
+    jdm = true,
+    mark2 = true,
+    markii = true,
+    cresta = true,
+    laurel = true,
+    c33 = true,
+    c34 = true,
+    c35 = true,
+    cefiro = true,
+    a31 = true,
+    st205 = true,
+    mr2 = true,
+    sw20 = true,
+    aw11 = true,
+    sti = true,
+    typer = true,
+    nsxr = true,
+    hakosuka = true,
+    kenmeri = true,
+    ["240z"] = true,
+    ["280z"] = true,
+    s30 = true,
+    s130 = true,
+    kpgc10 = true,
   },
   SPORT_KEYS = {
     scintilla = true,
@@ -504,7 +593,64 @@ local function isShutokoMatch(levelLower, titleLower)
   return false
 end
 
-local function isJapaneseVehicle(keyLower, brandLower, countryLower, nameLower)
+local function isExcludedVehicleTypeString(lowType)
+  if lowType == "" then
+    return false
+  end
+  if C.EXCLUDED_VEHICLE_TYPES[lowType]
+    or lowType:find("prop", 1, true)
+    or lowType:find("trailer", 1, true)
+    or lowType:find("auxiliary", 1, true)
+    or lowType:find("traffic", 1, true)
+    or lowType:find("unicycle", 1, true)
+  then
+    return true
+  end
+  return false
+end
+
+local function isDriveableVehicleModel(keyLower, model)
+  if type(model) ~= "table" then
+    return false
+  end
+
+  local lk = type(keyLower) == "string" and keyLower or ""
+  if lk == "" or C.EXCLUDED_VEHICLE_KEYS[lk] then
+    return false
+  end
+
+  local rawType = type(model.Type) == "string" and trim(model.Type) or ""
+  if rawType ~= "" then
+    if isExcludedVehicleTypeString(rawType:lower()) then
+      return false
+    end
+    return true
+  end
+
+  -- Omitted/empty Type: allow driveable mods unless aggregates.Type exclusively marks a non-vehicle
+  local aggType = type(model.aggregates) == "table" and model.aggregates.Type or nil
+  if type(aggType) == "table" then
+    local hasAny = false
+    local hasDriveable = false
+    for k, v in pairs(aggType) do
+      if v then
+        hasAny = true
+        local lt = trim(tostring(k)):lower()
+        if lt ~= "" and not isExcludedVehicleTypeString(lt) then
+          hasDriveable = true
+          break
+        end
+      end
+    end
+    if hasAny and not hasDriveable then
+      return false
+    end
+  end
+
+  return true
+end
+
+local function isJapaneseVehicle(keyLower, brandLower, countryLower, nameLower, isMod)
   local lk = type(keyLower) == "string" and keyLower or ""
   if lk ~= "" and C.JDM_KEYS[lk] then
     return true
@@ -533,11 +679,15 @@ local function isJapaneseVehicle(keyLower, brandLower, countryLower, nameLower)
     end
   end
 
+  local modFlag = (isMod == true)
   local name = type(nameLower) == "string" and nameLower or ""
   if name ~= "" then
     local nameNorm = name:gsub("%-", "")
     for tok in nameNorm:gmatch("[%a%d]+") do
-      if C.JDM_BRANDS[tok] or C.JDM_MODEL_TOKENS[tok] then
+      if C.JDM_BRANDS[tok]
+        or C.JDM_MODEL_TOKENS[tok]
+        or (modFlag and C.JDM_MOD_CHASSIS_TOKENS[tok])
+      then
         return true
       end
     end
@@ -545,8 +695,19 @@ local function isJapaneseVehicle(keyLower, brandLower, countryLower, nameLower)
 
   if lk ~= "" then
     for tok in lk:gmatch("[%a%d]+") do
-      if C.JDM_BRANDS[tok] or C.JDM_MODEL_TOKENS[tok] then
+      if C.JDM_BRANDS[tok]
+        or C.JDM_MODEL_TOKENS[tok]
+        or (modFlag and C.JDM_MOD_CHASSIS_TOKENS[tok])
+      then
         return true
+      end
+    end
+    if modFlag and lk:find("-", 1, true) then
+      local lkNoHyphen = lk:gsub("%-", "")
+      for tok in lkNoHyphen:gmatch("[%a%d]+") do
+        if C.JDM_MODEL_TOKENS[tok] or C.JDM_MOD_CHASSIS_TOKENS[tok] then
+          return true
+        end
       end
     end
   end
@@ -1265,10 +1426,14 @@ end
 -- 4. Garagem Rápida (core_vehicles)
 -- ============================================================================
 
-function M.getVehicleCatalog()
+function M.getVehicleCatalog(forceRefresh)
   local cv = getCoreVehicles()
   if not cv or type(cv.getModelList) ~= "function" then
     return {}
+  end
+
+  if forceRefresh == true and type(cv.clearCache) == "function" then
+    pcall(cv.clearCache)
   end
 
   local ok, list = pcall(cv.getModelList, true)
@@ -1280,27 +1445,35 @@ function M.getVehicleCatalog()
   local seen = {}
 
   for mapKey, m in pairs(list.models) do
-    if type(m) == "table" and (m.Type == "Car" or m.Type == "Truck") then
+    if type(m) == "table" then
       local key = trim(tostring(m.key or mapKey or ""))
-      if key ~= "" and not seen[key] then
-        seen[key] = true
+      local lk = key:lower()
+      if key ~= "" and not seen[lk] and isDriveableVehicleModel(lk, m) then
+        seen[lk] = true
 
-        local lk = key:lower()
         local name = trim(tostring(m.Name or key))
         local brand = trim(tostring(m.Brand or ""))
         local country = trim(tostring(m.Country or ""))
+        local vehicleType = trim(type(m.Type) == "string" and m.Type or "")
+        if vehicleType == "" then
+          vehicleType = "Car"
+        end
+        local lowType = vehicleType:lower()
+
         local srcAgg = type(m.aggregates) == "table" and m.aggregates.Source or nil
         local isMod = (m.Source == "Mod")
           or (type(m.Source) == "string" and m.Source ~= "" and m.Source ~= "BeamNG - Official")
           or (type(srcAgg) == "table" and not srcAgg["BeamNG - Official"])
           or (m.modID ~= nil)
+          or (lowType == "automation")
+          or (lowType == "mod")
 
         local category = "other"
         if C.SPORT_KEYS[lk] then
           category = "sport"
-        elseif (not C.NON_SPORT_KEYS[lk]) and isJapaneseVehicle(lk, brand:lower(), country:lower(), name:lower()) then
+        elseif (not C.NON_SPORT_KEYS[lk]) and isJapaneseVehicle(lk, brand:lower(), country:lower(), name:lower(), isMod == true) then
           category = "jdm"
-        elseif m.Type == "Car" and not C.NON_SPORT_KEYS[lk] and hasSportBodyStyle(m) then
+        elseif lowType ~= "truck" and not C.NON_SPORT_KEYS[lk] and (lowType == "sports car" or lowType == "coupe" or hasSportBodyStyle(m)) then
           category = "sport"
         end
 
@@ -1309,7 +1482,7 @@ function M.getVehicleCatalog()
           name = name,
           brand = brand,
           country = country,
-          type = tostring(m.Type),
+          type = vehicleType,
           preview = normalizePreviewUrl(m.preview),
           isMod = isMod == true,
           isHighwayPick = (C.HIGHWAY_PICKS[lk] == true),

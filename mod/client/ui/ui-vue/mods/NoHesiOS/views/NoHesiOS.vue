@@ -106,7 +106,12 @@
               </div>
 
               <div v-else-if="filteredVehicles.length === 0" class="nh-empty-box">
-                Nenhum veículo encontrado para este filtro.
+                <template v-if="garageCategory === 'mods' && !garageSearch.trim()">
+                  Nenhum mod de carro instalado ainda. No Launcher NoHesi, clica em 'Instalar Japan Pack' (ecrã inicial ou Definições → Mapas &amp; Carro) e reinicia o jogo/sala.
+                </template>
+                <template v-else>
+                  Nenhum veículo encontrado para este filtro.
+                </template>
               </div>
 
               <template v-else>
@@ -1533,7 +1538,7 @@ async function loadVehicles(forceRefresh = false) {
   if (loadingVehicles.value) return
   loadingVehicles.value = true
   try {
-    const list = await nohesiOs.getVehicleCatalog()
+    const list = await nohesiOs.getVehicleCatalog(forceRefresh)
     const normalized = toLuaArray(list)
     if (normalized.length > 0) {
       cache.vehicles = normalized
