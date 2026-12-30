@@ -179,6 +179,21 @@
       box-shadow: 0 0 8px rgba(0, 229, 255, 0.3);
     }
 
+    .nh2-toggle-pill.is-hub {
+      background: linear-gradient(135deg, rgba(0, 229, 255, 0.28) 0%, rgba(168, 85, 247, 0.36) 100%);
+      border-color: rgba(0, 229, 255, 0.85);
+      color: #FFFFFF;
+      text-shadow: 0 0 8px rgba(0, 229, 255, 0.8);
+      box-shadow: 0 0 12px rgba(0, 229, 255, 0.38), 0 0 16px rgba(168, 85, 247, 0.28);
+    }
+
+    .nh2-toggle-pill.is-hub:hover {
+      background: linear-gradient(135deg, rgba(0, 229, 255, 0.45) 0%, rgba(168, 85, 247, 0.52) 100%);
+      border-color: #00E5FF;
+      color: #FFFFFF;
+      box-shadow: 0 0 16px rgba(0, 229, 255, 0.65), 0 0 22px rgba(168, 85, 247, 0.45);
+    }
+
     /* Core Telemetry Row */
     .nh2-core-row {
       display: flex;
@@ -642,6 +657,7 @@
         <span class="nh2-pill nh2-pill-fps" ng-if="state.perf.fps > 0">{{ state.perf.fps }} FPS</span>
       </div>
       <div class="nh2-drawer-toggles">
+        <button type="button" class="nh2-toggle-pill is-hub" ng-click="openHub()">HUB (F9)</button>
         <button type="button" class="nh2-toggle-pill" ng-class="{'is-open': ui.drawer === 'lb'}" ng-click="toggleDrawer('lb')">LB</button>
         <button type="button" class="nh2-toggle-pill" ng-class="{'is-open': ui.drawer === 'menu'}" ng-click="toggleDrawer('menu')">MENU</button>
       </div>

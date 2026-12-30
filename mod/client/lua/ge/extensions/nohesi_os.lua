@@ -1,0 +1,1033 @@
+-- NoHesi OS v3.0 - BeamNG.drive Client GE Lua Backend
+-- Powers the native Vue NoHesi Main Menu & Fullscreen In-Game Hub (F9),
+-- 1-Click BeamMP Direct Connect, Solo Highway Launcher, Quick Garage,
+-- Car Actions, Environment/Time Presets, and Auto NoHesi HUD Layout.
+
+local M = {}
+
+local C = {
+  LOG_TAG = "nohesi_os",
+  LAST_SERVER_PATH = "settings/nohesi_last_server.json",
+  DEFAULT_IP = "127.0.0.1",
+  DEFAULT_PORT = 30814,
+  DEFAULT_NAME = "NoHesi Server",
+  FALLBACK_PREVIEW = "/ui/images/appDefault.png",
+  JDM_KEYS = {
+    bx = true,
+    sunburst2 = true,
+    sunburst = true,
+    covet = true,
+    pessima = true,
+    midsize = true,
+    miramar = true,
+    hopper = true,
+  },
+  SPORT_KEYS = {
+    scintilla = true,
+    bolide = true,
+    etkc = true,
+    sbr = true,
+    bastion = true,
+    etk800 = true,
+    vivace = true,
+    moonhawk = true,
+    barstow = true,
+    nine = true,
+  },
+  HIGHWAY_PRIORITY = {
+    west_coast_usa = 2,
+    italy = 3,
+    hirochi_raceway = 4,
+  },
+  ENV_PRESETS = {
+    midnight = { time = 0.5, play = false, cloudCover = 0.4, fogDensity = 1.5 },
+    sunset = { time = 0.245, play = false, cloudCover = 0.85, fogDensity = 2.5 },
+    day = { time = 0.0, play = false, cloudCover = 0.25, fogDensity = 0.5 },
+    rain = { time = 0.48, play = false, cloudCover = 2.4, fogDensity = 8.0 },
+  },
+  BEAMMP_ROUTES = {
+    ["beammp"] = "menu.beammp",
+    ["beammp-servers"] = "menu.beammp.servers",
+    ["beammp-login"] = "menu.beammp.login",
+    ["beammp-direct"] = "menu.beammp.direct",
+  },
+}
+
+local S = {
+  useVanillaMenu = false,
+  lastServerLoaded = false,
+  lastServer = {
+    ip = C.DEFAULT_IP,
+    port = C.DEFAULT_PORT,
+    name = C.DEFAULT_NAME,
+  },
+}
+
+-- ============================================================================
+-- Internal Helpers
+-- ============================================================================
+
+local function logInfo(msg)
+  if type(log) == "function" then
+    log("I", C.LOG_TAG, tostring(msg))
+  end
+end
+
+local function logWarn(msg)
+  if type(log) == "function" then
+    log("W", C.LOG_TAG, tostring(msg))
+  end
+end
+
+local function trim(val)
+  if type(val) ~= "string" then
+    return ""
+  end
+  return (val:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function getMissionFile()
+  if type(getMissionFilename) == "function" then
+    local ok, fn = pcall(getMissionFilename)
+    if ok and type(fn) == "string" then
+      return fn
+    end
+  end
+  return ""
+end
+
+local function isInMission()
+  return getMissionFile() ~= ""
+end
+
+local function getCurrentRouteName()
+  if type(extensions) == "table" and extensions.ui_router and type(extensions.ui_router.getCurrent) == "function" then
+    local ok, cur = pcall(extensions.ui_router.getCurrent)
+    if ok and type(cur) == "table" then
+      if type(cur.resolved) == "table" and type(cur.resolved.name) == "string" then
+        return cur.resolved.name
+      end
+      if type(cur.name) == "string" then
+        return cur.name
+      end
+    end
+  end
+  return ""
+end
+
+local function navigateRoute(routeName)
+  local target = trim(routeName)
+  if target == "" then
+    return false
+  end
+  if type(extensions) == "table" and extensions.ui_router and type(extensions.ui_router.navigate) == "function" then
+    local ok, err = pcall(extensions.ui_router.navigate, target)
+    if not ok then
+      logWarn("ui_router.navigate('" .. target .. "') failed: " .. tostring(err))
+      return false
+    end
+    return true
+  end
+  return false
+end
+
+local function normalizePreviewUrl(raw)
+  local chosen = ""
+  if type(raw) == "string" then
+    chosen = trim(raw)
+  elseif type(raw) == "table" then
+    for i = 1, #raw do
+      if type(raw[i]) == "string" and trim(raw[i]) ~= "" then
+        chosen = trim(raw[i])
+        break
+      end
+    end
+    if chosen == "" then
+      for _, v in pairs(raw) do
+        if type(v) == "string" and trim(v) ~= "" then
+          chosen = trim(v)
+          break
+        end
+      end
+    end
+  end
+
+  if chosen == "" then
+    return C.FALLBACK_PREVIEW
+  end
+
+  chosen = chosen:gsub("\\", "/")
+  if chosen:sub(1, 1) ~= "/"
+    and not chosen:find("^https?://")
+    and not chosen:find("^data:")
+  then
+    chosen = "/" .. chosen
+  end
+  return chosen
+end
+
+local function prettifySlug(raw)
+  local s = trim(tostring(raw or ""))
+  if s == "" then
+    return ""
+  end
+  s = s:gsub("^spawn_", ""):gsub("^sp_", ""):gsub("[_%-]+", " "):gsub("%s+", " ")
+  s = trim(s)
+  if s == "" then
+    return tostring(raw)
+  end
+  return (s:gsub("(%a)([%w']*)", function(a, b)
+    return a:upper() .. b:lower()
+  end))
+end
+
+local function resolveTranslatedText(raw, fallback)
+  local s = trim(tostring(raw or ""))
+  if s == "" then
+    return fallback or ""
+  end
+  if type(translateLanguage) == "function" and (s:find("^levels%.") or s:find("^ui%.") or s:find("^missions%.")) then
+    local ok, translated = pcall(translateLanguage, s, s)
+    if ok and type(translated) == "string" and trim(translated) ~= "" and translated ~= s then
+      return translated
+    end
+  end
+  return s
+end
+
+local function ensureLastServerLoaded()
+  if S.lastServerLoaded then
+    return
+  end
+  S.lastServerLoaded = true
+
+  if type(jsonReadFile) == "function" then
+    local ok, loaded = pcall(jsonReadFile, C.LAST_SERVER_PATH)
+    if ok and type(loaded) == "table" then
+      local ip = trim(loaded.ip)
+      local port = math.floor(tonumber(loaded.port) or C.DEFAULT_PORT)
+      local name = trim(loaded.name)
+      if ip ~= "" then
+        S.lastServer.ip = ip
+      end
+      if port >= 1 and port <= 65535 then
+        S.lastServer.port = port
+      end
+      if name ~= "" then
+        S.lastServer.name = name
+      end
+    end
+  end
+end
+
+local function persistLastServer(ip, port, name)
+  S.lastServer.ip = ip
+  S.lastServer.port = port
+  S.lastServer.name = name
+  S.lastServerLoaded = true
+
+  if type(jsonWriteFile) == "function" then
+    pcall(jsonWriteFile, C.LAST_SERVER_PATH, {
+      ip = ip,
+      port = port,
+      name = name,
+    }, true)
+  end
+end
+
+local function getBeamMPNet()
+  if type(MPCoreNetwork) == "table" then
+    return MPCoreNetwork
+  end
+  if type(extensions) == "table" and type(extensions.MPCoreNetwork) == "table" then
+    return extensions.MPCoreNetwork
+  end
+  return nil
+end
+
+local function probeBoolField(tbl, keys)
+  if type(tbl) ~= "table" then
+    return nil
+  end
+  for i = 1, #keys do
+    local v = tbl[keys[i]]
+    if type(v) == "boolean" then
+      return v
+    elseif type(v) == "function" then
+      local ok, res = pcall(v)
+      if ok and type(res) == "boolean" then
+        return res
+      end
+    end
+  end
+  return nil
+end
+
+local function isShutokoMatch(levelLower, titleLower)
+  if levelLower:find("shuto", 1, true)
+    or levelLower:find("tokyo", 1, true)
+    or levelLower:find("wangan", 1, true)
+    or levelLower:find("srp", 1, true)
+    or titleLower:find("shuto", 1, true)
+    or titleLower:find("tokyo", 1, true)
+    or titleLower:find("wangan", 1, true)
+    or titleLower:find("srp", 1, true)
+  then
+    return true
+  end
+
+  if levelLower == "c1"
+    or levelLower:find("_c1", 1, true)
+    or levelLower:find("c1_", 1, true)
+    or levelLower:find("-c1", 1, true)
+    or levelLower:find("c1-", 1, true)
+    or titleLower == "c1"
+    or titleLower:find(" c1", 1, true)
+    or titleLower:find("c1 ", 1, true)
+  then
+    return true
+  end
+
+  return false
+end
+
+local function hasSportBodyStyle(model)
+  if type(model) ~= "table" then
+    return false
+  end
+
+  local rawStyle = model["Body Style"]
+  if type(rawStyle) == "string" then
+    local low = rawStyle:lower()
+    if low:find("sport", 1, true) or low:find("coupe", 1, true) or low:find("supercar", 1, true) then
+      return true
+    end
+  end
+
+  local agg = type(model.aggregates) == "table" and model.aggregates["Body Style"] or nil
+  if type(agg) == "table" then
+    for k, v in pairs(agg) do
+      if v then
+        local low = tostring(k):lower()
+        if low:find("sport", 1, true) or low:find("coupe", 1, true) or low:find("supercar", 1, true) then
+          return true
+        end
+      end
+    end
+  end
+
+  return false
+end
+
+local function getCoreLevels()
+  if type(core_levels) == "table" then
+    return core_levels
+  end
+  if type(extensions) == "table" and type(extensions.core_levels) == "table" then
+    return extensions.core_levels
+  end
+  return nil
+end
+
+local function getCoreVehicles()
+  if type(core_vehicles) == "table" then
+    return core_vehicles
+  end
+  if type(extensions) == "table" and type(extensions.core_vehicles) == "table" then
+    return extensions.core_vehicles
+  end
+  return nil
+end
+
+local function getCoreEnvironment()
+  if type(core_environment) == "table" then
+    return core_environment
+  end
+  if type(extensions) == "table" and type(extensions.core_environment) == "table" then
+    return extensions.core_environment
+  end
+  return nil
+end
+
+-- ============================================================================
+-- 1. Navigation & Main Menu Replacement
+-- ============================================================================
+
+function M.openMainMenu()
+  S.useVanillaMenu = false
+  return navigateRoute("nohesiMain")
+end
+
+function M.openVanillaMenu()
+  S.useVanillaMenu = true
+  return navigateRoute("menu")
+end
+
+function M.toggleHub()
+  local route = getCurrentRouteName()
+  if isInMission() then
+    if route == "nohesiOS" then
+      return navigateRoute("play")
+    end
+    return navigateRoute("nohesiOS")
+  else
+    if route == "nohesiMain" then
+      return M.openVanillaMenu()
+    end
+    return M.openMainMenu()
+  end
+end
+
+function M.openHub()
+  if isInMission() then
+    return navigateRoute("nohesiOS")
+  end
+  return M.openMainMenu()
+end
+
+function M.closeHub()
+  if isInMission() then
+    return navigateRoute("play")
+  end
+  S.useVanillaMenu = true
+  return navigateRoute("menu")
+end
+
+function M.shouldAutoOpenNoHesiMain()
+  return (not S.useVanillaMenu) and (not isInMission())
+end
+
+function M.openBeamngOptions()
+  if type(extensions) == "table" and extensions.ui_menuManager and type(extensions.ui_menuManager.MenuOpenModule) == "function" then
+    local ok = pcall(extensions.ui_menuManager.MenuOpenModule, "options")
+    if ok then
+      return true
+    end
+  end
+  return navigateRoute(isInMission() and "pause.options" or "options")
+end
+
+function M.openBeamMPMenu(target)
+  local route = trim(target)
+  if route == "" then
+    route = "menu.beammp"
+  elseif C.BEAMMP_ROUTES[route] then
+    route = C.BEAMMP_ROUTES[route]
+  end
+  return navigateRoute(route)
+end
+
+function M.quitGame()
+  if Lua and type(Lua.requestQuit) == "function" then
+    local ok = pcall(function() Lua:requestQuit() end)
+    if ok then
+      return true
+    end
+  end
+  if type(quit) == "function" then
+    pcall(quit)
+    return true
+  end
+  return false
+end
+
+-- ============================================================================
+-- 2. 1-Click BeamMP Direct Connect & Clipboard
+-- ============================================================================
+
+function M.getBeamMPStatus()
+  ensureLastServerLoaded()
+  local mpNet = getBeamMPNet()
+  local available = (mpNet ~= nil)
+
+  local launcherConnected = false
+  local loggedIn = false
+
+  if available then
+    local lc = probeBoolField(mpNet, {
+      "isLauncherConnected",
+      "launcherConnected",
+      "isConnectedToLauncher",
+      "launcherReady",
+    })
+    if lc ~= nil then
+      launcherConnected = lc
+    elseif type(mpNet.getLauncherConnectionStatus) == "function" then
+      local ok, st = pcall(mpNet.getLauncherConnectionStatus)
+      if ok then
+        launcherConnected = (st == true or st == 1 or st == "connected")
+      end
+    end
+
+    local li = probeBoolField(mpNet, {
+      "isLoggedIn",
+      "loggedIn",
+      "isAuthenticated",
+      "authenticated",
+    })
+    if li ~= nil then
+      loggedIn = li
+    elseif type(MPConfig) == "table" then
+      local cfgAuth = probeBoolField(MPConfig, { "isLoggedIn", "loggedIn", "isAuthenticated" })
+      if cfgAuth ~= nil then
+        loggedIn = cfgAuth
+      elseif type(MPConfig.getNickname) == "function" then
+        local okN, nick = pcall(MPConfig.getNickname)
+        if okN and type(nick) == "string" and trim(nick) ~= "" and nick:lower() ~= "guest" then
+          loggedIn = true
+        end
+      end
+    end
+  end
+
+  return {
+    available = available,
+    launcherConnected = launcherConnected,
+    loggedIn = loggedIn,
+    lastIp = S.lastServer.ip,
+    lastPort = S.lastServer.port,
+    lastName = S.lastServer.name,
+  }
+end
+
+function M.getClipboardText()
+  if type(getClipboard) == "function" then
+    local ok, txt = pcall(getClipboard)
+    if ok and type(txt) == "string" then
+      return txt
+    end
+  end
+  return ""
+end
+
+function M.connectBeamMP(ip, port, name)
+  ensureLastServerLoaded()
+
+  local cleanIp = trim(tostring(ip or ""))
+  cleanIp = cleanIp:gsub("^beammp://", ""):gsub("^https?://", "")
+  cleanIp = cleanIp:gsub("/.*$", "")
+
+  local embeddedHost, embeddedPort = cleanIp:match("^([^:%s]+):(%d+)$")
+  if embeddedHost and embeddedPort then
+    cleanIp = embeddedHost
+    if port == nil or port == "" then
+      port = embeddedPort
+    end
+  end
+
+  if cleanIp == "" then
+    return {
+      ok = false,
+      error = "Insere um endereço IP válido.",
+    }
+  end
+
+  local portNum = math.floor(tonumber(port) or C.DEFAULT_PORT)
+  if portNum < 1 or portNum > 65535 then
+    portNum = C.DEFAULT_PORT
+  end
+
+  local srvName = trim(tostring(name or ""))
+  if srvName == "" then
+    srvName = C.DEFAULT_NAME
+  end
+
+  persistLastServer(cleanIp, portNum, srvName)
+
+  local mpNet = getBeamMPNet()
+  if mpNet and type(mpNet.connectToServer) == "function" then
+    local ok, err = pcall(mpNet.connectToServer, cleanIp, portNum, srvName, false)
+    if ok then
+      logInfo("BeamMP direct connect -> " .. cleanIp .. ":" .. tostring(portNum))
+      return { ok = true, ip = cleanIp, port = portNum, name = srvName }
+    end
+    logWarn("MPCoreNetwork.connectToServer failed: " .. tostring(err))
+    return {
+      ok = false,
+      error = "Falha ao ligar ao servidor BeamMP: " .. tostring(err),
+    }
+  end
+
+  return {
+    ok = false,
+    error = "BeamMP não detetado — inicia o jogo pelo BeamMP-Launcher.",
+  }
+end
+
+-- ============================================================================
+-- 3. 1-Click Solo Level Catalog & Launch
+-- ============================================================================
+
+function M.getLevelCatalog()
+  local cl = getCoreLevels()
+  if not cl or type(cl.getList) ~= "function" then
+    return {}
+  end
+
+  local ok, rawList = pcall(cl.getList)
+  if not ok or type(rawList) ~= "table" then
+    return {}
+  end
+
+  local catalog = {}
+  local seen = {}
+
+  for _, lvl in pairs(rawList) do
+    if type(lvl) == "table" and not lvl.isAuxiliary and not lvl.hidden then
+      local levelName = trim(tostring(lvl.levelName or ""))
+      if levelName == "" and type(lvl.fullfilename) == "string" then
+        levelName = trim(lvl.fullfilename:match("^/levels/([^/]+)/") or "")
+      end
+
+      if levelName ~= "" and not seen[levelName:lower()] then
+        seen[levelName:lower()] = true
+
+        local title = resolveTranslatedText(lvl.title, prettifySlug(levelName))
+        if title == "" then
+          title = prettifySlug(levelName)
+        end
+
+        local lnLow = levelName:lower()
+        local tlLow = title:lower()
+        local isShutoko = isShutokoMatch(lnLow, tlLow)
+        local priority = 50
+        local isHighway = false
+
+        if isShutoko then
+          priority = 1
+          isHighway = true
+        elseif C.HIGHWAY_PRIORITY[lnLow] then
+          priority = C.HIGHWAY_PRIORITY[lnLow]
+          isHighway = true
+        end
+
+        local spawnPoints = {}
+        if type(lvl.spawnPoints) == "table" then
+          for i = 1, #lvl.spawnPoints do
+            local sp = lvl.spawnPoints[i]
+            if type(sp) == "table" then
+              local objName = trim(tostring(sp.objectname or ""))
+              if objName ~= "" then
+                local spTitle = resolveTranslatedText(sp.translationId or sp.title, prettifySlug(objName))
+                if spTitle == "" then
+                  spTitle = prettifySlug(objName)
+                end
+                spawnPoints[#spawnPoints + 1] = {
+                  objectname = objName,
+                  title = spTitle,
+                }
+              end
+            end
+          end
+        end
+
+        catalog[#catalog + 1] = {
+          levelName = levelName,
+          title = title,
+          preview = normalizePreviewUrl(lvl.previews or lvl.preview),
+          isHighway = isHighway,
+          isShutoko = isShutoko,
+          priority = priority,
+          spawnPoints = spawnPoints,
+        }
+      end
+    end
+  end
+
+  table.sort(catalog, function(a, b)
+    if a.priority ~= b.priority then
+      return a.priority < b.priority
+    end
+    return a.title:lower() < b.title:lower()
+  end)
+
+  return catalog
+end
+
+function M.startSolo(levelName, spawnPointName, starterModel)
+  local lvl = trim(tostring(levelName or ""))
+  if lvl == "" then
+    return { ok = false, error = "Mapa inválido." }
+  end
+
+  local starter = trim(tostring(starterModel or ""))
+  if starter ~= "" and type(extensions) == "table" and extensions.nohesi_main then
+    if type(extensions.nohesi_main.setStarterVehicleModel) == "function" then
+      pcall(extensions.nohesi_main.setStarterVehicleModel, starter)
+    end
+  end
+
+  S.useVanillaMenu = false
+
+  local sp = trim(tostring(spawnPointName or ""))
+  local spArg = (sp ~= "" and sp or nil)
+
+  local fr = freeroam_freeroam or (type(extensions) == "table" and extensions.freeroam_freeroam or nil)
+  if not fr and type(extensions) == "table" and type(extensions.load) == "function" then
+    pcall(extensions.load, "freeroam_freeroam")
+    fr = freeroam_freeroam or extensions.freeroam_freeroam
+  end
+
+  if fr and type(fr.startFreeroamByName) == "function" then
+    local ok, err = pcall(fr.startFreeroamByName, lvl, spArg)
+    if ok then
+      logInfo("Starting solo freeroam: " .. lvl .. (spArg and (" @ " .. spArg) or ""))
+      return { ok = true }
+    end
+    logWarn("freeroam_freeroam.startFreeroamByName failed: " .. tostring(err))
+    return { ok = false, error = tostring(err) }
+  end
+
+  local cl = getCoreLevels()
+  if cl and type(cl.startLevel) == "function" then
+    local ok, err = pcall(cl.startLevel, "/levels/" .. lvl .. "/info.json")
+    if ok then
+      return { ok = true }
+    end
+    return { ok = false, error = tostring(err) }
+  end
+
+  return { ok = false, error = "Sistema de lançamento freeroam indisponível." }
+end
+
+-- ============================================================================
+-- 4. Garagem Rápida (core_vehicles)
+-- ============================================================================
+
+function M.getVehicleCatalog()
+  local cv = getCoreVehicles()
+  if not cv or type(cv.getModelList) ~= "function" then
+    return {}
+  end
+
+  local ok, list = pcall(cv.getModelList, true)
+  if not ok or type(list) ~= "table" or type(list.models) ~= "table" then
+    return {}
+  end
+
+  local out = {}
+  local seen = {}
+
+  for mapKey, m in pairs(list.models) do
+    if type(m) == "table" and (m.Type == "Car" or m.Type == "Truck") then
+      local key = trim(tostring(m.key or mapKey or ""))
+      if key ~= "" and not seen[key] then
+        seen[key] = true
+
+        local lk = key:lower()
+        local name = trim(tostring(m.Name or key))
+        local brand = trim(tostring(m.Brand or ""))
+        local country = trim(tostring(m.Country or ""))
+        local isMod = (m.Source == "Mod")
+          or (type(m.aggregates) == "table"
+            and type(m.aggregates.Source) == "table"
+            and m.aggregates.Source.Mod ~= nil)
+
+        local category = "other"
+        if C.SPORT_KEYS[lk] then
+          category = "sport"
+        elseif C.JDM_KEYS[lk] or country == "Japan" then
+          category = "jdm"
+        elseif hasSportBodyStyle(m) then
+          category = "sport"
+        end
+
+        out[#out + 1] = {
+          key = key,
+          name = name,
+          brand = brand,
+          country = country,
+          type = tostring(m.Type),
+          preview = normalizePreviewUrl(m.preview),
+          isMod = isMod == true,
+          category = category,
+          defaultPc = trim(tostring(m.default_pc or "")),
+        }
+      end
+    end
+  end
+
+  table.sort(out, function(a, b)
+    local la = (a.brand ~= "" and (a.brand .. " " .. a.name) or a.name):lower()
+    local lb = (b.brand ~= "" and (b.brand .. " " .. b.name) or b.name):lower()
+    if la ~= lb then
+      return la < lb
+    end
+    return a.key:lower() < b.key:lower()
+  end)
+
+  return out
+end
+
+function M.getVehicleConfigs(modelKey)
+  local key = trim(tostring(modelKey or ""))
+  if key == "" then
+    return {}
+  end
+
+  local cv = getCoreVehicles()
+  if not cv or type(cv.getModel) ~= "function" then
+    return {}
+  end
+
+  local ok, modelData = pcall(cv.getModel, key)
+  if not ok or type(modelData) ~= "table" or type(modelData.configs) ~= "table" then
+    return {}
+  end
+
+  local out = {}
+  for cfgKey, cfg in pairs(modelData.configs) do
+    if type(cfg) == "table" then
+      local ck = trim(tostring(cfg.key or cfgKey or ""))
+      if ck ~= "" then
+        local cname = trim(tostring(cfg.Configuration or cfg.Name or ck))
+        out[#out + 1] = {
+          key = ck,
+          name = cname,
+          preview = normalizePreviewUrl(cfg.preview),
+          isDefault = cfg.is_default_config == true,
+        }
+      end
+    end
+  end
+
+  table.sort(out, function(a, b)
+    if a.isDefault ~= b.isDefault then
+      return a.isDefault
+    end
+    return a.name:lower() < b.name:lower()
+  end)
+
+  return out
+end
+
+function M.spawnVehicle(modelKey, configKey)
+  local model = trim(tostring(modelKey or ""))
+  if model == "" then
+    return { ok = false, error = "Modelo de veículo inválido." }
+  end
+
+  local cv = getCoreVehicles()
+  if not cv then
+    return { ok = false, error = "core_vehicles indisponível." }
+  end
+
+  local cfg = trim(tostring(configKey or ""))
+  local opts = {
+    config = (cfg ~= "" and cfg or nil),
+    keepOtherVehRotation = true,
+  }
+
+  local veh = (be and type(be.getPlayerVehicle) == "function") and be:getPlayerVehicle(0) or nil
+  local canReplace = false
+
+  if veh then
+    canReplace = true
+    if type(MPVehicleGE) == "table" and type(MPVehicleGE.isOwn) == "function" then
+      local okId, vehId = pcall(function() return veh:getID() end)
+      if okId and vehId ~= nil then
+        local okOwn, own = pcall(MPVehicleGE.isOwn, vehId)
+        if okOwn and own == false then
+          canReplace = false
+        end
+      end
+    end
+  end
+
+  if canReplace and type(cv.replaceVehicle) == "function" then
+    local ok, err = pcall(cv.replaceVehicle, model, opts)
+    if ok then
+      return { ok = true }
+    end
+    logWarn("core_vehicles.replaceVehicle failed: " .. tostring(err))
+    return { ok = false, error = tostring(err) }
+  elseif type(cv.spawnNewVehicle) == "function" then
+    local ok, err = pcall(cv.spawnNewVehicle, model, opts)
+    if ok then
+      return { ok = true }
+    end
+    logWarn("core_vehicles.spawnNewVehicle failed: " .. tostring(err))
+    return { ok = false, error = tostring(err) }
+  end
+
+  return { ok = false, error = "Função de spawn de veículo indisponível." }
+end
+
+-- ============================================================================
+-- 5. Quick Car Actions
+-- ============================================================================
+
+function M.repairInPlace()
+  local v = (be and type(be.getPlayerVehicle) == "function") and be:getPlayerVehicle(0) or nil
+  if not v then
+    return false
+  end
+  pcall(function() v:requestReset(RESET_PHYSICS) end)
+  pcall(function() v:resetBrokenFlexMesh() end)
+  return true
+end
+
+function M.recoverToRoad()
+  local spMod = spawn or (type(extensions) == "table" and extensions.spawn or nil)
+  if spMod and type(spMod.teleportToLastRoad) == "function" then
+    local ok = pcall(spMod.teleportToLastRoad)
+    if ok then
+      return true
+    end
+  end
+  if type(resetGameplay) == "function" then
+    pcall(resetGameplay, 0)
+    return true
+  end
+  return false
+end
+
+function M.setLights(mode)
+  local v = (be and type(be.getPlayerVehicle) == "function") and be:getPlayerVehicle(0) or nil
+  if not v then
+    return false
+  end
+  local m = math.floor(tonumber(mode) or 0)
+  if m < 0 then m = 0 elseif m > 2 then m = 2 end
+  pcall(function() v:queueLuaCommand("electrics.setLightsState(" .. tostring(m) .. ")") end)
+  return true
+end
+
+function M.toggleHazards()
+  local v = (be and type(be.getPlayerVehicle) == "function") and be:getPlayerVehicle(0) or nil
+  if not v then
+    return false
+  end
+  pcall(function() v:queueLuaCommand("electrics.toggle_warn_signal()") end)
+  return true
+end
+
+-- ============================================================================
+-- 6. Ambiente & Hora (core_environment: 0.0 = 12:00, 0.5 = 00:00)
+-- ============================================================================
+
+function M.getEnvironmentState()
+  local env = getCoreEnvironment()
+  local t = 0.0
+  local play = false
+
+  if env and type(env.getTimeOfDay) == "function" then
+    local ok, tod = pcall(env.getTimeOfDay)
+    if ok and type(tod) == "table" then
+      t = tonumber(tod.time) or 0.0
+      play = (tod.play == true)
+    end
+  end
+
+  local hour24 = math.floor((((t + 0.5) % 1.0) * 24.0) * 100 + 0.5) / 100
+  return {
+    hour24 = hour24,
+    play = play,
+    time = t,
+  }
+end
+
+function M.applyEnvironmentPreset(presetId)
+  local env = getCoreEnvironment()
+  local preset = C.ENV_PRESETS[tostring(presetId or "")]
+  if not env or not preset then
+    return M.getEnvironmentState()
+  end
+
+  local stateTbl = {
+    time = preset.time,
+    play = preset.play,
+    cloudCover = preset.cloudCover,
+    fogDensity = preset.fogDensity,
+  }
+
+  if type(env.setState) == "function" then
+    pcall(env.setState, stateTbl, 1.15)
+  elseif type(env.setTimeOfDay) == "function" then
+    pcall(env.setTimeOfDay, { time = preset.time, play = preset.play })
+  end
+
+  if type(env.setPrecipitation) == "function" then
+    if presetId == "rain" then
+      pcall(env.setPrecipitation, 1500)
+    else
+      pcall(env.setPrecipitation, 0)
+    end
+  end
+
+  return M.getEnvironmentState()
+end
+
+function M.setTimeHour(hour24, play)
+  local env = getCoreEnvironment()
+  if not env or type(env.setTimeOfDay) ~= "function" then
+    return M.getEnvironmentState()
+  end
+
+  local h = tonumber(hour24) or 0
+  local t = ((h / 24.0) - 0.5) % 1.0
+  pcall(env.setTimeOfDay, { time = t, play = (play == true) })
+  return M.getEnvironmentState()
+end
+
+-- ============================================================================
+-- 7. Auto-Activate NoHesi HUD Layout & Combined Hub Snapshot
+-- ============================================================================
+
+function M.applyNoHesiLayout()
+  local applied = false
+  if type(extensions) == "table" and extensions.ui_appLayouts and type(extensions.ui_appLayouts.setUsedLayout) == "function" then
+    local ok = pcall(extensions.ui_appLayouts.setUsedLayout, "nohesi")
+    if ok then
+      applied = true
+    end
+  end
+  if type(guihooks) == "table" and type(guihooks.trigger) == "function" then
+    local ok = pcall(guihooks.trigger, "appContainer:loadLayoutByType", "nohesi")
+    if ok then
+      applied = true
+    end
+  end
+  return applied
+end
+
+function M.getHubSnapshot()
+  local nohesiData = {}
+  if type(extensions) == "table" and type(extensions.nohesi_main) == "table" then
+    if type(extensions.nohesi_main.getHudSnapshot) == "function" then
+      local ok, snap = pcall(extensions.nohesi_main.getHudSnapshot)
+      if ok and type(snap) == "table" then
+        nohesiData = snap
+      end
+    elseif type(extensions.nohesi_main.getState) == "function" then
+      local ok, st = pcall(extensions.nohesi_main.getState)
+      if ok and type(st) == "table" then
+        nohesiData = st
+      end
+    end
+  end
+
+  local mission = getMissionFile()
+  return {
+    inMission = (mission ~= ""),
+    mission = mission,
+    nohesi = nohesiData,
+    env = M.getEnvironmentState(),
+    beammp = M.getBeamMPStatus(),
+  }
+end
+
+-- ============================================================================
+-- Lifecycle Hooks
+-- ============================================================================
+
+function M.onExtensionLoaded()
+  ensureLastServerLoaded()
+  logInfo("NoHesi OS v3.0 GE Lua backend loaded.")
+end
+
+function M.onExtensionUnloaded()
+  logInfo("NoHesi OS v3.0 GE Lua backend unloaded.")
+end
+
+return M

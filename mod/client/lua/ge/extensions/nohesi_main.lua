@@ -21,6 +21,7 @@ local C = {
 
   AUTO_SPAWN_DELAY_SEC = 4.5,
   STARTER_VEHICLE_DELAY_SEC = 1.6,
+  AUTO_LAYOUT_DELAY_SEC = 1.8,
   HUD_HINT_DELAY_SEC = 10.0,
 
   WRONG_WAY_DECAY_SEC = 3.5,
@@ -190,6 +191,10 @@ local rt = {
   starterPending = false,
   starterTimer = 0,
   starterRetryCount = 0,
+
+  autoLayoutPending = false,
+  autoLayoutTimer = 0,
+  autoLayoutDone = false,
 
   pendingSpawnTeleport = nil,
   localPlayerName = "",
@@ -1769,6 +1774,23 @@ function M.getState()
   return state
 end
 
+function M.getHudSnapshot()
+  return buildHudPayload()
+end
+
+function M.setStarterVehicleModel(modelKey)
+  local clean = type(modelKey) == "string" and modelKey:gsub("^%s+", ""):gsub("%s+$", "") or ""
+  if clean == "" then
+    return false
+  end
+  cfg.starterVehicleModel = clean
+  cfg.starterVehicleEnabled = true
+  cfg.starterVehicleConfig = ""
+  rt.starterAppliedForLevel = false
+  logInfo("Updated starter vehicle model: " .. clean)
+  return true
+end
+
 -- ============================================================================
 -- BeamNG Lifecycle Hooks
 -- ============================================================================
@@ -1819,6 +1841,10 @@ function M.onWorldReadyState(readyState)
     rt.starterTimer = C.STARTER_VEHICLE_DELAY_SEC
     rt.starterRetryCount = 0
 
+    rt.autoLayoutDone = false
+    rt.autoLayoutPending = true
+    rt.autoLayoutTimer = C.AUTO_LAYOUT_DELAY_SEC
+
     rt.hudHintPending = false
     rt.hudHintTimer = 0
     rt.hudHintShown = false
@@ -1839,6 +1865,9 @@ function M.onWorldReadyState(readyState)
     rt.starterAppliedForLevel = false
     rt.starterPending = false
     rt.starterTimer = 0
+    rt.autoLayoutPending = false
+    rt.autoLayoutTimer = 0
+    rt.autoLayoutDone = false
     rt.pendingSpawnTeleport = nil
     rt.hudHintPending = false
     rt.hudHintTimer = 0
@@ -1867,6 +1896,18 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
   local perf = getPerfExt()
   if perf and type(perf.update) == "function" then
     perf.update(realDt)
+  end
+
+  -- Auto-activate NoHesi HUD layout once ~1.8s after world ready (after freeroam GameStateUpdate)
+  if rt.autoLayoutPending and not rt.autoLayoutDone then
+    rt.autoLayoutTimer = rt.autoLayoutTimer - math.min(realDt, 0.25)
+    if rt.autoLayoutTimer <= 0 then
+      rt.autoLayoutPending = false
+      rt.autoLayoutDone = true
+      if type(extensions) == "table" and extensions.nohesi_os and type(extensions.nohesi_os.applyNoHesiLayout) == "function" then
+        pcall(extensions.nohesi_os.applyNoHesiLayout)
+      end
+    end
   end
 
   local hudInterval = (perf and type(perf.isLightHudMode) == "function" and perf.isLightHudMode())

@@ -140,6 +140,12 @@ angular.module('beamng.apps')
         scope.ui.drawer = (scope.ui.drawer === name) ? null : name;
       };
 
+      scope.openHub = function () {
+        if (typeof bngApi !== 'undefined' && bngApi && typeof bngApi.engineLua === 'function') {
+          bngApi.engineLua('if extensions.nohesi_os and extensions.nohesi_os.openHub then extensions.nohesi_os.openHub() end');
+        }
+      };
+
       // Quick Panel actions
       scope.applyPreset = function (presetId) {
         runLua('extensions.nohesi_main.applyPreset("' + escapeLuaStr(presetId) + '")');
