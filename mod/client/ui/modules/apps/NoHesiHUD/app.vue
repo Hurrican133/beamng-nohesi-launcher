@@ -147,10 +147,49 @@
 
         <div class="nhp-menu-row">
           <span class="nhp-row-tag">SPAWNS</span>
-          <select v-model="ui.selectedSpawnId" class="nhp-select">
-            <option v-for="z in state.spawnZones" :key="z.id" :value="z.id">{{ z.name }}</option>
-            <option v-if="state.spawnZones.length === 0" value="default">Default</option>
-          </select>
+          <div class="nhp-spawn-picker">
+            <button
+              type="button"
+              class="nhp-step-btn"
+              :disabled="state.spawnZones.length <= 1"
+              title="Spawn anterior"
+              @click="cycleHudSpawn(-1)"
+            >
+              ‹
+            </button>
+            <button
+              type="button"
+              class="nhp-spawn-trigger"
+              :class="{ 'is-open': ui.spawnMenuOpen }"
+              :disabled="state.spawnZones.length === 0"
+              @click="ui.spawnMenuOpen = !ui.spawnMenuOpen"
+            >
+              <span class="nhp-spawn-label">{{ selectedHudSpawnName }}</span>
+              <span class="nhp-spawn-caret">▾</span>
+            </button>
+            <button
+              type="button"
+              class="nhp-step-btn"
+              :disabled="state.spawnZones.length <= 1"
+              title="Próximo spawn"
+              @click="cycleHudSpawn(1)"
+            >
+              ›
+            </button>
+
+            <div v-if="ui.spawnMenuOpen && state.spawnZones.length > 0" class="nhp-spawn-menu">
+              <button
+                v-for="z in state.spawnZones"
+                :key="z.id"
+                type="button"
+                class="nhp-spawn-opt"
+                :class="{ 'is-active': ui.selectedSpawnId === z.id }"
+                @click="selectHudSpawn(z.id)"
+              >
+                {{ z.name }}
+              </button>
+            </div>
+          </div>
           <button type="button" class="nhp-btn" @click="teleportToSpawn">Ir</button>
           <input
             v-model="ui.newSpawnName"
@@ -248,6 +287,7 @@ const state = reactive({
 const ui = reactive({
   drawer: null,
   selectedSpawnId: "default",
+  spawnMenuOpen: false,
   newSpawnName: "",
 })
 
@@ -273,6 +313,26 @@ const trafficCaps = [
 ]
 
 const topLeaderboard = computed(() => state.leaderboard.slice(0, 5))
+
+const selectedHudSpawnName = computed(() => {
+  const found = state.spawnZones.find((z) => z.id === ui.selectedSpawnId)
+  if (found && found.name) return found.name
+  if (state.spawnZones.length > 0 && state.spawnZones[0].name) return state.spawnZones[0].name
+  return "Default"
+})
+
+function selectHudSpawn(id) {
+  ui.selectedSpawnId = id || "default"
+  ui.spawnMenuOpen = false
+}
+
+function cycleHudSpawn(delta) {
+  const list = state.spawnZones
+  if (!list || list.length <= 1) return
+  const curIdx = Math.max(0, list.findIndex((z) => z.id === ui.selectedSpawnId))
+  const nextIdx = (curIdx + delta + list.length) % list.length
+  ui.selectedSpawnId = list[nextIdx].id || "default"
+}
 
 const multTierClass = computed(() => {
   const m = Number(state.multiplier) || 1.0
@@ -330,6 +390,7 @@ function showToast(ev) {
 
 function toggleDrawer(name) {
   if (ui.drawer === "menu") setTyping(false)
+  ui.spawnMenuOpen = false
   ui.drawer = ui.drawer === name ? null : name
 }
 
@@ -1002,7 +1063,98 @@ onUnmounted(() => {
   color: #FFFFFF;
 }
 
-.nhp-select,
+.nhp-spawn-picker {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 1.2;
+  min-width: 130px;
+  max-width: 190px;
+}
+
+.nhp-spawn-trigger {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #090B0E;
+  color: #F4F6F8;
+  font-size: 9.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  cursor: pointer;
+  outline: none;
+}
+
+.nhp-spawn-trigger:hover:not(:disabled),
+.nhp-spawn-trigger.is-open {
+  border-color: rgba(255, 255, 255, 0.4);
+}
+
+.nhp-spawn-label {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nhp-spawn-caret {
+  color: #94A3B8;
+  flex-shrink: 0;
+}
+
+.nhp-spawn-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  max-height: 150px;
+  overflow-y: auto;
+  padding: 3px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: #0D1016;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 90;
+}
+
+.nhp-spawn-opt {
+  width: 100%;
+  padding: 5px 7px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: #CBD5E1;
+  font-size: 9.5px;
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.nhp-spawn-opt:hover {
+  background: #171C26;
+  color: #FFFFFF;
+}
+
+.nhp-spawn-opt.is-active {
+  background: #FFFFFF;
+  color: #090B0E;
+}
+
 .nhp-input {
   height: 22px;
   box-sizing: border-box;
@@ -1013,19 +1165,9 @@ onUnmounted(() => {
   font-size: 9.5px;
   padding: 0 6px;
   outline: none;
-}
-
-.nhp-select {
-  flex: 1.2;
-  min-width: 110px;
-  max-width: 165px;
-}
-
-.nhp-input {
   width: 82px;
 }
 
-.nhp-select:focus,
 .nhp-input:focus {
   border-color: rgba(255, 255, 255, 0.45);
 }

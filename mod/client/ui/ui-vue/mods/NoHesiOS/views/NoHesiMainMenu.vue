@@ -1,5 +1,5 @@
 <template>
-  <div class="nh-main-root">
+  <div class="nh-main-root" @click="closeSpawnMenu">
     <!-- Static Full-Bleed Motorsport Backdrop -->
     <div class="nh-bg-layer" aria-hidden="true">
       <img
@@ -242,32 +242,91 @@
 
           <!-- 2-Row Solo Configuration -->
           <div class="nh-config-stack">
-            <!-- Row 1: Spawn Point Dropdown -->
+            <!-- Row 1: Custom CEF-Safe Spawn Point Picker (Dropdown + Prev/Next) -->
             <div class="nh-field-group">
-              <label class="nh-field-label" for="nh-spawn-select">PONTO DE SPAWN</label>
-              <div class="nh-select-wrap">
-                <select
-                  id="nh-spawn-select"
-                  v-model="selectedSpawn"
-                  class="nh-select"
-                  :disabled="currentSpawns.length === 0"
-                  @focus="setCEFTyping(true)"
-                  @blur="setCEFTyping(false)"
+              <div class="nh-field-head">
+                <span class="nh-field-label">PONTO DE SPAWN</span>
+                <span v-if="currentSpawns.length > 1" class="nh-field-counter">
+                  {{ selectedSpawnIndex + 1 }} / {{ currentSpawns.length }}
+                </span>
+              </div>
+              <div class="nh-spawn-control" @click.stop>
+                <button
+                  type="button"
+                  class="nh-spawn-step"
+                  :disabled="currentSpawns.length <= 1"
+                  title="Spawn anterior"
+                  aria-label="Spawn anterior"
+                  @click="cycleSpawn(-1)"
                 >
-                  <option v-if="currentSpawns.length === 0" value="">
-                    Spawn padrão do mapa
-                  </option>
-                  <option
-                    v-for="sp in currentSpawns"
-                    :key="sp.objectname"
-                    :value="sp.objectname"
+                  <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                    <path d="M10 3.5L5.5 8L10 12.5" />
+                  </svg>
+                </button>
+
+                <div class="nh-dropdown-wrap">
+                  <button
+                    type="button"
+                    class="nh-dropdown-trigger"
+                    :class="{ 'is-open': spawnMenuOpen }"
+                    :disabled="currentSpawns.length === 0"
+                    :aria-expanded="spawnMenuOpen ? 'true' : 'false'"
+                    aria-haspopup="listbox"
+                    @click="toggleSpawnMenu"
                   >
-                    {{ sp.title || sp.objectname }}
-                  </option>
-                </select>
-                <svg class="nh-select-chevron" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-                  <path d="M4 6L8 10L12 6" />
-                </svg>
+                    <span class="nh-dropdown-value">
+                      {{ selectedSpawnLabel || "Spawn padrão do mapa" }}
+                    </span>
+                    <svg
+                      class="nh-dropdown-chevron"
+                      :class="{ 'is-open': spawnMenuOpen }"
+                      viewBox="0 0 16 16"
+                      width="14"
+                      height="14"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.8"
+                      aria-hidden="true"
+                    >
+                      <path d="M4 6L8 10L12 6" />
+                    </svg>
+                  </button>
+
+                  <div
+                    v-if="spawnMenuOpen && currentSpawns.length > 0"
+                    class="nh-dropdown-menu"
+                    role="listbox"
+                    aria-label="Lista de pontos de spawn"
+                  >
+                    <button
+                      v-for="(sp, idx) in currentSpawns"
+                      :key="sp.objectname"
+                      type="button"
+                      role="option"
+                      class="nh-dropdown-option"
+                      :class="{ 'is-selected': selectedSpawn === sp.objectname }"
+                      :aria-selected="selectedSpawn === sp.objectname ? 'true' : 'false'"
+                      @click="chooseSpawn(sp.objectname)"
+                    >
+                      <span class="nh-dropdown-opt-idx">{{ String(idx + 1).padStart(2, "0") }}</span>
+                      <span class="nh-dropdown-opt-label">{{ sp.title || sp.objectname }}</span>
+                      <span v-if="selectedSpawn === sp.objectname" class="nh-dropdown-opt-check">ATIVO</span>
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  class="nh-spawn-step"
+                  :disabled="currentSpawns.length <= 1"
+                  title="Próximo spawn"
+                  aria-label="Próximo spawn"
+                  @click="cycleSpawn(1)"
+                >
+                  <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                    <path d="M6 3.5L10.5 8L6 12.5" />
+                  </svg>
+                </button>
               </div>
             </div>
 
@@ -490,6 +549,7 @@ const showAllMaps = ref(false)
 const mapSearch = ref("")
 const selectedLevelName = ref("")
 const selectedSpawn = ref("")
+const spawnMenuOpen = ref(false)
 const selectedStarterCar = ref("etkc")
 const launchingSolo = ref(false)
 const soloError = ref("")
@@ -503,6 +563,7 @@ let quitResetTimer = null
 function setSection(section) {
   userSwitchedSection = true
   activeSection.value = section
+  spawnMenuOpen.value = false
   if (showAllMaps.value) {
     closeMapPicker()
   } else {
@@ -511,12 +572,35 @@ function setSection(section) {
 }
 
 function toggleMapPicker() {
+  spawnMenuOpen.value = false
   if (showAllMaps.value) {
     closeMapPicker()
   } else {
     showAllMaps.value = true
     mapSearch.value = ""
   }
+}
+
+function closeSpawnMenu() {
+  spawnMenuOpen.value = false
+}
+
+function toggleSpawnMenu() {
+  if (currentSpawns.value.length === 0) return
+  spawnMenuOpen.value = !spawnMenuOpen.value
+}
+
+function chooseSpawn(objectname) {
+  selectedSpawn.value = objectname || ""
+  spawnMenuOpen.value = false
+}
+
+function cycleSpawn(delta) {
+  const list = currentSpawns.value
+  if (list.length <= 1) return
+  const curIdx = Math.max(0, list.findIndex(sp => sp.objectname === selectedSpawn.value))
+  const nextIdx = (curIdx + delta + list.length) % list.length
+  selectedSpawn.value = list[nextIdx].objectname || ""
 }
 
 function closeMapPicker() {
@@ -617,6 +701,11 @@ const heroSpawnCaption = computed(() => {
   return `${count} pontos de spawn`
 })
 
+const selectedSpawnIndex = computed(() => {
+  const idx = currentSpawns.value.findIndex(sp => sp.objectname === selectedSpawn.value)
+  return idx >= 0 ? idx : 0
+})
+
 const selectedSpawnLabel = computed(() => {
   const found = currentSpawns.value.find(sp => sp.objectname === selectedSpawn.value)
   return found ? (found.title || found.objectname) : ""
@@ -654,6 +743,7 @@ function selectLevel(lvl) {
   if (!lvl) return
   selectedLevelName.value = lvl.levelName
   selectedSpawn.value = pickBestDefaultSpawn(lvl)
+  spawnMenuOpen.value = false
   setSoloError("")
 }
 
@@ -927,6 +1017,11 @@ function onKeyDown(event) {
   }
 
   event.preventDefault()
+
+  if (spawnMenuOpen.value) {
+    spawnMenuOpen.value = false
+    return
+  }
 
   if (showAllMaps.value) {
     closeMapPicker()
@@ -1586,6 +1681,13 @@ onUnmounted(() => {
   gap: 6px;
 }
 
+.nh-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .nh-field-label {
   font-size: 10px;
   font-weight: 700;
@@ -1594,53 +1696,187 @@ onUnmounted(() => {
   color: #64748b;
 }
 
-.nh-select-wrap {
-  position: relative;
+.nh-field-counter {
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+}
+
+.nh-spawn-control {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   width: 100%;
 }
 
-.nh-select {
+.nh-spawn-step {
+  width: 38px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 6px;
+  background-color: #0f1218;
+  color: #cbd5e1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.nh-spawn-step:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.28);
+  background-color: #151a22;
+  color: #ffffff;
+}
+
+.nh-spawn-step:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.nh-dropdown-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.nh-dropdown-trigger {
   width: 100%;
   height: 40px;
-  padding: 0 36px 0 12px;
+  padding: 0 12px;
   border: 1px solid rgba(255, 255, 255, 0.09);
   border-radius: 6px;
   background-color: #0f1218;
   color: #f4f6f8;
   font-family: inherit;
   font-size: 13px;
-  appearance: none;
-  outline: none;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
   cursor: pointer;
+  outline: none;
   transition: border-color 140ms ease, background-color 140ms ease;
 }
 
-.nh-select:hover:not(:disabled) {
-  border-color: rgba(255, 255, 255, 0.22);
+.nh-dropdown-trigger:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.26);
+  background-color: #141821;
 }
 
-.nh-select:focus {
-  border-color: rgba(255, 255, 255, 0.42);
+.nh-dropdown-trigger.is-open {
+  border-color: rgba(255, 255, 255, 0.52);
   background-color: #151a22;
 }
 
-.nh-select:disabled {
+.nh-dropdown-trigger:disabled {
   color: #64748b;
   cursor: default;
 }
 
-.nh-select option {
-  background-color: #0f1218;
-  color: #f4f6f8;
+.nh-dropdown-value {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.nh-select-chevron {
-  position: absolute;
-  right: 12px;
-  top: 50%;
-  transform: translateY(-50%);
+.nh-dropdown-chevron {
   color: #94a3b8;
-  pointer-events: none;
+  flex-shrink: 0;
+  transition: transform 140ms ease, color 140ms ease;
+}
+
+.nh-dropdown-chevron.is-open {
+  transform: rotate(180deg);
+  color: #ffffff;
+}
+
+.nh-dropdown-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  max-height: 232px;
+  overflow-y: auto;
+  padding: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
+  background-color: #0d1016;
+  box-shadow: 0 -14px 32px rgba(0, 0, 0, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  z-index: 60;
+}
+
+.nh-dropdown-option {
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 10px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background-color: transparent;
+  color: #cbd5e1;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.nh-dropdown-option:hover {
+  background-color: #161b24;
+  border-color: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+}
+
+.nh-dropdown-option.is-selected {
+  background-color: #1a202c;
+  border-color: rgba(255, 255, 255, 0.32);
+  color: #ffffff;
+}
+
+.nh-dropdown-opt-idx {
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  color: #64748b;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.nh-dropdown-option.is-selected .nh-dropdown-opt-idx {
+  color: #e11d48;
+}
+
+.nh-dropdown-opt-label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nh-dropdown-opt-check {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #ffffff;
+  flex-shrink: 0;
 }
 
 .nh-car-pills {
