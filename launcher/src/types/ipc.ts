@@ -456,7 +456,9 @@ export interface NoHesiAPI {
     getStatus: () => Promise<NetworkStatus>;
     setupUpnp: () => Promise<NetworkStatus>;
     openFirewall: () => Promise<ActionResult>;
-    copyInvite: () => Promise<{ ok: boolean; text: string; address: string }>;
+    copyInvite: (
+      preferredMethod?: InviteMethod
+    ) => Promise<{ ok: boolean; text: string; address: string }>;
     onStatusChanged: (cb: (status: NetworkStatus) => void) => () => void;
   };
   updater: {

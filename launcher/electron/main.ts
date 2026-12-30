@@ -6,6 +6,7 @@ import type {
   AppPaths,
   CarPackInstallState,
   InstalledMapInfo,
+  InviteMethod,
   LocalPerformanceSettings,
   LogEntry,
   MapInstallState,
@@ -77,6 +78,13 @@ let didInitialUpdateCheck = false;
 
 const STRICT_OWNER_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const UNC_OR_DEVICE_PATH_RE = /^(\\\\|\/\/)/;
+const ALLOWED_INVITE_METHODS: ReadonlySet<InviteMethod> = new Set([
+  'upnp-public',
+  'radmin',
+  'tailscale',
+  'zerotier',
+  'lan',
+]);
 
 const PROD_CSP =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
@@ -802,13 +810,19 @@ function registerIpcHandlers(): void {
     return networkHelper.openFirewall(cfg.serverConfig.port, cfg.paths.beammpServerExe);
   });
 
-  ipcMain.handle('network:copyInvite', () => {
+  ipcMain.handle('network:copyInvite', (_event, preferredMethod?: InviteMethod) => {
+    const safeMethod: InviteMethod | undefined =
+      typeof preferredMethod === 'string' &&
+      ALLOWED_INVITE_METHODS.has(preferredMethod as InviteMethod)
+        ? (preferredMethod as InviteMethod)
+        : undefined;
     const cfg = store.get();
     const effectiveRepo = appUpdater?.getState().repo || cfg.updateRepo;
     const invite = networkHelper.buildInvite(
       cfg.serverConfig.name,
       effectiveRepo,
-      cfg.serverConfig.port
+      cfg.serverConfig.port,
+      safeMethod
     );
     try {
       clipboard.writeText(invite.text);

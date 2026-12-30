@@ -26,6 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import { resolveMapDisplayName, useAppStore } from '../store/useAppStore';
+import type { InviteMethod } from '../types/ipc';
 import { HERO_BANNER, MAP_BANNERS, type MapBannerKey } from '../assets/banners';
 import {
   BUILTIN_MAPS,
@@ -40,6 +41,21 @@ import { CopyField } from '../components/CopyField';
 import { GameplayPresetBar } from '../components/GameplayPresetBar';
 
 type DockMode = 'host' | 'join' | 'solo';
+
+interface InviteOption {
+  method: InviteMethod;
+  label: string;
+  address: string;
+}
+
+const INVITE_VPN_PROVIDERS: ReadonlyArray<{
+  provider: 'radmin' | 'tailscale' | 'zerotier';
+  label: string;
+}> = [
+  { provider: 'radmin', label: 'Radmin VPN' },
+  { provider: 'tailscale', label: 'Tailscale' },
+  { provider: 'zerotier', label: 'ZeroTier' },
+];
 
 const IPV4_PORT_RE = /\b(?:\d{1,3}\.){3}\d{1,3}:\d{2,5}\b/;
 const HOST_PORT_RE = /\b(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}:\d{2,5}\b/;
@@ -123,6 +139,7 @@ export const HomeScreen: React.FC = () => {
   const addToast = useAppStore((s) => s.addToast);
 
   const [dockMode, setDockMode] = useState<DockMode>('host');
+  const [selectedInviteMethod, setSelectedInviteMethod] = useState<InviteMethod | null>(null);
   const [mapHubOpen, setMapHubOpen] = useState(false);
   const [importingCarPack, setImportingCarPack] = useState(false);
   const [friendAddress, setFriendAddress] = useState('');
@@ -195,19 +212,63 @@ export const HomeScreen: React.FC = () => {
   );
 
   const activePort = serverState.port || config.serverConfig.port;
-  const inviteMethodLabel =
-    networkStatus.bestMethod === 'upnp-public'
-      ? 'UPnP'
-      : networkStatus.bestMethod === 'radmin'
-        ? 'Radmin VPN'
-        : networkStatus.bestMethod === 'tailscale'
-          ? 'Tailscale'
-          : networkStatus.bestMethod === 'zerotier'
-            ? 'ZeroTier'
-            : 'IP Local';
+  const invitePort = config.serverConfig.port || networkStatus.port || activePort || 30814;
 
-  const inviteAddress =
-    networkStatus.bestAddress || `${serverState.lanAddress || '127.0.0.1'}:${activePort}`;
+  const inviteOptions = useMemo<InviteOption[]>(() => {
+    const options: InviteOption[] = [];
+    const vpns = Array.isArray(networkStatus.vpnInterfaces) ? networkStatus.vpnInterfaces : [];
+
+    for (const { provider, label } of INVITE_VPN_PROVIDERS) {
+      const matched = vpns.find((v) => v.provider === provider && Boolean(v.ip?.trim()));
+      if (matched) {
+        options.push({
+          method: provider,
+          label,
+          address: `${matched.ip.trim()}:${invitePort}`,
+        });
+      }
+    }
+
+    const cleanPublicIp = (networkStatus.publicIp || '').trim();
+    if (networkStatus.upnpStatus === 'mapped' && cleanPublicIp) {
+      options.push({
+        method: 'upnp-public',
+        label: 'UPnP Público',
+        address: `${cleanPublicIp}:${invitePort}`,
+      });
+    }
+
+    return options;
+  }, [networkStatus.vpnInterfaces, networkStatus.upnpStatus, networkStatus.publicIp, invitePort]);
+
+  useEffect(() => {
+    if (
+      selectedInviteMethod &&
+      !inviteOptions.some((opt) => opt.method === selectedInviteMethod)
+    ) {
+      setSelectedInviteMethod(null);
+    }
+  }, [inviteOptions, selectedInviteMethod]);
+
+  const activeInviteOption = useMemo<InviteOption | null>(() => {
+    if (selectedInviteMethod) {
+      const chosen = inviteOptions.find((opt) => opt.method === selectedInviteMethod);
+      if (chosen) return chosen;
+    }
+    return (
+      inviteOptions.find((opt) => opt.method === networkStatus.bestMethod) ||
+      inviteOptions[0] ||
+      null
+    );
+  }, [inviteOptions, selectedInviteMethod, networkStatus.bestMethod]);
+
+  const activeInviteMethod: InviteMethod = activeInviteOption?.method ?? networkStatus.bestMethod;
+  const activeInviteLabel =
+    activeInviteOption?.label || networkStatus.bestMethodLabel || 'IP Local';
+  const activeInviteAddress =
+    activeInviteOption?.address ||
+    networkStatus.bestAddress ||
+    `${serverState.lanAddress || '127.0.0.1'}:${invitePort}`;
 
   const sortedRecent = useMemo(() => {
     return [...config.recentServers].sort((a, b) => {
@@ -1071,47 +1132,83 @@ export const HomeScreen: React.FC = () => {
               {/* Convidar Amigo Block */}
               <div className="space-y-2.5 rounded-lg border border-white/[0.07] bg-[#090B0E] p-3.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[10px] font-semibold tracking-[0.14em] text-slate-400 uppercase">
+                  <span className="shrink-0 text-[10px] font-semibold tracking-[0.14em] text-slate-400 uppercase">
                     CONVIDAR AMIGO
                   </span>
 
-                  <div className="flex items-center gap-1.5">
-                    <span className="inline-flex items-center gap-1.5 rounded border border-white/[0.08] bg-[#141821] px-2 py-0.5 text-[10px] font-medium text-slate-300">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="inline-flex min-w-0 items-center gap-1.5 rounded border border-white/[0.08] bg-[#141821] px-2 py-0.5 text-[10px] font-medium text-slate-300">
                       <span
-                        className={`h-1.5 w-1.5 rounded-full ${
-                          networkStatus.bestMethod === 'lan' ? 'bg-[#F59E0B]' : 'bg-[#10B981]'
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                          activeInviteMethod === 'lan' ? 'bg-[#F59E0B]' : 'bg-[#10B981]'
                         }`}
                       />
-                      <span>{upnpBusy ? 'A abrir UPnP...' : inviteMethodLabel}</span>
+                      <span className="truncate">
+                        {upnpBusy ? 'A abrir UPnP...' : activeInviteLabel}
+                      </span>
                     </span>
                     <button
                       type="button"
                       onClick={() => void refreshNetworkStatus()}
                       title="Atualizar deteção de rede (UPnP / VPN)"
-                      className="rounded p-1 text-slate-400 transition-colors hover:bg-[#141821] hover:text-white"
+                      className="shrink-0 rounded p-1 text-slate-400 transition-colors hover:bg-[#141821] hover:text-white"
                     >
                       <RefreshCw className={`h-3 w-3 ${upnpBusy ? 'animate-spin' : ''}`} />
                     </button>
                   </div>
                 </div>
 
+                {inviteOptions.length > 1 && (
+                  <div
+                    role="tablist"
+                    aria-label="Escolher método de ligação para convite"
+                    className="flex items-center gap-1 rounded-lg border border-white/[0.07] bg-[#0F1218] p-1"
+                  >
+                    {inviteOptions.map((opt) => {
+                      const isSelected = activeInviteMethod === opt.method;
+                      return (
+                        <button
+                          key={opt.method}
+                          type="button"
+                          role="tab"
+                          aria-selected={isSelected}
+                          title={`${opt.label} · ${opt.address}`}
+                          onClick={() => setSelectedInviteMethod(opt.method)}
+                          className={`flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md px-2 py-1 text-[11px] transition-colors ${
+                            isSelected
+                              ? 'bg-white font-bold text-[#090B0E]'
+                              : 'font-medium text-slate-400 hover:bg-[#141821] hover:text-white'
+                          }`}
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                              isSelected ? 'bg-[#10B981]' : 'bg-slate-600'
+                            }`}
+                          />
+                          <span className="truncate">{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
                 <CopyField
-                  value={inviteAddress}
-                  toastLabel="IP da Sala"
+                  value={activeInviteAddress}
+                  toastLabel={`IP da Sala (${activeInviteLabel})`}
                   compact
                   accent="slate"
                 />
 
                 <button
                   type="button"
-                  onClick={() => void copyFriendInvite()}
+                  onClick={() => void copyFriendInvite(activeInviteMethod)}
                   className="flex w-full items-center justify-center gap-2 rounded-lg border border-white/10 bg-[#141821] px-3.5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#1B212D]"
                 >
                   <Share2 className="h-3.5 w-3.5 text-slate-300" />
                   <span>Copiar Convite (Discord / WhatsApp)</span>
                 </button>
 
-                {networkStatus.bestMethod === 'lan' && (
+                {activeInviteMethod === 'lan' && (
                   <div className="space-y-2 border-t border-white/[0.06] pt-2.5">
                     <p className="text-[11px] leading-snug text-slate-400">
                       Apenas IP Local detetado. Para jogar fora de casa ativa UPnP ou usa Radmin

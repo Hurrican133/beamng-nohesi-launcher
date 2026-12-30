@@ -12,6 +12,7 @@ import type {
   ImportMapResult,
   InstalledCarPackInfo,
   InstalledMapInfo,
+  InviteMethod,
   LaunchBeamMPResult,
   LocalPerformanceSettings,
   LogEntry,
@@ -167,8 +168,10 @@ const api: NoHesiAPI = {
     getStatus: (): Promise<NetworkStatus> => ipcRenderer.invoke('network:getStatus'),
     setupUpnp: (): Promise<NetworkStatus> => ipcRenderer.invoke('network:setupUpnp'),
     openFirewall: (): Promise<ActionResult> => ipcRenderer.invoke('network:openFirewall'),
-    copyInvite: (): Promise<{ ok: boolean; text: string; address: string }> =>
-      ipcRenderer.invoke('network:copyInvite'),
+    copyInvite: (
+      preferredMethod?: InviteMethod
+    ): Promise<{ ok: boolean; text: string; address: string }> =>
+      ipcRenderer.invoke('network:copyInvite', preferredMethod),
     onStatusChanged: (cb: (status: NetworkStatus) => void): (() => void) => {
       const listener = (_event: Electron.IpcRendererEvent, status: NetworkStatus) => cb(status);
       ipcRenderer.on('network:statusChanged', listener);

@@ -213,66 +213,102 @@ export function detectVpnInterfaces(
 }
 
 /**
- * Pure testable helper: selects the best invite address and human-readable method label
- * according to priority: UPnP Public -> Radmin VPN -> Tailscale -> ZeroTier -> LAN.
+ * Pure testable helper: selects the best invite address and human-readable method label.
+ * If a valid `preferredMethod` is provided and currently available, returns that exact target.
+ * Otherwise uses CGNAT-safe priority: Radmin VPN -> Tailscale -> ZeroTier -> UPnP Public -> LAN.
  */
 export function pickBestInviteTarget(
   lanIp: string,
   publicIp: string,
   upnpMapped: boolean,
   vpnInterfaces: VpnInterface[],
-  port: number
+  port: number,
+  preferredMethod?: InviteMethod
 ): BestInviteTarget {
   const safePort = normalizePort(port);
   const cleanPublic = String(publicIp ?? '').trim();
   const cleanLan = String(lanIp ?? '').trim() || '127.0.0.1';
   const vpns = Array.isArray(vpnInterfaces) ? vpnInterfaces : [];
 
-  if (upnpMapped && cleanPublic) {
-    return {
-      bestIp: cleanPublic,
-      bestAddress: `${cleanPublic}:${safePort}`,
-      bestMethod: 'upnp-public',
-      bestMethodLabel: 'Internet Direta (UPnP)',
-    };
-  }
+  const radmin = vpns.find((v) => v.provider === 'radmin' && String(v.ip ?? '').trim());
+  const tailscale = vpns.find((v) => v.provider === 'tailscale' && String(v.ip ?? '').trim());
+  const zerotier = vpns.find((v) => v.provider === 'zerotier' && String(v.ip ?? '').trim());
 
-  const radmin = vpns.find((v) => v.provider === 'radmin' && v.ip);
-  if (radmin) {
-    return {
-      bestIp: radmin.ip,
-      bestAddress: `${radmin.ip}:${safePort}`,
-      bestMethod: 'radmin',
-      bestMethodLabel: 'Radmin VPN',
-    };
-  }
+  const radminTarget: BestInviteTarget | undefined = radmin
+    ? (() => {
+        const ip = String(radmin.ip).trim();
+        return {
+          bestIp: ip,
+          bestAddress: `${ip}:${safePort}`,
+          bestMethod: 'radmin',
+          bestMethodLabel: 'Radmin VPN',
+        };
+      })()
+    : undefined;
 
-  const tailscale = vpns.find((v) => v.provider === 'tailscale' && v.ip);
-  if (tailscale) {
-    return {
-      bestIp: tailscale.ip,
-      bestAddress: `${tailscale.ip}:${safePort}`,
-      bestMethod: 'tailscale',
-      bestMethodLabel: 'Tailscale VPN',
-    };
-  }
+  const tailscaleTarget: BestInviteTarget | undefined = tailscale
+    ? (() => {
+        const ip = String(tailscale.ip).trim();
+        return {
+          bestIp: ip,
+          bestAddress: `${ip}:${safePort}`,
+          bestMethod: 'tailscale',
+          bestMethodLabel: 'Tailscale VPN',
+        };
+      })()
+    : undefined;
 
-  const zerotier = vpns.find((v) => v.provider === 'zerotier' && v.ip);
-  if (zerotier) {
-    return {
-      bestIp: zerotier.ip,
-      bestAddress: `${zerotier.ip}:${safePort}`,
-      bestMethod: 'zerotier',
-      bestMethodLabel: 'ZeroTier VPN',
-    };
-  }
+  const zerotierTarget: BestInviteTarget | undefined = zerotier
+    ? (() => {
+        const ip = String(zerotier.ip).trim();
+        return {
+          bestIp: ip,
+          bestAddress: `${ip}:${safePort}`,
+          bestMethod: 'zerotier',
+          bestMethodLabel: 'ZeroTier VPN',
+        };
+      })()
+    : undefined;
 
-  return {
+  const upnpTarget: BestInviteTarget | undefined =
+    upnpMapped && cleanPublic
+      ? {
+          bestIp: cleanPublic,
+          bestAddress: `${cleanPublic}:${safePort}`,
+          bestMethod: 'upnp-public',
+          bestMethodLabel: 'Internet Direta (UPnP)',
+        }
+      : undefined;
+
+  const lanTarget: BestInviteTarget = {
     bestIp: cleanLan,
     bestAddress: `${cleanLan}:${safePort}`,
     bestMethod: 'lan',
     bestMethodLabel: 'Rede Local (LAN)',
   };
+
+  if (preferredMethod) {
+    switch (preferredMethod) {
+      case 'radmin':
+        if (radminTarget) return radminTarget;
+        break;
+      case 'tailscale':
+        if (tailscaleTarget) return tailscaleTarget;
+        break;
+      case 'zerotier':
+        if (zerotierTarget) return zerotierTarget;
+        break;
+      case 'upnp-public':
+        if (upnpTarget) return upnpTarget;
+        break;
+      case 'lan':
+        return lanTarget;
+      default:
+        break;
+    }
+  }
+
+  return radminTarget ?? tailscaleTarget ?? zerotierTarget ?? upnpTarget ?? lanTarget;
 }
 
 /**
@@ -1183,19 +1219,29 @@ export class NetworkHelper extends EventEmitter {
   public buildInvite(
     serverName: string,
     repo?: string,
-    portOverride?: number
+    portOverride?: number,
+    preferredMethod?: InviteMethod
   ): { ok: boolean; text: string; address: string } {
     const status = this.getStatus(portOverride);
+    const upnpMapped = status.upnpStatus === 'mapped' && Boolean(status.publicIp);
+    const target = pickBestInviteTarget(
+      status.lanIp,
+      status.publicIp,
+      upnpMapped,
+      status.vpnInterfaces,
+      status.port,
+      preferredMethod
+    );
     const text = buildFriendInviteMessage(
       serverName,
-      status.bestAddress,
-      status.bestMethodLabel,
+      target.bestAddress,
+      target.bestMethodLabel,
       repo
     );
     return {
       ok: true,
       text,
-      address: status.bestAddress,
+      address: target.bestAddress,
     };
   }
 }

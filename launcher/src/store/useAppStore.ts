@@ -228,10 +228,10 @@ const PREVIEW_NETWORK_STATUS: NetworkStatus = {
       ip: '26.114.82.19',
     },
   ],
-  bestIp: '85.242.19.104',
-  bestAddress: '85.242.19.104:30814',
-  bestMethod: 'upnp-public',
-  bestMethodLabel: 'Internet Direta (UPnP)',
+  bestIp: '26.114.82.19',
+  bestAddress: '26.114.82.19:30814',
+  bestMethod: 'radmin',
+  bestMethodLabel: 'Radmin VPN',
   firewallRuleAdded: true,
 };
 
@@ -559,7 +559,7 @@ interface AppStoreState {
   refreshNetworkStatus: () => Promise<NetworkStatus>;
   setupUpnp: (silent?: boolean) => Promise<NetworkStatus>;
   openFirewall: () => Promise<boolean>;
-  copyFriendInvite: () => Promise<boolean>;
+  copyFriendInvite: (preferredMethod?: InviteMethod) => Promise<boolean>;
 
   launchBeamMP: (connectAddress?: string) => Promise<void>;
   launchSolo: () => Promise<void>;
@@ -2366,16 +2366,35 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         await new Promise((r) => window.setTimeout(r, 350));
         const port = get().config.serverConfig.port;
         const publicIp = PREVIEW_NETWORK_STATUS.publicIp;
+        const current = get().networkStatus;
+        const radmin = current.vpnInterfaces.find((v) => v.provider === 'radmin' && v.ip);
+        const tailscale = current.vpnInterfaces.find((v) => v.provider === 'tailscale' && v.ip);
+        const zerotier = current.vpnInterfaces.find((v) => v.provider === 'zerotier' && v.ip);
+        const bestIp = radmin?.ip ?? tailscale?.ip ?? zerotier?.ip ?? publicIp;
+        const bestMethod: InviteMethod = radmin
+          ? 'radmin'
+          : tailscale
+            ? 'tailscale'
+            : zerotier
+              ? 'zerotier'
+              : 'upnp-public';
+        const bestMethodLabel = radmin
+          ? 'Radmin VPN'
+          : tailscale
+            ? 'Tailscale VPN'
+            : zerotier
+              ? 'ZeroTier VPN'
+              : 'Internet Direta (UPnP)';
         const next: NetworkStatus = {
-          ...get().networkStatus,
+          ...current,
           port,
           publicIp,
           upnpStatus: 'mapped',
           upnpMessage: `Porta ${port} aberta automaticamente via UPnP (Preview).`,
-          bestIp: publicIp,
-          bestAddress: `${publicIp}:${port}`,
-          bestMethod: 'upnp-public',
-          bestMethodLabel: 'Internet Direta (UPnP)',
+          bestIp,
+          bestAddress: `${bestIp}:${port}`,
+          bestMethod,
+          bestMethodLabel,
         };
         set({ networkStatus: next });
         if (!silent) {
@@ -2476,12 +2495,33 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
-  copyFriendInvite: async () => {
+  copyFriendInvite: async (preferredMethod) => {
     const api = window.nohesi;
     try {
       if (!api) {
         const { networkStatus, config } = get();
-        const address = networkStatus.bestAddress;
+        const port = networkStatus.port || config.serverConfig.port;
+        let address = networkStatus.bestAddress;
+        if (
+          preferredMethod === 'upnp-public' &&
+          networkStatus.upnpStatus === 'mapped' &&
+          networkStatus.publicIp
+        ) {
+          address = `${networkStatus.publicIp}:${port}`;
+        } else if (preferredMethod === 'lan' && networkStatus.lanIp) {
+          address = `${networkStatus.lanIp}:${port}`;
+        } else if (
+          preferredMethod === 'radmin' ||
+          preferredMethod === 'tailscale' ||
+          preferredMethod === 'zerotier'
+        ) {
+          const matchedVpn = networkStatus.vpnInterfaces.find(
+            (v) => v.provider === preferredMethod && v.ip
+          );
+          if (matchedVpn) {
+            address = `${matchedVpn.ip}:${port}`;
+          }
+        }
         const inviteText = [
           `🚗 Entra na minha sala NoHesi (${config.serverConfig.name})!`,
           `IP: ${address}`,
@@ -2498,7 +2538,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         return true;
       }
 
-      const res = await api.network.copyInvite();
+      const res = await api.network.copyInvite(preferredMethod);
       if (res.ok) {
         get().addToast({
           kind: 'success',
@@ -2508,7 +2548,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         return true;
       }
 
-      const fallbackAddr = get().networkStatus.bestAddress;
+      const fallbackAddr = res.address || get().networkStatus.bestAddress;
       await api.util.copyText(fallbackAddr);
       get().addToast({
         kind: 'success',
