@@ -103,6 +103,7 @@ export interface ImportMapResult {
 export type MapInstallStatus =
   | 'idle'
   | 'scanning-downloads'
+  | 'browsing-hub'
   | 'watching-downloads'
   | 'resolving-url'
   | 'downloading'

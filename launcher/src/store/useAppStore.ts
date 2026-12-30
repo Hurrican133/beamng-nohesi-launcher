@@ -1477,6 +1477,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           };
         }
 
+        if (currentStatus === 'browsing-hub') {
+          get().addToast({
+            kind: 'info',
+            title:
+              'Centro de Mapas aberto! Clica no download lá dentro — o Launcher instala sozinho.',
+            message: 'Janela integrada em foco (Preview).',
+          });
+          return {
+            ok: true,
+            watching: true,
+            copiedTargets: [],
+            warnings: [],
+          };
+        }
+
         set({
           mapInstallState: {
             status: 'scanning-downloads',
@@ -1491,18 +1506,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
         set({
           mapInstallState: {
-            status: 'watching-downloads',
+            status: 'browsing-hub',
             percent: 0,
             downloadedBytes: 0,
             totalBytes: 0,
-            watchDir: 'C:\\Users\\Jogador\\Downloads',
-            message: 'A aguardar download do Shutoko em Transferências...',
+            message: 'Clica no download na janela — instala sozinho no Servidor + BeamNG!',
           },
         });
         get().addToast({
           kind: 'info',
-          title: 'A vigiar pasta Transferências (Preview)',
-          message: 'Descarrega o .zip do Shutoko no browser — instala sozinho mal termine!',
+          title:
+            'Centro de Mapas aberto! Clica no download lá dentro — o Launcher instala sozinho.',
+          message: 'Modo Preview — no Launcher desktop abre a janela integrada sem browser externo.',
         });
         return {
           ok: true,
@@ -1517,12 +1532,31 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const result = await api.maps.autoInstallShutoko();
 
       if (result.watching) {
-        get().addToast({
-          kind: 'info',
-          title: 'Página oficial do Shutoko aberta',
-          message:
-            'Descarrega o .zip no browser — o Launcher deteta e instala sozinho mal termine!',
-        });
+        const currentInstall = get().mapInstallState;
+        const latestInstall =
+          currentInstall.status === 'browsing-hub' ||
+          currentInstall.status === 'watching-downloads'
+            ? currentInstall
+            : await api.maps.getInstallState().catch(() => currentInstall);
+
+        if (latestInstall !== currentInstall) {
+          set({ mapInstallState: latestInstall });
+        }
+
+        if (latestInstall.status === 'browsing-hub') {
+          get().addToast({
+            kind: 'info',
+            title:
+              'Centro de Mapas aberto! Clica no download lá dentro — o Launcher instala sozinho.',
+          });
+        } else {
+          get().addToast({
+            kind: 'info',
+            title: 'Página oficial do Shutoko aberta',
+            message:
+              'Descarrega o .zip no browser — o Launcher deteta e instala sozinho mal termine!',
+          });
+        }
         return result;
       }
 

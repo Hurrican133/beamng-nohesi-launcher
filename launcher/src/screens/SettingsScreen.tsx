@@ -10,6 +10,7 @@ import {
   Flame,
   FolderArchive,
   Gauge,
+  Globe,
   KeyRound,
   Link2,
   Loader2,
@@ -97,6 +98,7 @@ export const SettingsScreen: React.FC = () => {
     mapInstallState.status === 'resolving-url' ||
     mapInstallState.status === 'downloading' ||
     mapInstallState.status === 'installing';
+  const isShutokoBrowsingHub = mapInstallState.status === 'browsing-hub';
   const isShutokoWatching = mapInstallState.status === 'watching-downloads';
   const shutokoMbProgress = formatDownloadedMb(
     mapInstallState.downloadedBytes,
@@ -237,14 +239,33 @@ export const SettingsScreen: React.FC = () => {
                   </h2>
                 </div>
                 <p className="mt-1 text-xs text-slate-400">
-                  Escolhe uma autoestrada oficial do BeamNG ou importa diretamente o ficheiro{' '}
-                  <code className="text-[#C084FC]">.zip</code> do Shutoko / C1 (copiado
-                  automaticamente para o Servidor e Modo Solo).
+                  Escolhe uma autoestrada oficial do BeamNG ou instala o Shutoko pela janela
+                  integrada dentro do Launcher (sem precisar de browser externo) — ou importa um{' '}
+                  <code className="text-[#C084FC]">.zip</code> manualmente (copiado automaticamente
+                  para o Servidor e Modo Solo).
                 </p>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {isShutokoWatching ? (
+                {isShutokoBrowsingHub ? (
+                  <>
+                    <span className="inline-flex items-center gap-2 rounded-xl border border-[#A855F7]/65 bg-gradient-to-r from-[#A855F7]/25 to-[#00E5FF]/15 px-3 py-2 text-xs font-bold text-[#F3E8FF] shadow-md shadow-[#A855F7]/25">
+                      <span className="relative flex h-2.5 w-2.5">
+                        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#00E5FF] opacity-80" />
+                        <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-[#C084FC]" />
+                      </span>
+                      <span>Centro de Mapas aberto</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => autoInstallShutoko()}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[#00E5FF]/55 bg-gradient-to-r from-[#A855F7]/30 to-[#00E5FF]/25 px-3 py-2 text-xs font-bold text-white shadow-md shadow-[#00E5FF]/20 transition-all hover:brightness-115"
+                    >
+                      <Globe className="h-3.5 w-3.5 text-[#00E5FF]" />
+                      <span>Mostrar Janela</span>
+                    </button>
+                  </>
+                ) : isShutokoWatching ? (
                   <span className="inline-flex items-center gap-2 rounded-xl border border-[#A855F7]/65 bg-[#A855F7]/20 px-3 py-2 text-xs font-bold text-[#F3E8FF] shadow-md shadow-[#A855F7]/25">
                     <span className="relative flex h-2.5 w-2.5">
                       <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#C084FC] opacity-80" />
@@ -257,6 +278,7 @@ export const SettingsScreen: React.FC = () => {
                     type="button"
                     disabled={isShutokoBusy || importingMap}
                     onClick={() => autoInstallShutoko()}
+                    title="Abre o Centro de Mapas integrado dentro do Launcher (sem browser externo) e instala o Shutoko automaticamente"
                     className="cta-shimmer inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#A855F7] via-[#9333EA] to-[#00E5FF]/90 px-3.5 py-2 text-xs font-extrabold text-white shadow-lg shadow-[#A855F7]/30 transition-all hover:brightness-110 disabled:opacity-55"
                   >
                     {isShutokoBusy ? (
@@ -274,7 +296,7 @@ export const SettingsScreen: React.FC = () => {
                   </button>
                 )}
 
-                {(isShutokoBusy || isShutokoWatching) && (
+                {(isShutokoBusy || isShutokoBrowsingHub || isShutokoWatching) && (
                   <button
                     type="button"
                     onClick={() => cancelMapInstall()}
@@ -301,8 +323,11 @@ export const SettingsScreen: React.FC = () => {
               </div>
             </div>
 
-            {/* Live Shutoko Auto-Install Progress / Watcher Banner */}
-            {(isShutokoBusy || isShutokoWatching || (mapInstallState.status === 'error' && mapInstallState.error)) && (
+            {/* Live Shutoko Auto-Install Progress / Hub / Watcher Banner */}
+            {(isShutokoBusy ||
+              isShutokoBrowsingHub ||
+              isShutokoWatching ||
+              (mapInstallState.status === 'error' && mapInstallState.error)) && (
               <div
                 className={`mt-3.5 rounded-xl border p-3.5 ${
                   mapInstallState.status === 'error'
@@ -344,6 +369,41 @@ export const SettingsScreen: React.FC = () => {
                       ) : (
                         <div className="speed-line-bar h-full w-full opacity-95" />
                       )}
+                    </div>
+                  </div>
+                ) : isShutokoBrowsingHub ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 text-xs font-bold text-white">
+                        <span className="relative flex h-2.5 w-2.5 shrink-0">
+                          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#00E5FF] opacity-80" />
+                          <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-[#C084FC]" />
+                        </span>
+                        <span>Centro de Mapas aberto dentro do Launcher</span>
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-slate-300">
+                        Clica no download na janela integrada (sem abrir Chrome/Edge) — o Launcher
+                        interceta o <code className="text-[#00E5FF]">.zip</code> e instala sozinho
+                        no Servidor e no BeamNG!
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => autoInstallShutoko()}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#00E5FF]/55 bg-gradient-to-r from-[#A855F7]/35 to-[#00E5FF]/25 px-3 py-1.5 text-[11px] font-bold text-white transition-all hover:brightness-115"
+                      >
+                        <Globe className="h-3.5 w-3.5 text-[#00E5FF]" />
+                        <span>Mostrar Janela</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => cancelMapInstall()}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#FF2E55]/45 bg-[#FF2E55]/15 px-2.5 py-1.5 text-[11px] font-bold text-[#FF8CA0] transition-colors hover:bg-[#FF2E55]/25"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        <span>Cancelar</span>
+                      </button>
                     </div>
                   </div>
                 ) : isShutokoWatching ? (
@@ -523,7 +583,8 @@ export const SettingsScreen: React.FC = () => {
                   <code className="text-slate-300">Resources/Client</code> ou{' '}
                   <code className="text-slate-300">BeamNG/mods</code>. Clica em{' '}
                   <strong className="text-[#C084FC]">Instalar Shutoko Automaticamente</strong> acima
-                  ou importa um ficheiro <code className="text-[#C084FC]">.zip</code> manualmente.
+                  para abrir a janela integrada no Launcher (sem browser externo) ou importa um
+                  ficheiro <code className="text-[#C084FC]">.zip</code> manualmente.
                 </p>
               ) : (
                 <div className="mt-2.5 space-y-2">

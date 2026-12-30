@@ -25,9 +25,11 @@ import {
   openLocalPath,
   writeLocalPerfFile,
 } from './services/gameLauncher';
+import { MapHubWindowController } from './services/mapHubWindow';
 import {
   importMapZip,
   scanInstalledMaps,
+  SHUTOKO_OFFICIAL_URL,
   ShutokoAutoInstaller,
   validateDirectMapUrl,
 } from './services/mapManager';
@@ -43,6 +45,7 @@ let appUpdater: AppUpdater;
 const serverManager = new ServerManager();
 const networkHelper = new NetworkHelper();
 const shutokoInstaller = new ShutokoAutoInstaller();
+const mapHubWindow = new MapHubWindowController();
 let isQuitting = false;
 let didInitialUpdateCheck = false;
 
@@ -233,24 +236,50 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('maps:autoInstallShutoko', () => {
+    if (mapHubWindow.isOpen()) {
+      mapHubWindow.focus();
+      return {
+        ok: true,
+        watching: true,
+        copiedTargets: [],
+        warnings: [],
+      };
+    }
+
     const cfg = store.get();
     const effectiveRepo = appUpdater?.getState().repo || cfg.updateRepo;
+    const handleShutokoInstalled = (map: InstalledMapInfo) => {
+      const latest = store.get();
+      store.saveNoHesiSettings({
+        ...latest.nohesiSettings,
+        mapId: 'custom',
+        customMapPath: map.levelPath,
+      });
+    };
+
     return shutokoInstaller.autoInstall(
       cfg.paths,
       cfg.shutokoDownloadUrl,
       effectiveRepo,
-      (map: InstalledMapInfo) => {
-        const latest = store.get();
-        store.saveNoHesiSettings({
-          ...latest.nohesiSettings,
-          mapId: 'custom',
-          customMapPath: map.levelPath,
+      handleShutokoInstalled,
+      () => {
+        const latestCfg = store.get();
+        mapHubWindow.open({
+          parentWindow: mainWindow,
+          initialUrl: SHUTOKO_OFFICIAL_URL,
+          paths: latestCfg.paths,
+          icon: resolveWindowIcon(),
+          onStateChange: (patch) => {
+            shutokoInstaller.setExternalState(patch);
+          },
+          onInstalled: handleShutokoInstalled,
         });
       }
     );
   });
 
   ipcMain.handle('maps:cancelAutoInstall', () => {
+    mapHubWindow.closeAndCancel();
     shutokoInstaller.cancel();
     return { ok: true };
   });
@@ -436,6 +465,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('updater:download', () => appUpdater.downloadUpdate());
 
   ipcMain.handle('updater:installAndRestart', async () => {
+    mapHubWindow.closeAndCancel();
     shutokoInstaller.cancel();
     if (serverManager.getState().status !== 'stopped') {
       await serverManager.stop();
@@ -540,6 +570,7 @@ if (!gotLock) {
   });
 
   app.on('before-quit', (event) => {
+    mapHubWindow.closeAndCancel();
     shutokoInstaller.cancel();
     if (isQuitting) return;
     const needsServerStop = serverManager.getState().status !== 'stopped';

@@ -133,8 +133,9 @@ export const HomeScreen: React.FC = () => {
     mapInstallState.status === 'resolving-url' ||
     mapInstallState.status === 'downloading' ||
     mapInstallState.status === 'installing';
+  const isShutokoBrowsingHub = mapInstallState.status === 'browsing-hub';
   const isShutokoWatching = mapInstallState.status === 'watching-downloads';
-  const isShutokoActive = isShutokoBusy || isShutokoWatching;
+  const isShutokoActive = isShutokoBusy || isShutokoBrowsingHub || isShutokoWatching;
 
   const topScore = useMemo(() => {
     if (serverState.leaderboard.length === 0) return 0;
@@ -425,7 +426,7 @@ export const HomeScreen: React.FC = () => {
                 if (isShutokoCard) {
                   if (shutokoInstalled) {
                     void selectMapPreset('custom', shutokoInstalled.levelPath);
-                  } else if (!isShutokoActive) {
+                  } else if (isShutokoBrowsingHub || !isShutokoActive) {
                     void autoInstallShutoko();
                   }
                 } else {
@@ -488,6 +489,14 @@ export const HomeScreen: React.FC = () => {
                       <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/60 bg-emerald-500/25 px-2 py-0.5 text-[9px] font-extrabold tracking-wider text-emerald-200 uppercase shadow-[0_0_14px_-2px_rgba(16,185,129,0.75)] backdrop-blur-md">
                         <CheckCircle2 className="h-2.5 w-2.5 text-emerald-300" />
                         <span>{shutokoInstalled.isShutoko ? 'Shutoko Pronto' : 'Mapa Pronto'}</span>
+                      </span>
+                    ) : isShutokoCard && isShutokoBrowsingHub ? (
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-[#00E5FF]/65 bg-gradient-to-r from-[#A855F7]/35 to-[#00E5FF]/25 px-2 py-0.5 text-[9px] font-extrabold tracking-wider text-[#F3E8FF] uppercase shadow-[0_0_14px_-2px_rgba(0,229,255,0.65)] backdrop-blur-md">
+                        <span className="relative flex h-2 w-2">
+                          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#00E5FF] opacity-80" />
+                          <span className="relative inline-flex h-2 w-2 rounded-full bg-[#C084FC]" />
+                        </span>
+                        <span>Centro de Mapas</span>
                       </span>
                     ) : isShutokoCard && isShutokoWatching ? (
                       <span className="inline-flex items-center gap-1.5 rounded-full border border-[#A855F7]/70 bg-[#A855F7]/30 px-2 py-0.5 text-[9px] font-extrabold tracking-wider text-[#F3E8FF] uppercase shadow-[0_0_14px_-2px_rgba(168,85,247,0.75)] backdrop-blur-md">
@@ -600,6 +609,45 @@ export const HomeScreen: React.FC = () => {
                             : mapInstallState.message || 'A verificar Transferências e links...'}
                         </div>
                       </div>
+                    ) : isShutokoCard && !shutokoInstalled && isShutokoBrowsingHub ? (
+                      <div className="space-y-1.5 rounded-lg border border-[#A855F7]/55 bg-gradient-to-r from-[#A855F7]/20 via-[#07090E]/90 to-[#00E5FF]/15 p-2 shadow-[0_0_16px_-4px_rgba(0,229,255,0.45)] backdrop-blur-md">
+                        <div className="flex items-center gap-1.5">
+                          <span className="relative flex h-2 w-2 shrink-0">
+                            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#00E5FF] opacity-80" />
+                            <span className="relative inline-flex h-2 w-2 rounded-full bg-[#C084FC]" />
+                          </span>
+                          <span className="truncate text-[11px] font-extrabold text-white drop-shadow">
+                            Centro de Mapas aberto
+                          </span>
+                        </div>
+                        <div className="line-clamp-2 text-[10px] leading-snug text-slate-200/90">
+                          Clica no download na janela — instala sozinho no Servidor + BeamNG!
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void autoInstallShutoko();
+                            }}
+                            className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-[#00E5FF]/55 bg-gradient-to-r from-[#A855F7]/40 to-[#00E5FF]/30 px-2 py-1 text-[10px] font-bold text-white backdrop-blur-md transition-all hover:brightness-115"
+                          >
+                            <Globe className="h-2.5 w-2.5 shrink-0 text-[#00E5FF]" />
+                            <span className="truncate">Mostrar Janela</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void cancelMapInstall();
+                            }}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#FF2E55]/45 bg-[#FF2E55]/15 px-2 py-1 text-[10px] font-bold text-[#FF8CA0] backdrop-blur-md transition-colors hover:bg-[#FF2E55]/25"
+                          >
+                            <X className="h-2.5 w-2.5" />
+                            <span>Cancelar</span>
+                          </button>
+                        </div>
+                      </div>
                     ) : isShutokoCard && !shutokoInstalled && isShutokoWatching ? (
                       <div className="space-y-1.5">
                         <div className="flex items-center gap-1.5">
@@ -657,6 +705,10 @@ export const HomeScreen: React.FC = () => {
                                 {shutokoInstalled.zipName}
                               </span>
                             </>
+                          ) : isShutokoCard ? (
+                            <span className="truncate text-[#E9D5FF]/90">
+                              Abre dentro do Launcher · Sem sair da app
+                            </span>
                           ) : (
                             <span className="truncate">{map.subtitle}</span>
                           )}
@@ -683,7 +735,7 @@ export const HomeScreen: React.FC = () => {
                                 e.stopPropagation();
                                 void autoInstallShutoko();
                               }}
-                              title="Verifica Transferências, link direto ou abre a página oficial com instalação automática"
+                              title="Abre o Centro de Mapas integrado dentro do Launcher (zero Chrome/Edge) e instala o Shutoko automaticamente"
                               className="cta-shimmer inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-[#A855F7] to-[#7E22CE] px-2.5 py-1.5 text-[10px] font-extrabold text-white shadow-md shadow-[#A855F7]/35 transition-all hover:brightness-110 disabled:opacity-50"
                             >
                               <Sparkles className="h-3 w-3 shrink-0" />

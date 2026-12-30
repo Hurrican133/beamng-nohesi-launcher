@@ -1441,6 +1441,23 @@ export class ShutokoAutoInstaller extends EventEmitter {
     return snapshot;
   }
 
+  public setExternalState(patch: Partial<MapInstallState>): MapInstallState {
+    const next: MapInstallState = {
+      ...this.state,
+      ...patch,
+    };
+    if (patch.status && patch.status !== 'error' && !('error' in patch)) {
+      delete next.error;
+    }
+    if (patch.status && patch.status !== 'done' && !('installedMap' in patch)) {
+      delete next.installedMap;
+    }
+    if (patch.status && patch.status !== 'watching-downloads' && !('watchDir' in patch)) {
+      delete next.watchDir;
+    }
+    return this.setState(next);
+  }
+
   private stopWatcher(): void {
     if (this.watchTimer) {
       clearInterval(this.watchTimer);
@@ -1738,7 +1755,8 @@ export class ShutokoAutoInstaller extends EventEmitter {
     paths: AppPaths,
     configuredUrl?: string,
     updateRepo?: string,
-    onInstalled?: (map: InstalledMapInfo) => void
+    onInstalled?: (map: InstalledMapInfo) => void,
+    openInternalHub?: () => void
   ): Promise<ImportMapResult & { watching?: boolean }> {
     // Allow re-triggering cleanly if currently watching Downloads; reject if actively downloading/installing
     if (this.state.status === 'watching-downloads') {
@@ -2018,7 +2036,30 @@ export class ShutokoAutoInstaller extends EventEmitter {
         }
       }
 
-      // Step 4: Zero-Effort Downloads Watcher Fallback
+      // Step 4: Integrated Map Hub Window (preferred) or Downloads Watcher Fallback
+      if (openInternalHub) {
+        if (runId !== this.activeRunId || abortController.signal.aborted) {
+          releaseRun();
+          return {
+            ok: false,
+            copiedTargets: [],
+            warnings: [],
+            error: 'Instalação cancelada.',
+          };
+        }
+
+        releaseRun();
+        openInternalHub();
+
+        return {
+          ok: true,
+          watching: true,
+          copiedTargets: [],
+          warnings: [],
+        };
+      }
+
+      // Fallback when no internal Hub window is provided (e.g., unit tests)
       await this.openOfficialPage();
 
       if (runId !== this.activeRunId || abortController.signal.aborted) {
