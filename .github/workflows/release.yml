@@ -74,8 +74,10 @@ jobs:
           if (-not $tag.StartsWith("v")) {
             $tag = "v$tag"
           }
+          $ver = $tag.TrimStart("v")
           Write-Output "tag_name=$tag" >> $env:GITHUB_OUTPUT
-          Write-Host "Release tag: $tag"
+          Write-Output "version=$ver" >> $env:GITHUB_OUTPUT
+          Write-Host "Release tag: $tag (version: $ver)"
 
       - name: List generated release artifacts
         shell: pwsh
@@ -88,6 +90,13 @@ jobs:
         with:
           tag_name: ${{ steps.release_meta.outputs.tag_name }}
           name: BeamNG NoHesi Launcher ${{ steps.release_meta.outputs.tag_name }}
+          body: |
+            ## Como Descarregar e Instalar (1 Clique)
+
+            **Escolhe um dos dois executáveis abaixo (NÃO descarregues o `Source code (zip)`):**
+
+            - **Instalador Windows (Recomendado):** [Descarregar BeamNG.NoHesi.Launcher.Setup.${{ steps.release_meta.outputs.version }}.exe](https://github.com/${{ github.repository }}/releases/download/${{ steps.release_meta.outputs.tag_name }}/BeamNG.NoHesi.Launcher.Setup.${{ steps.release_meta.outputs.version }}.exe)
+            - **Versão Portátil (Sem instalar — duplo clique e abre):** [Descarregar BeamNG-NoHesi-Launcher-${{ steps.release_meta.outputs.version }}-Portable.exe](https://github.com/${{ github.repository }}/releases/download/${{ steps.release_meta.outputs.tag_name }}/BeamNG-NoHesi-Launcher-${{ steps.release_meta.outputs.version }}-Portable.exe)
           generate_release_notes: true
           fail_on_unmatched_files: false
           files: |

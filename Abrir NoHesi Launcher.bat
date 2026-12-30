@@ -4,12 +4,7 @@ title BeamNG NoHesi Launcher
 
 cd /d "%~dp0"
 
-REM 1. Prefer Portable .exe in release\ (exact default name first, then any *Portable*.exe)
-if exist "%~dp0release\BeamNG-NoHesi-Launcher-1.0.0-Portable.exe" (
-    start "" "%~dp0release\BeamNG-NoHesi-Launcher-1.0.0-Portable.exe"
-    exit /b 0
-)
-
+REM 1. Prefer any Portable .exe in release\
 for %%F in ("%~dp0release\*Portable*.exe") do (
     if exist "%%~fF" (
         start "" "%%~fF"
@@ -24,93 +19,53 @@ if exist "%INSTALLED_EXE%" (
     exit /b 0
 )
 
-REM 3. Fallback to local Electron build in launcher\
+REM 3. Check if already built locally in launcher\ (developer checkout)
 set "LAUNCHER_DIR=%~dp0launcher"
 set "ELECTRON_EXE=%LAUNCHER_DIR%\node_modules\electron\dist\electron.exe"
+if exist "%ELECTRON_EXE%" (
+    if exist "%LAUNCHER_DIR%\dist-electron\electron\main.js" (
+        if exist "%LAUNCHER_DIR%\dist\index.html" (
+            start "" "%ELECTRON_EXE%" "%LAUNCHER_DIR%"
+            exit /b 0
+        )
+    )
+)
 
-if not exist "%LAUNCHER_DIR%\package.json" (
-    echo [ERRO] Pasta "launcher" nao encontrada em "%~dp0".
-    echo Certifica-te de que este ficheiro esta na pasta raiz do projeto.
+REM 4. Auto-download latest Portable .exe from GitHub Releases (works on any Windows PC without Node.js!)
+echo ============================================================
+echo   BeamNG NoHesi Launcher - Download Automatico
+echo ============================================================
+echo.
+echo Nenhum executavel (.exe) foi encontrado nesta pasta.
+echo A descarregar automaticamente a ultima versao do GitHub...
+echo (Isto so acontece uma vez e nao precisa de Node.js!)
+echo.
+
+if not exist "%~dp0release" mkdir "%~dp0release"
+
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "$ErrorActionPreference = 'Stop';" ^
+  "$ProgressPreference = 'Continue';" ^
+  "$headers = @{ 'User-Agent' = 'BeamNG-NoHesi-Launcher' };" ^
+  "$rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/Hurrican133/beamng-nohesi-launcher/releases/latest' -Headers $headers;" ^
+  "$asset = $rel.assets | Where-Object { $_.name -like '*Portable*.exe' } | Select-Object -First 1;" ^
+  "if (-not $asset) { $asset = $rel.assets | Where-Object { $_.name -like '*.exe' } | Select-Object -First 1 };" ^
+  "if (-not $asset) { throw 'Nenhum ficheiro .exe encontrado na ultima release.' };" ^
+  "$out = Join-Path '%~dp0release' $asset.name;" ^
+  "Write-Host ('A descarregar ' + $asset.name + ' (' + $rel.tag_name + ')...');" ^
+  "Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $out -Headers $headers;" ^
+  "Write-Host 'Download concluido! A abrir o Launcher...';" ^
+  "Start-Process -FilePath $out"
+
+if errorlevel 1 (
+    echo.
+    echo [ERRO] Nao foi possivel descarregar automaticamente.
+    echo Descarrega diretamente o ficheiro .exe em:
+    echo   https://github.com/Hurrican133/beamng-nohesi-launcher/releases/latest
+    echo (Escolhe "BeamNG-NoHesi-Launcher-Portable.exe" ou "Setup.exe", NAO o Source code zip!)
     echo.
     pause
     exit /b 1
 )
 
-if not exist "%LAUNCHER_DIR%\node_modules" (
-    echo A instalar dependencias do BeamNG NoHesi Launcher (primeira execucao)...
-    where npm >nul 2>&1
-    if errorlevel 1 (
-        echo.
-        echo [ERRO] Node.js nao encontrado e nenhum .exe foi encontrado em "release\".
-        echo Instala a versao .exe (Setup ou Portable) ou instala o Node.js 20+ em https://nodejs.org
-        echo.
-        pause
-        exit /b 1
-    )
-    pushd "%LAUNCHER_DIR%"
-    call npm install
-    if errorlevel 1 (
-        popd
-        echo.
-        echo [ERRO] Falha ao instalar dependencias do launcher.
-        pause
-        exit /b 1
-    )
-    popd
-)
-
-if not exist "%ELECTRON_EXE%" (
-    if exist "%LAUNCHER_DIR%\node_modules\electron\install.js" (
-        echo A preparar binario do Electron...
-        where node >nul 2>&1
-        if errorlevel 1 (
-            echo [ERRO] Node.js nao encontrado no PATH.
-            pause
-            exit /b 1
-        )
-        pushd "%LAUNCHER_DIR%"
-        node node_modules\electron\install.js
-        if errorlevel 1 (
-            popd
-            echo [ERRO] Falha ao transferir o binario do Electron.
-            pause
-            exit /b 1
-        )
-        popd
-    )
-)
-
-if not exist "%ELECTRON_EXE%" (
-    echo [ERRO] Electron nao encontrado em "%ELECTRON_EXE%".
-    echo Executa "npm run install:all" ou usa o ficheiro Portable/Instalador em "release\".
-    echo.
-    pause
-    exit /b 1
-)
-
-if not exist "%LAUNCHER_DIR%\dist-electron\electron\main.js" (
-    echo A compilar o launcher pela primeira vez...
-    pushd "%LAUNCHER_DIR%"
-    call npm run build
-    if errorlevel 1 (
-        popd
-        echo [ERRO] Falha ao compilar o launcher.
-        pause
-        exit /b 1
-    )
-    popd
-) else if not exist "%LAUNCHER_DIR%\dist\index.html" (
-    echo A compilar a interface pela primeira vez...
-    pushd "%LAUNCHER_DIR%"
-    call npm run build
-    if errorlevel 1 (
-        popd
-        echo [ERRO] Falha ao compilar a interface.
-        pause
-        exit /b 1
-    )
-    popd
-)
-
-start "" "%ELECTRON_EXE%" "%LAUNCHER_DIR%"
 exit /b 0
