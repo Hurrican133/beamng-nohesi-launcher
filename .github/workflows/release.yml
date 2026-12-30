@@ -99,9 +99,10 @@ jobs:
             Write-Error "No release assets found to generate SHA256SUMS.txt."
             exit 1
           }
-          [string[]]$lines = foreach ($file in ($assets | Sort-Object Name)) {
+          [string[]]$lines = foreach ($file in ($assets | Sort-Object { $_.Name -replace '\s+', '.' })) {
             $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash  $($file.Name)"
+            $assetName = $file.Name -replace '\s+', '.'
+            "$hash  $assetName"
           }
           $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
           $manifestPath = Join-Path (Get-Location) 'release/SHA256SUMS.txt'
