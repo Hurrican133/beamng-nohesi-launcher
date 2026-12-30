@@ -1,0 +1,397 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>NoHesi OS · BeamNG.drive</title>
+
+  <script>
+    // this allows to see full errors in game console
+    (function() {
+      const indent = (level = 0) => level === 0 ? "" : "  ".repeat(level);
+      function inspect(arg, depth = 0) {
+        try {
+          if (arg instanceof Error) {
+            return arg.message + "\n" + arg.stack;
+          }
+          if (arg instanceof Function) {
+            return "<" + (arg.name ? "function " + arg.name : "anonymous function") + ">";
+          }
+          if (arg instanceof Array) {
+            if (depth > 5) return indent(depth) + "[...]";
+            return "\n" + indent(depth) + "[" + arg.map(o => inspect(o, depth + 1)).join(", ") + "]";
+          }
+          if (arg instanceof Object) {
+            if (depth > 5) return indent(depth) + "{...}";
+            return "\n" + indent(depth) + "{" + Object.entries(arg).map(([key, value]) => "\n" + indent(depth + 1) + key + ": " + inspect(value, depth + 1)).join(",") + "\n" + indent(depth) + "}";
+          }
+          return arg.toString();
+        } catch {
+          return arg;
+        }
+      }
+
+      window.onerror = function(msg, url, line, column, error) {
+        console.error(["/!\\ Uncaught error:", msg, "\nSource: " + url + ":" + line + ":" + column + "\n", error].map(inspect).join(" "));
+      };
+    })();
+  </script>
+
+  <script type="module" src="./perfrunner.js"></script>
+
+  <script>
+    // if in runtime dev mode
+    const loadUIDevTools = (function () {
+      const qs = window.location.search;
+      if (typeof URLSearchParams === "function") {
+        return new URLSearchParams(qs).has("runtimedev");
+      } else {
+        return qs.includes("runtimedev");
+      }
+    })();
+    if(loadUIDevTools) {
+      const onErrOrig = window.onerror;
+      window.onerror = function(msg, ...args) {
+        if (msg.includes("ReferenceError: Vue is not defined")) {
+          console.log("Possible TDZ error! Attempting recovery in 5 seconds...");
+          setTimeout(function() {
+            console.log("Reloading...");
+            location.reload();
+          }, 5000)
+          return true;
+        }
+        onErrOrig && onErrOrig(msg, ...args);
+        return false;
+      };
+
+      const uiDevToolsMainUrl = "http://localhost:8085", uiDevToolsUrl = "http://localhost:8085/devtools.js"
+
+      const script = document.createElement('script');
+      script.src = uiDevToolsMainUrl;
+      document.head.appendChild(script);
+
+      const script2 = document.createElement('script');
+      script2.src = uiDevToolsUrl;
+      document.head.appendChild(script2);
+    }
+  </script>
+
+  <!-- polyfills for Ultralight -->
+  <script type="module">
+    import dialogPolyfill from "../../lib/ext/dialog-polyfill/dialog-polyfill.esm.js";
+    window.HTMLDialogElement = dialogPolyfill;
+
+    if (!window.OffscreenCanvas) {
+      window.OffscreenCanvas = class OffscreenCanvas {
+        constructor(width, height) {
+          this.canvas = document.createElement("canvas");
+          this.width = width;
+          this.height = height;
+          return this.canvas;
+        }
+      }
+    }
+  </script>
+
+  <script src="./boot.js"></script>
+
+  <style>
+    @font-face {
+      font-family: "Noto Sans";
+      src: url("/ui/ui-vue/src/assets/fonts/NotoSans/NotoSans-Regular.ttf");
+      font-weight: 400;
+      font-style: normal;
+      font-display: block;
+    }
+    @font-face {
+      font-family: "Noto Sans";
+      src: url("/ui/ui-vue/src/assets/fonts/NotoSans/NotoSans-SemiBold.ttf");
+      font-weight: 600;
+      font-style: normal;
+      font-display: block;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: transparent;
+    }
+
+    #vue-app {
+      position: relative;
+      display: block;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    /* NoHesi OS AAA Motorsport Boot Screen */
+    #ui-boot {
+      --bg: #090b0e;
+      --white: #f4f6f8;
+      --text: #94a3b8;
+      --accent: #e11d48;
+      --accent-soft: rgba(225, 29, 72, 0.35);
+      --inactive: rgba(255, 255, 255, 0.1);
+      --red: #e11d48;
+
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      justify-content: space-between;
+      padding: clamp(28px, 4.5vw, 64px);
+      box-sizing: border-box;
+      font-family: "Noto Sans", "Segoe UI", Roboto, sans-serif !important;
+      font-size: 16px !important;
+      color: var(--white);
+      background-color: var(--bg);
+      background-image:
+        linear-gradient(180deg, rgba(9, 11, 14, 0.72) 0%, rgba(9, 11, 14, 0.45) 45%, rgba(9, 11, 14, 0.94) 100%),
+        linear-gradient(90deg, rgba(9, 11, 14, 0.88) 0%, rgba(9, 11, 14, 0.32) 55%, rgba(9, 11, 14, 0.65) 100%),
+        url("/ui/ui-vue/mods/NoHesiOS/assets/bg-loading.jpg");
+      background-size: cover;
+      background-position: center;
+      background-repeat: no-repeat;
+      opacity: 1;
+      transition: opacity 600ms ease-out;
+      user-select: none;
+      pointer-events: all;
+      z-index: 2147483647;
+    }
+
+    #ui-boot.ui-boot-fade-out {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .nh-boot-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+    }
+
+    .nh-boot-brand {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .nh-boot-bar {
+      width: 3px;
+      height: 36px;
+      background: var(--accent);
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+
+    .nh-boot-wordmark {
+      font-size: 24px;
+      font-weight: 600;
+      letter-spacing: 0.24em;
+      line-height: 1.1;
+      color: #ffffff;
+    }
+
+    .nh-boot-sub {
+      margin-top: 4px;
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.22em;
+      text-transform: uppercase;
+      color: #64748b;
+    }
+
+    .nh-boot-pill {
+      padding: 6px 12px;
+      border-radius: 4px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: rgba(15, 18, 24, 0.85);
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: #cbd5e1;
+    }
+
+    /* Hidden compatibility hook for boot.js logo reference */
+    .ui-boot-logo {
+      display: none !important;
+    }
+
+    .ui-boot-panel {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      justify-content: flex-end;
+      width: 100%;
+      max-width: 720px;
+      gap: 14px;
+    }
+
+    .ui-boot-content,
+    .ui-boot-column {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      width: 100%;
+      gap: 10px;
+    }
+
+    .ui-boot-row {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 4px;
+      width: 100%;
+    }
+
+    .ui-boot-title {
+      font-size: 28px;
+      font-weight: 600;
+      line-height: 1.15;
+      letter-spacing: 0.04em;
+      color: #ffffff;
+      white-space: nowrap;
+    }
+
+    .ui-boot-text,
+    .ui-boot-help {
+      font-size: 13px;
+      font-weight: 400;
+      line-height: 1.4;
+      color: var(--text);
+      letter-spacing: 0.02em;
+    }
+
+    .ui-boot-text > * {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 100%;
+    }
+
+    .ui-boot-text a {
+      color: #ffffff;
+      text-decoration: underline;
+      pointer-events: all;
+    }
+
+    .ui-boot-phases {
+      display: flex;
+      flex-wrap: nowrap;
+      justify-content: flex-start;
+      gap: 6px;
+      width: 100%;
+      margin-top: 4px;
+    }
+
+    .ui-boot-phases > * {
+      flex: 1 1 0;
+      height: 4px;
+      border-radius: 2px;
+      background-color: var(--inactive);
+      transition: background-color 200ms ease, opacity 200ms ease;
+    }
+
+    .ui-boot-phases .is-loading {
+      background-color: var(--accent);
+      animation: nh-boot-pulse 0.9s infinite ease-in-out;
+      opacity: 1;
+    }
+
+    .ui-boot-phases .is-done {
+      background-color: #ffffff;
+      opacity: 1;
+    }
+
+    .ui-boot-phases .is-error {
+      background-color: var(--red);
+      animation: none;
+      opacity: 1;
+    }
+
+    @keyframes nh-boot-pulse {
+      0%, 100% { opacity: 0.45; }
+      50%      { opacity: 1.0; }
+    }
+  </style>
+
+</head>
+<body>
+
+  <div id="vue-app"></div>
+
+  <div id="ui-boot" aria-live="polite">
+    <div class="nh-boot-top">
+      <div class="nh-boot-brand">
+        <span class="nh-boot-bar" aria-hidden="true"></span>
+        <div>
+          <div class="nh-boot-wordmark">NOHESI</div>
+          <div class="nh-boot-sub">BEAMNG.DRIVE EDITION</div>
+        </div>
+      </div>
+      <div class="nh-boot-pill">NOHESI OS</div>
+    </div>
+
+    <div class="ui-boot-panel">
+      <div class="ui-boot-logo" aria-hidden="true">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" class="ui-boot-logo-static"></svg>
+      </div>
+
+      <div class="ui-boot-content ui-boot-column">
+        <div class="ui-boot-row">
+          <div class="ui-boot-title">A iniciar NoHesi OS</div>
+          <div class="ui-boot-text ui-boot-column">
+            <div data-boot-text>A preparar motor gráfico e interface...</div>
+          </div>
+        </div>
+        <div class="ui-boot-phases"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const PT_PHASES = {
+        "Loading shared resources": "A carregar recursos partilhados...",
+        "Loading main resources": "A carregar interface principal NoHesi OS...",
+        "Loading secondary resources": "A carregar módulos secundários...",
+        "Waiting for everything to be ready": "A sincronizar motor e mods...",
+        "Starting up main UI": "A iniciar NoHesi OS...",
+        "Loading additional resources": "A carregar recursos adicionais...",
+        "Starting up secondary UI": "A finalizar arranque da interface...",
+      };
+      function attachTranslator() {
+        const el = document.querySelector("[data-boot-text]");
+        if (!el) return;
+        const apply = () => {
+          const raw = (el.textContent || "").trim();
+          const mapped = PT_PHASES[raw];
+          if (mapped && el.textContent !== mapped) {
+            el.textContent = mapped;
+          }
+        };
+        apply();
+        if (typeof MutationObserver === "function") {
+          const obs = new MutationObserver(apply);
+          obs.observe(el, { childList: true, characterData: true, subtree: true });
+        }
+      }
+      if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", attachTranslator, { once: true });
+      } else {
+        attachTranslator();
+      }
+    })();
+  </script>
+
+</body>
+</html>

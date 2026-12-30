@@ -1,7 +1,12 @@
 import { createApp } from "vue"
 import { useBridge } from "@/bridge"
-import { ROUTE_SOURCE_ID, NOHESI_MAIN_ROUTE } from "./shared/constants.js"
+import {
+  ROUTE_SOURCE_ID,
+  NOHESI_MAIN_ROUTE,
+  NOHESI_OPTIONS_ROUTE,
+} from "./shared/constants.js"
 import { nohesiOs } from "./shared/nohesiBridge.js"
+import { installNoHesiGlobalTheme, uninstallNoHesiGlobalTheme } from "./shared/nohesiTheme.js"
 import { routeRecords } from "./routes.js"
 import NoHesiLoadingOverlay from "./views/NoHesiLoadingOverlay.vue"
 
@@ -16,6 +21,7 @@ const LOADING_COVER_STYLE_ID = "nohesi-loading-cover-style"
 let removeAfterEach = null
 let bootTimers = []
 let redirectingToMain = false
+let redirectingToOptions = false
 let loadingApp = null
 let loadingHost = null
 
@@ -166,6 +172,23 @@ async function maybeAutoOpenNoHesiMain(routeName) {
   }
 }
 
+async function maybeInterceptOptions(routeName) {
+  if (redirectingToOptions) return false
+  if (routeName !== "options" && routeName !== "pause.options") return false
+
+  redirectingToOptions = true
+  try {
+    const shouldIntercept = await nohesiOs.shouldInterceptVanillaOptions()
+    if (!shouldIntercept) return false
+    const navRes = await lua.extensions.ui_router.navigate(NOHESI_OPTIONS_ROUTE, {})
+    return navRes?.result !== false
+  } catch (err) {
+    return false
+  } finally {
+    redirectingToOptions = false
+  }
+}
+
 function onNoHesiOsReady(payload) {
   if (payload?.shouldAutoOpen === false) return
   maybeAutoOpenNoHesiMain()
@@ -206,6 +229,7 @@ async function unregisterPauseMenuTab() {
 }
 
 export async function onLoad() {
+  installNoHesiGlobalTheme()
   mountLoadingOverlay()
 
   const routeResult = await registerRoutes()
@@ -226,10 +250,15 @@ export async function onLoad() {
     removeAfterEach = router.afterEach((to, from) => {
       if (to?.name === NOHESI_MAIN_ROUTE || from?.name === NOHESI_MAIN_ROUTE) {
         clearBootTimers()
+        if (to?.name === "options" || to?.name === "pause.options") {
+          maybeInterceptOptions(to.name)
+        }
         return
       }
       if (to?.name === "menu") {
         maybeAutoOpenNoHesiMain(to.name)
+      } else if (to?.name === "options" || to?.name === "pause.options") {
+        maybeInterceptOptions(to.name)
       }
     })
 
@@ -245,6 +274,7 @@ export async function onLoad() {
 }
 
 export async function onUnload() {
+  uninstallNoHesiGlobalTheme()
   unmountLoadingOverlay()
   clearBootTimers()
   if (typeof removeAfterEach === "function") {

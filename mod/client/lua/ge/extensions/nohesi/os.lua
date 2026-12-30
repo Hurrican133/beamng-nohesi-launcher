@@ -100,6 +100,9 @@ local S = {
   hudReapplyDelay = 0,
   userOverrodeHudLayout = false,
   pauseRouteActive = false,
+  optionsReturnRoute = "",
+  allowVanillaOptions = false,
+  radialRegistered = false,
   lastServerLoaded = false,
   lastServer = {
     ip = C.DEFAULT_IP,
@@ -507,7 +510,33 @@ function M.onVueRoutesUnregistered()
   return { ok = true }
 end
 
-function M.openBeamngOptions()
+function M.openOptions()
+  local cur = getCurrentRouteName()
+  if cur ~= "" and cur ~= "nohesiOptions" and cur ~= "options" and cur ~= "pause.options" then
+    S.optionsReturnRoute = cur
+  elseif isInMission() then
+    S.optionsReturnRoute = "nohesiOS"
+  else
+    S.optionsReturnRoute = "nohesiMain"
+  end
+  S.allowVanillaOptions = false
+  return (navigateRoute("nohesiOptions", {}))
+end
+
+function M.closeOptions()
+  local target = trim(S.optionsReturnRoute)
+  S.optionsReturnRoute = ""
+  if target == "" or target == "nohesiOptions" or target == "options" or target == "pause.options" then
+    target = isInMission() and "nohesiOS" or "nohesiMain"
+  end
+  if not isInMission() and (target == "nohesiOS" or target == "play" or target == "pause") then
+    target = "nohesiMain"
+  end
+  return (navigateRoute(target, {}))
+end
+
+function M.openVanillaOptions()
+  S.allowVanillaOptions = true
   if type(extensions) == "table" and extensions.ui_menuManager and type(extensions.ui_menuManager.MenuOpenModule) == "function" then
     local ok = pcall(extensions.ui_menuManager.MenuOpenModule, "options")
     if ok then
@@ -515,6 +544,17 @@ function M.openBeamngOptions()
     end
   end
   return navigateRoute(isInMission() and "pause.options" or "options")
+end
+
+function M.shouldInterceptVanillaOptions()
+  return (not S.allowVanillaOptions) and S.vueRoutesReady
+end
+
+function M.openBeamngOptions()
+  if S.vueRoutesReady then
+    return M.openOptions()
+  end
+  return M.openVanillaOptions()
 end
 
 function M.openBeamMPMenu(target)
@@ -1169,6 +1209,308 @@ function M.getHubSnapshot()
 end
 
 -- ============================================================================
+-- 7. Native NoHesi Options Backend (Real BeamNG v0.41 settings API)
+-- ============================================================================
+
+local ALLOWED_OPTION_KEYS = {
+  GraphicDisplayModes = true,
+  GraphicDisplayResolutions = true,
+  GraphicDisplayRefreshRates = true,
+  vsync = true,
+  FPSLimiter = true,
+  FPSLimiterEnabled = true,
+  GraphicOverallQuality = true,
+  GraphicAntialiasType = true,
+  GraphicUpscalingQuality = true,
+  GraphicUpscalingSharpness = true,
+  GraphicMeshQuality = true,
+  GraphicTextureQuality = true,
+  GraphicLightingQuality = true,
+  GraphicShadowsQuality = true,
+  GraphicDynReflectionQuality = true,
+  GraphicGrassDensity = true,
+  PostFXSSAOGeneralEnabled = true,
+  PostFXSSAOGeneralQuality = true,
+  PostFXMotionBlurEnabled = true,
+  PostFXDOFGeneralEnabled = true,
+  AudioMasterVol = true,
+  AudioPowerVol = true,
+  AudioForcedInductionVol = true,
+  AudioEnvironmentVol = true,
+  AudioUiVol = true,
+  AudioMusicVol = true,
+  AudioCollisionVol = true,
+  AudioEnableStereoHeadphones = true,
+  uiUnitLength = true,
+  defaultGearboxBehavior = true,
+  absBehavior = true,
+  escBehavior = true,
+  smartRecovery = true,
+  showMissionMarkers = true,
+  enableDragRaceInFreeroam = true,
+  enableDriftInFreeroam = true,
+  enableGasStationsInFreeroam = true,
+  minimapMode = true,
+}
+
+local function safeGetSetting(key, fallback)
+  if type(settings) == "table" and type(settings.getValue) == "function" then
+    local ok, val = pcall(settings.getValue, key)
+    if ok and val ~= nil then
+      return val
+    end
+  end
+  return fallback
+end
+
+local function extractGraphicModes(optKey)
+  local list = {}
+  local gfx = (type(extensions) == "table" and extensions.core_settings_graphic) or core_settings_graphic
+  if type(gfx) == "table" and type(gfx.buildOptionHelpers) == "function" then
+    local ok, opts = pcall(gfx.buildOptionHelpers)
+    if ok and type(opts) == "table" and type(opts[optKey]) == "table" and type(opts[optKey].getModes) == "function" then
+      local okM, modes = pcall(opts[optKey].getModes)
+      if okM and type(modes) == "table" and type(modes.keys) == "table" then
+        for i = 1, #modes.keys do
+          local k = modes.keys[i]
+          local v = (type(modes.values) == "table" and modes.values[i]) or tostring(k)
+          list[#list + 1] = { key = tostring(k), label = tostring(v) }
+        end
+      end
+    end
+  end
+  return list
+end
+
+function M.getOptionsSnapshot()
+  local resolutions = extractGraphicModes("GraphicDisplayResolutions")
+  local refreshRates = extractGraphicModes("GraphicDisplayRefreshRates")
+
+  local values = {
+    GraphicDisplayModes = tostring(safeGetSetting("GraphicDisplayModes", "Fullscreen")),
+    GraphicDisplayResolutions = tostring(safeGetSetting("GraphicDisplayResolutions", "1920 1080")),
+    GraphicDisplayRefreshRates = tostring(safeGetSetting("GraphicDisplayRefreshRates", "60")),
+    vsync = safeGetSetting("vsync", false) == true,
+    FPSLimiterEnabled = safeGetSetting("FPSLimiterEnabled", false) == true,
+    FPSLimiter = tonumber(safeGetSetting("FPSLimiter", 120)) or 120,
+    GraphicOverallQuality = tostring(safeGetSetting("GraphicOverallQuality", "Custom")),
+    GraphicAntialiasType = tostring(safeGetSetting("GraphicAntialiasType", "smaa")),
+    GraphicUpscalingQuality = tostring(safeGetSetting("GraphicUpscalingQuality", "balanced")),
+    GraphicMeshQuality = tostring(safeGetSetting("GraphicMeshQuality", "Normal")),
+    GraphicTextureQuality = tostring(safeGetSetting("GraphicTextureQuality", "Normal")),
+    GraphicLightingQuality = tostring(safeGetSetting("GraphicLightingQuality", "Normal")),
+    GraphicShadowsQuality = tostring(safeGetSetting("GraphicShadowsQuality", "Partial")),
+    GraphicDynReflectionQuality = tostring(safeGetSetting("GraphicDynReflectionQuality", "Low")),
+    GraphicGrassDensity = tonumber(safeGetSetting("GraphicGrassDensity", 0.5)) or 0.5,
+    PostFXSSAOGeneralEnabled = safeGetSetting("PostFXSSAOGeneralEnabled", false) == true,
+    PostFXMotionBlurEnabled = safeGetSetting("PostFXMotionBlurEnabled", false) == true,
+    AudioMasterVol = tonumber(safeGetSetting("AudioMasterVol", 1.0)) or 1.0,
+    AudioPowerVol = tonumber(safeGetSetting("AudioPowerVol", 0.85)) or 0.85,
+    AudioForcedInductionVol = tonumber(safeGetSetting("AudioForcedInductionVol", 0.85)) or 0.85,
+    AudioEnvironmentVol = tonumber(safeGetSetting("AudioEnvironmentVol", 0.8)) or 0.8,
+    AudioUiVol = tonumber(safeGetSetting("AudioUiVol", 0.8)) or 0.8,
+    AudioMusicVol = tonumber(safeGetSetting("AudioMusicVol", 0.6)) or 0.6,
+    AudioCollisionVol = tonumber(safeGetSetting("AudioCollisionVol", 0.85)) or 0.85,
+    AudioEnableStereoHeadphones = safeGetSetting("AudioEnableStereoHeadphones", false) == true,
+    uiUnitLength = tostring(safeGetSetting("uiUnitLength", "metric")),
+    defaultGearboxBehavior = tostring(safeGetSetting("defaultGearboxBehavior", "arcade")),
+    absBehavior = tostring(safeGetSetting("absBehavior", "realistic")),
+    escBehavior = tostring(safeGetSetting("escBehavior", "realistic")),
+    smartRecovery = safeGetSetting("smartRecovery", true) == true,
+    showMissionMarkers = safeGetSetting("showMissionMarkers", true) == true,
+    enableDragRaceInFreeroam = safeGetSetting("enableDragRaceInFreeroam", true) == true,
+    enableDriftInFreeroam = safeGetSetting("enableDriftInFreeroam", true) == true,
+    enableGasStationsInFreeroam = safeGetSetting("enableGasStationsInFreeroam", true) == true,
+    minimapMode = tostring(safeGetSetting("minimapMode", "circle")),
+  }
+
+  local perfData = {}
+  if type(extensions) == "table" and type(extensions.nohesi_main) == "table" and type(extensions.nohesi_main.getHudSnapshot) == "function" then
+    local okSnap, snap = pcall(extensions.nohesi_main.getHudSnapshot)
+    if okSnap and type(snap) == "table" and type(snap.perf) == "table" then
+      perfData = snap.perf
+    end
+  end
+
+  return {
+    inMission = isInMission(),
+    values = values,
+    resolutions = resolutions,
+    refreshRates = refreshRates,
+    perf = perfData,
+    beammp = M.getBeamMPStatus(),
+  }
+end
+
+function M.setOptionValue(key, value)
+  local k = trim(tostring(key or ""))
+  if not ALLOWED_OPTION_KEYS[k] then
+    return { ok = false, error = "Definição não permitida: " .. k }
+  end
+  if type(settings) ~= "table" or type(settings.setValue) ~= "function" then
+    return { ok = false, error = "API settings indisponível." }
+  end
+  local ok, err = pcall(settings.setValue, k, value)
+  if not ok then
+    return { ok = false, error = tostring(err) }
+  end
+  if type(settings.save) == "function" then
+    pcall(settings.save)
+  end
+  return { ok = true, key = k, value = value }
+end
+
+function M.applyDisplaySettings(mode, resolution, refreshRate, vsync)
+  if type(settings) ~= "table" then
+    return { ok = false, error = "API settings indisponível." }
+  end
+  local state = {}
+  if type(mode) == "string" and trim(mode) ~= "" then
+    state.GraphicDisplayModes = trim(mode)
+  end
+  if type(resolution) == "string" and trim(resolution) ~= "" then
+    state.GraphicDisplayResolutions = trim(resolution)
+  end
+  if refreshRate ~= nil and tostring(refreshRate) ~= "" then
+    state.GraphicDisplayRefreshRates = tonumber(refreshRate) or tostring(refreshRate)
+  end
+  if type(vsync) == "boolean" then
+    state.vsync = vsync
+  end
+
+  if type(settings.setState) == "function" then
+    local ok, err = pcall(settings.setState, state)
+    if not ok then
+      return { ok = false, error = tostring(err) }
+    end
+  else
+    for k, v in pairs(state) do
+      pcall(settings.setValue, k, v)
+    end
+  end
+  if type(settings.save) == "function" then
+    pcall(settings.save)
+  end
+  return { ok = true }
+end
+
+-- ============================================================================
+-- 8. Native NoHesi OS Actions inside BeamNG Radial Menu (core_quickAccess)
+-- ============================================================================
+
+local function registerNoHesiRadialEntries()
+  if S.radialRegistered then
+    return
+  end
+  local qa = (type(extensions) == "table" and extensions.core_quickAccess) or core_quickAccess
+  if type(qa) ~= "table" or type(qa.addEntry) ~= "function" then
+    return
+  end
+
+  local okRoot = pcall(qa.addEntry, {
+    level = "/root/sandbox/",
+    title = "NoHesi OS",
+    icon = "AIRace",
+    ["goto"] = "/nohesi/",
+    desc = "Atalhos rápidos do NoHesi OS (Hub, Opções, Tráfego, Ambiente)",
+    uniqueID = "nohesi_radial_root",
+  })
+
+  if okRoot then
+    pcall(qa.addEntry, {
+      level = "/nohesi/",
+      title = "Abrir NoHesi OS (F9)",
+      icon = "AIRace",
+      uniqueID = "nohesi_radial_hub",
+      onSelect = function()
+        if qa.setEnabled then pcall(qa.setEnabled, false) end
+        M.openHub()
+        return {}
+      end,
+    })
+    pcall(qa.addEntry, {
+      level = "/nohesi/",
+      title = "Opções NoHesi",
+      icon = "cog",
+      uniqueID = "nohesi_radial_options",
+      onSelect = function()
+        if qa.setEnabled then pcall(qa.setEnabled, false) end
+        M.openOptions()
+        return {}
+      end,
+    })
+    pcall(qa.addEntry, {
+      level = "/nohesi/",
+      title = "Carro da Sala",
+      icon = "carChase01",
+      uniqueID = "nohesi_radial_starter_car",
+      onSelect = function()
+        if extensions.nohesi_main and type(extensions.nohesi_main.respawnStarterCar) == "function" then
+          pcall(extensions.nohesi_main.respawnStarterCar)
+        end
+        return { "hide" }
+      end,
+    })
+    pcall(qa.addEntry, {
+      level = "/nohesi/",
+      title = "Gerar Tráfego IA",
+      icon = "traffic",
+      uniqueID = "nohesi_radial_spawn_traffic",
+      onSelect = function()
+        if extensions.nohesi_main and type(extensions.nohesi_main.spawnTraffic) == "function" then
+          pcall(extensions.nohesi_main.spawnTraffic)
+        end
+        return { "hide" }
+      end,
+    })
+    pcall(qa.addEntry, {
+      level = "/nohesi/",
+      title = "Limpar Tráfego",
+      icon = "trashBin1",
+      uniqueID = "nohesi_radial_clear_traffic",
+      onSelect = function()
+        if extensions.nohesi_main and type(extensions.nohesi_main.clearTraffic) == "function" then
+          pcall(extensions.nohesi_main.clearTraffic)
+        end
+        return { "hide" }
+      end,
+    })
+    pcall(qa.addEntry, {
+      level = "/nohesi/",
+      title = "Noite (Meia-Noite)",
+      icon = "moon",
+      uniqueID = "nohesi_radial_env_midnight",
+      onSelect = function()
+        M.applyEnvironmentPreset("midnight")
+        return { "hide" }
+      end,
+    })
+    pcall(qa.addEntry, {
+      level = "/nohesi/",
+      title = "Pôr do Sol",
+      icon = "sunset",
+      uniqueID = "nohesi_radial_env_sunset",
+      onSelect = function()
+        M.applyEnvironmentPreset("sunset")
+        return { "hide" }
+      end,
+    })
+    pcall(qa.addEntry, {
+      level = "/nohesi/",
+      title = "Dia Limpo",
+      icon = "sun",
+      uniqueID = "nohesi_radial_env_day",
+      onSelect = function()
+        M.applyEnvironmentPreset("day")
+        return { "hide" }
+      end,
+    })
+    S.radialRegistered = true
+    logInfo("Registered NoHesi OS quick entries in BeamNG Radial Menu.")
+  end
+end
+
+-- ============================================================================
 -- Lifecycle Hooks (Router, Mission, GameState & Deferred Update Loop)
 -- ============================================================================
 
@@ -1193,10 +1535,15 @@ function M.onAfterRouteChange(entry)
 
   if toName == "nohesiMain" then
     S.useVanillaMenu = false
+    S.allowVanillaOptions = false
     S.pendingRedirectToMain = false
     S.redirectRetries = 0
     S.redirectDelay = 0
     return
+  end
+
+  if toName == "nohesiOS" or toName == "play" then
+    S.allowVanillaOptions = false
   end
 
   if toName == "menu" then
@@ -1258,6 +1605,7 @@ function M.onWorldReadyState(readyState)
     if S.vueRoutesReady then
       setPauseRoute("nohesiOS")
     end
+    registerNoHesiRadialEntries()
   elseif readyState == 0 then
     clearMissionPauseRoute()
     S.pendingHudReapply = false
@@ -1325,6 +1673,7 @@ end
 
 function M.onExtensionLoaded()
   ensureLastServerLoaded()
+  registerNoHesiRadialEntries()
   -- Support hot Lua reload (Ctrl+L) while Vue routes are already registered
   if type(extensions) == "table"
     and extensions.ui_router_routeManager
