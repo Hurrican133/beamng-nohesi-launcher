@@ -1,7 +1,7 @@
 import { spawn } from 'child_process';
+import crypto from 'crypto';
 import { EventEmitter } from 'events';
 import fs from 'fs';
-import http from 'http';
 import https from 'https';
 import os from 'os';
 import path from 'path';
@@ -10,8 +10,18 @@ import type { ActionResult, SetUpdateRepoResult, UpdateState } from '../../src/t
 const USER_AGENT = 'BeamNG-NoHesi-Launcher';
 const MAX_REDIRECTS = 10;
 const REQUEST_TIMEOUT_MS = 30_000;
+const MAX_TEXT_RESPONSE_BYTES = 2 * 1024 * 1024; // 2 MB
 const MIN_VALID_EXE_BYTES = 50 * 1024;
 const SLUG_RE = /^[A-Za-z0-9_.-]+$/;
+
+const ALLOWED_GITHUB_HOSTS = new Set([
+  'github.com',
+  'api.github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'raw.githubusercontent.com',
+  'codeload.github.com',
+]);
 
 export interface ReleaseAsset {
   name: string;
@@ -200,9 +210,79 @@ function readLauncherPackageJson(): { version?: string; nohesiUpdateRepo?: strin
   return {};
 }
 
-function getClientForUrl(urlStr: string): typeof https | typeof http {
-  const parsed = new URL(urlStr);
-  return parsed.protocol === 'http:' ? http : https;
+function validateTrustedGitHubHttpsUrl(urlStr: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(urlStr);
+  } catch {
+    throw new Error('URL de transferência inválido.');
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error('Apenas ligações HTTPS seguras são permitidas para atualizações.');
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!ALLOWED_GITHUB_HOSTS.has(host)) {
+    throw new Error(`Host não autorizado para atualização: ${host}`);
+  }
+  return parsed;
+}
+
+function getPrivateUpdatesDir(): string {
+  const electronApp = getElectronApp();
+  try {
+    if (electronApp?.getPath) {
+      return path.join(electronApp.getPath('userData'), 'updates');
+    }
+  } catch {
+    // Fallback for unit-test environments without Electron userData
+  }
+  return path.join(os.tmpdir(), 'nohesi-updates');
+}
+
+export function sanitizeUpdateAssetName(rawName: string): string {
+  const base = path.basename(String(rawName ?? '')).replace(/[^A-Za-z0-9._-]/g, '_');
+  const trimmed = base.replace(/^\.+/, '');
+  if (!trimmed || trimmed === '.' || trimmed === '..') {
+    return 'BeamNG-NoHesi-Launcher-Update.exe';
+  }
+  return trimmed.toLowerCase().endsWith('.exe') ? trimmed : `${trimmed}.exe`;
+}
+
+export function parseSha256Sums(manifestText: string): Map<string, string> {
+  const map = new Map<string, string>();
+  const lines = String(manifestText ?? '')
+    .replace(/^\uFEFF/, '')
+    .split(/\r?\n/);
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const match = line.match(/^([0-9a-fA-F]{64})\s+\*?(.+)$/);
+    if (!match) continue;
+    const hash = match[1].toLowerCase();
+    const fileName = path.basename(match[2].trim().replace(/^\.\//, '')).toLowerCase();
+    if (fileName) {
+      map.set(fileName, hash);
+    }
+  }
+  return map;
+}
+
+function computeFileSha256(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('error', reject);
+    stream.on('end', () => resolve(hash.digest('hex').toLowerCase()));
+  });
+}
+
+function hashesEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a.toLowerCase(), 'utf8');
+  const bufB = Buffer.from(b.toLowerCase(), 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
 }
 
 class HttpStatusError extends Error {
@@ -213,20 +293,39 @@ class HttpStatusError extends Error {
   }
 }
 
-function fetchJson<T>(urlStr: string, redirectDepth = 0): Promise<T> {
+function fetchText(urlStr: string, acceptHeader = '*/*', redirectDepth = 0): Promise<string> {
   return new Promise((resolve, reject) => {
     if (redirectDepth > MAX_REDIRECTS) {
       reject(new Error('Demasiados redirecionamentos ao consultar o GitHub.'));
       return;
     }
 
-    const client = getClientForUrl(urlStr);
-    const req = client.get(
-      urlStr,
+    let parsed: URL;
+    try {
+      parsed = validateTrustedGitHubHttpsUrl(urlStr);
+    } catch (err) {
+      reject(err instanceof Error ? err : new Error(String(err)));
+      return;
+    }
+
+    let settled = false;
+    const finishResolve = (val: string) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const finishReject = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+
+    const req = https.get(
+      parsed,
       {
         headers: {
           'User-Agent': USER_AGENT,
-          Accept: 'application/vnd.github+json',
+          Accept: acceptHeader,
         },
         timeout: REQUEST_TIMEOUT_MS,
       },
@@ -235,19 +334,27 @@ function fetchJson<T>(urlStr: string, redirectDepth = 0): Promise<T> {
 
         if (status >= 300 && status < 400 && res.headers.location) {
           res.resume();
-          const nextUrl = new URL(res.headers.location, urlStr).toString();
-          fetchJson<T>(nextUrl, redirectDepth + 1).then(resolve, reject);
+          let nextUrl: string;
+          try {
+            nextUrl = new URL(res.headers.location, parsed.toString()).toString();
+          } catch {
+            finishReject(new Error('Cabeçalho de redirecionamento inválido recebido do GitHub.'));
+            return;
+          }
+          fetchText(nextUrl, acceptHeader, redirectDepth + 1).then(finishResolve, finishReject);
           return;
         }
 
         if (status < 200 || status >= 300) {
           res.resume();
           if (status === 404) {
-            reject(new HttpStatusError(404, 'Nenhuma release publicada ainda neste repositório.'));
+            finishReject(
+              new HttpStatusError(404, 'Nenhuma release publicada ainda neste repositório.')
+            );
             return;
           }
           if (status === 403 || status === 429) {
-            reject(
+            finishReject(
               new HttpStatusError(
                 status,
                 `Limite de pedidos da API do GitHub atingido (HTTP ${status}). Tenta novamente dentro de alguns minutos.`
@@ -255,27 +362,30 @@ function fetchJson<T>(urlStr: string, redirectDepth = 0): Promise<T> {
             );
             return;
           }
-          reject(new HttpStatusError(status, `Erro ao consultar GitHub Releases (HTTP ${status}).`));
+          finishReject(
+            new HttpStatusError(status, `Erro ao consultar GitHub Releases (HTTP ${status}).`)
+          );
           return;
         }
 
         const chunks: Buffer[] = [];
-        res.on('data', (chunk: Buffer) => chunks.push(chunk));
-        res.on('end', () => {
-          try {
-            const raw = Buffer.concat(chunks).toString('utf-8');
-            resolve(JSON.parse(raw) as T);
-          } catch (err) {
-            reject(
-              new Error(
-                `Resposta inválida da API do GitHub: ${
-                  err instanceof Error ? err.message : String(err)
-                }`
-              )
-            );
+        let totalBytes = 0;
+        res.on('data', (chunk: Buffer) => {
+          if (settled) return;
+          totalBytes += chunk.length;
+          if (totalBytes > MAX_TEXT_RESPONSE_BYTES) {
+            res.destroy();
+            req.destroy();
+            finishReject(new Error('Resposta do GitHub excedeu o limite máximo permitido.'));
+            return;
           }
+          chunks.push(chunk);
         });
-        res.on('error', reject);
+        res.on('aborted', () => {
+          finishReject(new Error('Ligação ao GitHub interrompida inesperadamente.'));
+        });
+        res.on('end', () => finishResolve(Buffer.concat(chunks).toString('utf-8')));
+        res.on('error', (err) => finishReject(err));
       }
     );
 
@@ -283,9 +393,20 @@ function fetchJson<T>(urlStr: string, redirectDepth = 0): Promise<T> {
       req.destroy(new Error('Tempo limite excedido ao contactar o GitHub.'));
     });
     req.on('error', (err) => {
-      reject(new Error(`Falha de ligação à internet: ${err.message}`));
+      finishReject(new Error(`Falha de ligação à internet: ${err.message}`));
     });
   });
+}
+
+async function fetchJson<T>(urlStr: string): Promise<T> {
+  const raw = await fetchText(urlStr, 'application/vnd.github+json');
+  try {
+    return JSON.parse(raw) as T;
+  } catch (err) {
+    throw new Error(
+      `Resposta inválida da API do GitHub: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
 }
 
 function downloadFileWithRedirects(
@@ -301,9 +422,16 @@ function downloadFileWithRedirects(
       return;
     }
 
-    const client = getClientForUrl(urlStr);
-    const req = client.get(
-      urlStr,
+    let parsed: URL;
+    try {
+      parsed = validateTrustedGitHubHttpsUrl(urlStr);
+    } catch (err) {
+      reject(err instanceof Error ? err : new Error(String(err)));
+      return;
+    }
+
+    const req = https.get(
+      parsed,
       {
         headers: {
           'User-Agent': USER_AGENT,
@@ -315,7 +443,15 @@ function downloadFileWithRedirects(
 
         if (status >= 300 && status < 400 && res.headers.location) {
           res.resume();
-          const nextUrl = new URL(res.headers.location, urlStr).toString();
+          let nextUrl: string;
+          try {
+            nextUrl = new URL(res.headers.location, parsed.toString()).toString();
+          } catch {
+            reject(
+              new Error('Cabeçalho de redirecionamento inválido recebido durante a transferência.')
+            );
+            return;
+          }
           downloadFileWithRedirects(
             nextUrl,
             tmpDestPath,
@@ -349,8 +485,13 @@ function downloadFileWithRedirects(
         };
 
         res.on('data', (chunk: Buffer) => {
+          if (settled) return;
           downloadedBytes += chunk.length;
           onChunk(downloadedBytes, totalBytes);
+        });
+
+        res.on('aborted', () => {
+          fail(new Error('Transferência interrompida inesperadamente pelo servidor.'));
         });
 
         res.on('error', (err) => fail(new Error(`Erro durante a transferência: ${err.message}`)));
@@ -392,27 +533,25 @@ function safeUnlink(targetPath: string): void {
   }
 }
 
-function escapePowerShellSingleQuoted(value: string): string {
-  return value.replace(/'/g, "''");
-}
-
 export function buildPortableUpdatePowerShellScript(
   pid: number,
   sourceExe: string,
   targetExe: string,
   versionedAssetName: string
 ): string {
-  const safeSrc = escapePowerShellSingleQuoted(sourceExe);
-  const safeDst = escapePowerShellSingleQuoted(targetExe);
-  const safeAssetName = escapePowerShellSingleQuoted(path.basename(versionedAssetName));
+  const safeAssetName = sanitizeUpdateAssetName(versionedAssetName);
+  const versionedPath = path.join(path.dirname(targetExe), safeAssetName);
+
+  const srcB64 = Buffer.from(sourceExe, 'utf8').toString('base64');
+  const dstB64 = Buffer.from(targetExe, 'utf8').toString('base64');
+  const fallbackDstB64 = Buffer.from(versionedPath, 'utf8').toString('base64');
 
   return [
     '$ErrorActionPreference = "SilentlyContinue"',
     `$targetPid = ${Math.max(1, Math.floor(pid))}`,
-    `$src = '${safeSrc}'`,
-    `$dst = '${safeDst}'`,
-    `$dstDir = Split-Path -Parent $dst`,
-    `$fallbackDst = Join-Path $dstDir '${safeAssetName}'`,
+    `$src = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${srcB64}'))`,
+    `$dst = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${dstB64}'))`,
+    `$fallbackDst = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${fallbackDstB64}'))`,
     '',
     '# 1. Wait cleanly for Electron PID to exit (max ~10s, then force-stop to avoid hanging)',
     'for ($i = 0; $i -lt 25; $i++) {',
@@ -465,6 +604,10 @@ export class AppUpdater extends EventEmitter {
   private configuredRepo: string;
   private readonly defaultRepo: string;
   private isDownloading = false;
+  private isChecking = false;
+  private activeCheckPromise: Promise<UpdateState> | null = null;
+  private checksumAssetUrl: string | undefined;
+  private downloadedFileSha256: string | undefined;
 
   constructor(initialConfiguredRepo = '') {
     super();
@@ -494,6 +637,10 @@ export class AppUpdater extends EventEmitter {
     return { ...this.state };
   }
 
+  public getDefaultRepo(): string {
+    return this.defaultRepo;
+  }
+
   private updateState(patch: Partial<UpdateState>): UpdateState {
     this.state = {
       ...this.state,
@@ -508,6 +655,8 @@ export class AppUpdater extends EventEmitter {
 
     if (!trimmed) {
       this.configuredRepo = '';
+      this.checksumAssetUrl = undefined;
+      this.downloadedFileSha256 = undefined;
       const effective = this.defaultRepo;
       this.updateState({
         repo: effective,
@@ -538,6 +687,8 @@ export class AppUpdater extends EventEmitter {
     }
 
     this.configuredRepo = normalized;
+    this.checksumAssetUrl = undefined;
+    this.downloadedFileSha256 = undefined;
     this.updateState({
       repo: normalized,
       status: 'idle',
@@ -559,6 +710,9 @@ export class AppUpdater extends EventEmitter {
   public async checkForUpdates(repoInput?: string): Promise<UpdateState> {
     if (this.isDownloading) {
       return this.getState();
+    }
+    if (this.isChecking && this.activeCheckPromise) {
+      return this.activeCheckPromise;
     }
 
     const rawCandidate =
@@ -586,6 +740,7 @@ export class AppUpdater extends EventEmitter {
       });
     }
 
+    this.isChecking = true;
     this.updateState({
       status: 'checking',
       repo: normalized,
@@ -594,81 +749,106 @@ export class AppUpdater extends EventEmitter {
 
     const apiUrl = `https://api.github.com/repos/${normalized}/releases/latest`;
 
-    try {
-      const release = await fetchJson<GitHubReleaseResponse>(apiUrl);
-      const rawTag = String(release.tag_name ?? '').trim();
-      const latestVersion = rawTag.replace(/^v/i, '') || this.state.currentVersion;
-      const assets: ReleaseAsset[] = Array.isArray(release.assets)
-        ? release.assets
-            .filter(
-              (a): a is { name: string; browser_download_url: string; size?: number } =>
-                Boolean(a && typeof a.name === 'string' && typeof a.browser_download_url === 'string')
-            )
-            .map((a) => ({
-              name: a.name,
-              browser_download_url: a.browser_download_url,
-              size: typeof a.size === 'number' ? a.size : undefined,
-            }))
-        : [];
+    const runCheck = (async (): Promise<UpdateState> => {
+      try {
+        const release = await fetchJson<GitHubReleaseResponse>(apiUrl);
+        const rawTag = String(release.tag_name ?? '').trim();
+        const latestVersion = rawTag.replace(/^v/i, '') || this.state.currentVersion;
+        const assets: ReleaseAsset[] = Array.isArray(release.assets)
+          ? release.assets
+              .filter(
+                (a): a is { name: string; browser_download_url: string; size?: number } =>
+                  Boolean(
+                    a && typeof a.name === 'string' && typeof a.browser_download_url === 'string'
+                  )
+              )
+              .map((a) => ({
+                name: a.name,
+                browser_download_url: a.browser_download_url,
+                size: typeof a.size === 'number' ? a.size : undefined,
+              }))
+          : [];
 
-      const cmp = compareSemver(latestVersion, this.state.currentVersion);
-      if (cmp > 0) {
-        const chosenAsset = selectReleaseAsset(assets, this.state.isPortable);
-        if (chosenAsset) {
+        const checksumAsset = assets.find((a) => a.name.toLowerCase() === 'sha256sums.txt');
+        let safeReleaseUrl: string | undefined;
+        if (typeof release.html_url === 'string') {
+          try {
+            const parsedHtml = validateTrustedGitHubHttpsUrl(release.html_url);
+            safeReleaseUrl = parsedHtml.toString();
+          } catch {
+            safeReleaseUrl = undefined;
+          }
+        }
+
+        const cmp = compareSemver(latestVersion, this.state.currentVersion);
+        if (cmp > 0) {
+          const chosenAsset = selectReleaseAsset(assets, this.state.isPortable);
+          if (chosenAsset) {
+            this.checksumAssetUrl = checksumAsset?.browser_download_url || undefined;
+            this.downloadedFileSha256 = undefined;
+            return this.updateState({
+              status: 'available',
+              repo: normalized,
+              latestVersion,
+              releaseNotes: typeof release.body === 'string' ? release.body.trim() : '',
+              releaseUrl: safeReleaseUrl,
+              assetName: chosenAsset.name,
+              assetSize: chosenAsset.size ?? 0,
+              downloadUrl: chosenAsset.browser_download_url,
+              downloadedFilePath: undefined,
+              downloadPercent: 0,
+              downloadedBytes: 0,
+              totalBytes: chosenAsset.size ?? 0,
+              error: undefined,
+              checkedAt: Date.now(),
+            });
+          }
+        }
+
+        this.checksumAssetUrl = undefined;
+        this.downloadedFileSha256 = undefined;
+        return this.updateState({
+          status: 'up-to-date',
+          repo: normalized,
+          latestVersion,
+          releaseNotes: typeof release.body === 'string' ? release.body.trim() : undefined,
+          releaseUrl: safeReleaseUrl,
+          assetName: undefined,
+          assetSize: undefined,
+          downloadUrl: undefined,
+          downloadedFilePath: undefined,
+          downloadPercent: 0,
+          downloadedBytes: 0,
+          totalBytes: 0,
+          error: undefined,
+          checkedAt: Date.now(),
+        });
+      } catch (err) {
+        if (err instanceof HttpStatusError && err.statusCode === 404) {
           return this.updateState({
-            status: 'available',
+            status: 'up-to-date',
             repo: normalized,
-            latestVersion,
-            releaseNotes: typeof release.body === 'string' ? release.body.trim() : '',
-            releaseUrl: typeof release.html_url === 'string' ? release.html_url : undefined,
-            assetName: chosenAsset.name,
-            assetSize: chosenAsset.size ?? 0,
-            downloadUrl: chosenAsset.browser_download_url,
-            downloadedFilePath: undefined,
-            downloadPercent: 0,
-            downloadedBytes: 0,
-            totalBytes: chosenAsset.size ?? 0,
+            latestVersion: this.state.currentVersion,
             error: undefined,
             checkedAt: Date.now(),
           });
         }
-      }
 
-      return this.updateState({
-        status: 'up-to-date',
-        repo: normalized,
-        latestVersion,
-        releaseNotes: typeof release.body === 'string' ? release.body.trim() : undefined,
-        releaseUrl: typeof release.html_url === 'string' ? release.html_url : undefined,
-        assetName: undefined,
-        assetSize: undefined,
-        downloadUrl: undefined,
-        downloadedFilePath: undefined,
-        downloadPercent: 0,
-        downloadedBytes: 0,
-        totalBytes: 0,
-        error: undefined,
-        checkedAt: Date.now(),
-      });
-    } catch (err) {
-      if (err instanceof HttpStatusError && err.statusCode === 404) {
+        const errorMsg = err instanceof Error ? err.message : String(err);
         return this.updateState({
-          status: 'up-to-date',
+          status: 'error',
           repo: normalized,
-          latestVersion: this.state.currentVersion,
-          error: undefined,
+          error: errorMsg,
           checkedAt: Date.now(),
         });
+      } finally {
+        this.isChecking = false;
+        this.activeCheckPromise = null;
       }
+    })();
 
-      const errorMsg = err instanceof Error ? err.message : String(err);
-      return this.updateState({
-        status: 'error',
-        repo: normalized,
-        error: errorMsg,
-        checkedAt: Date.now(),
-      });
-    }
+    this.activeCheckPromise = runCheck;
+    return runCheck;
   }
 
   public async downloadUpdate(): Promise<ActionResult> {
@@ -691,8 +871,8 @@ export class AppUpdater extends EventEmitter {
     }
 
     this.isDownloading = true;
-    const updatesDir = path.join(os.tmpdir(), 'nohesi-updates');
-    const safeAssetName = path.basename(assetName);
+    const updatesDir = getPrivateUpdatesDir();
+    const safeAssetName = sanitizeUpdateAssetName(assetName);
     const finalPath = path.join(updatesDir, safeAssetName);
     const tmpPath = `${finalPath}.tmp`;
 
@@ -742,8 +922,30 @@ export class AppUpdater extends EventEmitter {
         );
       }
 
+      const actualSha256 = await computeFileSha256(tmpPath);
+
+      if (this.checksumAssetUrl) {
+        const manifestText = await fetchText(this.checksumAssetUrl, 'text/plain');
+        const checksums = parseSha256Sums(manifestText);
+        const expectedSha256 =
+          checksums.get(path.basename(assetName).toLowerCase()) ||
+          checksums.get(safeAssetName.toLowerCase());
+
+        if (!expectedSha256) {
+          throw new Error(
+            `O manifesto SHA256SUMS.txt da release não contém o hash esperado para ${path.basename(assetName)}.`
+          );
+        }
+        if (!hashesEqual(actualSha256, expectedSha256)) {
+          throw new Error(
+            `Falha na verificação de integridade SHA-256 da atualização! O ficheiro pode estar corrompido ou adulterado (esperado ${expectedSha256.slice(0, 12)}..., obtido ${actualSha256.slice(0, 12)}...).`
+          );
+        }
+      }
+
       safeUnlink(finalPath);
       fs.renameSync(tmpPath, finalPath);
+      this.downloadedFileSha256 = actualSha256;
 
       this.updateState({
         status: 'ready',
@@ -757,6 +959,7 @@ export class AppUpdater extends EventEmitter {
       return { ok: true };
     } catch (err) {
       safeUnlink(tmpPath);
+      this.downloadedFileSha256 = undefined;
       const errorMsg = err instanceof Error ? err.message : String(err);
       this.updateState({
         status: 'error',
@@ -777,15 +980,39 @@ export class AppUpdater extends EventEmitter {
       };
     }
 
+    // Re-verify SHA-256 right before spawning to protect against TOCTOU file tampering
+    if (this.downloadedFileSha256) {
+      try {
+        const currentSha256 = await computeFileSha256(filePath);
+        if (!hashesEqual(currentSha256, this.downloadedFileSha256)) {
+          safeUnlink(filePath);
+          const errMsg =
+            'O ficheiro de atualização foi alterado após a transferência (SHA-256 divergente). Transferência cancelada por segurança.';
+          this.updateState({
+            status: 'error',
+            downloadedFilePath: undefined,
+            error: errMsg,
+          });
+          return { ok: false, error: errMsg };
+        }
+      } catch (err) {
+        const errMsg = `Não foi possível verificar a integridade da atualização: ${
+          err instanceof Error ? err.message : String(err)
+        }`;
+        this.updateState({ status: 'error', error: errMsg });
+        return { ok: false, error: errMsg };
+      }
+    }
+
     const electronApp = getElectronApp();
     const portableTarget = process.env.PORTABLE_EXECUTABLE_FILE;
 
     try {
       if (this.state.isPortable && portableTarget) {
-        const updatesDir = path.join(os.tmpdir(), 'nohesi-updates');
+        const updatesDir = getPrivateUpdatesDir();
         fs.mkdirSync(updatesDir, { recursive: true });
         const scriptPath = path.join(updatesDir, `apply-portable-update-${Date.now()}.ps1`);
-        const assetName = this.state.assetName || path.basename(filePath);
+        const assetName = sanitizeUpdateAssetName(this.state.assetName || path.basename(filePath));
         const psScript = buildPortableUpdatePowerShellScript(
           process.pid,
           filePath,
@@ -813,11 +1040,23 @@ export class AppUpdater extends EventEmitter {
             windowsHide: true,
           }
         );
+        child.on('error', (spawnErr) => {
+          this.updateState({
+            status: 'error',
+            error: `Falha ao iniciar o script de atualização portátil: ${spawnErr.message}`,
+          });
+        });
         child.unref();
       } else {
         const child = spawn(filePath, [], {
           detached: true,
           stdio: 'ignore',
+        });
+        child.on('error', (spawnErr) => {
+          this.updateState({
+            status: 'error',
+            error: `Falha ao iniciar o instalador da atualização: ${spawnErr.message}`,
+          });
         });
         child.unref();
       }

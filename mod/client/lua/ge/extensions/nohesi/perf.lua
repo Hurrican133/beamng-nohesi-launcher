@@ -196,7 +196,26 @@ local function getCurrentLevelId()
 end
 
 local function isShutokoC1()
-  return getCurrentLevelId() == "c1"
+  local lvl = getCurrentLevelId()
+  if lvl == "" then
+    return false
+  end
+  if lvl:find("shuto", 1, true)
+    or lvl:find("tokyo", 1, true)
+    or lvl:find("wangan", 1, true)
+    or lvl:find("srp", 1, true)
+  then
+    return true
+  end
+  if lvl == "c1"
+    or lvl:find("_c1", 1, true)
+    or lvl:find("c1_", 1, true)
+    or lvl:find("-c1", 1, true)
+    or lvl:find("c1-", 1, true)
+  then
+    return true
+  end
+  return false
 end
 
 local function safeGetSetting(key)
@@ -238,6 +257,7 @@ local function sampleLiveVram()
     return
   end
   if info.valid == false then
+    hw.vramAvailableMB = 0
     return
   end
 
@@ -639,7 +659,7 @@ local function backupSceneState()
     end
   end
 
-  if curLevel == "c1" and type(scenetree) == "table" and type(scenetree.findObject) == "function" then
+  if isShutokoC1() and type(scenetree) == "table" and type(scenetree.findObject) == "function" then
     local okF, forest = pcall(scenetree.findObject, "Forest_1")
     if okF and forest then
       local okH, h = pcall(function() return forest.hidden end)
@@ -714,8 +734,21 @@ local function setShutokoGodraysHidden(hide)
   end
 end
 
+local function restoreClusterShadingFromBackup()
+  if ClusterShading ~= nil and type(sceneBackup.clusterShading) == "table" then
+    local cs = sceneBackup.clusterShading
+    if cs.shadowMaxCasters ~= nil then pcall(function() ClusterShading.shadowMaxCasters = cs.shadowMaxCasters end) end
+    if cs.minLightScreenSize ~= nil then pcall(function() ClusterShading.minLightScreenSize = cs.minLightScreenSize end) end
+    if cs.lightFlares ~= nil then pcall(function() ClusterShading.lightFlares = cs.lightFlares end) end
+    if cs.shadowBubble ~= nil then pcall(function() ClusterShading.shadowBubble = cs.shadowBubble end) end
+  end
+end
+
 local function applySceneOptimizations(levelTier)
   if not isInMission() then
+    if levelTier <= 0 then
+      restoreClusterShadingFromBackup()
+    end
     return
   end
 
@@ -734,13 +767,7 @@ local function applySceneOptimizations(levelTier)
     if isShutokoC1() then
       setShutokoGodraysHidden(false)
     end
-    if ClusterShading ~= nil and type(sceneBackup.clusterShading) == "table" then
-      local cs = sceneBackup.clusterShading
-      if cs.shadowMaxCasters ~= nil then pcall(function() ClusterShading.shadowMaxCasters = cs.shadowMaxCasters end) end
-      if cs.minLightScreenSize ~= nil then pcall(function() ClusterShading.minLightScreenSize = cs.minLightScreenSize end) end
-      if cs.lightFlares ~= nil then pcall(function() ClusterShading.lightFlares = cs.lightFlares end) end
-      if cs.shadowBubble ~= nil then pcall(function() ClusterShading.shadowBubble = cs.shadowBubble end) end
-    end
+    restoreClusterShadingFromBackup()
     return
   end
 
@@ -857,7 +884,7 @@ local function applyTier2(showToast)
 
   local aaMode = canUseFsr3() and "fsr3" or "fxaa"
   safeSetSetting("GraphicAntialiasType", aaMode)
-  safeSetSetting("GraphicUpscalingQuality", 0.72)
+  safeSetSetting("GraphicUpscalingQuality", 0.75)
   safeSetSetting("GraphicUpscalingSharpness", 0.35)
 
   applySceneOptimizations(2)
@@ -869,7 +896,7 @@ local function applyTier2(showToast)
   rt.vramEmergencyTimer = 0
   rt.highFpsTimer = 0
 
-  logInfo(string.format("Applied Boost Tier 2 (AA=%s @ 0.72, vis=950, EMA=%.1f, target=%d)",
+  logInfo(string.format("Applied Boost Tier 2 (AA=%s @ 0.75, vis=950, EMA=%.1f, target=%d)",
     aaMode, rt.emaFps, perfCfg.targetFps))
   if showToast then
     showUiMessage("[NoHesi Boost N2] Upscaling adaptativo ativo (" .. string.upper(aaMode) .. ")", 4, "nohesi_perf", "info")
@@ -883,7 +910,7 @@ local function applyTier3(isUltraBaseline, showToast)
   safeSetSetting("GraphicShadowsQuality", "Disabled")
 
   local aaMode = canUseFsr3() and "fsr3" or "fxaa"
-  local scale = isUltraBaseline and 0.62 or 0.58
+  local scale = isUltraBaseline and 0.667 or 0.588
   safeSetSetting("GraphicAntialiasType", aaMode)
   safeSetSetting("GraphicUpscalingQuality", scale)
   safeSetSetting("GraphicUpscalingSharpness", 0.35)
@@ -897,7 +924,7 @@ local function applyTier3(isUltraBaseline, showToast)
   rt.vramEmergencyTimer = 0
   rt.highFpsTimer = 0
 
-  logInfo(string.format("Applied Boost Tier 3 (ultraBaseline=%s, AA=%s @ %.2f, vis=700, EMA=%.1f, VRAM=%d MB)",
+  logInfo(string.format("Applied Boost Tier 3 (ultraBaseline=%s, AA=%s @ %.3f, vis=700, EMA=%.1f, VRAM=%d MB)",
     tostring(isUltraBaseline), aaMode, scale, rt.emaFps, hw.vramAvailableMB))
   if showToast then
     local msg = isUltraBaseline
@@ -981,6 +1008,12 @@ function M.onMissionLoaded()
 end
 
 function M.onMissionUnloaded()
+  -- Restore engine-global ClusterShading BEFORE clearing sceneBackup so values never leak across maps
+  restoreClusterShadingFromBackup()
+  if rt.hasModifiedGraphics or rt.boostTier > 0 then
+    restoreGraphicsKeysInternal()
+  end
+
   rt.inMission = false
   rt.missionApplied = false
   rt.lowFpsTimer = 0
@@ -1106,10 +1139,13 @@ end
 
 function M.restoreOriginalSettings()
   local restoredCount = restoreGraphicsKeysInternal()
+  perfCfg.perfProfile = "quality"
+  perfCfg.adaptiveFpsEnabled = false
+  persistLocalPerf()
   rt.tierCooldown = RESTORE_GRACE_SEC
 
   if restoredCount > 0 then
-    logInfo("Restored " .. tostring(restoredCount) .. " backed-up v0.41 graphics settings + scene defaults.")
+    logInfo("Restored " .. tostring(restoredCount) .. " backed-up v0.41 graphics settings + scene defaults (profile=quality, adaptive=false).")
     showUiMessage("[NoHesi] Gráficos originais restaurados!", 4, "nohesi_perf", "info")
   else
     showUiMessage("[NoHesi] Gráficos já estão nas definições originais.", 4, "nohesi_perf", "info")
@@ -1273,6 +1309,7 @@ function M.getState()
     fps = math.floor((rt.emaFps > 0 and rt.emaFps or 0) + 0.5),
     boostTier = rt.boostTier,
     perfProfile = perfCfg.perfProfile or "auto",
+    profile = perfCfg.perfProfile or "auto",
     resolvedProfile = resolved,
     adaptiveFpsEnabled = perfCfg.adaptiveFpsEnabled == true,
     targetFps = perfCfg.targetFps or TARGET_FPS_DEFAULT,
@@ -1316,6 +1353,17 @@ function M.onExtensionLoaded()
   if isInMission() then
     M.onMissionLoaded()
   end
+end
+
+function M.onExtensionUnloaded()
+  restoreClusterShadingFromBackup()
+  if rt.hasModifiedGraphics or rt.boostTier > 0 then
+    restoreGraphicsKeysInternal()
+  end
+  resetSceneBackup()
+  rt.inMission = false
+  rt.missionApplied = false
+  logInfo("NoHesi v3.7.0 perf engine unloaded (scene & graphics restored).")
 end
 
 function M.onWorldReadyState(readyState)

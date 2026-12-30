@@ -30,7 +30,7 @@
 
         <div class="nhc-speed-block">
           <span ref="speedValRef" class="nhc-speed-val">0</span>
-          <span class="nhc-speed-unit">KM/H</span>
+          <span class="nhc-speed-unit">{{ speedUnitLabel }}</span>
         </div>
 
         <div class="nhc-pedals">
@@ -63,15 +63,28 @@
 
 <script setup>
 import { onMounted, onUnmounted, ref } from "vue"
+import { useBridge } from "@/bridge"
 import { useStreams } from "@/services/events"
+
+const { api, events } = useBridge()
 
 const SEGMENT_COUNT = 28
 const SEGMENT_INDICES = Array.from({ length: SEGMENT_COUNT }, (_, i) => i + 1)
 const PSI_PER_BAR = 14.5038
+const METRIC_SPEED_MULT = 3.6
+const IMPERIAL_SPEED_MULT = 2.23694
+const HIGHSPEED_METRIC = 200
+const HIGHSPEED_IMPERIAL = 124
 
-// Minimal reactive state — ONLY updates on car switch (structural DOM changes)
+// Minimal reactive state — ONLY updates on car switch or unit change (structural DOM changes)
 const hasTurbo = ref(false)
 const rpmTicks = ref([0, 1, 2, 3, 4, 5, 6, 7, 8])
+const speedUnitLabel = ref("KM/H")
+
+// Speed unit state (metric KM/H vs imperial MPH)
+let isImperial = false
+let speedMultiplier = METRIC_SPEED_MULT
+let lastRawSpeedMs = 0
 
 // Direct DOM refs — driven natively at 144–240+ FPS inside rAF (zero Vue overhead)
 const rootRef = ref(null)
@@ -160,6 +173,34 @@ function buildTicks(maxK) {
   }
   if (out[out.length - 1] !== maxK) out.push(maxK)
   return out
+}
+
+function applyUnitLength(rawUnit) {
+  if (typeof rawUnit !== "string" || !rawUnit.trim()) return
+  const nextImperial = rawUnit.trim().toLowerCase() === "imperial"
+  if (nextImperial === isImperial) return
+  isImperial = nextImperial
+  speedMultiplier = isImperial ? IMPERIAL_SPEED_MULT : METRIC_SPEED_MULT
+  speedUnitLabel.value = isImperial ? "MPH" : "KM/H"
+  targetSpeed = lastRawSpeedMs * speedMultiplier
+  animSpeed = targetSpeed
+  lastSpeedInt = -1
+}
+
+function onNoHesiUpdate(data) {
+  if (!data || typeof data !== "object") return
+  const unit = data.unitLength || data.uiUnitLength
+  if (typeof unit === "string" && unit) {
+    applyUnitLength(unit)
+  }
+}
+
+function onSettingsChanged(data) {
+  if (!data || typeof data !== "object") return
+  const unit = data?.values?.uiUnitLength ?? data?.uiUnitLength
+  if (typeof unit === "string" && unit) {
+    applyUnitLength(unit)
+  }
 }
 
 function formatGear(electrics, engineInfo) {
@@ -341,7 +382,7 @@ function renderFrame(now) {
   if (speedInt !== lastSpeedInt) {
     lastSpeedInt = speedInt
     if (speedValRef.value) speedValRef.value.textContent = String(speedInt)
-    const highspeed = speedInt >= 200
+    const highspeed = speedInt >= (isImperial ? HIGHSPEED_IMPERIAL : HIGHSPEED_METRIC)
     if (highspeed !== lastHighspeed) {
       lastHighspeed = highspeed
       if (rootRef.value) rootRef.value.classList.toggle("is-highspeed", highspeed)
@@ -412,7 +453,8 @@ useStreams(["electrics", "engineInfo"], streams => {
   let rawSpeedMs = e ? safeNum(e.wheelspeed, NaN) : NaN
   if (!Number.isFinite(rawSpeedMs) && e) rawSpeedMs = safeNum(e.airspeed, NaN)
   if (!Number.isFinite(rawSpeedMs) && eng) rawSpeedMs = safeNum(eng[10], 0)
-  const speedKmh = Math.abs(Number.isFinite(rawSpeedMs) ? rawSpeedMs : 0) * 3.6
+  lastRawSpeedMs = Math.abs(Number.isFinite(rawSpeedMs) ? rawSpeedMs : 0)
+  const displaySpeed = lastRawSpeedMs * speedMultiplier
 
   const rawBoostPsi = e ? safeNum(e.turboBoost, NaN) : NaN
   const rawMaxPsi = e ? safeNum(e.boostMax, NaN) : NaN
@@ -432,7 +474,7 @@ useStreams(["electrics", "engineInfo"], streams => {
   targetRedline = redline
   targetRedlineRatio = clamp(redline / maxRpm, 0.72, 0.94)
   targetRpm = rpm
-  targetSpeed = speedKmh
+  targetSpeed = displaySpeed
   targetThrottle = clamp(e ? safeNum(e.throttle, 0) : 0, 0, 1)
   targetBrake = clamp(e ? safeNum(e.brake, 0) : 0, 0, 1)
   targetBoostBar = boostBar
@@ -462,11 +504,26 @@ onMounted(() => {
   const warnIdx = Math.max(14, redIdx - 4)
   syncLedZones(redIdx, warnIdx)
 
+  events.on("NoHesiUpdate", onNoHesiUpdate)
+  events.on("SettingsChanged", onSettingsChanged)
+
+  if (typeof api?.engineLua === "function") {
+    try {
+      api.engineLua('settings and settings.getValue and settings.getValue("uiUnitLength") or "metric"', val => {
+        if (typeof val === "string") applyUnitLength(val)
+      })
+    } catch (err) {
+      // ignore initial unit query failure
+    }
+  }
+
   lastFrameTs = 0
   rafId = requestAnimationFrame(renderFrame)
 })
 
 onUnmounted(() => {
+  events.off("NoHesiUpdate", onNoHesiUpdate)
+  events.off("SettingsChanged", onSettingsChanged)
   if (rafId) {
     cancelAnimationFrame(rafId)
     rafId = 0

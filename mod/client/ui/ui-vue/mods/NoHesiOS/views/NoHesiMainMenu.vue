@@ -398,6 +398,7 @@
                 placeholder="127.0.0.1 ou play.nohesi.pt"
                 autocomplete="off"
                 spellcheck="false"
+                @input="userEditedServer = true"
                 @focus="setCEFTyping(true)"
                 @blur="setCEFTyping(false)"
                 @paste="onIpPaste"
@@ -416,6 +417,7 @@
                 maxlength="5"
                 autocomplete="off"
                 spellcheck="false"
+                @input="userEditedServer = true"
                 @focus="setCEFTyping(true)"
                 @blur="setCEFTyping(false)"
                 @keydown.enter="connectServer"
@@ -539,6 +541,7 @@ const beammp = ref({
 })
 const serverIp = ref("127.0.0.1")
 const serverPort = ref("30814")
+let userEditedServer = false
 const connectingMp = ref(false)
 const mpFeedback = ref({ kind: "info", text: "", showLoginHint: false })
 
@@ -776,6 +779,11 @@ function extractAddressFromText(rawText) {
     return { ip: localPort[1], port: localPort[2] }
   }
 
+  const bareFqdn = text.match(/\b([a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\.[a-zA-Z]{2,24})\b/)
+  if (bareFqdn) {
+    return { ip: bareFqdn[1], port: null }
+  }
+
   return null
 }
 
@@ -792,6 +800,7 @@ function applyParsedAddress(rawText, announce = true) {
     return false
   }
 
+  userEditedServer = true
   serverIp.value = parsed.ip
   if (parsed.port) {
     serverPort.value = parsed.port
@@ -961,14 +970,9 @@ async function handleQuitClick() {
   }
 }
 
-async function loadInitialData() {
-  loadingLevels.value = true
+async function loadBeamMPStatus() {
   try {
-    const [mpStatus, levelList] = await Promise.all([
-      nohesiOs.getBeamMPStatus().catch(() => null),
-      nohesiOs.getLevelCatalog().catch(() => []),
-    ])
-
+    const mpStatus = await nohesiOs.getBeamMPStatus().catch(() => null)
     if (mpStatus && typeof mpStatus === "object") {
       beammp.value = {
         available: !!mpStatus.available,
@@ -977,13 +981,24 @@ async function loadInitialData() {
         lastIp: mpStatus.lastIp || "127.0.0.1",
         lastPort: mpStatus.lastPort || 30814,
       }
-      serverIp.value = String(beammp.value.lastIp || "127.0.0.1")
-      serverPort.value = String(beammp.value.lastPort || 30814)
+      if (!userEditedServer) {
+        serverIp.value = String(beammp.value.lastIp || "127.0.0.1")
+        serverPort.value = String(beammp.value.lastPort || 30814)
+      }
 
       if (beammp.value.launcherConnected && !userSwitchedSection) {
         activeSection.value = "online"
       }
     }
+  } catch (err) {
+    // ignore BeamMP status fetch failure
+  }
+}
+
+async function loadLevelCatalog() {
+  loadingLevels.value = true
+  try {
+    const levelList = await nohesiOs.getLevelCatalog().catch(() => [])
 
     const normalizedLevels = toLuaArray(levelList).map(lvl => ({
       ...lvl,
@@ -1004,6 +1019,11 @@ async function loadInitialData() {
   } finally {
     loadingLevels.value = false
   }
+}
+
+function loadInitialData() {
+  loadBeamMPStatus()
+  loadLevelCatalog()
 }
 
 function onKeyDown(event) {

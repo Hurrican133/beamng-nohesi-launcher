@@ -1,6 +1,5 @@
 import { app } from 'electron';
 import fs from 'fs';
-import http from 'http';
 import https from 'https';
 import path from 'path';
 import type { DownloadBeamMPServerResult, DownloadProgress } from '../../src/types/ipc';
@@ -10,7 +9,17 @@ const GITHUB_LATEST_RELEASE_URL =
 const USER_AGENT = 'BeamNG-NoHesi-Launcher';
 const MAX_REDIRECTS = 10;
 const REQUEST_TIMEOUT_MS = 30_000;
+const MAX_JSON_RESPONSE_BYTES = 2 * 1024 * 1024; // 2 MB
 const MIN_VALID_EXE_BYTES = 50 * 1024;
+
+const ALLOWED_GITHUB_HOSTS = new Set([
+  'github.com',
+  'api.github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'raw.githubusercontent.com',
+  'codeload.github.com',
+]);
 
 interface GitHubAsset {
   name?: string;
@@ -29,9 +38,21 @@ export function getManagedBeamMPServerPath(): string {
   return path.join(app.getPath('userData'), 'beammp-server', 'BeamMP-Server.exe');
 }
 
-function getClientForUrl(urlStr: string): typeof https | typeof http {
-  const parsed = new URL(urlStr);
-  return parsed.protocol === 'http:' ? http : https;
+function validateTrustedGitHubHttpsUrl(urlStr: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(urlStr);
+  } catch {
+    throw new Error('URL de transferência inválido.');
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error('Apenas ligações HTTPS seguras são permitidas.');
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!ALLOWED_GITHUB_HOSTS.has(host)) {
+    throw new Error(`Host não autorizado para transferência: ${host}`);
+  }
+  return parsed;
 }
 
 function fetchJson<T>(urlStr: string, redirectDepth = 0): Promise<T> {
@@ -41,9 +62,28 @@ function fetchJson<T>(urlStr: string, redirectDepth = 0): Promise<T> {
       return;
     }
 
-    const client = getClientForUrl(urlStr);
-    const req = client.get(
-      urlStr,
+    let parsed: URL;
+    try {
+      parsed = validateTrustedGitHubHttpsUrl(urlStr);
+    } catch (err) {
+      reject(err instanceof Error ? err : new Error(String(err)));
+      return;
+    }
+
+    let settled = false;
+    const finishResolve = (val: T) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const finishReject = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+
+    const req = https.get(
+      parsed,
       {
         headers: {
           'User-Agent': USER_AGENT,
@@ -56,33 +96,53 @@ function fetchJson<T>(urlStr: string, redirectDepth = 0): Promise<T> {
 
         if (status >= 300 && status < 400 && res.headers.location) {
           res.resume();
-          const nextUrl = new URL(res.headers.location, urlStr).toString();
-          fetchJson<T>(nextUrl, redirectDepth + 1).then(resolve, reject);
+          let nextUrl: string;
+          try {
+            nextUrl = new URL(res.headers.location, parsed.toString()).toString();
+          } catch {
+            finishReject(new Error('Cabeçalho de redirecionamento inválido recebido do GitHub.'));
+            return;
+          }
+          fetchJson<T>(nextUrl, redirectDepth + 1).then(finishResolve, finishReject);
           return;
         }
 
         if (status < 200 || status >= 300) {
           res.resume();
           if (status === 403 || status === 429) {
-            reject(
+            finishReject(
               new Error(
                 `Limite de pedidos da API do GitHub atingido (HTTP ${status}). Tenta novamente dentro de alguns minutos.`
               )
             );
             return;
           }
-          reject(new Error(`Erro ao consultar GitHub Releases (HTTP ${status}).`));
+          finishReject(new Error(`Erro ao consultar GitHub Releases (HTTP ${status}).`));
           return;
         }
 
         const chunks: Buffer[] = [];
-        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        let totalBytes = 0;
+        res.on('data', (chunk: Buffer) => {
+          if (settled) return;
+          totalBytes += chunk.length;
+          if (totalBytes > MAX_JSON_RESPONSE_BYTES) {
+            res.destroy();
+            req.destroy();
+            finishReject(new Error('Resposta da API do GitHub excedeu o limite máximo permitido.'));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on('aborted', () => {
+          finishReject(new Error('Ligação ao GitHub interrompida inesperadamente.'));
+        });
         res.on('end', () => {
           try {
             const raw = Buffer.concat(chunks).toString('utf-8');
-            resolve(JSON.parse(raw) as T);
+            finishResolve(JSON.parse(raw) as T);
           } catch (err) {
-            reject(
+            finishReject(
               new Error(
                 `Resposta inválida da API do GitHub: ${
                   err instanceof Error ? err.message : String(err)
@@ -91,7 +151,7 @@ function fetchJson<T>(urlStr: string, redirectDepth = 0): Promise<T> {
             );
           }
         });
-        res.on('error', reject);
+        res.on('error', (err) => finishReject(err));
       }
     );
 
@@ -99,7 +159,7 @@ function fetchJson<T>(urlStr: string, redirectDepth = 0): Promise<T> {
       req.destroy(new Error('Tempo limite excedido ao contactar o GitHub.'));
     });
     req.on('error', (err) => {
-      reject(new Error(`Falha de ligação à internet: ${err.message}`));
+      finishReject(new Error(`Falha de ligação à internet: ${err.message}`));
     });
   });
 }
@@ -117,9 +177,16 @@ function downloadFileWithRedirects(
       return;
     }
 
-    const client = getClientForUrl(urlStr);
-    const req = client.get(
-      urlStr,
+    let parsed: URL;
+    try {
+      parsed = validateTrustedGitHubHttpsUrl(urlStr);
+    } catch (err) {
+      reject(err instanceof Error ? err : new Error(String(err)));
+      return;
+    }
+
+    const req = https.get(
+      parsed,
       {
         headers: {
           'User-Agent': USER_AGENT,
@@ -131,7 +198,13 @@ function downloadFileWithRedirects(
 
         if (status >= 300 && status < 400 && res.headers.location) {
           res.resume();
-          const nextUrl = new URL(res.headers.location, urlStr).toString();
+          let nextUrl: string;
+          try {
+            nextUrl = new URL(res.headers.location, parsed.toString()).toString();
+          } catch {
+            reject(new Error('Cabeçalho de redirecionamento inválido recebido durante a transferência.'));
+            return;
+          }
           downloadFileWithRedirects(
             nextUrl,
             tmpDestPath,
@@ -165,8 +238,13 @@ function downloadFileWithRedirects(
         };
 
         res.on('data', (chunk: Buffer) => {
+          if (settled) return;
           downloadedBytes += chunk.length;
           onChunk(downloadedBytes, totalBytes);
+        });
+
+        res.on('aborted', () => {
+          fail(new Error('Transferência interrompida inesperadamente pelo servidor.'));
         });
 
         res.on('error', (err) => fail(new Error(`Erro durante a transferência: ${err.message}`)));

@@ -336,14 +336,27 @@ export const HomeScreen: React.FC = () => {
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
-            <div className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-[#090B0E]/85 px-3 py-1.5 text-xs font-medium text-[#F4F6F8]">
+            <div
+              title={
+                serverState.status === 'error'
+                  ? serverState.errorMessage || 'Erro ao iniciar ou executar o servidor BeamMP.'
+                  : undefined
+              }
+              className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium ${
+                serverState.status === 'error'
+                  ? 'border-[#E11D48]/45 bg-[#E11D48]/15 text-[#FDA4AF]'
+                  : 'border-white/10 bg-[#090B0E]/85 text-[#F4F6F8]'
+              }`}
+            >
               <span
                 className={`h-2 w-2 rounded-full ${
                   serverState.status === 'running'
                     ? 'bg-[#10B981]'
                     : serverState.status === 'starting'
                       ? 'animate-pulse bg-[#F59E0B]'
-                      : 'bg-[#10B981]'
+                      : serverState.status === 'error'
+                        ? 'bg-[#F43F5E]'
+                        : 'bg-[#10B981]'
                 }`}
               />
               <span className="telemetry-num">
@@ -351,11 +364,13 @@ export const HomeScreen: React.FC = () => {
                   ? `Servidor Online · ${serverState.players.length}/${config.serverConfig.maxPlayers} jog.`
                   : serverState.status === 'starting'
                     ? 'A Iniciar Servidor...'
-                    : 'Pronto a Arrancar'}
+                    : serverState.status === 'error'
+                      ? 'Erro no Servidor'
+                      : 'Pronto a Arrancar'}
               </span>
             </div>
 
-            {isServerRunning && (
+            {(isServerRunning || serverState.status === 'error') && (
               <button
                 type="button"
                 onClick={() => setActiveTab('console')}

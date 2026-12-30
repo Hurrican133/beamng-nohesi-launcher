@@ -6,6 +6,10 @@
   "trafficSpeedKmh": 110,
   "trafficRisk": 0.6,
   "trafficAiMode": "traffic",
+  "trafficAiStyle": "highway_flow",
+  "modernTrafficFleet": true,
+  "trafficSignalsAndLights": true,
+  "trafficPoliceEnabled": false,
   "minScoreSpeedKmh": 80,
   "nearMissDistanceM": 2.6,
   "closeCallDistanceM": 1.6,
@@ -18,5 +22,6 @@
   "starterVehicleEnabled": true,
   "starterVehicleModel": "etkc",
   "starterVehicleConfig": "",
-  "activeSpawnZoneId": "default"
+  "activeSpawnZoneId": "default",
+  "adminPlayers": []
 }

@@ -76,7 +76,11 @@ async function openFullHub() {
 
 async function applyHud() {
   try {
-    await nohesiOs.applyNoHesiLayout()
+    const res = await nohesiOs.applyNoHesiLayout()
+    if (res === false || res?.ok === false) {
+      setStatus("Não foi possível ativar o HUD.", true)
+      return
+    }
     setStatus("HUD NoHesi reativado.")
   } catch (err) {
     setStatus("Não foi possível ativar o HUD.", true)
@@ -85,7 +89,11 @@ async function applyHud() {
 
 async function spawnTraffic() {
   try {
-    await nohesiMain.spawnTraffic()
+    const res = await nohesiMain.spawnTraffic()
+    if (res === false || res?.ok === false) {
+      setStatus("Não foi possível gerar tráfego.", true)
+      return
+    }
     setStatus("A gerar tráfego...")
   } catch (err) {
     setStatus("Não foi possível gerar tráfego.", true)
@@ -94,7 +102,11 @@ async function spawnTraffic() {
 
 async function clearTraffic() {
   try {
-    await nohesiMain.clearTraffic()
+    const res = await nohesiMain.clearTraffic()
+    if (res === false || res?.ok === false) {
+      setStatus("Não foi possível limpar o tráfego.", true)
+      return
+    }
     setStatus("Tráfego limpo.")
   } catch (err) {
     setStatus("Não foi possível limpar o tráfego.", true)
@@ -103,7 +115,11 @@ async function clearTraffic() {
 
 async function repairCar() {
   try {
-    await nohesiOs.repairInPlace()
+    const res = await nohesiOs.repairInPlace()
+    if (res === false || res?.ok === false) {
+      setStatus("Não foi possível reparar o carro.", true)
+      return
+    }
     setStatus("Carro reparado.")
   } catch (err) {
     setStatus("Não foi possível reparar o carro.", true)
@@ -112,7 +128,11 @@ async function repairCar() {
 
 async function respawnStarter() {
   try {
-    await nohesiMain.respawnStarterCar()
+    const res = await nohesiMain.respawnStarterCar()
+    if (res === false || res?.ok === false) {
+      setStatus("Não foi possível restaurar o carro da sala.", true)
+      return
+    }
     setStatus("Carro da sala restaurado.")
   } catch (err) {
     setStatus("Não foi possível restaurar o carro da sala.", true)

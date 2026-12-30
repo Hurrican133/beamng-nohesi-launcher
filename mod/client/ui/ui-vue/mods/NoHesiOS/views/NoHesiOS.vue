@@ -163,6 +163,7 @@
 
               <div class="nh-drawer-hero">
                 <img
+                  :key="selectedCar.key"
                   :src="selectedCar.preview || FALLBACK_IMG"
                   :alt="selectedCar.name"
                   decoding="async"
@@ -1223,8 +1224,8 @@ function showMoreConfigs() {
 
 function onImgError(event) {
   const img = event?.currentTarget
-  if (!img) return
-  img.onerror = null
+  if (!img || img.dataset.fallbackApplied === "1") return
+  img.dataset.fallbackApplied = "1"
   img.src = FALLBACK_IMG
 }
 
@@ -1479,8 +1480,8 @@ async function spawnVehicle(modelKey, configKey) {
   spawningVehicle.value = true
   try {
     const res = await nohesiOs.spawnVehicle(modelKey, configKey || "")
-    if (res && res.ok === false) {
-      showToast(res.error || "Não foi possível trocar de veículo.", "error")
+    if (res === false || (res && res.ok === false)) {
+      showToast(res?.error || "Não foi possível trocar de veículo.", "error")
     } else {
       showToast("Veículo carregado na estrada.", "success")
     }
@@ -1494,7 +1495,11 @@ async function spawnVehicle(modelKey, configKey) {
 // Quick Car Actions
 async function respawnStarterCar() {
   try {
-    await nohesiMain.respawnStarterCar()
+    const res = await nohesiMain.respawnStarterCar()
+    if (res === false || res?.ok === false) {
+      showToast("Não foi possível restaurar o carro da sala.", "error")
+      return
+    }
     showToast("Carro da sala restaurado.", "success")
   } catch (err) {
     showToast("Não foi possível restaurar o carro da sala.", "error")
@@ -1503,7 +1508,11 @@ async function respawnStarterCar() {
 
 async function repairInPlace() {
   try {
-    await nohesiOs.repairInPlace()
+    const res = await nohesiOs.repairInPlace()
+    if (res === false || res?.ok === false) {
+      showToast("Não foi possível reparar o veículo.", "error")
+      return
+    }
     showToast("Veículo reparado.", "success")
   } catch (err) {
     showToast("Não foi possível reparar o veículo.", "error")
@@ -1512,7 +1521,11 @@ async function repairInPlace() {
 
 async function recoverToRoad() {
   try {
-    await nohesiOs.recoverToRoad()
+    const res = await nohesiOs.recoverToRoad()
+    if (res === false || res?.ok === false) {
+      showToast("Não foi possível recuperar o veículo.", "error")
+      return
+    }
     showToast("Recuperado para a estrada.", "info")
   } catch (err) {
     showToast("Não foi possível recuperar o veículo.", "error")
@@ -1520,22 +1533,33 @@ async function recoverToRoad() {
 }
 
 async function setLights(mode) {
+  const prev = lightMode.value
   lightMode.value = mode
   const labels = ["Faróis desligados", "Médios ligados", "Máximos ligados"]
   try {
-    await nohesiOs.setLights(mode)
+    const res = await nohesiOs.setLights(mode)
+    if (res === false || res?.ok === false) {
+      lightMode.value = prev
+      showToast("Não foi possível alterar os faróis.", "error")
+      return
+    }
     showToast(labels[mode] || "Faróis atualizados.", "info")
   } catch (err) {
-    // ignore
+    lightMode.value = prev
+    showToast("Não foi possível alterar os faróis.", "error")
   }
 }
 
 async function toggleHazards() {
   try {
-    await nohesiOs.toggleHazards()
+    const res = await nohesiOs.toggleHazards()
+    if (res === false || res?.ok === false) {
+      showToast("Não foi possível alternar os piscas.", "error")
+      return
+    }
     showToast("Piscas alternados.", "info")
   } catch (err) {
-    // ignore
+    showToast("Não foi possível alternar os piscas.", "error")
   }
 }
 
@@ -1549,7 +1573,13 @@ async function applyPreset(presetId, title) {
     nohesi.value.trafficAiStyle = preset.aiStyle
   }
   try {
-    await nohesiMain.applyPreset(presetId)
+    const res = await nohesiMain.applyPreset(presetId)
+    if (res === false || res?.ok === false) {
+      nohesi.value.presetId = prevPresetId
+      nohesi.value.trafficAiStyle = prevAiStyle
+      showToast("Não foi possível aplicar o preset.", "error")
+      return
+    }
     showToast(`Preset aplicado: ${title}`, "success")
   } catch (err) {
     nohesi.value.presetId = prevPresetId
@@ -1564,7 +1594,12 @@ async function setTrafficAiStyle(style) {
   nohesi.value.trafficAiStyle = style.id
   updatingAiStyle.value = true
   try {
-    await nohesiMain.setTrafficAiStyle(style.id)
+    const res = await nohesiMain.setTrafficAiStyle(style.id)
+    if (res === false || res?.ok === false) {
+      nohesi.value.trafficAiStyle = prev
+      showToast("Não foi possível alterar o perfil da IA.", "error")
+      return
+    }
     showToast(`Perfil IA: ${style.label}`, "success")
   } catch (err) {
     nohesi.value.trafficAiStyle = prev
@@ -1590,7 +1625,12 @@ async function toggleModernTrafficFleet() {
     )
   }
   try {
-    await nohesiMain.setModernTrafficFleet(next)
+    const res = await nohesiMain.setModernTrafficFleet(next)
+    if (res === false || res?.ok === false) {
+      nohesi.value.modernTrafficFleet = prev
+      showToast("Não foi possível atualizar a Frota Moderna.", "error")
+      return
+    }
     if (!wasActive) {
       showToast(next ? "Frota Moderna ativada" : "Frota Moderna desativada", next ? "success" : "info")
     }
@@ -1609,7 +1649,12 @@ async function toggleTrafficSignalsAndLights() {
   nohesi.value.trafficSignalsAndLights = next
   updatingSignals.value = true
   try {
-    await nohesiMain.setTrafficSignalsAndLights(next)
+    const res = await nohesiMain.setTrafficSignalsAndLights(next)
+    if (res === false || res?.ok === false) {
+      nohesi.value.trafficSignalsAndLights = prev
+      showToast("Não foi possível atualizar Piscas & Luzes IA.", "error")
+      return
+    }
     showToast(
       next ? "Piscas & Luzes IA ativados" : "Piscas & Luzes IA desativados",
       next ? "success" : "info"
@@ -1638,7 +1683,12 @@ async function toggleTrafficPolice() {
     )
   }
   try {
-    await nohesiMain.setTrafficPolice(next)
+    const res = await nohesiMain.setTrafficPolice(next)
+    if (res === false || res?.ok === false) {
+      nohesi.value.trafficPoliceEnabled = prev
+      showToast("Não foi possível atualizar a Polícia IA.", "error")
+      return
+    }
     if (!wasActive) {
       showToast(next ? "Polícia IA ativada" : "Polícia IA desativada", next ? "success" : "info")
     }
@@ -1668,7 +1718,11 @@ async function adjustTrafficSpeed(delta) {
 
 async function spawnTraffic() {
   try {
-    await nohesiMain.spawnTraffic()
+    const res = await nohesiMain.spawnTraffic()
+    if (res === false || res?.ok === false) {
+      showToast("Não foi possível gerar o tráfego.", "error")
+      return
+    }
     showToast("A gerar tráfego...", "info")
   } catch (err) {
     showToast("Não foi possível gerar o tráfego.", "error")
@@ -1677,7 +1731,11 @@ async function spawnTraffic() {
 
 async function clearTraffic() {
   try {
-    await nohesiMain.clearTraffic()
+    const res = await nohesiMain.clearTraffic()
+    if (res === false || res?.ok === false) {
+      showToast("Não foi possível limpar o tráfego.", "error")
+      return
+    }
     showToast("Tráfego limpo.", "info")
   } catch (err) {
     showToast("Não foi possível limpar o tráfego.", "error")
@@ -1686,7 +1744,11 @@ async function clearTraffic() {
 
 async function resetRun() {
   try {
-    await nohesiMain.resetRun()
+    const res = await nohesiMain.resetRun()
+    if (res === false || res?.ok === false) {
+      showToast("Não foi possível reiniciar a run.", "error")
+      return
+    }
     showToast("Run reiniciada.", "info")
   } catch (err) {
     showToast("Não foi possível reiniciar a run.", "error")
@@ -1713,6 +1775,10 @@ async function applyEnvPreset(preset) {
   env.value.play = false
   try {
     const nextEnv = await nohesiOs.applyEnvironmentPreset(preset.id)
+    if (nextEnv === false || nextEnv?.ok === false) {
+      showToast("Não foi possível alterar o ambiente.", "error")
+      return
+    }
     if (nextEnv && typeof nextEnv === "object") {
       if (Number.isFinite(Number(nextEnv.hour24))) env.value.hour24 = Number(nextEnv.hour24)
       if (typeof nextEnv.play === "boolean") env.value.play = nextEnv.play
@@ -1746,19 +1812,30 @@ function onTimeSliderCommit() {
 }
 
 async function toggleTimePlay() {
-  env.value.play = !env.value.play
+  const prev = env.value.play
+  env.value.play = !prev
   try {
-    await nohesiOs.setTimeHour(Number(env.value.hour24) || 0, env.value.play)
+    const res = await nohesiOs.setTimeHour(Number(env.value.hour24) || 0, env.value.play)
+    if (res === false || res?.ok === false) {
+      env.value.play = prev
+      showToast("Não foi possível alterar o tempo dinâmico.", "error")
+      return
+    }
     showToast(env.value.play ? "Tempo dinâmico ativado." : "Tempo pausado.", "info")
   } catch (err) {
-    // ignore
+    env.value.play = prev
+    showToast("Não foi possível alterar o tempo dinâmico.", "error")
   }
 }
 
 // Spawns
 async function teleportToSpawn(zoneId, zoneName) {
   try {
-    await nohesiMain.teleportToSpawn(zoneId)
+    const res = await nohesiMain.teleportToSpawn(zoneId)
+    if (res === false || res?.ok === false) {
+      showToast("Não foi possível teleportar.", "error")
+      return
+    }
     showToast(`Teleportado para ${zoneName || zoneId}.`, "success")
   } catch (err) {
     showToast("Não foi possível teleportar.", "error")
@@ -1773,7 +1850,11 @@ async function saveCurrentSpawn() {
   }
   setCEFTyping(false)
   try {
-    await nohesiMain.saveCurrentSpawn(name)
+    const res = await nohesiMain.saveCurrentSpawn(name)
+    if (res === false || res?.ok === false) {
+      showToast("Não foi possível guardar o local.", "error")
+      return
+    }
     newSpawnName.value = ""
     showToast(`Local "${name}" guardado.`, "success")
   } catch (err) {
@@ -1788,7 +1869,12 @@ async function setPerfProfile(prof) {
   nohesi.value.perf.perfProfile = prof.id
   updatingPerfProfile.value = true
   try {
-    await nohesiMain.setPerfProfile(prof.id)
+    const res = await nohesiMain.setPerfProfile(prof.id)
+    if (res === false || res?.ok === false) {
+      nohesi.value.perf.perfProfile = prev
+      showToast("Não foi possível alterar o perfil de performance.", "error")
+      return
+    }
     showToast(`Perfil de performance: ${prof.label}`, "success")
   } catch (err) {
     nohesi.value.perf.perfProfile = prev
@@ -1805,7 +1891,12 @@ async function setTargetFps(fps) {
   nohesi.value.perf.targetFps = next
   updatingTargetFps.value = true
   try {
-    await nohesiMain.setTargetFps(next)
+    const res = await nohesiMain.setTargetFps(next)
+    if (res === false || res?.ok === false) {
+      nohesi.value.perf.targetFps = prev
+      showToast("Não foi possível definir o alvo de FPS.", "error")
+      return
+    }
     showToast(`Alvo de FPS definido para ${next} FPS`, "info")
   } catch (err) {
     nohesi.value.perf.targetFps = prev
@@ -1825,16 +1916,24 @@ async function toggleAdaptiveFps() {
 
 async function setLocalTrafficCap(val, label) {
   try {
-    await nohesiMain.setLocalTrafficCap(val)
+    const res = await nohesiMain.setLocalTrafficCap(val)
+    if (res === false || res?.ok === false) {
+      showToast("Não foi possível alterar o limite local de tráfego.", "error")
+      return
+    }
     showToast(`Limite local de tráfego: ${label}`, "info")
   } catch (err) {
-    // ignore
+    showToast("Não foi possível alterar o limite local de tráfego.", "error")
   }
 }
 
 async function restoreOriginalGraphics() {
   try {
-    await nohesiMain.restoreOriginalGraphics()
+    const res = await nohesiMain.restoreOriginalGraphics()
+    if (res === false || res?.ok === false) {
+      showToast("Sem backup gráfico para restaurar.", "error")
+      return
+    }
     showToast("Gráficos originais restaurados.", "success")
   } catch (err) {
     showToast("Não foi possível restaurar os gráficos.", "error")
@@ -1843,7 +1942,11 @@ async function restoreOriginalGraphics() {
 
 async function applyNoHesiLayout() {
   try {
-    await nohesiOs.applyNoHesiLayout()
+    const res = await nohesiOs.applyNoHesiLayout()
+    if (res === false || res?.ok === false) {
+      showToast("Não foi possível reativar o HUD NoHesi.", "error")
+      return
+    }
     showToast("HUD NoHesi reativado.", "success")
   } catch (err) {
     showToast("Não foi possível reativar o HUD NoHesi.", "error")
@@ -1873,7 +1976,10 @@ function onKeyDown(event) {
   if (event.key !== "Escape") return
   const target = event.target
   const tag = String(target?.tagName || "").toUpperCase()
-  if (tag === "INPUT" || tag === "TEXTAREA" || target?.isContentEditable) {
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) {
+    event.preventDefault()
+    target?.blur?.()
+    setCEFTyping(false)
     return
   }
   event.preventDefault()

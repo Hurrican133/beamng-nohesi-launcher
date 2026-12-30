@@ -1,4 +1,4 @@
-import { BrowserWindow } from 'electron';
+import { app, BrowserWindow, dialog } from 'electron';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -7,7 +7,7 @@ import type {
   InstalledMapInfo,
   MapInstallState,
 } from '../../src/types/ipc';
-import { importMapZip } from './mapManager';
+import { importMapZip, inspectMapZip, removeStaleMapCopiesForId } from './mapManager';
 
 const MAP_HUB_PARTITION = 'persist:nohesi-map-hub';
 const DEFAULT_HUB_TITLE =
@@ -15,6 +15,7 @@ const DEFAULT_HUB_TITLE =
 const BROWSING_HUB_MESSAGE =
   'Clica no link de download na janela do Centro de Mapas — o Launcher instala tudo sozinho!';
 const PROGRESS_THROTTLE_MS = 120;
+const MAX_MAP_DOWNLOAD_BYTES = 3 * 1024 * 1024 * 1024; // 3 GB cap
 
 export interface OpenMapHubOptions {
   parentWindow?: BrowserWindow | null;
@@ -31,9 +32,31 @@ type WillDownloadHandler = (
   webContents: Electron.WebContents
 ) => void;
 
+function isHttpsUrl(rawUrl: string): boolean {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'https:' && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function getMapDownloadStagingDir(): string {
+  try {
+    if (app?.getPath) {
+      return path.join(app.getPath('userData'), 'map-downloads');
+    }
+  } catch {
+    // Fallback outside Electron runtime
+  }
+  return path.join(os.tmpdir(), 'nohesi-map-dl');
+}
+
 function sanitizeDownloadFileName(rawName: string | undefined): string {
   const base = path
     .basename(String(rawName ?? ''))
+    .replace(/^\d{10,14}-/, '')
     .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
     .trim();
 
@@ -151,6 +174,19 @@ export class MapHubWindowController {
     const validParent =
       parentWindow && !parentWindow.isDestroyed() ? parentWindow : undefined;
 
+    if (!isHttpsUrl(initialUrl)) {
+      const errMsg = 'Apenas URLs HTTPS seguros são permitidos no Centro de Mapas.';
+      onStateChange({
+        status: 'error',
+        percent: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        message: errMsg,
+        error: errMsg,
+      });
+      return;
+    }
+
     const win = new BrowserWindow({
       width: 1140,
       height: 760,
@@ -176,9 +212,22 @@ export class MapHubWindowController {
       event.preventDefault();
     });
 
-    // Keep ALL navigation inside the integrated Launcher window (never spawn Chrome/Edge)
+    // Enforce HTTPS-only navigation inside the integrated Map Hub window
+    win.webContents.on('will-navigate', (event, url) => {
+      if (!isHttpsUrl(url)) {
+        event.preventDefault();
+      }
+    });
+
+    win.webContents.on('will-redirect', (event, url) => {
+      if (!isHttpsUrl(url)) {
+        event.preventDefault();
+      }
+    });
+
+    // Keep ALL navigation inside the integrated Launcher window (HTTPS only, never spawn external browser)
     win.webContents.setWindowOpenHandler(({ url }) => {
-      if (/^https?:\/\//i.test(url) && !win.isDestroyed()) {
+      if (isHttpsUrl(url) && !win.isDestroyed()) {
         void win.loadURL(url).catch(() => {
           // Ignore navigation errors when aborted or window closed
         });
@@ -197,27 +246,94 @@ export class MapHubWindowController {
         return;
       }
 
+      // Enforce HTTPS on the entire download URL redirect chain
+      const urlChain = item.getURLChain();
+      const urlsToCheck = urlChain.length > 0 ? urlChain : [item.getURL()];
+      if (urlsToCheck.length === 0 || !urlsToCheck.every((u) => isHttpsUrl(u))) {
+        try {
+          item.cancel();
+        } catch {
+          // ignore
+        }
+        const errMsg =
+          'Transferência bloqueada: apenas ligações HTTPS seguras são permitidas no Centro de Mapas.';
+        onStateChange({
+          status: 'error',
+          percent: 0,
+          downloadedBytes: 0,
+          totalBytes: 0,
+          message: errMsg,
+          error: errMsg,
+        });
+        return;
+      }
+
+      const initialTotal = item.getTotalBytes();
+      if (initialTotal > MAX_MAP_DOWNLOAD_BYTES) {
+        try {
+          item.cancel();
+        } catch {
+          // ignore
+        }
+        const errMsg =
+          'Transferência bloqueada: o ficheiro excede o limite máximo permitido de 3 GB.';
+        onStateChange({
+          status: 'error',
+          percent: 0,
+          downloadedBytes: 0,
+          totalBytes: 0,
+          message: errMsg,
+          error: errMsg,
+        });
+        return;
+      }
+
       // Cancel any previous in-flight download before starting the newly clicked one
       if (this.activeDownloadItem && this.activeDownloadItem !== item) {
         this.cancelActiveDownload();
       }
 
       const safeName = sanitizeDownloadFileName(item.getFilename());
-      const dlDir = path.join(os.tmpdir(), 'nohesi-map-dl');
+      if (safeName.toLowerCase() === 'nohesi.zip') {
+        try {
+          item.cancel();
+        } catch {
+          // ignore
+        }
+        const errMsg =
+          'O ficheiro NoHesi.zip é reservado ao mod principal e não pode ser instalado como mapa.';
+        onStateChange({
+          status: 'error',
+          percent: 0,
+          downloadedBytes: 0,
+          totalBytes: 0,
+          message: errMsg,
+          error: errMsg,
+        });
+        return;
+      }
+
+      let downloadHost = '';
+      try {
+        downloadHost = new URL(urlsToCheck[urlsToCheck.length - 1]).hostname;
+      } catch {
+        downloadHost = '';
+      }
+
+      const dlDir = getMapDownloadStagingDir();
       try {
         fs.mkdirSync(dlDir, { recursive: true });
       } catch {
         // Proceed; Electron will report failure via interrupted state if dir cannot be created
       }
 
-      const tmpPath = path.join(dlDir, `${Date.now()}-${safeName}.tmp`);
-      const finalPath = tmpPath.replace(/\.tmp$/i, '');
+      const tmpPath = path.join(dlDir, `${safeName}.${Date.now()}.tmp`);
+      const finalPath = path.join(dlDir, safeName);
 
       this.activeDownloadItem = item;
       this.activeTmpPath = tmpPath;
       item.setSavePath(tmpPath);
 
-      const initialTotal = item.getTotalBytes();
       onStateChange({
         status: 'downloading',
         percent: 0,
@@ -230,17 +346,38 @@ export class MapHubWindowController {
       }
 
       let lastEmitAt = 0;
+      let rejectedForSize = false;
 
       item.on('updated', (_ev, state) => {
         if (this.activeDownloadItem !== item || this.closingByCancel) return;
         if (state !== 'progressing' || item.isPaused()) return;
 
+        const receivedBytes = item.getReceivedBytes();
+        const totalBytes = item.getTotalBytes();
+
+        if (receivedBytes > MAX_MAP_DOWNLOAD_BYTES || totalBytes > MAX_MAP_DOWNLOAD_BYTES) {
+          rejectedForSize = true;
+          this.cancelActiveDownload();
+          const errMsg =
+            'Transferência cancelada: o ficheiro excedeu o limite máximo permitido de 3 GB.';
+          onStateChange({
+            status: 'error',
+            percent: 0,
+            downloadedBytes: 0,
+            totalBytes: 0,
+            message: errMsg,
+            error: errMsg,
+          });
+          if (!win.isDestroyed()) {
+            win.setTitle(DEFAULT_HUB_TITLE);
+          }
+          return;
+        }
+
         const now = Date.now();
         if (now - lastEmitAt < PROGRESS_THROTTLE_MS) return;
         lastEmitAt = now;
 
-        const receivedBytes = item.getReceivedBytes();
-        const totalBytes = item.getTotalBytes();
         const percent =
           totalBytes > 0
             ? Math.min(99, Math.round((receivedBytes / totalBytes) * 100))
@@ -271,6 +408,11 @@ export class MapHubWindowController {
           this.activeTmpPath = null;
         }
 
+        if (rejectedForSize) {
+          safeUnlink(tmpPath);
+          return;
+        }
+
         if (state === 'completed') {
           if (this.closingByCancel || !isCurrentDownload) {
             safeUnlink(tmpPath);
@@ -283,21 +425,126 @@ export class MapHubWindowController {
             percent: 100,
             downloadedBytes: totalBytes,
             totalBytes,
-            message: 'A validar e instalar o mapa no Servidor e no BeamNG...',
+            message: 'A validar o ficheiro transferido...',
           });
 
           if (!win.isDestroyed()) {
-            win.setTitle('A validar e instalar o mapa... — Centro de Mapas NoHesi');
+            win.setTitle('A validar mapa... — Centro de Mapas NoHesi');
           }
 
-          setImmediate(() => {
+          void (async () => {
             try {
               if (this.closingByCancel) {
                 return;
               }
 
+              const diskStat = fs.statSync(tmpPath);
+              if (diskStat.size > MAX_MAP_DOWNLOAD_BYTES) {
+                throw new Error('O ficheiro transferido excede o limite máximo permitido de 3 GB.');
+              }
+
               safeUnlink(finalPath);
               fs.renameSync(tmpPath, finalPath);
+
+              const inspected = inspectMapZip(finalPath);
+              if (this.closingByCancel) {
+                return;
+              }
+
+              if (!inspected.ok || !inspected.map) {
+                const errMsg =
+                  inspected.error ||
+                  'O ficheiro transferido não parece ser um mapa BeamNG (.zip). Tenta o link principal do mapa.';
+                onStateChange({
+                  status: 'error',
+                  percent: 0,
+                  downloadedBytes: 0,
+                  totalBytes: 0,
+                  message: errMsg,
+                  error: errMsg,
+                });
+                if (!win.isDestroyed()) {
+                  win.setTitle(DEFAULT_HUB_TITLE);
+                }
+                return;
+              }
+
+              const detailLines = [
+                `Mapa detetado: ${inspected.map.title} (${inspected.map.id})`,
+                `Tamanho: ${formatMegabytes(diskStat.size)}`,
+              ];
+              if (downloadHost) {
+                detailLines.push(`Origem HTTPS: ${downloadHost}`);
+              }
+              if (!inspected.map.isShutoko) {
+                detailLines.push(
+                  'Aviso: este ficheiro não parece ser o Shutoko Expressway. Confirma que confias na origem antes de instalar.'
+                );
+              }
+
+              const dialogOwner =
+                !win.isDestroyed()
+                  ? win
+                  : validParent && !validParent.isDestroyed()
+                    ? validParent
+                    : undefined;
+
+              const confirmOptions: Electron.MessageBoxOptions = {
+                type: 'question',
+                buttons: ['Instalar Mapa', 'Cancelar'],
+                defaultId: 0,
+                cancelId: 1,
+                noLink: true,
+                title: 'Confirmar Instalação de Mapa',
+                message: `Instalar mapa descarregado "${safeName}" no BeamNG e BeamMP?`,
+                detail: detailLines.join('\n'),
+              };
+
+              const confirmResult = dialogOwner
+                ? await dialog.showMessageBox(dialogOwner, confirmOptions)
+                : await dialog.showMessageBox(confirmOptions);
+
+              if (this.closingByCancel) {
+                return;
+              }
+
+              if (confirmResult.response !== 0) {
+                if (this.isOpen()) {
+                  if (!win.isDestroyed()) {
+                    win.setTitle(DEFAULT_HUB_TITLE);
+                  }
+                  onStateChange({
+                    status: 'browsing-hub',
+                    percent: 0,
+                    downloadedBytes: 0,
+                    totalBytes: 0,
+                    message: BROWSING_HUB_MESSAGE,
+                  });
+                } else {
+                  onStateChange({
+                    status: 'idle',
+                    percent: 0,
+                    downloadedBytes: 0,
+                    totalBytes: 0,
+                    message: '',
+                  });
+                }
+                return;
+              }
+
+              onStateChange({
+                status: 'installing',
+                percent: 100,
+                downloadedBytes: diskStat.size,
+                totalBytes: diskStat.size,
+                message: `A instalar ${inspected.map.title} no Servidor e no BeamNG...`,
+              });
+              if (!win.isDestroyed()) {
+                win.setTitle('A instalar o mapa... — Centro de Mapas NoHesi');
+              }
+
+              // Clean up stale / timestamped duplicate zips for the same map ID before copying
+              removeStaleMapCopiesForId(inspected.map.id, safeName, paths);
 
               const res = importMapZip(finalPath, paths);
               if (this.closingByCancel) {
@@ -315,9 +562,9 @@ export class MapHubWindowController {
                 onStateChange({
                   status: 'done',
                   percent: 100,
-                  downloadedBytes: totalBytes,
-                  totalBytes,
-                  message: 'Shutoko instalado automaticamente!',
+                  downloadedBytes: diskStat.size,
+                  totalBytes: diskStat.size,
+                  message: `${res.map.title} instalado com sucesso!`,
                   installedMap: res.map,
                 });
 
@@ -363,7 +610,7 @@ export class MapHubWindowController {
               safeUnlink(tmpPath);
               safeUnlink(finalPath);
             }
-          });
+          })();
           return;
         }
 

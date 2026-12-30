@@ -333,9 +333,36 @@ end
 -- Curated Modern Highway Fleet + Optional Police Builder
 -- ============================================================================
 
-local function collectModernPoliceConfigs()
+local function collectModernPoliceConfigs(useSimple)
   local list = {}
   if type(core_vehicles) ~= "table" or type(core_vehicles.getModel) ~= "function" then
+    return list
+  end
+
+  if useSimple then
+    local okDet, det = pcall(core_vehicles.getModel, "simple_traffic")
+    if okDet and type(det) == "table" and type(det.configs) == "table" then
+      for cfgKey, cfgData in pairs(det.configs) do
+        local lowerCfg = string.lower(tostring(cfgKey))
+        local cfgType = (type(cfgData) == "table" and type(cfgData["Config Type"]) == "string")
+          and string.lower(cfgData["Config Type"]) or ""
+        local cfgName = (type(cfgData) == "table" and type(cfgData.Configuration) == "string")
+          and string.lower(cfgData.Configuration) or ""
+        local cfgSource = (type(cfgData) == "table" and type(cfgData.Source) == "string")
+          and cfgData.Source or ""
+        local isNonOfficialCfg = (cfgSource ~= "" and cfgSource ~= "BeamNG - Official")
+          or (type(cfgData) == "table" and cfgData.modID ~= nil)
+        local isPol = (cfgType == "police")
+          or (lowerCfg:find("police", 1, true) ~= nil)
+          or (lowerCfg:find("interceptor", 1, true) ~= nil)
+          or (cfgName:find("police", 1, true) ~= nil)
+          or (cfgName:find("interceptor", 1, true) ~= nil)
+        if isPol and not isNonOfficialCfg and lowerCfg:find("parked", 1, true) == nil then
+          list[#list + 1] = { model = "simple_traffic", config = cfgKey }
+        end
+      end
+    end
+    shuffleList(list)
     return list
   end
 
@@ -350,12 +377,16 @@ local function collectModernPoliceConfigs()
           and string.lower(cfgData["Config Type"]) or ""
         local cfgName = (type(cfgData) == "table" and type(cfgData.Configuration) == "string")
           and string.lower(cfgData.Configuration) or ""
+        local cfgSource = (type(cfgData) == "table" and type(cfgData.Source) == "string")
+          and cfgData.Source or ""
+        local isNonOfficialCfg = (cfgSource ~= "" and cfgSource ~= "BeamNG - Official")
+          or (type(cfgData) == "table" and cfgData.modID ~= nil)
         local isPol = (cfgType == "police")
           or (lowerCfg:find("police", 1, true) ~= nil)
           or (lowerCfg:find("interceptor", 1, true) ~= nil)
           or (cfgName:find("police", 1, true) ~= nil)
           or (cfgName:find("interceptor", 1, true) ~= nil)
-        if isPol then
+        if isPol and not isNonOfficialCfg then
           bucket[#bucket + 1] = { model = modelKey, config = cfgKey }
         end
       end
@@ -558,7 +589,7 @@ local function buildCuratedVehGroup(effectiveCount, useSimple, policeEnabled)
   local policeList = {}
   local policeCount = 0
   if policeEnabled then
-    policeList = collectModernPoliceConfigs()
+    policeList = collectModernPoliceConfigs(useSimple)
     if #policeList > 0 then
       policeCount = math.max(1, math.floor(effectiveCount * 0.2))
       if effectiveCount >= 2 and policeCount >= effectiveCount then
@@ -766,6 +797,49 @@ local function hasSlowerCarAheadInLane(vehId, targetMps, aiSnap)
   return false
 end
 
+local function isQueuedAtCitySignal(vehId, laneInfo, aiSnap)
+  if not laneInfo then
+    return false
+  end
+  if laneInfo.atStopSignal then
+    return true
+  end
+  if laneInfo.isHighway and not laneInfo.hasSignal then
+    return false
+  end
+  local selfSnap = aiSnap[vehId]
+  if not selfSnap then
+    return false
+  end
+
+  local sx, sy, sz = selfSnap.px, selfSnap.py, selfSnap.pz
+  local dxF, dyF = selfSnap.dirX, selfSnap.dirY
+  local rxF, ryF = selfSnap.rightX, selfSnap.rightY
+
+  for otherId, o in pairs(aiSnap) do
+    if otherId ~= vehId and math.abs(o.pz - sz) < 4.5 then
+      local ox = o.px - sx
+      local oy = o.py - sy
+      local relLong = ox * dxF + oy * dyF
+      if relLong >= 3.5 and relLong <= 45.0 then
+        local relLat = ox * rxF + oy * ryF
+        if math.abs(relLat) < 2.2 then
+          local headingDot = dxF * o.dirX + dyF * o.dirY
+          if headingDot > 0.6 and o.speed < (C.STUCK_SPEED_MPS + 1.0) and o.damage <= C.HAZARD_DAMAGE_THRESHOLD then
+            if (o.laneInfo and (o.laneInfo.atStopSignal or o.laneInfo.hasSignal))
+              or (laneInfo.hasSignal and relLong <= 18.0)
+            then
+              return true
+            end
+          end
+        end
+      end
+    end
+  end
+
+  return false
+end
+
 -- ============================================================================
 -- Road-Rage Neutralization & Per-Respawn Vehicle Init
 -- ============================================================================
@@ -841,7 +915,7 @@ end
 -- Rolling-Speed Ahead Respawn Recycling
 -- ============================================================================
 
-local function recycleVehicleAhead(vehId, tv, baseMps, playerPos, playerVelDir, playerSpeed)
+local function recycleVehicleAhead(vehId, tv, baseMps, playerPos, playerVelDir, playerSpeed, maxRecycleDist)
   local lastRec = rt.recycleCooldowns[vehId]
   if lastRec and (rt.simClock - lastRec) < C.RECYCLE_COOLDOWN_SEC then
     return false
@@ -854,9 +928,17 @@ local function recycleVehicleAhead(vehId, tv, baseMps, playerPos, playerVelDir, 
   rt.recycleCooldowns[vehId] = rt.simClock
 
   local rollingMps = clamp(baseMps * 0.78, 15.0, 28.0)
-  local minDist = clamp((playerSpeed or 0) * 3.5, 145.0, 260.0)
-  local maxDist = 480.0
-  local targetDist = math.min(maxDist, math.max(minDist + 20.0, 230.0))
+  local effectiveMaxRecycle = (type(maxRecycleDist) == "number" and maxRecycleDist > 80.0)
+    and maxRecycleDist
+    or C.BASE_MAX_DIST_M
+  local spawnMaxDist = math.max(95.0, math.min(480.0, effectiveMaxRecycle * 0.88))
+  local targetDistCap = math.min(spawnMaxDist - 10.0, math.max(85.0, effectiveMaxRecycle * 0.72))
+  local rawMinDist = clamp((playerSpeed or 0) * 3.5, 110.0, 260.0)
+  local minDist = math.min(rawMinDist, math.max(65.0, targetDistCap - 20.0))
+  local targetDist = clamp(math.max(minDist + 15.0, targetDistCap), minDist + 10.0, targetDistCap)
+  if targetDist > spawnMaxDist then
+    targetDist = spawnMaxDist
+  end
 
   local startPosVec = nil
   local searchDirVec = nil
@@ -903,7 +985,7 @@ local function recycleVehicleAhead(vehId, tv, baseMps, playerPos, playerVelDir, 
       startPosVec,
       searchDirVec,
       minDist,
-      maxDist,
+      spawnMaxDist,
       targetDist,
       { minDrivability = 0.5, pathRandomization = 0.25 }
     )
@@ -913,13 +995,21 @@ local function recycleVehicleAhead(vehId, tv, baseMps, playerPos, playerVelDir, 
       -- instead of spawning oncoming; one-way roads always obey link.inNode inside finalizeSpawnPoint.
       local desiredRoadDir = 1
       if spawnData.n1 and spawnData.n2 and type(map) == "table" and type(map.getMap) == "function" then
-        local okM, mapData = pcall(map.getMap)
-        local nodes = okM and mapData and mapData.nodes
-        if nodes and nodes[spawnData.n1] and nodes[spawnData.n2] then
-          local seg = nodes[spawnData.n2].pos - nodes[spawnData.n1].pos
-          if seg:dot(searchDirVec) < 0 then
-            desiredRoadDir = -1
+        local okDir, roadDir = pcall(function()
+          local mapData = map.getMap()
+          local nodes = mapData and mapData.nodes
+          local n1 = nodes and nodes[spawnData.n1]
+          local n2 = nodes and nodes[spawnData.n2]
+          if n1 and n2 and n1.pos and n2.pos then
+            local seg = n2.pos - n1.pos
+            if seg and type(seg.dot) == "function" and seg:dot(searchDirVec) < 0 then
+              return -1
+            end
           end
+          return 1
+        end)
+        if okDir and (roadDir == 1 or roadDir == -1) then
+          desiredRoadDir = roadDir
         end
       end
 
@@ -963,7 +1053,7 @@ local function recycleVehicleAhead(vehId, tv, baseMps, playerPos, playerVelDir, 
   -- still pass player position & velocity direction + rolling respawnSpeed!
   if gameplay_traffic and type(gameplay_traffic.forceTeleport) == "function" then
     tv.respawnSpeed = rollingMps
-    local okTp, errTp = pcall(gameplay_traffic.forceTeleport, vehId, startPosVec, searchDirVec, minDist, maxDist, targetDist)
+    local okTp, errTp = pcall(gameplay_traffic.forceTeleport, vehId, startPosVec, searchDirVec, minDist, spawnMaxDist, targetDist)
     if not okTp then
       logWarn("fallback forceTeleport(" .. tostring(vehId) .. ") failed: " .. tostring(errTp))
       return false
@@ -1520,11 +1610,12 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
     end
 
     -- 5. Fast Anti-Jam Crash / Stuck Clearing (~4.2s) WITH Rolling-Speed Respawn
-    -- Respects red lights & stop signs (currSignal.action == 2 or 3)!
+    -- Respects red lights, stop signs, and vehicles queued behind a lead car at a city signal!
     local recycledNow = false
     if recycleOn then
       local isWrecked = (snap.damage > C.CRASH_CLEAR_DAMAGE)
-      local isStuck = (snap.speed < C.STUCK_SPEED_MPS and not laneInfo.atStopSignal)
+      local queuedAtSignal = isQueuedAtCitySignal(vehId, laneInfo, aiSnap)
+      local isStuck = (snap.speed < C.STUCK_SPEED_MPS and not queuedAtSignal)
 
       if isWrecked or isStuck then
         if signalsOn and not tr.hazardOn then
@@ -1536,7 +1627,7 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
 
         local behindQuick = (px ~= nil) and (longDist < C.FAST_BEHIND_STUCK_M)
         if tr.stuckTimer >= C.STUCK_CLEAR_SEC or (behindQuick and (isWrecked or tr.stuckTimer >= 0.75)) then
-          recycledNow = recycleVehicleAhead(vehId, tv, baseMps, playerPos, playerVelDir, playerSpeed)
+          recycledNow = recycleVehicleAhead(vehId, tv, baseMps, playerPos, playerVelDir, playerSpeed, maxDist)
         end
       else
         tr.stuckTimer = 0
@@ -1708,7 +1799,7 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
 
       -- Far-behind or out-of-range highway recycling (rolling-speed ahead respawn)
       if recycleOn and px and (longDist < behindThresh or distSq > maxDistSq) then
-        recycleVehicleAhead(vehId, tv, baseMps, playerPos, playerVelDir, playerSpeed)
+        recycleVehicleAhead(vehId, tv, baseMps, playerPos, playerVelDir, playerSpeed, maxDist)
       end
     end
   end
@@ -1761,6 +1852,9 @@ function M.onWorldReadyState(readyState)
     rt.isActive = false
     rt.activeCount = 0
     rt.varsNeedReapply = false
+    if readyState == 0 then
+      rt.lastCfg = nil
+    end
   end
 end
 

@@ -84,6 +84,8 @@ let lastPingText = ""
 let lastFpsTier = "tier-good"
 let lastPingTier = "tier-solo"
 let lastAccent = ""
+let lastFpsBarScale = -1
+let lastPingBarScale = -1
 
 function clamp(val, minVal, maxVal) {
   if (!Number.isFinite(val)) return minVal
@@ -190,8 +192,9 @@ function onNoHesiUpdate(data) {
 function tick(now) {
   if (!mounted) return
 
-  const rawDtMs = lastFrameTs > 0 ? now - lastFrameTs : 16.667
-  lastFrameTs = now
+  const ts = typeof now === "number" && Number.isFinite(now) ? now : performance.now()
+  const rawDtMs = lastFrameTs > 0 ? ts - lastFrameTs : 16.667
+  lastFrameTs = ts
 
   const dt = clamp(rawDtMs / 1000, 0.0005, 0.05)
   const alpha = 1 - Math.exp(-14 * dt)
@@ -286,11 +289,13 @@ function tick(now) {
 
   updatePlateAccent(lastFpsTier, lastPingTier)
 
-  if (fpsBarEl.value) {
-    fpsBarEl.value.style.transform = `scaleX(${displayFpsBar.toFixed(4)})`
+  if (fpsBarEl.value && Math.abs(displayFpsBar - lastFpsBarScale) > 0.0004) {
+    lastFpsBarScale = displayFpsBar
+    fpsBarEl.value.style.transform = `scale3d(${displayFpsBar.toFixed(4)}, 1, 1)`
   }
-  if (pingBarEl.value) {
-    pingBarEl.value.style.transform = `scaleX(${displayPingBar.toFixed(4)})`
+  if (pingBarEl.value && Math.abs(displayPingBar - lastPingBarScale) > 0.0004) {
+    lastPingBarScale = displayPingBar
+    pingBarEl.value.style.transform = `scale3d(${displayPingBar.toFixed(4)}, 1, 1)`
   }
 
   rafId = requestAnimationFrame(tick)
@@ -491,7 +496,7 @@ onUnmounted(() => {
   height: 100%;
   border-radius: 1px;
   transform-origin: left center;
-  transform: scaleX(0);
+  transform: scale3d(0, 1, 1);
   will-change: transform;
   background: #64748B;
   transition: background-color 0.16s ease;

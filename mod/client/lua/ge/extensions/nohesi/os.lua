@@ -137,6 +137,17 @@ local function trim(val)
   return (val:gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
+local function isFinite(n)
+  return type(n) == "number" and n == n and n ~= math.huge and n ~= -math.huge
+end
+
+local function stripControlChars(val)
+  if type(val) ~= "string" then
+    return ""
+  end
+  return (val:gsub("[%z\1-\31\127]", ""))
+end
+
 local function getMissionFile()
   if type(getMissionFilename) == "function" then
     local ok, fn = pcall(getMissionFilename)
@@ -283,10 +294,15 @@ local function normalizePreviewUrl(raw)
   end
 
   chosen = chosen:gsub("\\", "/")
-  if chosen:sub(1, 1) ~= "/"
-    and not chosen:find("^https?://")
-    and not chosen:find("^data:")
+  -- Restrict strictly to local "/" paths: block external schemes (http/https/data/javascript/etc.), protocol-relative "//", control chars, and traversal ".."
+  if chosen:find("[%z\1-\31\127]")
+    or chosen:find("^[%a][%w%+%-%.]*:")
+    or chosen:sub(1, 2) == "//"
+    or chosen:find("%.%.", 1, true)
   then
+    return C.FALLBACK_PREVIEW
+  end
+  if chosen:sub(1, 1) ~= "/" then
     chosen = "/" .. chosen
   end
   return chosen
@@ -618,7 +634,9 @@ function M.closeOptions()
   if target == "" or target == "nohesiOptions" or target == "options" or target == "pause.options" then
     target = isInMission() and "nohesiOS" or "nohesiMain"
   end
-  if not isInMission() and (target == "nohesiOS" or target == "play" or target == "pause") then
+  if isInMission() and (target == "nohesiMain" or target == "menu") then
+    target = "nohesiOS"
+  elseif not isInMission() and (target == "nohesiOS" or target == "play" or target == "pause") then
     target = "nohesiMain"
   end
   return (navigateRoute(target, {}))
@@ -646,14 +664,86 @@ function M.openBeamngOptions()
   return M.openVanillaOptions()
 end
 
+local ALLOWED_BEAMMP_DESTINATIONS = {
+  ["menu.beammp"] = true,
+  ["menu.beammp.servers"] = true,
+  ["menu.beammp.login"] = true,
+  ["menu.beammp.direct"] = true,
+}
+
 function M.openBeamMPMenu(target)
-  local route = trim(target)
+  local route = trim(stripControlChars(tostring(target or "")))
   if route == "" then
     route = "menu.beammp"
   elseif C.BEAMMP_ROUTES[route] then
     route = C.BEAMMP_ROUTES[route]
+  elseif not ALLOWED_BEAMMP_DESTINATIONS[route] then
+    logWarn("Blocked non-BeamMP route in openBeamMPMenu: " .. tostring(route))
+    return false
   end
-  return navigateRoute(route)
+  return (navigateRoute(route))
+end
+
+function M.cancelMultiplayerJoin()
+  local cancelled = false
+  local mpNet = getBeamMPNet()
+  if mpNet then
+    if type(mpNet.disconnectFromServer) == "function" then
+      local ok, res = pcall(mpNet.disconnectFromServer)
+      if ok and res ~= false then
+        cancelled = true
+      end
+    end
+    if not cancelled and type(mpNet.resetSession) == "function" then
+      local ok, res = pcall(mpNet.resetSession)
+      if ok and res ~= false then
+        cancelled = true
+      end
+    end
+    if not cancelled and type(mpNet.quitMP) == "function" then
+      local ok, res = pcall(mpNet.quitMP)
+      if ok and res ~= false then
+        cancelled = true
+      end
+    end
+  end
+
+  if not cancelled and type(MPGameNetwork) == "table" then
+    if type(MPGameNetwork.disconnectFromServer) == "function" then
+      local ok, res = pcall(MPGameNetwork.disconnectFromServer)
+      if ok and res ~= false then
+        cancelled = true
+      end
+    elseif type(MPGameNetwork.resetSession) == "function" then
+      local ok, res = pcall(MPGameNetwork.resetSession)
+      if ok and res ~= false then
+        cancelled = true
+      end
+    end
+  end
+
+  if not cancelled
+    and type(extensions) == "table"
+    and type(extensions.multiplayer_sessionManager) == "table"
+    and type(extensions.multiplayer_sessionManager.cancelJoiningSession) == "function"
+  then
+    local ok, res = pcall(extensions.multiplayer_sessionManager.cancelJoiningSession)
+    if ok and res ~= false then
+      cancelled = true
+    end
+  end
+
+  if cancelled then
+    clearPendingPlayNav()
+    S.useVanillaMenu = false
+    logInfo("Cancelled multiplayer join session.")
+    return { ok = true }
+  end
+
+  return {
+    ok = false,
+    error = "Não foi possível cancelar a ligação multiplayer.",
+  }
 end
 
 function M.quitGame()
@@ -742,42 +832,73 @@ end
 function M.connectBeamMP(ip, port, name)
   ensureLastServerLoaded()
 
-  local cleanIp = trim(tostring(ip or ""))
-  cleanIp = cleanIp:gsub("^beammp://", ""):gsub("^https?://", "")
-  cleanIp = cleanIp:gsub("/.*$", "")
+  local cleanIp = trim(stripControlChars(tostring(ip or "")))
+  local lowIp = cleanIp:lower()
+  if lowIp:sub(1, 9) == "beammp://" then
+    cleanIp = cleanIp:sub(10)
+  elseif lowIp:sub(1, 8) == "https://" then
+    cleanIp = cleanIp:sub(9)
+  elseif lowIp:sub(1, 7) == "http://" then
+    cleanIp = cleanIp:sub(8)
+  end
+  cleanIp = trim(cleanIp:gsub("/.*$", ""))
 
-  local embeddedHost, embeddedPort = cleanIp:match("^([^:%s]+):(%d+)$")
-  if embeddedHost and embeddedPort then
-    cleanIp = embeddedHost
-    if port == nil or port == "" then
-      port = embeddedPort
+  local embeddedPort = nil
+  local ipv6Host, ipv6Port = cleanIp:match("^%[([%x:]+)%]:(%d+)$")
+  if ipv6Host and ipv6Port then
+    cleanIp = ipv6Host
+    embeddedPort = ipv6Port
+  else
+    local ipv6Only = cleanIp:match("^%[([%x:]+)%]$")
+    if ipv6Only then
+      cleanIp = ipv6Only
+    else
+      local hostOnly, portOnly = cleanIp:match("^([^:%s]+):(%d+)$")
+      if hostOnly and portOnly then
+        cleanIp = hostOnly
+        embeddedPort = portOnly
+      end
     end
   end
 
-  if cleanIp == "" then
+  if embeddedPort and (port == nil or trim(tostring(port)) == "") then
+    port = embeddedPort
+  end
+
+  if cleanIp == ""
+    or #cleanIp > 253
+    or cleanIp:find("[%s%z\1-\31\127]")
+    or not cleanIp:match("^[%w%.%-%:]+$")
+  then
     return {
       ok = false,
-      error = "Insere um endereço IP válido.",
+      error = "Insere um endereço IP ou domínio válido.",
     }
   end
 
-  local portNum = math.floor(tonumber(port) or C.DEFAULT_PORT)
-  if portNum < 1 or portNum > 65535 then
-    portNum = C.DEFAULT_PORT
+  local portNum = C.DEFAULT_PORT
+  if port ~= nil and trim(tostring(port)) ~= "" then
+    local rawPort = tonumber(port)
+    if not isFinite(rawPort) or rawPort < 1 or rawPort > 65535 then
+      return {
+        ok = false,
+        error = "Porta inválida (1-65535).",
+      }
+    end
+    portNum = math.floor(rawPort)
   end
 
-  local srvName = trim(tostring(name or ""))
+  local srvName = trim(stripControlChars(tostring(name or ""))):sub(1, 64)
   if srvName == "" then
     srvName = C.DEFAULT_NAME
   end
-
-  persistLastServer(cleanIp, portNum, srvName)
 
   local mpNet = getBeamMPNet()
   if mpNet and type(mpNet.connectToServer) == "function" then
     S.useVanillaMenu = false
     local ok, res = pcall(mpNet.connectToServer, cleanIp, portNum, srvName, false)
     if ok and res ~= false then
+      persistLastServer(cleanIp, portNum, srvName)
       logInfo("BeamMP direct connect -> " .. cleanIp .. ":" .. tostring(portNum))
       return { ok = true, ip = cleanIp, port = portNum, name = srvName }
     end
@@ -886,15 +1007,24 @@ function M.getLevelCatalog()
 end
 
 function M.startSolo(levelName, spawnPointName, starterModel)
-  local lvl = trim(tostring(levelName or ""))
-  if lvl == "" then
+  local lvl = trim(stripControlChars(tostring(levelName or "")))
+  if lvl == "" or #lvl > 64 or not lvl:match("^[%w_%-]+$") then
     return { ok = false, error = "Mapa inválido." }
   end
 
-  local starter = trim(tostring(starterModel or ""))
-  if starter ~= "" and type(extensions) == "table" and extensions.nohesi_main then
-    if type(extensions.nohesi_main.setStarterVehicleModel) == "function" then
-      pcall(extensions.nohesi_main.setStarterVehicleModel, starter)
+  local starter = trim(stripControlChars(tostring(starterModel or "")))
+  if starter ~= "" and (#starter > 64 or not starter:match("^[%w_%-]+$")) then
+    return { ok = false, error = "Modelo de veículo inicial inválido." }
+  end
+
+  local sp = trim(stripControlChars(tostring(spawnPointName or ""))):sub(1, 96)
+  local spArg = (sp ~= "" and sp or nil)
+
+  local function applyStarterOnSuccess()
+    if starter ~= "" and type(extensions) == "table" and extensions.nohesi_main then
+      if type(extensions.nohesi_main.setStarterVehicleModel) == "function" then
+        pcall(extensions.nohesi_main.setStarterVehicleModel, starter)
+      end
     end
   end
 
@@ -906,9 +1036,6 @@ function M.startSolo(levelName, spawnPointName, starterModel)
   S.playNavRetries = 0
   S.playNavDelay = 0.05
 
-  local sp = trim(tostring(spawnPointName or ""))
-  local spArg = (sp ~= "" and sp or nil)
-
   local fr = freeroam_freeroam or (type(extensions) == "table" and extensions.freeroam_freeroam or nil)
   if not fr and type(extensions) == "table" and type(extensions.load) == "function" then
     pcall(extensions.load, "freeroam_freeroam")
@@ -918,6 +1045,7 @@ function M.startSolo(levelName, spawnPointName, starterModel)
   if fr and type(fr.startFreeroamByName) == "function" then
     local ok, res = pcall(fr.startFreeroamByName, lvl, spArg)
     if ok and res ~= false then
+      applyStarterOnSuccess()
       logInfo("Starting solo freeroam: " .. lvl .. (spArg and (" @ " .. spArg) or ""))
       return { ok = true }
     end
@@ -931,6 +1059,7 @@ function M.startSolo(levelName, spawnPointName, starterModel)
   if cl and type(cl.startLevel) == "function" then
     local ok, res = pcall(cl.startLevel, "/levels/" .. lvl .. "/info.json")
     if ok and res ~= false then
+      applyStarterOnSuccess()
       return { ok = true }
     end
     clearPendingPlayNav()
@@ -1143,7 +1272,11 @@ function M.setLights(mode)
   if not v then
     return false
   end
-  local m = math.floor(tonumber(mode) or 0)
+  local raw = tonumber(mode)
+  if not isFinite(raw) then
+    return false
+  end
+  local m = math.floor(raw)
   if m < 0 then m = 0 elseif m > 2 then m = 2 end
   pcall(function() v:queueLuaCommand("electrics.setLightsState(" .. tostring(m) .. ")") end)
   return true
@@ -1225,7 +1358,10 @@ function M.setTimeHour(hour24, play)
     return M.getEnvironmentState()
   end
 
-  local h = tonumber(hour24) or 0
+  local h = tonumber(hour24)
+  if not isFinite(h) then
+    return M.getEnvironmentState()
+  end
   local t = ((h / 24.0) - 0.5) % 1.0
   pcall(env.setTimeOfDay, { time = t, play = (play == true) })
   return M.getEnvironmentState()
@@ -1310,46 +1446,126 @@ end
 -- 7. Native NoHesi Options Backend (Real BeamNG v0.41 settings API)
 -- ============================================================================
 
-local ALLOWED_OPTION_KEYS = {
-  GraphicDisplayModes = true,
-  GraphicDisplayResolutions = true,
-  GraphicDisplayRefreshRates = true,
-  vsync = true,
-  FPSLimiter = true,
-  FPSLimiterEnabled = true,
-  GraphicOverallQuality = true,
-  GraphicAntialiasType = true,
-  GraphicUpscalingQuality = true,
-  GraphicUpscalingSharpness = true,
-  GraphicMeshQuality = true,
-  GraphicTextureQuality = true,
-  GraphicLightingQuality = true,
-  GraphicShadowsQuality = true,
-  GraphicDynReflectionQuality = true,
-  GraphicGrassDensity = true,
-  PostFXSSAOGeneralEnabled = true,
-  PostFXSSAOGeneralQuality = true,
-  PostFXMotionBlurEnabled = true,
-  PostFXDOFGeneralEnabled = true,
-  AudioMasterVol = true,
-  AudioPowerVol = true,
-  AudioForcedInductionVol = true,
-  AudioEnvironmentVol = true,
-  AudioUiVol = true,
-  AudioMusicVol = true,
-  AudioCollisionVol = true,
-  AudioEnableStereoHeadphones = true,
-  uiUnitLength = true,
-  defaultGearboxBehavior = true,
-  absBehavior = true,
-  escBehavior = true,
-  smartRecovery = true,
-  showMissionMarkers = true,
-  enableDragRaceInFreeroam = true,
-  enableDriftInFreeroam = true,
-  enableGasStationsInFreeroam = true,
-  minimapMode = true,
+local UPSCALING_LEGACY_MAP = {
+  performance = 0.588,
+  balanced = 0.667,
+  quality = 0.75,
 }
+
+local OPTION_SCHEMAS = {
+  GraphicDisplayModes = { kind = "enum", values = { Fullscreen = true, Borderless = true, Window = true } },
+  GraphicDisplayResolutions = { kind = "resolution" },
+  GraphicDisplayRefreshRates = { kind = "number", min = 24, max = 500, int = true },
+  vsync = { kind = "boolean" },
+  FPSLimiter = { kind = "number", min = 20, max = 500, int = true },
+  FPSLimiterEnabled = { kind = "boolean" },
+  GraphicOverallQuality = { kind = "enum", values = { Lowest = true, Low = true, Normal = true, High = true, Ultra = true, Custom = true } },
+  GraphicAntialiasType = { kind = "enum", values = { off = true, none = true, fxaa = true, smaa = true, taa = true, fsr3 = true, dlss = true, xess = true } },
+  GraphicUpscalingQuality = { kind = "upscaling", min = 0.3, max = 1.0 },
+  GraphicUpscalingSharpness = { kind = "number", min = 0.0, max = 1.0 },
+  GraphicMeshQuality = { kind = "enum", values = { Lowest = true, Low = true, Normal = true, High = true } },
+  GraphicTextureQuality = { kind = "enum", values = { Lowest = true, Low = true, Normal = true, High = true } },
+  GraphicLightingQuality = { kind = "enum", values = { Lowest = true, Low = true, Normal = true, High = true } },
+  GraphicShadowsQuality = { kind = "enum", values = { Disabled = true, Lowest = true, Partial = true, All = true } },
+  GraphicDynReflectionQuality = { kind = "enum", values = { Disabled = true, Low = true, Medium = true, High = true } },
+  GraphicGrassDensity = { kind = "number", min = 0.0, max = 1.0 },
+  PostFXSSAOGeneralEnabled = { kind = "boolean" },
+  PostFXSSAOGeneralQuality = { kind = "enum", values = { Off = true, Low = true, Normal = true, High = true } },
+  PostFXMotionBlurEnabled = { kind = "boolean" },
+  PostFXDOFGeneralEnabled = { kind = "boolean" },
+  AudioMasterVol = { kind = "number", min = 0.0, max = 1.5 },
+  AudioPowerVol = { kind = "number", min = 0.0, max = 1.5 },
+  AudioForcedInductionVol = { kind = "number", min = 0.0, max = 1.5 },
+  AudioEnvironmentVol = { kind = "number", min = 0.0, max = 1.5 },
+  AudioUiVol = { kind = "number", min = 0.0, max = 1.5 },
+  AudioMusicVol = { kind = "number", min = 0.0, max = 1.5 },
+  AudioCollisionVol = { kind = "number", min = 0.0, max = 1.5 },
+  AudioEnableStereoHeadphones = { kind = "boolean" },
+  uiUnitLength = { kind = "enum", values = { metric = true, imperial = true } },
+  defaultGearboxBehavior = { kind = "enum", values = { arcade = true, realistic = true } },
+  absBehavior = { kind = "enum", values = { realistic = true, arcade = true, off = true } },
+  escBehavior = { kind = "enum", values = { realistic = true, arcade = true, off = true } },
+  smartRecovery = { kind = "boolean" },
+  showMissionMarkers = { kind = "boolean" },
+  enableDragRaceInFreeroam = { kind = "boolean" },
+  enableDriftInFreeroam = { kind = "boolean" },
+  enableGasStationsInFreeroam = { kind = "boolean" },
+  minimapMode = { kind = "enum", values = { circle = true, square = true, off = true, north = true, rotated = true, dynamic = true, static = true } },
+}
+
+local function parseValidResolution(raw)
+  local s = trim(stripControlChars(tostring(raw or "")))
+  local wStr, hStr = s:match("^(%d+)%s+(%d+)$")
+  if not wStr or not hStr then
+    return nil
+  end
+  local w = tonumber(wStr)
+  local h = tonumber(hStr)
+  if not isFinite(w) or not isFinite(h) or w < 640 or w > 15360 or h < 480 or h > 8640 then
+    return nil
+  end
+  return string.format("%d %d", math.floor(w), math.floor(h))
+end
+
+local function normalizeUpscalingValue(raw, fallback)
+  if type(raw) == "string" then
+    local mapped = UPSCALING_LEGACY_MAP[trim(raw):lower()]
+    if mapped then
+      return mapped
+    end
+  end
+  local n = tonumber(raw)
+  if isFinite(n) and n >= 0.3 and n <= 1.0 then
+    return n
+  end
+  return fallback
+end
+
+local function validateOptionValue(key, rawValue)
+  local schema = OPTION_SCHEMAS[key]
+  if not schema then
+    return false, nil, "Definição não permitida: " .. tostring(key)
+  end
+
+  if schema.kind == "boolean" then
+    if type(rawValue) ~= "boolean" then
+      return false, nil, "Valor booleano inválido para " .. key
+    end
+    return true, rawValue, nil
+  elseif schema.kind == "enum" then
+    if type(rawValue) ~= "string" then
+      return false, nil, "Valor inválido para " .. key
+    end
+    local clean = trim(stripControlChars(rawValue))
+    if not schema.values[clean] then
+      return false, nil, "Valor não suportado para " .. key .. ": " .. clean
+    end
+    return true, clean, nil
+  elseif schema.kind == "number" then
+    local n = tonumber(rawValue)
+    if not isFinite(n) or n < schema.min or n > schema.max then
+      return false, nil, "Valor numérico fora dos limites para " .. key
+    end
+    if schema.int then
+      n = math.floor(n + 0.5)
+    end
+    return true, n, nil
+  elseif schema.kind == "upscaling" then
+    local n = normalizeUpscalingValue(rawValue, nil)
+    if not isFinite(n) then
+      return false, nil, "Qualidade de upscaling inválida (esperado 0.588 / 0.667 / 0.75)"
+    end
+    return true, n, nil
+  elseif schema.kind == "resolution" then
+    local res = parseValidResolution(rawValue)
+    if not res then
+      return false, nil, "Resolução inválida (formato esperado: '1920 1080')"
+    end
+    return true, res, nil
+  end
+
+  return false, nil, "Esquema desconhecido para " .. key
+end
 
 local function safeGetSetting(key, fallback)
   if type(settings) == "table" and type(settings.getValue) == "function" then
@@ -1359,6 +1575,16 @@ local function safeGetSetting(key, fallback)
     end
   end
   return fallback
+end
+
+local function safeGetFiniteNumberSetting(key, fallback, minVal, maxVal)
+  local n = tonumber(safeGetSetting(key, fallback))
+  if not isFinite(n) then
+    return fallback
+  end
+  if minVal and n < minVal then n = minVal end
+  if maxVal and n > maxVal then n = maxVal end
+  return n
 end
 
 local function extractGraphicModes(optKey)
@@ -1384,31 +1610,37 @@ function M.getOptionsSnapshot()
   local resolutions = extractGraphicModes("GraphicDisplayResolutions")
   local refreshRates = extractGraphicModes("GraphicDisplayRefreshRates")
 
+  local rawShadows = tostring(safeGetSetting("GraphicShadowsQuality", "Partial"))
+  if rawShadows == "None" then rawShadows = "Disabled" end
+
+  local rawRefl = tostring(safeGetSetting("GraphicDynReflectionQuality", "Low"))
+  if rawRefl == "Off" then rawRefl = "Disabled" end
+
   local values = {
     GraphicDisplayModes = tostring(safeGetSetting("GraphicDisplayModes", "Fullscreen")),
     GraphicDisplayResolutions = tostring(safeGetSetting("GraphicDisplayResolutions", "1920 1080")),
     GraphicDisplayRefreshRates = tostring(safeGetSetting("GraphicDisplayRefreshRates", "60")),
     vsync = safeGetSetting("vsync", false) == true,
     FPSLimiterEnabled = safeGetSetting("FPSLimiterEnabled", false) == true,
-    FPSLimiter = tonumber(safeGetSetting("FPSLimiter", 120)) or 120,
+    FPSLimiter = safeGetFiniteNumberSetting("FPSLimiter", 120, 20, 500),
     GraphicOverallQuality = tostring(safeGetSetting("GraphicOverallQuality", "Custom")),
     GraphicAntialiasType = tostring(safeGetSetting("GraphicAntialiasType", "smaa")),
-    GraphicUpscalingQuality = tostring(safeGetSetting("GraphicUpscalingQuality", "balanced")),
+    GraphicUpscalingQuality = normalizeUpscalingValue(safeGetSetting("GraphicUpscalingQuality", 0.667), 0.667),
     GraphicMeshQuality = tostring(safeGetSetting("GraphicMeshQuality", "Normal")),
     GraphicTextureQuality = tostring(safeGetSetting("GraphicTextureQuality", "Normal")),
     GraphicLightingQuality = tostring(safeGetSetting("GraphicLightingQuality", "Normal")),
-    GraphicShadowsQuality = tostring(safeGetSetting("GraphicShadowsQuality", "Partial")),
-    GraphicDynReflectionQuality = tostring(safeGetSetting("GraphicDynReflectionQuality", "Low")),
-    GraphicGrassDensity = tonumber(safeGetSetting("GraphicGrassDensity", 0.5)) or 0.5,
+    GraphicShadowsQuality = rawShadows,
+    GraphicDynReflectionQuality = rawRefl,
+    GraphicGrassDensity = safeGetFiniteNumberSetting("GraphicGrassDensity", 0.5, 0.0, 1.0),
     PostFXSSAOGeneralEnabled = safeGetSetting("PostFXSSAOGeneralEnabled", false) == true,
     PostFXMotionBlurEnabled = safeGetSetting("PostFXMotionBlurEnabled", false) == true,
-    AudioMasterVol = tonumber(safeGetSetting("AudioMasterVol", 1.0)) or 1.0,
-    AudioPowerVol = tonumber(safeGetSetting("AudioPowerVol", 0.85)) or 0.85,
-    AudioForcedInductionVol = tonumber(safeGetSetting("AudioForcedInductionVol", 0.85)) or 0.85,
-    AudioEnvironmentVol = tonumber(safeGetSetting("AudioEnvironmentVol", 0.8)) or 0.8,
-    AudioUiVol = tonumber(safeGetSetting("AudioUiVol", 0.8)) or 0.8,
-    AudioMusicVol = tonumber(safeGetSetting("AudioMusicVol", 0.6)) or 0.6,
-    AudioCollisionVol = tonumber(safeGetSetting("AudioCollisionVol", 0.85)) or 0.85,
+    AudioMasterVol = safeGetFiniteNumberSetting("AudioMasterVol", 1.0, 0.0, 1.5),
+    AudioPowerVol = safeGetFiniteNumberSetting("AudioPowerVol", 0.85, 0.0, 1.5),
+    AudioForcedInductionVol = safeGetFiniteNumberSetting("AudioForcedInductionVol", 0.85, 0.0, 1.5),
+    AudioEnvironmentVol = safeGetFiniteNumberSetting("AudioEnvironmentVol", 0.8, 0.0, 1.5),
+    AudioUiVol = safeGetFiniteNumberSetting("AudioUiVol", 0.8, 0.0, 1.5),
+    AudioMusicVol = safeGetFiniteNumberSetting("AudioMusicVol", 0.6, 0.0, 1.5),
+    AudioCollisionVol = safeGetFiniteNumberSetting("AudioCollisionVol", 0.85, 0.0, 1.5),
     AudioEnableStereoHeadphones = safeGetSetting("AudioEnableStereoHeadphones", false) == true,
     uiUnitLength = tostring(safeGetSetting("uiUnitLength", "metric")),
     defaultGearboxBehavior = tostring(safeGetSetting("defaultGearboxBehavior", "arcade")),
@@ -1429,6 +1661,9 @@ function M.getOptionsSnapshot()
       perfData = snap.perf
     end
   end
+  local activeProfile = perfData.perfProfile or perfData.profile or "auto"
+  perfData.perfProfile = activeProfile
+  perfData.profile = activeProfile
 
   return {
     inMission = isInMission(),
@@ -1441,21 +1676,22 @@ function M.getOptionsSnapshot()
 end
 
 function M.setOptionValue(key, value)
-  local k = trim(tostring(key or ""))
-  if not ALLOWED_OPTION_KEYS[k] then
-    return { ok = false, error = "Definição não permitida: " .. k }
+  local k = trim(stripControlChars(tostring(key or "")))
+  local valid, normalizedVal, valErr = validateOptionValue(k, value)
+  if not valid then
+    return { ok = false, error = valErr }
   end
   if type(settings) ~= "table" or type(settings.setValue) ~= "function" then
     return { ok = false, error = "API settings indisponível." }
   end
-  local ok, err = pcall(settings.setValue, k, value)
+  local ok, err = pcall(settings.setValue, k, normalizedVal)
   if not ok then
     return { ok = false, error = tostring(err) }
   end
   if type(settings.save) == "function" then
     pcall(settings.save)
   end
-  return { ok = true, key = k, value = value }
+  return { ok = true, key = k, value = normalizedVal }
 end
 
 function M.applyDisplaySettings(mode, resolution, refreshRate, vsync)
@@ -1463,17 +1699,45 @@ function M.applyDisplaySettings(mode, resolution, refreshRate, vsync)
     return { ok = false, error = "API settings indisponível." }
   end
   local state = {}
-  if type(mode) == "string" and trim(mode) ~= "" then
-    state.GraphicDisplayModes = trim(mode)
+  local hasAny = false
+
+  if mode ~= nil and trim(tostring(mode)) ~= "" then
+    local okM, valM, errM = validateOptionValue("GraphicDisplayModes", mode)
+    if not okM then
+      return { ok = false, error = errM }
+    end
+    state.GraphicDisplayModes = valM
+    hasAny = true
   end
-  if type(resolution) == "string" and trim(resolution) ~= "" then
-    state.GraphicDisplayResolutions = trim(resolution)
+
+  if resolution ~= nil and trim(tostring(resolution)) ~= "" then
+    local okR, valR, errR = validateOptionValue("GraphicDisplayResolutions", resolution)
+    if not okR then
+      return { ok = false, error = errR }
+    end
+    state.GraphicDisplayResolutions = valR
+    hasAny = true
   end
-  if refreshRate ~= nil and tostring(refreshRate) ~= "" then
-    state.GraphicDisplayRefreshRates = tonumber(refreshRate) or tostring(refreshRate)
+
+  if refreshRate ~= nil and trim(tostring(refreshRate)) ~= "" then
+    local okF, valF, errF = validateOptionValue("GraphicDisplayRefreshRates", refreshRate)
+    if not okF then
+      return { ok = false, error = errF }
+    end
+    state.GraphicDisplayRefreshRates = valF
+    hasAny = true
   end
-  if type(vsync) == "boolean" then
+
+  if vsync ~= nil then
+    if type(vsync) ~= "boolean" then
+      return { ok = false, error = "Valor vsync inválido." }
+    end
     state.vsync = vsync
+    hasAny = true
+  end
+
+  if not hasAny then
+    return { ok = false, error = "Nenhuma definição de ecrã válida fornecida." }
   end
 
   if type(settings.setState) == "function" then
@@ -1727,7 +1991,7 @@ end
 function M.onUpdate(dtReal)
   local dt = (type(dtReal) == "number" and dtReal > 0) and math.min(dtReal, 0.25) or 0
 
-  -- 1. Deferred redirect to "nohesiMain" (race-free cooperative handoff + lock retry)
+  -- 1. Deferred redirect to "nohesiMain" (race-free cooperative handoff + bounded poll retries)
   if S.pendingRedirectToMain then
     if S.redirectDelay > 0 then
       S.redirectDelay = math.max(0, S.redirectDelay - dt)
@@ -1765,6 +2029,25 @@ function M.onUpdate(dtReal)
           S.redirectRetries = 0
           S.redirectDelay = 0
         end
+      else
+        S.redirectRetries = S.redirectRetries + 1
+        if S.redirectRetries >= 24 then
+          S.pendingRedirectToMain = false
+          S.redirectRetries = 0
+          S.redirectDelay = 0
+          logWarn("Aborted pendingRedirectToMain after 24 polls (nohesiMain route unavailable).")
+        else
+          S.redirectDelay = 0.25
+        end
+      end
+    else
+      S.redirectRetries = S.redirectRetries + 1
+      if S.redirectRetries >= 24 then
+        S.pendingRedirectToMain = false
+        S.redirectRetries = 0
+        S.redirectDelay = 0
+      else
+        S.redirectDelay = 0.25
       end
     end
   end

@@ -5,6 +5,7 @@ import fs from 'fs';
 import http from 'http';
 import https from 'https';
 import os from 'os';
+import path from 'path';
 import type {
   ActionResult,
   InviteMethod,
@@ -51,7 +52,13 @@ const SSDP_ADDRESS = '239.255.255.250';
 const SSDP_PORT = 1900;
 const SSDP_TIMEOUT_MS = 3000;
 const HTTP_TIMEOUT_MS = 3000;
+const MAX_HTTP_RESPONSE_BYTES = 256 * 1024; // 256 KB cap on UPnP/SOAP HTTP responses
 const UPNP_DESCRIPTION = 'BeamNG NoHesi Server';
+const ALLOWED_UPNP_SERVICE_TYPE_RE =
+  /^urn:schemas-upnp-org:service:WAN(IP|PPP)Connection:[12]$/i;
+const ALLOWED_UPNP_WAN_IP_RE = /^urn:schemas-upnp-org:service:WANIPConnection:[12]$/i;
+const ALLOWED_UPNP_WAN_PPP_RE = /^urn:schemas-upnp-org:service:WANPPPConnection:[12]$/i;
+const ALLOWED_SOAP_ACTION_RE = /^[A-Za-z0-9]+$/;
 
 const SSDP_SEARCH_TARGETS = [
   'urn:schemas-upnp-org:device:InternetGatewayDevice:1',
@@ -99,6 +106,30 @@ function isIpv4Address(ip: string): boolean {
     const n = Number(part);
     return n >= 0 && n <= 255;
   });
+}
+
+function isRfc1918PrivateIpv4(ip: string): boolean {
+  if (!isIpv4Address(ip)) return false;
+  if (ip.startsWith('10.')) return true;
+  if (ip.startsWith('192.168.')) return true;
+  if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(ip)) return true;
+  return false;
+}
+
+function isAllowedUpnpLanUrl(urlStr: string): boolean {
+  if (typeof urlStr !== 'string' || !urlStr.trim()) return false;
+  try {
+    const parsed = new URL(urlStr);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return false;
+    }
+    if (parsed.username || parsed.password) {
+      return false;
+    }
+    return isRfc1918PrivateIpv4(parsed.hostname);
+  } catch {
+    return false;
+  }
 }
 
 function isPrivateOrReservedIpv4(ip: string): boolean {
@@ -286,10 +317,11 @@ export function parseUpnpServiceFromXml(
   xml: string,
   locationUrl: string
 ): UpnpControlService | null {
-  if (!xml || !locationUrl) return null;
+  if (!xml || !locationUrl || !isAllowedUpnpLanUrl(locationUrl)) return null;
 
   const urlBaseMatch = xml.match(/<URLBase[^>]*>([^<]+)<\/URLBase>/i);
-  const baseUrl = urlBaseMatch?.[1]?.trim() || locationUrl;
+  const rawBaseUrl = urlBaseMatch?.[1]?.trim();
+  const baseUrl = rawBaseUrl && isAllowedUpnpLanUrl(rawBaseUrl) ? rawBaseUrl : locationUrl;
 
   const serviceBlocks = xml.match(/<service\b[^>]*>[\s\S]*?<\/service>/gi) || [];
   let fallbackPpp: UpnpControlService | null = null;
@@ -300,6 +332,10 @@ export function parseUpnpServiceFromXml(
     if (!typeMatch?.[1] || !controlMatch?.[1]) continue;
 
     const serviceType = typeMatch[1].trim();
+    if (!ALLOWED_UPNP_SERVICE_TYPE_RE.test(serviceType)) {
+      continue;
+    }
+
     const rawControlUrl = controlMatch[1].trim();
 
     let resolvedUrl: string;
@@ -309,10 +345,14 @@ export function parseUpnpServiceFromXml(
       continue;
     }
 
-    if (/urn:schemas-upnp-org:service:WANIPConnection:\d+/i.test(serviceType)) {
+    if (!isAllowedUpnpLanUrl(resolvedUrl)) {
+      continue;
+    }
+
+    if (ALLOWED_UPNP_WAN_IP_RE.test(serviceType)) {
       return { controlUrl: resolvedUrl, serviceType };
     }
-    if (!fallbackPpp && /urn:schemas-upnp-org:service:WANPPPConnection:\d+/i.test(serviceType)) {
+    if (!fallbackPpp && ALLOWED_UPNP_WAN_PPP_RE.test(serviceType)) {
       fallbackPpp = { controlUrl: resolvedUrl, serviceType };
     }
   }
@@ -320,7 +360,17 @@ export function parseUpnpServiceFromXml(
   return fallbackPpp;
 }
 
-function httpGetText(urlStr: string, timeoutMs = HTTP_TIMEOUT_MS, depth = 0): Promise<string> {
+interface HttpGetOptions {
+  timeoutMs?: number;
+  lanOnly?: boolean;
+  httpsOnly?: boolean;
+  maxBytes?: number;
+}
+
+function httpGetText(urlStr: string, options: HttpGetOptions = {}, depth = 0): Promise<string> {
+  const timeoutMs = options.timeoutMs ?? HTTP_TIMEOUT_MS;
+  const maxBytes = options.maxBytes ?? MAX_HTTP_RESPONSE_BYTES;
+
   return new Promise((resolve, reject) => {
     if (depth > 3) {
       reject(new Error('Demasiados redirecionamentos.'));
@@ -334,6 +384,31 @@ function httpGetText(urlStr: string, timeoutMs = HTTP_TIMEOUT_MS, depth = 0): Pr
       reject(err);
       return;
     }
+
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      reject(new Error('Protocolo HTTP/HTTPS inválido.'));
+      return;
+    }
+    if (options.httpsOnly && parsed.protocol !== 'https:') {
+      reject(new Error('Apenas HTTPS é permitido para este pedido.'));
+      return;
+    }
+    if (options.lanOnly && !isAllowedUpnpLanUrl(parsed.toString())) {
+      reject(new Error('Endereço UPnP fora da rede privada LAN (RFC1918).'));
+      return;
+    }
+
+    let settled = false;
+    const finishResolve = (val: string) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const finishReject = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
 
     const client = parsed.protocol === 'https:' ? https : http;
     const req = client.get(
@@ -349,30 +424,46 @@ function httpGetText(urlStr: string, timeoutMs = HTTP_TIMEOUT_MS, depth = 0): Pr
         const status = res.statusCode ?? 0;
         if (status >= 300 && status < 400 && res.headers.location) {
           res.resume();
+          let nextUrl: string;
           try {
-            const nextUrl = new URL(res.headers.location, urlStr).toString();
-            httpGetText(nextUrl, timeoutMs, depth + 1).then(resolve, reject);
+            nextUrl = new URL(res.headers.location, urlStr).toString();
           } catch (err) {
-            reject(err);
+            finishReject(err instanceof Error ? err : new Error(String(err)));
+            return;
           }
+          httpGetText(nextUrl, options, depth + 1).then(finishResolve, finishReject);
           return;
         }
 
         if (status < 200 || status >= 300) {
           res.resume();
-          reject(new Error(`HTTP ${status}`));
+          finishReject(new Error(`HTTP ${status}`));
           return;
         }
 
         const chunks: Buffer[] = [];
-        res.on('data', (chunk: Buffer) => chunks.push(chunk));
-        res.on('end', () => resolve(Buffer.concat(chunks).toString('utf-8')));
-        res.on('error', reject);
+        let totalBytes = 0;
+        res.on('data', (chunk: Buffer) => {
+          if (settled) return;
+          totalBytes += chunk.length;
+          if (totalBytes > maxBytes) {
+            res.destroy();
+            req.destroy();
+            finishReject(new Error('Resposta HTTP excedeu o limite máximo permitido (256 KB).'));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on('aborted', () => {
+          finishReject(new Error('Resposta HTTP interrompida.'));
+        });
+        res.on('end', () => finishResolve(Buffer.concat(chunks).toString('utf-8')));
+        res.on('error', (err) => finishReject(err));
       }
     );
 
     req.on('timeout', () => req.destroy(new Error('Timeout HTTP')));
-    req.on('error', reject);
+    req.on('error', (err) => finishReject(err));
   });
 }
 
@@ -384,6 +475,19 @@ function sendSoapRequest(
   timeoutMs = HTTP_TIMEOUT_MS
 ): Promise<{ statusCode: number; body: string }> {
   return new Promise((resolve, reject) => {
+    if (!isAllowedUpnpLanUrl(controlUrl)) {
+      reject(new Error('URL de controlo UPnP fora da rede privada LAN (RFC1918).'));
+      return;
+    }
+    if (!ALLOWED_UPNP_SERVICE_TYPE_RE.test(serviceType)) {
+      reject(new Error('Tipo de serviço UPnP não autorizado.'));
+      return;
+    }
+    if (!ALLOWED_SOAP_ACTION_RE.test(action)) {
+      reject(new Error('Ação SOAP UPnP inválida.'));
+      return;
+    }
+
     let parsed: URL;
     try {
       parsed = new URL(controlUrl);
@@ -406,6 +510,18 @@ function sendSoapRequest(
     const payloadBuffer = Buffer.from(envelope, 'utf-8');
     const client = parsed.protocol === 'https:' ? https : http;
 
+    let settled = false;
+    const finishResolve = (val: { statusCode: number; body: string }) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const finishReject = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+
     const req = client.request(
       parsed,
       {
@@ -420,19 +536,35 @@ function sendSoapRequest(
       },
       (res) => {
         const chunks: Buffer[] = [];
-        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        let totalBytes = 0;
+        res.on('data', (chunk: Buffer) => {
+          if (settled) return;
+          totalBytes += chunk.length;
+          if (totalBytes > MAX_HTTP_RESPONSE_BYTES) {
+            res.destroy();
+            req.destroy();
+            finishReject(
+              new Error('Resposta SOAP UPnP excedeu o limite máximo permitido (256 KB).')
+            );
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on('aborted', () => {
+          finishReject(new Error('Resposta SOAP UPnP interrompida.'));
+        });
         res.on('end', () => {
-          resolve({
+          finishResolve({
             statusCode: res.statusCode ?? 0,
             body: Buffer.concat(chunks).toString('utf-8'),
           });
         });
-        res.on('error', reject);
+        res.on('error', (err) => finishReject(err));
       }
     );
 
     req.on('timeout', () => req.destroy(new Error('Timeout SOAP UPnP')));
-    req.on('error', reject);
+    req.on('error', (err) => finishReject(err));
     req.write(payloadBuffer);
     req.end();
   });
@@ -493,7 +625,7 @@ function discoverUpnpLocations(timeoutMs = SSDP_TIMEOUT_MS): Promise<string[]> {
       const locMatch = text.match(/^location:\s*(.+)$/im);
       if (locMatch?.[1]) {
         const url = locMatch[1].trim();
-        if (/^https?:\/\//i.test(url)) {
+        if (isAllowedUpnpLanUrl(url)) {
           locations.add(url);
           if (!earlyTimer) {
             earlyTimer = setTimeout(done, 750);
@@ -522,8 +654,13 @@ function discoverUpnpLocations(timeoutMs = SSDP_TIMEOUT_MS): Promise<string[]> {
 async function discoverUpnpService(): Promise<UpnpControlService | null> {
   const locations = await discoverUpnpLocations(SSDP_TIMEOUT_MS);
   for (const location of locations) {
+    if (!isAllowedUpnpLanUrl(location)) continue;
     try {
-      const xml = await httpGetText(location, HTTP_TIMEOUT_MS);
+      const xml = await httpGetText(location, {
+        timeoutMs: HTTP_TIMEOUT_MS,
+        lanOnly: true,
+        maxBytes: MAX_HTTP_RESPONSE_BYTES,
+      });
       const service = parseUpnpServiceFromXml(xml, location);
       if (service) {
         return service;
@@ -625,7 +762,13 @@ async function fetchExternalIpFromUpnp(service: UpnpControlService): Promise<str
 
 async function fetchPublicIpFallback(): Promise<string> {
   try {
-    const raw = (await httpGetText('https://api.ipify.org?format=text', HTTP_TIMEOUT_MS)).trim();
+    const raw = (
+      await httpGetText('https://api.ipify.org?format=text', {
+        timeoutMs: HTTP_TIMEOUT_MS,
+        httpsOnly: true,
+        maxBytes: 4096,
+      })
+    ).trim();
     if (isIpv4Address(raw) && raw !== '0.0.0.0') {
       return raw;
     }
@@ -762,13 +905,32 @@ export async function unmapPortUpnp(port?: number): Promise<ActionResult> {
   }
 }
 
-function escapePowerShellSingleQuoted(value: string): string {
-  return value.replace(/'/g, "''");
+function validateFirewallExePath(exePath: string | undefined): string | null {
+  if (typeof exePath !== 'string') return null;
+  const trimmed = exePath.trim();
+  if (!trimmed) return null;
+  if (/[\x00-\x1f"\r\n]/.test(trimmed)) return null;
+  if (/^(\\\\|\/\/)/.test(trimmed)) return null;
+
+  const resolved = path.resolve(trimmed);
+  if (!resolved.toLowerCase().endsWith('.exe')) {
+    return null;
+  }
+
+  try {
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile()) return null;
+    return resolved;
+  } catch {
+    return null;
+  }
 }
 
 /**
  * 1-click Windows Firewall helper: spawns an elevated PowerShell prompt (UAC)
  * to add/update inbound TCP & UDP allow rules for `port` (and optionally `exePath`).
+ * All file paths are passed via Base64-decoded UTF-8 PowerShell variables to prevent
+ * PowerShell quote / Unicode delimiter injection.
  */
 export function openWindowsFirewallPort(
   port: number,
@@ -782,8 +944,7 @@ export function openWindowsFirewallPort(
   }
 
   const safePort = normalizePort(port);
-  const cleanExe = typeof exePath === 'string' ? exePath.trim().replace(/["\r\n]/g, '') : '';
-  const hasValidExe = Boolean(cleanExe && fs.existsSync(cleanExe));
+  const validatedExe = validateFirewallExePath(exePath);
 
   const innerLines = [
     `$ErrorActionPreference = 'Continue'`,
@@ -795,11 +956,12 @@ export function openWindowsFirewallPort(
     `$rcUdp = $LASTEXITCODE`,
   ];
 
-  if (hasValidExe) {
-    const escapedExe = escapePowerShellSingleQuoted(cleanExe);
+  if (validatedExe) {
+    const exeB64 = Buffer.from(validatedExe, 'utf8').toString('base64');
     innerLines.push(
+      `$exePath = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${exeB64}'))`,
       `netsh advfirewall firewall delete rule name='BeamNG NoHesi Server App' | Out-Null`,
-      `netsh advfirewall firewall add rule name='BeamNG NoHesi Server App' dir=in action=allow program='${escapedExe}' profile=any | Out-Null`
+      `& netsh.exe advfirewall firewall add rule 'name=BeamNG NoHesi Server App' dir=in action=allow "program=$exePath" profile=any | Out-Null`
     );
   }
 
@@ -859,6 +1021,7 @@ export class NetworkHelper extends EventEmitter {
   private firewallRuleAdded = false;
   private mappedPort: number | null = null;
   private activeUpnpPromise: Promise<NetworkStatus> | null = null;
+  private upnpRunGen = 0;
 
   constructor(initialPort = 30814) {
     super();
@@ -904,12 +1067,17 @@ export class NetworkHelper extends EventEmitter {
   public setPort(port: number): NetworkStatus {
     const nextPort = normalizePort(port);
     if (nextPort !== this.port) {
+      this.upnpRunGen += 1;
+      this.activeUpnpPromise = null;
       if (this.mappedPort !== null && this.mappedPort !== nextPort) {
         const oldPort = this.mappedPort;
         this.mappedPort = null;
         this.upnpStatus = 'idle';
         this.upnpMessage = '';
         void unmapPortUpnp(oldPort);
+      } else if (this.upnpStatus === 'mapping') {
+        this.upnpStatus = 'idle';
+        this.upnpMessage = '';
       }
       this.port = nextPort;
     }
@@ -921,20 +1089,23 @@ export class NetworkHelper extends EventEmitter {
   }
 
   public async setupUpnp(portOverride?: number): Promise<NetworkStatus> {
-    if (typeof portOverride === 'number') {
-      const nextPort = normalizePort(portOverride);
-      if (this.mappedPort !== null && this.mappedPort !== nextPort) {
+    const requestedPort =
+      typeof portOverride === 'number' ? normalizePort(portOverride) : this.port;
+
+    if (this.activeUpnpPromise && requestedPort === this.port) {
+      return this.activeUpnpPromise;
+    }
+
+    if (requestedPort !== this.port) {
+      if (this.mappedPort !== null && this.mappedPort !== requestedPort) {
         const oldPort = this.mappedPort;
         this.mappedPort = null;
         void unmapPortUpnp(oldPort);
       }
-      this.port = nextPort;
+      this.port = requestedPort;
     }
 
-    if (this.activeUpnpPromise) {
-      return this.activeUpnpPromise;
-    }
-
+    const runGen = ++this.upnpRunGen;
     const targetPort = this.port;
     const lanIp = getLocalLanIp();
 
@@ -945,6 +1116,16 @@ export class NetworkHelper extends EventEmitter {
     const run = (async (): Promise<NetworkStatus> => {
       try {
         const res = await mapPortUpnp(targetPort, lanIp);
+
+        // If teardownUpnp() or a newer setupUpnp()/setPort() invalidated this run,
+        // immediately unmap any late-completing port mapping instead of leaving it orphaned.
+        if (runGen !== this.upnpRunGen) {
+          if (res.ok) {
+            await unmapPortUpnp(targetPort);
+          }
+          return this.getStatus();
+        }
+
         if (res.ok && res.publicIp) {
           this.upnpStatus = 'mapped';
           this.publicIp = res.publicIp;
@@ -960,7 +1141,9 @@ export class NetworkHelper extends EventEmitter {
         }
         return this.emitStatus();
       } finally {
-        this.activeUpnpPromise = null;
+        if (runGen === this.upnpRunGen) {
+          this.activeUpnpPromise = null;
+        }
       }
     })();
 
@@ -969,9 +1152,12 @@ export class NetworkHelper extends EventEmitter {
   }
 
   public async teardownUpnp(): Promise<void> {
+    this.upnpRunGen += 1;
+    this.activeUpnpPromise = null;
+
     const portToUnmap = this.mappedPort;
     this.mappedPort = null;
-    if (this.upnpStatus === 'mapped') {
+    if (this.upnpStatus === 'mapped' || this.upnpStatus === 'mapping') {
       this.upnpStatus = 'idle';
       this.upnpMessage = '';
       this.emitStatus();

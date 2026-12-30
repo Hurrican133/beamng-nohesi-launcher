@@ -207,7 +207,22 @@ export function applyPreLaunchPerfProfile(
     };
   }
 
+  const { localSettingsPath, cloudSettingsPath, backupPath } = getSettingsPaths(userDir);
+
   if (resolvedProfile === 'quality') {
+    if (fs.existsSync(backupPath)) {
+      const restoreRes = restoreBeamngGraphicsBackup(userDir);
+      if (!restoreRes.ok) {
+        return {
+          ok: false,
+          applied: false,
+          resolvedProfile: 'quality',
+          error:
+            restoreRes.error ||
+            'Não foi possível restaurar o backup de gráficos ao mudar para o perfil Qualidade.',
+        };
+      }
+    }
     return {
       ok: true,
       applied: false,
@@ -215,11 +230,23 @@ export function applyPreLaunchPerfProfile(
     };
   }
 
-  const { localSettingsPath, cloudSettingsPath, backupPath } = getSettingsPaths(userDir);
-
   try {
     // Save lossless raw backup BEFORE first modification; preserve original raw text on subsequent applies.
-    const existingBackup = readBackupFile(backupPath);
+    // If a backup file already exists on disk but is corrupt JSON, NEVER overwrite it with downgraded settings.
+    const backupExistsOnDisk = fs.existsSync(backupPath);
+    const existingBackup = backupExistsOnDisk ? readBackupFile(backupPath) : null;
+    if (backupExistsOnDisk && !existingBackup) {
+      const warning =
+        'Ficheiro nohesi_graphics_backup.json existente está corrompido — backup preservado sem sobrescrever para proteger os teus gráficos originais.';
+      console.warn(`[beamngPerfConfig] ${warning}`);
+      return {
+        ok: false,
+        applied: false,
+        resolvedProfile,
+        error: warning,
+      };
+    }
+
     if (!existingBackup) {
       const localSettingsExisted = fs.existsSync(localSettingsPath);
       const localSettingsRaw = localSettingsExisted

@@ -151,7 +151,7 @@
 
           <div class="nhp-menu-row">
             <span class="nhp-row-tag">SPAWNS</span>
-            <div class="nhp-spawn-picker">
+            <div ref="spawnPickerRef" class="nhp-spawn-picker" @click.stop>
               <button
                 type="button"
                 class="nhp-step-btn"
@@ -203,6 +203,8 @@
               maxlength="32"
               @focus="setTyping(true)"
               @blur="setTyping(false)"
+              @keydown.escape.stop.prevent="onSpawnInputEscape"
+              @keydown.enter.prevent="onSpawnInputEnter"
             />
             <button type="button" class="nhp-btn" @click="saveCurrentSpawn">Guardar</button>
             <button type="button" class="nhp-btn" @click="respawnStarterCar">Carro</button>
@@ -248,6 +250,7 @@ const bestScoreRef = ref(null)
 const multTagRef = ref(null)
 const comboFillRef = ref(null)
 const calloutRef = ref(null)
+const spawnPickerRef = ref(null)
 
 let toastTimer = null
 let initTimer = null
@@ -315,7 +318,7 @@ const state = reactive({
     fps: 0,
     boostTier: 0,
     adaptiveFpsEnabled: true,
-    targetFps: 40,
+    targetFps: 70,
     localMaxTraffic: 0,
     forceSimpleTraffic: false,
     lightHudMode: false,
@@ -400,12 +403,16 @@ function formatMult(m) {
   return "×" + val.toFixed(1)
 }
 
-function escapeLuaStr(str) {
-  return String(str || "")
+function serializeLuaStr(str) {
+  const s = String(str ?? "")
+  if (typeof api?.serializeToLua === "function") {
+    return api.serializeToLua(s)
+  }
+  const escaped = s
     .replace(/\\/g, "\\\\")
     .replace(/"/g, '\\"')
-    .replace(/\r/g, "")
-    .replace(/\n/g, " ")
+    .replace(/[\x00-\x1f\x7f]/g, ch => "\\" + String(ch.charCodeAt(0)).padStart(3, "0"))
+  return `"${escaped}"`
 }
 
 function normalizeList(raw) {
@@ -415,11 +422,33 @@ function normalizeList(raw) {
 }
 
 function setTyping(active) {
+  if (typeof api?.engineLua !== "function") return
   api.engineLua(`if setCEFTyping then setCEFTyping(${active ? "true" : "false"}) end`)
 }
 
-function runLua(expr) {
-  api.engineLua(`if extensions.nohesi_main then ${expr} end`)
+function callMainMethod(methodName, serializedArgs = "") {
+  if (typeof api?.engineLua !== "function") return
+  const fnKey = serializeLuaStr(methodName)
+  api.engineLua(
+    `if type(extensions) == "table" and type(extensions.nohesi_main) == "table" and type(extensions.nohesi_main[${fnKey}]) == "function" then extensions.nohesi_main[${fnKey}](${serializedArgs}) end`
+  )
+}
+
+function onSpawnInputEscape(event) {
+  event?.target?.blur?.()
+  setTyping(false)
+}
+
+function onSpawnInputEnter(event) {
+  saveCurrentSpawn()
+  event?.target?.blur?.()
+  setTyping(false)
+}
+
+function onOutsideClick(event) {
+  if (!ui.spawnMenuOpen) return
+  if (spawnPickerRef.value && spawnPickerRef.value.contains(event?.target)) return
+  ui.spawnMenuOpen = false
 }
 
 function showToast(ev) {
@@ -450,58 +479,61 @@ function toggleDrawer(name) {
 
 function openHub() {
   setTyping(false)
-  api.engineLua("if extensions.nohesi_os and extensions.nohesi_os.openHub then extensions.nohesi_os.openHub() end")
+  if (typeof api?.engineLua !== "function") return
+  api.engineLua(
+    `if type(extensions) == "table" and type(extensions.nohesi_os) == "table" and type(extensions.nohesi_os.openHub) == "function" then extensions.nohesi_os.openHub() end`
+  )
 }
 
 function applyPreset(presetId) {
-  runLua(`extensions.nohesi_main.applyPreset("${escapeLuaStr(presetId)}")`)
+  callMainMethod("applyPreset", serializeLuaStr(presetId))
 }
 
 function adjustTrafficCount(delta) {
-  runLua(`extensions.nohesi_main.adjustTrafficCount(${parseInt(delta, 10) || 0})`)
+  callMainMethod("adjustTrafficCount", String(parseInt(delta, 10) || 0))
 }
 
 function adjustTrafficSpeed(delta) {
-  runLua(`extensions.nohesi_main.adjustTrafficSpeed(${parseInt(delta, 10) || 0})`)
+  callMainMethod("adjustTrafficSpeed", String(parseInt(delta, 10) || 0))
 }
 
 function spawnTraffic() {
-  runLua("extensions.nohesi_main.spawnTraffic()")
+  callMainMethod("spawnTraffic")
 }
 
 function clearTraffic() {
-  runLua("extensions.nohesi_main.clearTraffic()")
+  callMainMethod("clearTraffic")
 }
 
 function resetRun() {
-  runLua("extensions.nohesi_main.resetRun()")
+  callMainMethod("resetRun")
 }
 
 function teleportToSpawn() {
   const id = ui.selectedSpawnId || state.activeSpawnZoneId || "default"
-  runLua(`extensions.nohesi_main.teleportToSpawn("${escapeLuaStr(id)}")`)
+  callMainMethod("teleportToSpawn", serializeLuaStr(id))
 }
 
 function saveCurrentSpawn() {
   const name = String(ui.newSpawnName || "").trim()
-  runLua(`extensions.nohesi_main.saveCurrentSpawn("${escapeLuaStr(name)}")`)
+  callMainMethod("saveCurrentSpawn", serializeLuaStr(name))
   ui.newSpawnName = ""
 }
 
 function respawnStarterCar() {
-  runLua("extensions.nohesi_main.respawnStarterCar()")
+  callMainMethod("respawnStarterCar")
 }
 
 function toggleAdaptiveFps() {
-  runLua("extensions.nohesi_main.toggleAdaptiveFps()")
+  callMainMethod("toggleAdaptiveFps")
 }
 
 function setLocalTrafficCap(capVal) {
-  runLua(`extensions.nohesi_main.setLocalTrafficCap(${parseInt(capVal, 10) || 0})`)
+  callMainMethod("setLocalTrafficCap", String(parseInt(capVal, 10) || 0))
 }
 
 function restoreOriginalGraphics() {
-  runLua("extensions.nohesi_main.restoreOriginalGraphics()")
+  callMainMethod("restoreOriginalGraphics")
 }
 
 // Native 144–240+ FPS animation loop (zero Vue reactivity cost per frame)
@@ -746,7 +778,7 @@ function onNoHesiUpdate(data) {
     state.perf.fps = Math.floor(Number(data.perf.fps) || 0)
     state.perf.boostTier = Math.floor(Number(data.perf.boostTier) || 0)
     state.perf.adaptiveFpsEnabled = data.perf.adaptiveFpsEnabled !== false
-    state.perf.targetFps = Math.floor(Number(data.perf.targetFps) || 40)
+    state.perf.targetFps = Math.floor(Number(data.perf.targetFps) || 70)
     state.perf.localMaxTraffic = Math.floor(Number(data.perf.localMaxTraffic) || 0)
     state.perf.forceSimpleTraffic = !!data.perf.forceSimpleTraffic
     state.perf.lightHudMode = !!data.perf.lightHudMode
@@ -767,15 +799,17 @@ function onNoHesiUpdate(data) {
 
 onMounted(() => {
   events.on("NoHesiUpdate", onNoHesiUpdate)
+  window.addEventListener("click", onOutsideClick)
   lastFrameTs = 0
   rafId = requestAnimationFrame(renderHudFrame)
   initTimer = setTimeout(() => {
-    runLua("extensions.nohesi_main.requestState()")
+    callMainMethod("requestState")
   }, 150)
 })
 
 onUnmounted(() => {
   events.off("NoHesiUpdate", onNoHesiUpdate)
+  window.removeEventListener("click", onOutsideClick)
   if (rafId) {
     cancelAnimationFrame(rafId)
     rafId = 0

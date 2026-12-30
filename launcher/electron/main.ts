@@ -1,6 +1,7 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, session } from 'electron';
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import type {
   AppPaths,
   InstalledMapInfo,
@@ -10,6 +11,7 @@ import type {
   NearMissEvent,
   NetworkStatus,
   NoHesiSettings,
+  PersistedAppConfig,
   RecentServer,
   ServerConfig,
   ServerState,
@@ -55,7 +57,16 @@ const mapHubWindow = new MapHubWindowController();
 let isQuitting = false;
 let didInitialUpdateCheck = false;
 
+const STRICT_OWNER_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const UNC_OR_DEVICE_PATH_RE = /^(\\\\|\/\/)/;
+
+const PROD_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+
 function getDevServerUrl(): string {
+  if (app.isPackaged) {
+    return '';
+  }
   if (process.env.VITE_DEV_SERVER_URL) {
     return process.env.VITE_DEV_SERVER_URL;
   }
@@ -63,6 +74,173 @@ function getDevServerUrl(): string {
     return 'http://localhost:5173';
   }
   return '';
+}
+
+function resolveRealOrAbsolute(targetPath: string): string {
+  const abs = path.resolve(targetPath);
+  try {
+    return fs.realpathSync(abs);
+  } catch {
+    return abs;
+  }
+}
+
+function isPathInsideRoot(candidatePath: string, rootDir: string): boolean {
+  if (!candidatePath || !rootDir) return false;
+  const resolvedCandidate = resolveRealOrAbsolute(candidatePath);
+  const resolvedRoot = resolveRealOrAbsolute(rootDir);
+  const rel = path.relative(resolvedRoot.toLowerCase(), resolvedCandidate.toLowerCase());
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function isAllowedMainWindowUrl(rawUrl: string, devUrl: string, prodIndexFilePath: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (devUrl) {
+      const devOrigin = new URL(devUrl).origin;
+      return parsed.origin === devOrigin;
+    }
+    if (parsed.protocol !== 'file:') {
+      return false;
+    }
+    const targetFile = path.resolve(fileURLToPath(parsed)).toLowerCase();
+    return targetFile === path.resolve(prodIndexFilePath).toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+function validateAllowedLocalOpenPath(
+  targetPath: string,
+  cfg: PersistedAppConfig
+): { ok: true; resolved: string } | { ok: false; error: string } {
+  const trimmed = typeof targetPath === 'string' ? targetPath.trim() : '';
+  if (!trimmed) {
+    return { ok: false, error: 'Caminho vazio.' };
+  }
+  if (/[\x00-\x1f]/.test(trimmed)) {
+    return { ok: false, error: 'Caminho contém caracteres inválidos.' };
+  }
+  if (UNC_OR_DEVICE_PATH_RE.test(trimmed)) {
+    return { ok: false, error: 'Caminhos de rede (UNC) não são permitidos.' };
+  }
+
+  const resolved = resolveRealOrAbsolute(trimmed);
+  if (UNC_OR_DEVICE_PATH_RE.test(resolved)) {
+    return { ok: false, error: 'Caminhos de rede (UNC) não são permitidos.' };
+  }
+
+  const allowedRoots: string[] = [];
+  if (cfg.paths.beamngInstallDir) allowedRoots.push(cfg.paths.beamngInstallDir);
+  if (cfg.paths.beamngUserDir) allowedRoots.push(cfg.paths.beamngUserDir);
+  if (cfg.paths.beammpLauncherExe) allowedRoots.push(path.dirname(cfg.paths.beammpLauncherExe));
+  if (cfg.paths.beammpServerExe) allowedRoots.push(path.dirname(cfg.paths.beammpServerExe));
+  try {
+    allowedRoots.push(app.getPath('userData'));
+  } catch {
+    // ignore
+  }
+  try {
+    allowedRoots.push(app.getPath('downloads'));
+  } catch {
+    // ignore
+  }
+
+  const allowed = allowedRoots.some((root) => isPathInsideRoot(resolved, root));
+  if (!allowed) {
+    return {
+      ok: false,
+      error: 'Acesso negado: o caminho está fora das pastas configuradas do Launcher.',
+    };
+  }
+
+  return { ok: true, resolved };
+}
+
+function validateAllowedMapImportPath(
+  zipPath: string,
+  cfg: PersistedAppConfig
+): { ok: true; resolved: string } | { ok: false; error: string } {
+  const trimmed = typeof zipPath === 'string' ? zipPath.trim() : '';
+  if (!trimmed) {
+    return { ok: false, error: 'Caminho do ficheiro .zip vazio.' };
+  }
+  if (/[\x00-\x1f]/.test(trimmed)) {
+    return { ok: false, error: 'Caminho do ficheiro .zip inválido.' };
+  }
+  if (UNC_OR_DEVICE_PATH_RE.test(trimmed)) {
+    return { ok: false, error: 'Caminhos de rede (UNC) não são permitidos para importar mapas.' };
+  }
+
+  const resolved = resolveRealOrAbsolute(trimmed);
+  if (UNC_OR_DEVICE_PATH_RE.test(resolved)) {
+    return { ok: false, error: 'Caminhos de rede (UNC) não são permitidos para importar mapas.' };
+  }
+
+  const baseName = path.basename(resolved).toLowerCase();
+  if (!baseName.endsWith('.zip')) {
+    return { ok: false, error: 'Seleciona um ficheiro de mapa com extensão .zip.' };
+  }
+  if (baseName === 'nohesi.zip') {
+    return {
+      ok: false,
+      error:
+        'O ficheiro NoHesi.zip é reservado ao mod principal e não pode ser importado como mapa.',
+    };
+  }
+
+  try {
+    if (!fs.statSync(resolved).isFile()) {
+      return { ok: false, error: 'O caminho indicado não é um ficheiro .zip válido.' };
+    }
+  } catch {
+    return { ok: false, error: `Ficheiro .zip não encontrado: ${resolved}` };
+  }
+
+  const allowedRoots: string[] = [];
+  for (const key of ['downloads', 'desktop', 'documents'] as const) {
+    try {
+      allowedRoots.push(app.getPath(key));
+    } catch {
+      // ignore
+    }
+  }
+  try {
+    allowedRoots.push(path.join(app.getPath('userData'), 'map-downloads'));
+  } catch {
+    // ignore
+  }
+  if (cfg.paths.beamngUserDir) allowedRoots.push(cfg.paths.beamngUserDir);
+  if (cfg.paths.beammpServerExe) allowedRoots.push(path.dirname(cfg.paths.beammpServerExe));
+
+  const allowed = allowedRoots.some((root) => isPathInsideRoot(resolved, root));
+  if (!allowed) {
+    return {
+      ok: false,
+      error:
+        'Caminho não autorizado. Usa o botão de seleção de ficheiros ou coloca o mapa em Transferências.',
+    };
+  }
+
+  return { ok: true, resolved };
+}
+
+function configureDefaultSessionCsp(): void {
+  const devUrl = getDevServerUrl();
+  if (devUrl) {
+    return;
+  }
+
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    const headers = { ...(details.responseHeaders ?? {}) };
+    for (const key of Object.keys(headers)) {
+      if (key.toLowerCase() === 'content-security-policy') {
+        delete headers[key];
+      }
+    }
+    headers['Content-Security-Policy'] = [PROD_CSP];
+    callback({ responseHeaders: headers });
+  });
 }
 
 function sendToRenderer(channel: string, payload: unknown): void {
@@ -155,13 +333,27 @@ function createWindow(): void {
     }
   });
 
+  const devUrl = getDevServerUrl();
+  const prodIndexFilePath = path.join(__dirname, '../../dist/index.html');
+
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
-  const devUrl = getDevServerUrl();
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    if (!isAllowedMainWindowUrl(targetUrl, devUrl, prodIndexFilePath)) {
+      event.preventDefault();
+    }
+  });
+
+  mainWindow.webContents.on('will-redirect', (event, targetUrl) => {
+    if (!isAllowedMainWindowUrl(targetUrl, devUrl, prodIndexFilePath)) {
+      event.preventDefault();
+    }
+  });
+
   if (devUrl) {
     void mainWindow.loadURL(devUrl);
   } else {
-    void mainWindow.loadFile(path.join(__dirname, '../../dist/index.html'));
+    void mainWindow.loadFile(prodIndexFilePath);
   }
 
   mainWindow.on('closed', () => {
@@ -260,7 +452,16 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('maps:importZipPath', (_event, zipPath: string) => {
     const cfg = store.get();
-    return importMapZip(zipPath, cfg.paths);
+    const checked = validateAllowedMapImportPath(zipPath, cfg);
+    if (!checked.ok) {
+      return {
+        ok: false,
+        copiedTargets: [],
+        warnings: [],
+        error: checked.error,
+      };
+    }
+    return importMapZip(checked.resolved, cfg.paths);
   });
 
   ipcMain.handle('maps:autoInstallShutoko', () => {
@@ -477,8 +678,74 @@ function registerIpcHandlers(): void {
   // Auto-Updater (GitHub Releases)
   ipcMain.handle('updater:getState', () => appUpdater.getState());
 
-  ipcMain.handle('updater:setRepo', (_event, repo: string) => {
-    const res = appUpdater.setRepo(repo);
+  ipcMain.handle('updater:setRepo', async (_event, repo: string) => {
+    const raw = typeof repo === 'string' ? repo.trim() : '';
+
+    // Empty string resets back to the official bundled repository
+    if (!raw) {
+      const res = appUpdater.setRepo('');
+      if (res.ok) {
+        store.saveUpdateRepo(res.repo);
+      }
+      return res;
+    }
+
+    if (!STRICT_OWNER_REPO_RE.test(raw)) {
+      return {
+        ok: false,
+        repo: appUpdater.getState().repo,
+        error: 'Formato inválido. Usa exatamente "utilizador/repositorio" (ex: Hurrican133/beamng-nohesi-launcher).',
+      };
+    }
+
+    const [ownerSeg, repoSeg] = raw.split('/');
+    if (
+      ownerSeg === '.' ||
+      ownerSeg === '..' ||
+      repoSeg === '.' ||
+      repoSeg === '..'
+    ) {
+      return {
+        ok: false,
+        repo: appUpdater.getState().repo,
+        error: 'Repositório GitHub inválido.',
+      };
+    }
+
+    const defaultRepo = appUpdater.getDefaultRepo();
+    const currentRepo = appUpdater.getState().repo;
+    const isOfficialRepo =
+      Boolean(defaultRepo) && raw.toLowerCase() === defaultRepo.toLowerCase();
+    const isAlreadyActive = raw.toLowerCase() === currentRepo.toLowerCase();
+
+    if (defaultRepo && !isOfficialRepo && !isAlreadyActive) {
+      const confirmOpts: Electron.MessageBoxOptions = {
+        type: 'warning',
+        buttons: ['Confirmar Repositório', 'Cancelar'],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+        title: 'Alterar Repositório de Atualizações',
+        message: `Tens a certeza que queres alterar o repositório de atualizações para "${raw}"?`,
+        detail:
+          `O repositório oficial é "${defaultRepo}".\n` +
+          'As atualizações automáticas descarregam e executam ficheiros .exe a partir do repositório configurado. Só continua se confiares totalmente nesta origem.',
+      };
+
+      const confirm = mainWindow && !mainWindow.isDestroyed()
+        ? await dialog.showMessageBox(mainWindow, confirmOpts)
+        : await dialog.showMessageBox(confirmOpts);
+
+      if (confirm.response !== 0) {
+        return {
+          ok: false,
+          repo: currentRepo,
+          error: 'Alteração do repositório de atualizações cancelada pelo utilizador.',
+        };
+      }
+    }
+
+    const res = appUpdater.setRepo(raw);
     if (res.ok) {
       store.saveUpdateRepo(res.repo);
     }
@@ -510,7 +777,13 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('util:openExternal', (_event, url: string) => openExternalUrl(url));
-  ipcMain.handle('util:openPath', (_event, targetPath: string) => openLocalPath(targetPath));
+  ipcMain.handle('util:openPath', (_event, targetPath: string) => {
+    const checked = validateAllowedLocalOpenPath(targetPath, store.get());
+    if (!checked.ok) {
+      return { ok: false, error: checked.error };
+    }
+    return openLocalPath(checked.resolved);
+  });
 
   // Frameless Window Controls
   ipcMain.handle('window:minimize', () => {
@@ -587,6 +860,7 @@ if (!gotLock) {
     const initialPort = store.get().serverConfig.port;
     serverManager.setNetworkInfo(getLanIp(), initialPort);
     networkHelper.setPort(initialPort);
+    configureDefaultSessionCsp();
     registerIpcHandlers();
     void detectHardware();
     createWindow();

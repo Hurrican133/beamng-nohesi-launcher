@@ -87,9 +87,26 @@ export function getInviteMethodTone(
 }
 
 function normalizeConfig(raw: PersistedAppConfig): PersistedAppConfig {
+  const rawAdminPlayers = Array.isArray(raw.nohesiSettings?.adminPlayers)
+    ? raw.nohesiSettings.adminPlayers
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => item.trim().slice(0, 48))
+        .filter(Boolean)
+        .slice(0, 16)
+    : [];
+
   const mergedNoHesi: NoHesiSettings = {
     ...DEFAULT_NOHESI_SETTINGS,
     ...raw.nohesiSettings,
+    trafficAiStyle:
+      raw.nohesiSettings?.trafficAiStyle === 'realistic' ||
+      raw.nohesiSettings?.trafficAiStyle === 'highway_flow' ||
+      raw.nohesiSettings?.trafficAiStyle === 'aggressive'
+        ? raw.nohesiSettings.trafficAiStyle
+        : DEFAULT_NOHESI_SETTINGS.trafficAiStyle,
+    modernTrafficFleet: raw.nohesiSettings?.modernTrafficFleet ?? true,
+    trafficSignalsAndLights: raw.nohesiSettings?.trafficSignalsAndLights ?? true,
+    trafficPoliceEnabled: raw.nohesiSettings?.trafficPoliceEnabled ?? false,
     autoSpawnTraffic: raw.nohesiSettings?.autoSpawnTraffic ?? true,
     smartTrafficVariance: raw.nohesiSettings?.smartTrafficVariance ?? true,
     smartTrafficRecycle: raw.nohesiSettings?.smartTrafficRecycle ?? true,
@@ -98,6 +115,7 @@ function normalizeConfig(raw: PersistedAppConfig): PersistedAppConfig {
     starterVehicleModel: raw.nohesiSettings?.starterVehicleModel || 'etkc',
     starterVehicleConfig: raw.nohesiSettings?.starterVehicleConfig ?? '',
     activeSpawnZoneId: raw.nohesiSettings?.activeSpawnZoneId || 'default',
+    adminPlayers: rawAdminPlayers,
   };
   mergedNoHesi.presetId = detectActivePreset(mergedNoHesi);
 
@@ -425,8 +443,16 @@ const PREVIEW_NEAR_MISSES: NearMissEvent[] = [
 ];
 
 let unsubscribeIPC: (() => void) | null = null;
+let initPromise: Promise<void> | null = null;
 let mockLogId = 100;
 let previewInstallRunId = 0;
+
+export function cleanupIPC(): void {
+  if (unsubscribeIPC) {
+    unsubscribeIPC();
+    unsubscribeIPC = null;
+  }
+}
 
 interface AppStoreState {
   activeTab: NavTab;
@@ -579,187 +605,199 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const api = typeof window !== 'undefined' ? window.nohesi : undefined;
 
     if (!api) {
-      set({
-        isInitialized: true,
-        isPreviewMode: true,
-        config: normalizeConfig(PREVIEW_CONFIG),
-        detection: PREVIEW_DETECTION,
-        modStatus: PREVIEW_MOD_STATUS,
-        serverState: PREVIEW_SERVER_STATE,
-        networkStatus: PREVIEW_NETWORK_STATUS,
-        updateState: DEFAULT_UPDATE_STATE,
-        logs: PREVIEW_LOGS,
-        nearMissFeed: PREVIEW_NEAR_MISSES,
-        installedMaps: [],
-        mapInstallState: DEFAULT_MAP_INSTALL_STATE,
-      });
+      if (!get().isInitialized) {
+        set({
+          isInitialized: true,
+          isPreviewMode: true,
+          config: normalizeConfig(PREVIEW_CONFIG),
+          detection: PREVIEW_DETECTION,
+          modStatus: PREVIEW_MOD_STATUS,
+          serverState: PREVIEW_SERVER_STATE,
+          networkStatus: PREVIEW_NETWORK_STATUS,
+          updateState: DEFAULT_UPDATE_STATE,
+          logs: PREVIEW_LOGS,
+          nearMissFeed: PREVIEW_NEAR_MISSES,
+          installedMaps: [],
+          mapInstallState: DEFAULT_MAP_INSTALL_STATE,
+        });
+      }
       return;
     }
 
-    if (unsubscribeIPC) {
-      unsubscribeIPC();
-      unsubscribeIPC = null;
+    if (!unsubscribeIPC) {
+      const unsubState = api.server.onStateChanged((serverState) => {
+        set({ serverState });
+      });
+
+      const unsubLog = api.server.onLog((entry) => {
+        set((state) => ({
+          logs: [...state.logs, entry].slice(-500),
+        }));
+      });
+
+      const unsubNearMiss = api.server.onNearMiss((ev) => {
+        set((state) => ({
+          nearMissFeed: [ev, ...state.nearMissFeed].slice(0, 35),
+        }));
+      });
+
+      const unsubDownload = api.setup.onDownloadProgress((progress) => {
+        set({ beammpDownloadProgress: progress });
+      });
+
+      const unsubUpdater = api.updater.onStateChanged((nextUpdateState) => {
+        set((state) => ({
+          updateState: nextUpdateState,
+          updateBannerDismissed:
+            nextUpdateState.status === 'available' &&
+            state.updateState.latestVersion !== nextUpdateState.latestVersion
+              ? false
+              : state.updateBannerDismissed,
+        }));
+      });
+
+      const unsubNetwork = api.network.onStatusChanged((networkStatus) => {
+        set({ networkStatus });
+      });
+
+      const unsubMapInstall = api.maps?.onInstallStateChanged
+        ? api.maps.onInstallStateChanged((nextInstallState) => {
+            const prev = get().mapInstallState;
+            set({ mapInstallState: nextInstallState });
+
+            if (
+              nextInstallState.status === 'done' &&
+              nextInstallState.installedMap &&
+              (prev.status !== 'done' ||
+                prev.installedMap?.levelPath !== nextInstallState.installedMap.levelPath)
+            ) {
+              void (async () => {
+                try {
+                  const [refreshedConfig, refreshedMaps, refreshedModStatus] = await Promise.all([
+                    api.config.get(),
+                    api.maps.listInstalled().catch(() => get().installedMaps),
+                    api.mod.getStatus().catch(() => get().modStatus),
+                  ]);
+                  set({
+                    config: normalizeConfig(refreshedConfig),
+                    installedMaps: refreshedMaps,
+                    modStatus: refreshedModStatus,
+                  });
+                } catch {
+                  // Keep existing state if background refresh fails
+                }
+              })();
+
+              get().addToast({
+                kind: 'success',
+                title: 'Shutoko instalado automaticamente e selecionado!',
+                message: `${nextInstallState.installedMap.title} (${nextInstallState.installedMap.levelPath})`,
+              });
+            } else if (
+              nextInstallState.status === 'error' &&
+              nextInstallState.error &&
+              (prev.status !== 'error' || prev.error !== nextInstallState.error)
+            ) {
+              get().addToast({
+                kind: 'error',
+                title: 'Erro ao instalar Shutoko',
+                message: nextInstallState.error,
+              });
+            }
+          })
+        : () => {};
+
+      unsubscribeIPC = () => {
+        unsubState();
+        unsubLog();
+        unsubNearMiss();
+        unsubDownload();
+        unsubUpdater();
+        unsubNetwork();
+        unsubMapInstall();
+      };
     }
 
-    const unsubState = api.server.onStateChanged((serverState) => {
-      set({ serverState });
-    });
+    if (initPromise) {
+      return initPromise;
+    }
+    if (get().isInitialized && !get().isPreviewMode) {
+      return;
+    }
 
-    const unsubLog = api.server.onLog((entry) => {
-      set((state) => ({
-        logs: [...state.logs, entry].slice(-500),
-      }));
-    });
+    initPromise = (async () => {
+      try {
+        let config = normalizeConfig(await api.config.get());
+        const allPathsEmpty =
+          !config.paths.beamngInstallDir &&
+          !config.paths.beamngUserDir &&
+          !config.paths.beammpLauncherExe &&
+          !config.paths.beammpServerExe;
 
-    const unsubNearMiss = api.server.onNearMiss((ev) => {
-      set((state) => ({
-        nearMissFeed: [ev, ...state.nearMissFeed].slice(0, 35),
-      }));
-    });
+        let detection: DetectionResult;
+        if (allPathsEmpty) {
+          const detected = await api.setup.autoDetect();
+          config = normalizeConfig(await api.config.savePaths(detected.paths));
+          detection = detected.status;
+        } else {
+          detection = await api.setup.checkPaths(config.paths);
+        }
 
-    const unsubDownload = api.setup.onDownloadProgress((progress) => {
-      set({ beammpDownloadProgress: progress });
-    });
+        const [
+          modStatus,
+          serverState,
+          logs,
+          lanIp,
+          updateState,
+          networkStatus,
+          installedMaps,
+          mapInstallState,
+        ] = await Promise.all([
+          api.mod.getStatus(),
+          api.server.getState(),
+          api.server.getLogs(),
+          api.game.getLanIp(),
+          api.updater.getState(),
+          api.network.getStatus().catch(() => ({
+            ...EMPTY_NETWORK_STATUS,
+            port: config.serverConfig.port,
+          })),
+          api.maps ? api.maps.listInstalled().catch(() => []) : Promise.resolve([]),
+          api.maps?.getInstallState
+            ? api.maps.getInstallState().catch(() => DEFAULT_MAP_INSTALL_STATE)
+            : Promise.resolve(DEFAULT_MAP_INSTALL_STATE),
+        ]);
 
-    const unsubUpdater = api.updater.onStateChanged((nextUpdateState) => {
-      set((state) => ({
-        updateState: nextUpdateState,
-        updateBannerDismissed:
-          nextUpdateState.status === 'available' &&
-          state.updateState.latestVersion !== nextUpdateState.latestVersion
-            ? false
-            : state.updateBannerDismissed,
-      }));
-    });
-
-    const unsubNetwork = api.network.onStatusChanged((networkStatus) => {
-      set({ networkStatus });
-    });
-
-    const unsubMapInstall = api.maps?.onInstallStateChanged
-      ? api.maps.onInstallStateChanged((nextInstallState) => {
-          const prev = get().mapInstallState;
-          set({ mapInstallState: nextInstallState });
-
-          if (
-            nextInstallState.status === 'done' &&
-            nextInstallState.installedMap &&
-            (prev.status !== 'done' ||
-              prev.installedMap?.levelPath !== nextInstallState.installedMap.levelPath)
-          ) {
-            void (async () => {
-              try {
-                const [refreshedConfig, refreshedMaps, refreshedModStatus] = await Promise.all([
-                  api.config.get(),
-                  api.maps.listInstalled().catch(() => get().installedMaps),
-                  api.mod.getStatus().catch(() => get().modStatus),
-                ]);
-                set({
-                  config: normalizeConfig(refreshedConfig),
-                  installedMaps: refreshedMaps,
-                  modStatus: refreshedModStatus,
-                });
-              } catch {
-                // Keep existing state if background refresh fails
-              }
-            })();
-
-            get().addToast({
-              kind: 'success',
-              title: 'Shutoko instalado automaticamente e selecionado!',
-              message: `${nextInstallState.installedMap.title} (${nextInstallState.installedMap.levelPath})`,
-            });
-          } else if (
-            nextInstallState.status === 'error' &&
-            nextInstallState.error &&
-            (prev.status !== 'error' || prev.error !== nextInstallState.error)
-          ) {
-            get().addToast({
-              kind: 'error',
-              title: 'Erro ao instalar Shutoko',
-              message: nextInstallState.error,
-            });
-          }
-        })
-      : () => {};
-
-    unsubscribeIPC = () => {
-      unsubState();
-      unsubLog();
-      unsubNearMiss();
-      unsubDownload();
-      unsubUpdater();
-      unsubNetwork();
-      unsubMapInstall();
-    };
-
-    try {
-      let config = normalizeConfig(await api.config.get());
-      const allPathsEmpty =
-        !config.paths.beamngInstallDir &&
-        !config.paths.beamngUserDir &&
-        !config.paths.beammpLauncherExe &&
-        !config.paths.beammpServerExe;
-
-      let detection: DetectionResult;
-      if (allPathsEmpty) {
-        const detected = await api.setup.autoDetect();
-        config = normalizeConfig(await api.config.savePaths(detected.paths));
-        detection = detected.status;
-      } else {
-        detection = await api.setup.checkPaths(config.paths);
+        set({
+          isInitialized: true,
+          isPreviewMode: false,
+          config,
+          detection,
+          modStatus,
+          updateState,
+          networkStatus,
+          installedMaps,
+          mapInstallState,
+          serverState: {
+            ...serverState,
+            lanAddress: serverState.lanAddress || lanIp || '127.0.0.1',
+            port: serverState.port || config.serverConfig.port,
+          },
+          logs: logs.slice(-500),
+        });
+      } catch (err) {
+        set({ isInitialized: true, isPreviewMode: false });
+        get().addToast({
+          kind: 'error',
+          title: 'Erro ao inicializar launcher',
+          message: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        initPromise = null;
       }
+    })();
 
-      const [
-        modStatus,
-        serverState,
-        logs,
-        lanIp,
-        updateState,
-        networkStatus,
-        installedMaps,
-        mapInstallState,
-      ] = await Promise.all([
-        api.mod.getStatus(),
-        api.server.getState(),
-        api.server.getLogs(),
-        api.game.getLanIp(),
-        api.updater.getState(),
-        api.network.getStatus().catch(() => ({
-          ...EMPTY_NETWORK_STATUS,
-          port: config.serverConfig.port,
-        })),
-        api.maps ? api.maps.listInstalled().catch(() => []) : Promise.resolve([]),
-        api.maps?.getInstallState
-          ? api.maps.getInstallState().catch(() => DEFAULT_MAP_INSTALL_STATE)
-          : Promise.resolve(DEFAULT_MAP_INSTALL_STATE),
-      ]);
-
-      set({
-        isInitialized: true,
-        isPreviewMode: false,
-        config,
-        detection,
-        modStatus,
-        updateState,
-        networkStatus,
-        installedMaps,
-        mapInstallState,
-        serverState: {
-          ...serverState,
-          lanAddress: serverState.lanAddress || lanIp || '127.0.0.1',
-          port: serverState.port || config.serverConfig.port,
-        },
-        logs: logs.slice(-500),
-      });
-    } catch (err) {
-      set({ isInitialized: true, isPreviewMode: false });
-      get().addToast({
-        kind: 'error',
-        title: 'Erro ao inicializar launcher',
-        message: err instanceof Error ? err.message : String(err),
-      });
-    }
+    return initPromise;
   },
 
   autoDetectPaths: async () => {
@@ -1837,9 +1875,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           title: 'Sala NoHesi a iniciar!',
           message: `Porta ${get().config.serverConfig.port} ativa. A abrir porta UPnP automaticamente...`,
         });
-        if (get().networkStatus.upnpStatus !== 'mapped' && !get().upnpBusy) {
-          void get().setupUpnp(true);
-        }
         return true;
       }
       get().addToast({

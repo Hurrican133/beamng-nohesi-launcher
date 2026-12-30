@@ -19,8 +19,7 @@ function serializeArg(api, value) {
     const escaped = value
       .replace(/\\/g, "\\\\")
       .replace(/"/g, '\\"')
-      .replace(/\n/g, "\\n")
-      .replace(/\r/g, "\\r")
+      .replace(/[\x00-\x1f\x7f]/g, ch => "\\" + String(ch.charCodeAt(0)).padStart(3, "0"))
     return `"${escaped}"`
   }
   return "nil"
@@ -146,6 +145,7 @@ export const nohesiOs = {
   getBeamMPStatus: () => callNoHesiOs("getBeamMPStatus"),
   getClipboardText: () => callNoHesiOs("getClipboardText"),
   connectBeamMP: (ip, port, name = "NoHesi Server") => callNoHesiOs("connectBeamMP", ip, port, name),
+  cancelMultiplayerJoin: () => callNoHesiOs("cancelMultiplayerJoin"),
   getLevelCatalog: () => callLuaExtension("nohesi_os", "getLevelCatalog", [], HEAVY_TIMEOUT_MS),
   startSolo: (levelName, spawnPointName = "", starterModel = "etkc") =>
     callLuaExtension("nohesi_os", "startSolo", [levelName, spawnPointName, starterModel], HEAVY_TIMEOUT_MS),

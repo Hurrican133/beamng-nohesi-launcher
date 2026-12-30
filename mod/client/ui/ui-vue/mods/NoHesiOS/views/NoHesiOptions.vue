@@ -5,7 +5,7 @@
       <div class="nho-bg-scrim" />
     </div>
 
-    <div class="nho-shell" role="dialog" aria-label="Opções NoHesi OS" @click.stop>
+    <div class="nho-shell" role="dialog" aria-label="Opções NoHesi OS" @click.stop="resMenuOpen = false">
       <!-- Header -->
       <header class="nho-header">
         <div class="nho-header-left">
@@ -204,7 +204,7 @@
                     :key="q.key"
                     type="button"
                     class="nho-seg-btn"
-                    :class="{ 'is-active': form.GraphicUpscalingQuality === q.key }"
+                    :class="{ 'is-active': isFsrQualityActive(q.key) }"
                     @click="updateOption('GraphicUpscalingQuality', q.key, `FSR 3: ${q.label}`)"
                   >
                     {{ q.label }}
@@ -264,7 +264,7 @@
                 <span class="nho-label">Qualidade de Malhas</span>
                 <div class="nho-seg">
                   <button
-                    v-for="q in QUALITY_3"
+                    v-for="q in MESH_QUALITY_OPTS"
                     :key="q.key"
                     type="button"
                     class="nho-seg-btn"
@@ -723,21 +723,29 @@ const PERF_PROFILES = [
 const TARGET_FPS_OPTIONS = [60, 70, 90, 120]
 
 const FSR_QUALITIES = [
-  { key: "performance", label: "Desempenho" },
-  { key: "balanced", label: "Equilibrado" },
-  { key: "quality", label: "Qualidade" },
+  { key: 0.588, label: "Desempenho" },
+  { key: 0.667, label: "Equilibrado" },
+  { key: 0.75, label: "Qualidade" },
 ]
 
 const SHADOW_OPTS = [
-  { key: "None", label: "Off" },
+  { key: "Disabled", label: "Off" },
+  { key: "Lowest", label: "Mínimo" },
   { key: "Partial", label: "Parcial" },
   { key: "All", label: "Total" },
 ]
 
 const REFLECTION_OPTS = [
-  { key: "Off", label: "Off" },
+  { key: "Disabled", label: "Off" },
   { key: "Low", label: "Baixo" },
   { key: "Medium", label: "Médio" },
+  { key: "High", label: "Alto" },
+]
+
+const MESH_QUALITY_OPTS = [
+  { key: "Lowest", label: "Mínimo" },
+  { key: "Low", label: "Baixo" },
+  { key: "Normal", label: "Normal" },
   { key: "High", label: "Alto" },
 ]
 
@@ -790,7 +798,7 @@ const form = reactive({
   GraphicDisplayRefreshRates: "60",
   vsync: false,
   GraphicAntialiasType: "smaa",
-  GraphicUpscalingQuality: "balanced",
+  GraphicUpscalingQuality: 0.667,
   GraphicMeshQuality: "Normal",
   GraphicTextureQuality: "Normal",
   GraphicLightingQuality: "Normal",
@@ -849,6 +857,21 @@ function formatRes(raw) {
   return s.replace(/\s+/, " × ")
 }
 
+function normalizeFsrQuality(raw) {
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw
+  const s = String(raw || "").trim().toLowerCase()
+  if (s === "performance") return 0.588
+  if (s === "balanced") return 0.667
+  if (s === "quality") return 0.75
+  const parsed = Number(s)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0.667
+}
+
+function isFsrQualityActive(key) {
+  const cur = Number(form.GraphicUpscalingQuality)
+  return Number.isFinite(cur) && Math.abs(cur - key) < 0.03
+}
+
 async function loadOptions() {
   loading.value = true
   try {
@@ -858,14 +881,17 @@ async function loadOptions() {
       if (snap.values && typeof snap.values === "object") {
         Object.keys(form).forEach(k => {
           if (snap.values[k] !== undefined) {
-            form[k] = snap.values[k]
+            form[k] = k === "GraphicUpscalingQuality"
+              ? normalizeFsrQuality(snap.values[k])
+              : snap.values[k]
           }
         })
       }
       resolutionList.value = toLuaArray(snap.resolutions)
       refreshRateList.value = toLuaArray(snap.refreshRates)
       if (snap.perf && typeof snap.perf === "object") {
-        if (snap.perf.profile) perf.profile = String(snap.perf.profile)
+        const activeProfile = snap.perf.perfProfile || snap.perf.profile
+        if (activeProfile) perf.profile = String(activeProfile)
         if (snap.perf.targetFps) perf.targetFps = Number(snap.perf.targetFps) || 70
       }
       if (snap.beammp && typeof snap.beammp === "object") {
@@ -884,15 +910,18 @@ async function loadOptions() {
 }
 
 async function updateOption(key, value, label) {
+  const prev = form[key]
   form[key] = value
   try {
     const res = await nohesiOs.setOptionValue(key, value)
-    if (res?.ok !== false) {
+    if (res !== false && res?.ok !== false) {
       flashStatus(label || "Definição guardada")
     } else {
+      form[key] = prev
       flashStatus(res?.error || "Não foi possível aplicar a definição.")
     }
   } catch (err) {
+    form[key] = prev
     flashStatus("Falha ao aplicar definição.")
   }
 }
@@ -903,14 +932,28 @@ async function toggleOption(key, label) {
 }
 
 async function toggleFreeroamExtras() {
-  const next = !form.enableDriftInFreeroam
+  const prevDrift = form.enableDriftInFreeroam
+  const prevDrag = form.enableDragRaceInFreeroam
+  const next = !prevDrift
   form.enableDriftInFreeroam = next
   form.enableDragRaceInFreeroam = next
-  await Promise.all([
-    nohesiOs.setOptionValue("enableDriftInFreeroam", next).catch(() => {}),
-    nohesiOs.setOptionValue("enableDragRaceInFreeroam", next).catch(() => {}),
-  ])
-  flashStatus(`Marcadores extras: ${next ? "Ligados" : "Ocultos"}`)
+  try {
+    const [r1, r2] = await Promise.all([
+      nohesiOs.setOptionValue("enableDriftInFreeroam", next),
+      nohesiOs.setOptionValue("enableDragRaceInFreeroam", next),
+    ])
+    if (r1 === false || r1?.ok === false || r2 === false || r2?.ok === false) {
+      form.enableDriftInFreeroam = prevDrift
+      form.enableDragRaceInFreeroam = prevDrag
+      flashStatus("Não foi possível atualizar os marcadores extras.")
+      return
+    }
+    flashStatus(`Marcadores extras: ${next ? "Ligados" : "Ocultos"}`)
+  } catch (err) {
+    form.enableDriftInFreeroam = prevDrift
+    form.enableDragRaceInFreeroam = prevDrag
+    flashStatus("Falha ao atualizar marcadores extras.")
+  }
 }
 
 function onSliderInput(key, event) {
@@ -937,7 +980,7 @@ async function applyDisplay() {
       form.GraphicDisplayRefreshRates,
       !!form.vsync,
     )
-    if (res?.ok !== false) {
+    if (res !== false && res?.ok !== false) {
       flashStatus(`Ecrã aplicado: ${formatRes(form.GraphicDisplayResolutions)}`)
     } else {
       flashStatus(res?.error || "Não foi possível aplicar o ecrã.")
@@ -950,32 +993,50 @@ async function applyDisplay() {
 }
 
 async function setPerfProfile(id) {
+  const prev = perf.profile
   perf.profile = id
   try {
-    await nohesiMain.setPerfProfile(id)
+    const res = await nohesiMain.setPerfProfile(id)
+    if (res === false || res?.ok === false) {
+      perf.profile = prev
+      flashStatus(res?.error || "Não foi possível alterar o perfil de performance.")
+      return
+    }
     flashStatus(`Perfil NoHesi: ${PERF_PROFILES.find(p => p.id === id)?.label || id}`)
   } catch (err) {
-    flashStatus("Perfil guardado para a próxima sessão.")
+    perf.profile = prev
+    flashStatus("Não foi possível alterar o perfil de performance.")
   }
 }
 
 async function setTargetFps(fps) {
+  const prev = perf.targetFps
   perf.targetFps = fps
   try {
-    await nohesiMain.setTargetFps(fps)
+    const res = await nohesiMain.setTargetFps(fps)
+    if (res === false || res?.ok === false) {
+      perf.targetFps = prev
+      flashStatus(res?.error || "Não foi possível definir o alvo de FPS.")
+      return
+    }
     flashStatus(`Alvo de FPS definido para ${fps} FPS`)
   } catch (err) {
-    flashStatus("Alvo FPS atualizado.")
+    perf.targetFps = prev
+    flashStatus("Não foi possível definir o alvo de FPS.")
   }
 }
 
 async function restoreGraphics() {
   try {
-    await nohesiMain.restoreOriginalGraphics()
+    const res = await nohesiMain.restoreOriginalGraphics()
+    if (res === false || res?.ok === false) {
+      flashStatus(res?.error || "Sem backup gráfico para restaurar.")
+      return
+    }
     flashStatus("Gráficos originais restaurados!")
     loadOptions()
   } catch (err) {
-    flashStatus("Sem backup gráfico para restaurar.")
+    flashStatus("Não foi possível restaurar os gráficos originais.")
   }
 }
 

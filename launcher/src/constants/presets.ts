@@ -5,6 +5,7 @@ import type {
   LocalPerformanceSettings,
   NoHesiSettings,
   PerfProfileId,
+  TrafficAiStyle,
 } from '../types/ipc';
 import { MAP_BANNERS } from '../assets/banners';
 
@@ -18,6 +19,7 @@ export interface GameplayPresetValues {
   trafficSpeedKmh: number;
   trafficRisk: number;
   trafficAiMode: 'traffic' | 'random';
+  trafficAiStyle: TrafficAiStyle;
   minScoreSpeedKmh: number;
   nearMissDistanceM: number;
   closeCallDistanceM: number;
@@ -51,6 +53,7 @@ export const GAMEPLAY_PRESETS: GameplayPresetDef[] = [
       trafficSpeedKmh: 90,
       trafficRisk: 0.35,
       trafficAiMode: 'traffic',
+      trafficAiStyle: 'realistic',
       minScoreSpeedKmh: 60,
       nearMissDistanceM: 3.2,
       closeCallDistanceM: 2.0,
@@ -73,6 +76,7 @@ export const GAMEPLAY_PRESETS: GameplayPresetDef[] = [
       trafficSpeedKmh: 110,
       trafficRisk: 0.6,
       trafficAiMode: 'traffic',
+      trafficAiStyle: 'highway_flow',
       minScoreSpeedKmh: 80,
       nearMissDistanceM: 2.6,
       closeCallDistanceM: 1.6,
@@ -95,6 +99,7 @@ export const GAMEPLAY_PRESETS: GameplayPresetDef[] = [
       trafficSpeedKmh: 135,
       trafficRisk: 0.8,
       trafficAiMode: 'traffic',
+      trafficAiStyle: 'highway_flow',
       minScoreSpeedKmh: 110,
       nearMissDistanceM: 2.2,
       closeCallDistanceM: 1.3,
@@ -110,13 +115,14 @@ export const GAMEPLAY_PRESETS: GameplayPresetDef[] = [
     label: 'Wrong-Way Chaos',
     shortLabel: 'Chaos',
     tag: 'Extremo',
-    description: '20 carros a 150 km/h em modo aleatório — adrenalina máxima.',
+    description: '20 carros a 150 km/h em modo agressivo — adrenalina máxima.',
     accent: 'crimson',
     values: {
       trafficCount: 20,
       trafficSpeedKmh: 150,
       trafficRisk: 0.95,
-      trafficAiMode: 'random',
+      trafficAiMode: 'traffic',
+      trafficAiStyle: 'aggressive',
       minScoreSpeedKmh: 120,
       nearMissDistanceM: 2.0,
       closeCallDistanceM: 1.2,
@@ -474,6 +480,10 @@ export const DEFAULT_NOHESI_SETTINGS: NoHesiSettings = {
   trafficSpeedKmh: 110,
   trafficRisk: 0.6,
   trafficAiMode: 'traffic',
+  trafficAiStyle: 'realistic',
+  modernTrafficFleet: true,
+  trafficSignalsAndLights: true,
+  trafficPoliceEnabled: false,
   minScoreSpeedKmh: 80,
   nearMissDistanceM: 2.6,
   closeCallDistanceM: 1.6,
@@ -487,6 +497,7 @@ export const DEFAULT_NOHESI_SETTINGS: NoHesiSettings = {
   starterVehicleModel: 'etkc',
   starterVehicleConfig: '',
   activeSpawnZoneId: 'default',
+  adminPlayers: [],
 };
 
 export const DEFAULT_LOCAL_PERFORMANCE: LocalPerformanceSettings = {

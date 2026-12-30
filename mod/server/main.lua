@@ -21,6 +21,10 @@ local DEFAULT_CONFIG = {
   trafficSpeedKmh = 110,
   trafficRisk = 0.6,
   trafficAiMode = "traffic",
+  trafficAiStyle = "highway_flow",
+  modernTrafficFleet = true,
+  trafficSignalsAndLights = true,
+  trafficPoliceEnabled = false,
   minScoreSpeedKmh = 80,
   nearMissDistanceM = 2.6,
   closeCallDistanceM = 1.6,
@@ -34,6 +38,13 @@ local DEFAULT_CONFIG = {
   starterVehicleModel = "etkc",
   starterVehicleConfig = "",
   activeSpawnZoneId = "default",
+  adminPlayers = {},
+}
+
+local VALID_TRAFFIC_STYLES = {
+  realistic = true,
+  highway_flow = true,
+  aggressive = true,
 }
 
 local VALID_BONUS_KINDS = {
@@ -44,18 +55,31 @@ local VALID_BONUS_KINDS = {
   speed_demon = true,
 }
 
-local LEADERBOARD_THROTTLE_SEC = 1.0
+local LEADERBOARD_THROTTLE_SEC = 1
 local MAX_SAVED_SPAWNS = 30
+local MAX_PING_BYTES = 64
+local MAX_JSON_PAYLOAD_BYTES = 4096
+local MAX_JSON_DEPTH = 16
+local MAX_SCORES_ENTRIES = 128
+local LEADERBOARD_MAX_ENTRIES = 25
+local MAX_SCORE = 1000000000
+local MAX_NEAR_MISSES = 1000000
+local MAX_SPEED_KMH = 600
+local MAX_NEAR_MISS_POINTS = 25000
+local MAX_SCORE_GAIN_PER_SEC = 50000
+local MAX_SCORE_BURST_GAIN = 35000
 
 local config = {}
+local adminPlayersLookup = {} -- [lowerName] = true
 local onlinePlayers = {}   -- [player_id] = { id, name }
-local scoresByName = {}    -- [playerName] = { id, name, score, bestScore, multiplier, nearMisses, speedKmh }
+local scoresByName = {}    -- [playerName] = { id, name, score, bestScore, multiplier, nearMisses, speedKmh, lastScoreUpdateAt }
 local playerSlots = {}     -- [player_id] = slot (0..N)
 local usedSlots = {}       -- [slot] = player_id
+local rateBuckets = {}     -- [player_id] = { [bucketKey] = { tokens, lastTs } }
 local customSpawns = {}    -- array of { id, name, map, pos, rot, forward?, up?, createdBy }
 local activeSpawnZoneId = "default"
 local activeSpawnsFilePath = SPAWNS_PATHS[1]
-local lastLeaderboardBroadcast = -10.0
+local lastLeaderboardBroadcast = 0
 local initialized = false
 
 -- ============================================================================
@@ -178,11 +202,45 @@ local function jsonEncode(val)
   return pureJsonEncode(val)
 end
 
--- Pure-Lua JSON Decoder (RFC 8259 subset)
-local function pureJsonDecode(str)
+-- Pure-Lua JSON Decoder (RFC 8259 subset) with strict nesting depth cap
+local function exceedsJsonDepth(str, maxDepth)
+  local depth = 0
+  local inString = false
+  local escaped = false
+  for i = 1, #str do
+    local b = str:byte(i)
+    if inString then
+      if escaped then
+        escaped = false
+      elseif b == 92 then -- '\'
+        escaped = true
+      elseif b == 34 then -- '"'
+        inString = false
+      end
+    else
+      if b == 34 then -- '"'
+        inString = true
+      elseif b == 123 or b == 91 then -- '{' or '['
+        depth = depth + 1
+        if depth > maxDepth then
+          return true
+        end
+      elseif b == 125 or b == 93 then -- '}' or ']'
+        depth = depth - 1
+        if depth < 0 then
+          return true
+        end
+      end
+    end
+  end
+  return false
+end
+
+local function pureJsonDecode(str, maxDepth)
   if type(str) ~= "string" then
     return nil
   end
+  maxDepth = maxDepth or MAX_JSON_DEPTH
   local pos = 1
   local len = #str
 
@@ -250,7 +308,10 @@ local function pureJsonDecode(str)
     return tonumber(str:sub(startPos, endPos))
   end
 
-  local function parseArray()
+  local function parseArray(depth)
+    if depth > maxDepth then
+      error("json_max_depth")
+    end
     pos = pos + 1 -- skip '['
     local arr = {}
     skipWs()
@@ -260,7 +321,7 @@ local function pureJsonDecode(str)
     end
     while pos <= len do
       skipWs()
-      local val = parseValue()
+      local val = parseValue(depth + 1)
       arr[#arr + 1] = val
       skipWs()
       local ch = str:sub(pos, pos)
@@ -276,7 +337,10 @@ local function pureJsonDecode(str)
     return nil
   end
 
-  local function parseObject()
+  local function parseObject(depth)
+    if depth > maxDepth then
+      error("json_max_depth")
+    end
     pos = pos + 1 -- skip '{'
     local obj = {}
     skipWs()
@@ -299,7 +363,7 @@ local function pureJsonDecode(str)
       end
       pos = pos + 1
       skipWs()
-      obj[key] = parseValue()
+      obj[key] = parseValue(depth + 1)
       skipWs()
       local ch = str:sub(pos, pos)
       if ch == "," then
@@ -314,7 +378,11 @@ local function pureJsonDecode(str)
     return nil
   end
 
-  parseValue = function()
+  parseValue = function(depth)
+    depth = depth or 0
+    if depth > maxDepth then
+      error("json_max_depth")
+    end
     skipWs()
     if pos > len then
       return nil
@@ -323,9 +391,9 @@ local function pureJsonDecode(str)
     if ch == '"' then
       return parseString()
     elseif ch == "{" then
-      return parseObject()
+      return parseObject(depth + 1)
     elseif ch == "[" then
-      return parseArray()
+      return parseArray(depth + 1)
     elseif ch == "t" and str:sub(pos, pos + 3) == "true" then
       pos = pos + 4
       return true
@@ -340,15 +408,21 @@ local function pureJsonDecode(str)
     end
   end
 
-  local ok, result = pcall(parseValue)
+  local ok, result = pcall(parseValue, 0)
   if ok then
     return result
   end
   return nil
 end
 
-local function jsonDecode(str)
+local function jsonDecode(str, maxBytes)
   if type(str) ~= "string" or str == "" then
+    return nil
+  end
+  if maxBytes and #str > maxBytes then
+    return nil
+  end
+  if exceedsJsonDepth(str, MAX_JSON_DEPTH) then
     return nil
   end
   if type(Util) == "table" and type(Util.JsonDecode) == "function" then
@@ -357,26 +431,70 @@ local function jsonDecode(str)
       return decoded
     end
   end
-  return pureJsonDecode(str)
+  return pureJsonDecode(str, MAX_JSON_DEPTH)
 end
 
 -- ============================================================================
 -- Helpers & State Management
 -- ============================================================================
 
+local function isFinite(n)
+  return type(n) == "number" and n == n and n ~= math.huge and n ~= -math.huge
+end
+
 local function clamp(val, minVal, maxVal)
+  if not isFinite(val) then return minVal end
   if val < minVal then return minVal end
   if val > maxVal then return maxVal end
   return val
 end
 
 local function round2(val)
+  if not isFinite(val) then return 0 end
   return math.floor(val * 100 + 0.5) / 100
 end
 
 local function trim(s)
   if type(s) ~= "string" then return "" end
   return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function stripControlChars(s)
+  if type(s) ~= "string" then return "" end
+  return (s:gsub("[%z\1-\31\127]", ""))
+end
+
+local function validPlayerId(player_id)
+  local pid = tonumber(player_id)
+  if not isFinite(pid) or pid < 0 or math.floor(pid) ~= pid then
+    return nil
+  end
+  return math.floor(pid)
+end
+
+local function checkRateLimit(pid, bucketKey, ratePerSec, burst)
+  if pid == -1 then
+    return true
+  end
+  local now = os.time()
+  local pBuckets = rateBuckets[pid]
+  if not pBuckets then
+    pBuckets = {}
+    rateBuckets[pid] = pBuckets
+  end
+  local b = pBuckets[bucketKey]
+  if not b then
+    pBuckets[bucketKey] = { tokens = burst - 1, lastTs = now }
+    return true
+  end
+  local elapsed = math.max(0, now - b.lastTs)
+  b.tokens = math.min(burst, b.tokens + elapsed * ratePerSec)
+  b.lastTs = now
+  if b.tokens < 1.0 then
+    return false
+  end
+  b.tokens = b.tokens - 1.0
+  return true
 end
 
 local function slugify(s)
@@ -408,10 +526,115 @@ end
 -- Config & Persistent Spawns Storage
 -- ============================================================================
 
+local function sanitizeConfig(parsed)
+  if type(parsed) ~= "table" then
+    return
+  end
+
+  local function finiteField(val)
+    local n = tonumber(val)
+    return isFinite(n) and n or nil
+  end
+
+  if type(parsed.presetId) == "string" and trim(stripControlChars(parsed.presetId)) ~= "" then
+    config.presetId = trim(stripControlChars(parsed.presetId)):sub(1, 64)
+  end
+  if type(parsed.mapId) == "string" then
+    local cleanMap = stripControlChars(parsed.mapId):gsub("[^%w_%-]", ""):sub(1, 64)
+    if cleanMap ~= "" then
+      config.mapId = cleanMap
+    end
+  end
+  if type(parsed.customMapPath) == "string" then
+    config.customMapPath = stripControlChars(parsed.customMapPath):sub(1, 256)
+  end
+
+  local tc = finiteField(parsed.trafficCount)
+  if tc then config.trafficCount = math.floor(clamp(tc, 0, 40)) end
+
+  local ts = finiteField(parsed.trafficSpeedKmh)
+  if ts then config.trafficSpeedKmh = clamp(ts, 30, 300) end
+
+  local tr = finiteField(parsed.trafficRisk)
+  if tr then config.trafficRisk = clamp(tr, 0.05, 1.5) end
+
+  -- Always enforce "traffic" mode ("random" breaks lane keeping & forward braking in BeamNG v0.41)
+  config.trafficAiMode = "traffic"
+
+  if type(parsed.trafficAiStyle) == "string" and VALID_TRAFFIC_STYLES[parsed.trafficAiStyle] then
+    config.trafficAiStyle = parsed.trafficAiStyle
+  end
+  if type(parsed.modernTrafficFleet) == "boolean" then
+    config.modernTrafficFleet = parsed.modernTrafficFleet
+  end
+  if type(parsed.trafficSignalsAndLights) == "boolean" then
+    config.trafficSignalsAndLights = parsed.trafficSignalsAndLights
+  end
+  if type(parsed.trafficPoliceEnabled) == "boolean" then
+    config.trafficPoliceEnabled = parsed.trafficPoliceEnabled
+  end
+
+  local ms = finiteField(parsed.minScoreSpeedKmh)
+  if ms then config.minScoreSpeedKmh = clamp(ms, 20, 250) end
+
+  local nm = finiteField(parsed.nearMissDistanceM)
+  if nm then config.nearMissDistanceM = clamp(nm, 0.8, 10.0) end
+
+  local cc = finiteField(parsed.closeCallDistanceM)
+  if cc then config.closeCallDistanceM = clamp(cc, 0.4, 8.0) end
+  if config.closeCallDistanceM > config.nearMissDistanceM then
+    config.closeCallDistanceM = config.nearMissDistanceM
+  end
+
+  local md = finiteField(parsed.multiplierDecaySec)
+  if md then config.multiplierDecaySec = clamp(md, 1.0, 30.0) end
+
+  if type(parsed.crashResetsCombo) == "boolean" then config.crashResetsCombo = parsed.crashResetsCombo end
+  if type(parsed.autoSpawnTraffic) == "boolean" then config.autoSpawnTraffic = parsed.autoSpawnTraffic end
+  if type(parsed.smartTrafficVariance) == "boolean" then config.smartTrafficVariance = parsed.smartTrafficVariance end
+  if type(parsed.smartTrafficRecycle) == "boolean" then config.smartTrafficRecycle = parsed.smartTrafficRecycle end
+  if type(parsed.simpleTrafficVehicles) == "boolean" then config.simpleTrafficVehicles = parsed.simpleTrafficVehicles end
+  if type(parsed.starterVehicleEnabled) == "boolean" then config.starterVehicleEnabled = parsed.starterVehicleEnabled end
+  if type(parsed.starterVehicleModel) == "string" then
+    config.starterVehicleModel = trim(stripControlChars(parsed.starterVehicleModel)):sub(1, 64)
+  end
+  if type(parsed.starterVehicleConfig) == "string" then
+    config.starterVehicleConfig = trim(stripControlChars(parsed.starterVehicleConfig)):sub(1, 128)
+  end
+  if type(parsed.activeSpawnZoneId) == "string" then
+    local cleanZoneId = trim(stripControlChars(parsed.activeSpawnZoneId)):sub(1, 48)
+    if cleanZoneId ~= "" then
+      config.activeSpawnZoneId = cleanZoneId
+    end
+  end
+
+  adminPlayersLookup = {}
+  local sanitizedAdmins = markArray({})
+  if type(parsed.adminPlayers) == "table" then
+    for i = 1, math.min(#parsed.adminPlayers, 64) do
+      local rawAdmin = parsed.adminPlayers[i]
+      if type(rawAdmin) == "string" then
+        local cleanAdmin = trim(stripControlChars(rawAdmin)):sub(1, 48)
+        local low = cleanAdmin:lower()
+        if cleanAdmin ~= "" and not adminPlayersLookup[low] then
+          adminPlayersLookup[low] = true
+          sanitizedAdmins[#sanitizedAdmins + 1] = cleanAdmin
+        end
+      end
+    end
+  end
+  config.adminPlayers = sanitizedAdmins
+end
+
 local function loadConfig()
   for k, v in pairs(DEFAULT_CONFIG) do
-    config[k] = v
+    if k == "adminPlayers" then
+      config[k] = markArray({})
+    else
+      config[k] = v
+    end
   end
+  adminPlayersLookup = {}
 
   local content = nil
   local loadedPath = nil
@@ -434,91 +657,101 @@ local function loadConfig()
   if content and content ~= "" then
     local parsed = jsonDecode(content)
     if type(parsed) == "table" then
-      if type(parsed.presetId) == "string" and parsed.presetId ~= "" then config.presetId = parsed.presetId end
-      if type(parsed.mapId) == "string" and parsed.mapId ~= "" then config.mapId = parsed.mapId end
-      if type(parsed.customMapPath) == "string" then config.customMapPath = parsed.customMapPath end
-      if tonumber(parsed.trafficCount) then config.trafficCount = math.floor(clamp(tonumber(parsed.trafficCount), 0, 40)) end
-      if tonumber(parsed.trafficSpeedKmh) then config.trafficSpeedKmh = clamp(tonumber(parsed.trafficSpeedKmh), 30, 300) end
-      if tonumber(parsed.trafficRisk) then config.trafficRisk = clamp(tonumber(parsed.trafficRisk), 0.05, 1.5) end
-      if parsed.trafficAiMode == "traffic" or parsed.trafficAiMode == "random" then config.trafficAiMode = parsed.trafficAiMode end
-      if tonumber(parsed.minScoreSpeedKmh) then config.minScoreSpeedKmh = clamp(tonumber(parsed.minScoreSpeedKmh), 20, 250) end
-      if tonumber(parsed.nearMissDistanceM) then config.nearMissDistanceM = clamp(tonumber(parsed.nearMissDistanceM), 0.8, 10.0) end
-      if tonumber(parsed.closeCallDistanceM) then config.closeCallDistanceM = clamp(tonumber(parsed.closeCallDistanceM), 0.4, 8.0) end
-      if config.closeCallDistanceM > config.nearMissDistanceM then config.closeCallDistanceM = config.nearMissDistanceM end
-      if tonumber(parsed.multiplierDecaySec) then config.multiplierDecaySec = clamp(tonumber(parsed.multiplierDecaySec), 1.0, 30.0) end
-      if type(parsed.crashResetsCombo) == "boolean" then config.crashResetsCombo = parsed.crashResetsCombo end
-      if type(parsed.autoSpawnTraffic) == "boolean" then config.autoSpawnTraffic = parsed.autoSpawnTraffic end
-      if type(parsed.smartTrafficVariance) == "boolean" then config.smartTrafficVariance = parsed.smartTrafficVariance end
-      if type(parsed.smartTrafficRecycle) == "boolean" then config.smartTrafficRecycle = parsed.smartTrafficRecycle end
-      if type(parsed.simpleTrafficVehicles) == "boolean" then config.simpleTrafficVehicles = parsed.simpleTrafficVehicles end
-      if type(parsed.starterVehicleEnabled) == "boolean" then config.starterVehicleEnabled = parsed.starterVehicleEnabled end
-      if type(parsed.starterVehicleModel) == "string" then config.starterVehicleModel = parsed.starterVehicleModel end
-      if type(parsed.starterVehicleConfig) == "string" then config.starterVehicleConfig = parsed.starterVehicleConfig end
-      if type(parsed.activeSpawnZoneId) == "string" and parsed.activeSpawnZoneId ~= "" then
-        config.activeSpawnZoneId = parsed.activeSpawnZoneId
-      end
-      print("[NoHesi] Loaded v2 server config from " .. tostring(loadedPath))
+      sanitizeConfig(parsed)
+      print("[NoHesi] Loaded v3 server config from " .. tostring(loadedPath) .. " (admins=" .. tostring(#config.adminPlayers) .. ")")
       activeSpawnZoneId = config.activeSpawnZoneId or "default"
       return
     end
   end
 
   activeSpawnZoneId = config.activeSpawnZoneId or "default"
-  print("[NoHesi] Using default NoHesi v2 server config.")
+  print("[NoHesi] Using default NoHesi v3 server config.")
 end
 
-local function sanitizeZone(raw, fallbackCreator)
+local function isValidCoord(n)
+  return isFinite(n) and math.abs(n) < 1e5
+end
+
+local function sanitizeZone(raw, fallbackCreator, forceCreator)
   if type(raw) ~= "table" or type(raw.pos) ~= "table" then
     return nil
   end
   local px = tonumber(raw.pos.x)
   local py = tonumber(raw.pos.y)
   local pz = tonumber(raw.pos.z)
-  if not px or not py or not pz then
+  if not isValidCoord(px) or not isValidCoord(py) or not isValidCoord(pz) then
     return nil
   end
 
   local rot = type(raw.rot) == "table" and raw.rot or {}
-  local rx = tonumber(rot.x) or 0
-  local ry = tonumber(rot.y) or 0
-  local rz = tonumber(rot.z) or 0
-  local rw = tonumber(rot.w) or 1
+  local rx = rot.x ~= nil and tonumber(rot.x) or 0
+  local ry = rot.y ~= nil and tonumber(rot.y) or 0
+  local rz = rot.z ~= nil and tonumber(rot.z) or 0
+  local rw = rot.w ~= nil and tonumber(rot.w) or 1
+  if not isValidCoord(rx) or not isValidCoord(ry) or not isValidCoord(rz) or not isValidCoord(rw) then
+    return nil
+  end
 
-  local name = trim(tostring(raw.name or ""))
+  local name = trim(stripControlChars(tostring(raw.name or "")))
   if name == "" then
     name = "Spawn #" .. tostring(#customSpawns + 1)
   end
   name = name:sub(1, 40)
 
-  local id = trim(tostring(raw.id or ""))
+  local id = trim(stripControlChars(tostring(raw.id or "")))
   if id == "" then
     id = slugify(name)
   else
     id = slugify(id)
   end
 
+  local cleanMap = ""
+  if type(raw.map) == "string" then
+    cleanMap = stripControlChars(raw.map):gsub("[^%w_%-]", ""):sub(1, 64)
+  end
+  if cleanMap == "" then
+    cleanMap = stripControlChars(tostring(config.mapId or "")):gsub("[^%w_%-]", ""):sub(1, 64)
+  end
+
+  local creatorSource
+  if forceCreator then
+    creatorSource = fallbackCreator or "Server"
+  else
+    creatorSource = (type(raw.createdBy) == "string" and trim(stripControlChars(raw.createdBy)) ~= "")
+      and raw.createdBy
+      or (fallbackCreator or "Server")
+  end
+  local cleanCreator = trim(stripControlChars(tostring(creatorSource))):sub(1, 48)
+  if cleanCreator == "" then
+    cleanCreator = "Server"
+  end
+
   local zone = {
     id = id,
     name = name,
-    map = type(raw.map) == "string" and raw.map or (config.mapId or ""),
+    map = cleanMap,
     pos = { x = px, y = py, z = pz },
     rot = { x = rx, y = ry, z = rz, w = rw },
-    createdBy = type(raw.createdBy) == "string" and raw.createdBy ~= "" and raw.createdBy or (fallbackCreator or "Server"),
+    createdBy = cleanCreator,
   }
 
-  if type(raw.forward) == "table" and tonumber(raw.forward.x) then
-    zone.forward = {
-      x = tonumber(raw.forward.x),
-      y = tonumber(raw.forward.y) or 1,
-      z = tonumber(raw.forward.z) or 0,
-    }
+  if type(raw.forward) == "table" then
+    local fx = tonumber(raw.forward.x)
+    local fy = raw.forward.y ~= nil and tonumber(raw.forward.y) or 1
+    local fz = raw.forward.z ~= nil and tonumber(raw.forward.z) or 0
+    if not isValidCoord(fx) or not isValidCoord(fy) or not isValidCoord(fz) then
+      return nil
+    end
+    zone.forward = { x = fx, y = fy, z = fz }
   end
-  if type(raw.up) == "table" and tonumber(raw.up.x) then
-    zone.up = {
-      x = tonumber(raw.up.x),
-      y = tonumber(raw.up.y) or 0,
-      z = tonumber(raw.up.z) or 1,
-    }
+  if type(raw.up) == "table" then
+    local ux = tonumber(raw.up.x)
+    local uy = raw.up.y ~= nil and tonumber(raw.up.y) or 0
+    local uz = raw.up.z ~= nil and tonumber(raw.up.z) or 1
+    if not isValidCoord(ux) or not isValidCoord(uy) or not isValidCoord(uz) then
+      return nil
+    end
+    zone.up = { x = ux, y = uy, z = uz }
   end
 
   return zone
@@ -550,8 +783,8 @@ local function loadSpawns()
         config.activeSpawnZoneId = activeSpawnZoneId
       end
       local list = type(parsed.zones) == "table" and parsed.zones or {}
-      for i = 1, #list do
-        local z = sanitizeZone(list[i], "Server")
+      for i = 1, math.min(#list, MAX_SAVED_SPAWNS) do
+        local z = sanitizeZone(list[i], "Server", false)
         if z then
           customSpawns[#customSpawns + 1] = z
         end
@@ -639,8 +872,11 @@ end
 local function safeGetPlayerName(player_id)
   if type(MP) == "table" and type(MP.GetPlayerName) == "function" then
     local ok, name = pcall(MP.GetPlayerName, player_id)
-    if ok and type(name) == "string" and name ~= "" then
-      return name
+    if ok and type(name) == "string" then
+      local clean = trim(stripControlChars(name)):sub(1, 48)
+      if clean ~= "" then
+        return clean
+      end
     end
   end
   if onlinePlayers[player_id] and onlinePlayers[player_id].name then
@@ -649,8 +885,52 @@ local function safeGetPlayerName(player_id)
   return "Player_" .. tostring(player_id)
 end
 
+local function isPlayerAdmin(pid, playerName)
+  if pid == -1 then
+    return true
+  end
+  if type(pid) ~= "number" or pid < 0 then
+    return false
+  end
+  if type(config.adminPlayers) == "table" and #config.adminPlayers > 0 then
+    local name = trim(stripControlChars(tostring(playerName or safeGetPlayerName(pid)))):lower()
+    return name ~= "" and adminPlayersLookup[name] == true
+  end
+  -- If adminPlayers is empty, allow ONLY player slot 0 (first connected host player)
+  return playerSlots[pid] == 0
+end
+
+local function pruneScoresIfNeeded()
+  local count = 0
+  for _ in pairs(scoresByName) do
+    count = count + 1
+  end
+  while count > MAX_SCORES_ENTRIES do
+    local victimName = nil
+    local victimBest = math.huge
+    for name, entry in pairs(scoresByName) do
+      local isOnline = (onlinePlayers[entry.id] ~= nil and onlinePlayers[entry.id].name == name)
+      if not isOnline then
+        local b = tonumber(entry.bestScore) or 0
+        if b < victimBest then
+          victimBest = b
+          victimName = name
+        end
+      end
+    end
+    if not victimName then
+      break
+    end
+    scoresByName[victimName] = nil
+    count = count - 1
+  end
+end
+
 local function ensurePlayerTracked(player_id)
-  local pid = tonumber(player_id) or 0
+  local pid = validPlayerId(player_id)
+  if pid == nil then
+    return nil
+  end
   local name = safeGetPlayerName(pid)
 
   onlinePlayers[pid] = {
@@ -670,10 +950,15 @@ local function ensurePlayerTracked(player_id)
       multiplier = 1.0,
       nearMisses = 0,
       speedKmh = 0,
+      lastScoreUpdateAt = os.time(),
     }
     scoresByName[name] = entry
+    pruneScoresIfNeeded()
   else
     entry.id = pid
+    if not entry.lastScoreUpdateAt then
+      entry.lastScoreUpdateAt = os.time()
+    end
   end
 
   return entry
@@ -697,15 +982,16 @@ local function buildSortedLeaderboard()
   local entries = markArray({})
   for _, entry in pairs(scoresByName) do
     local isOnline = (onlinePlayers[entry.id] ~= nil and onlinePlayers[entry.id].name == entry.name)
-    if isOnline or (entry.bestScore or 0) > 0 then
+    local best = math.floor(clamp(tonumber(entry.bestScore) or 0, 0, MAX_SCORE))
+    if isOnline or best > 0 then
       entries[#entries + 1] = {
         id = entry.id,
         name = entry.name,
-        score = math.floor(entry.score or 0),
-        bestScore = math.floor(entry.bestScore or 0),
-        multiplier = round2(entry.multiplier or 1.0),
-        nearMisses = math.floor(entry.nearMisses or 0),
-        speedKmh = math.floor(entry.speedKmh or 0),
+        score = math.floor(clamp(tonumber(entry.score) or 0, 0, MAX_SCORE)),
+        bestScore = best,
+        multiplier = round2(clamp(tonumber(entry.multiplier) or 1.0, 1.0, 10.0)),
+        nearMisses = math.floor(clamp(tonumber(entry.nearMisses) or 0, 0, MAX_NEAR_MISSES)),
+        speedKmh = math.floor(clamp(tonumber(entry.speedKmh) or 0, 0, MAX_SPEED_KMH)),
       }
     end
   end
@@ -720,15 +1006,40 @@ local function buildSortedLeaderboard()
     return a.name < b.name
   end)
 
+  if #entries > LEADERBOARD_MAX_ENTRIES then
+    local capped = markArray({})
+    for i = 1, LEADERBOARD_MAX_ENTRIES do
+      capped[i] = entries[i]
+    end
+    return capped
+  end
+
   return entries
 end
 
+local function buildClientConfig()
+  local out = {}
+  for k, v in pairs(config) do
+    if k ~= "adminPlayers" then
+      out[k] = v
+    end
+  end
+  return out
+end
+
 local function sendConfigToClient(player_id)
-  triggerClient(player_id, "NoHesi_ConfigSync", config)
+  local pid = validPlayerId(player_id)
+  if pid == nil then
+    return
+  end
+  triggerClient(pid, "NoHesi_ConfigSync", buildClientConfig())
 end
 
 local function sendSpawnAssign(player_id, zoneOverride, shouldTeleport)
-  local pid = tonumber(player_id) or 0
+  local pid = validPlayerId(player_id)
+  if pid == nil then
+    return
+  end
   local slot = allocateSlot(pid)
   local name = safeGetPlayerName(pid)
   local targetZone = zoneOverride or findCustomZone(activeSpawnZoneId)
@@ -751,7 +1062,7 @@ local function broadcastSpawnsSync()
 end
 
 local function broadcastLeaderboard(force)
-  local now = os.clock()
+  local now = os.time()
   if not force and (now - lastLeaderboardBroadcast) < LEADERBOARD_THROTTLE_SEC then
     return
   end
@@ -777,7 +1088,10 @@ end
 -- ============================================================================
 
 function nohesi_onPlayerJoin(player_id)
-  local pid = tonumber(player_id) or 0
+  local pid = validPlayerId(player_id)
+  if pid == nil then
+    return
+  end
   ensurePlayerTracked(pid)
   sendConfigToClient(pid)
   sendSpawnAssign(pid, nil, false)
@@ -787,7 +1101,7 @@ function nohesi_onPlayerJoin(player_id)
   sendChat(
     pid,
     string.format(
-      "[NoHesi v2] Bem-vindo! Slot #%d pronto. Tráfego arranca sozinho — acelera >%d km/h! (/nohesi para comandos)",
+      "[NoHesi v3] Bem-vindo! Slot #%d pronto. Tráfego arranca sozinho — acelera >%.0f km/h! (/nohesi para comandos)",
       (playerSlots[pid] or 0) + 1,
       math.floor(config.minScoreSpeedKmh)
     )
@@ -795,7 +1109,10 @@ function nohesi_onPlayerJoin(player_id)
 end
 
 function nohesi_onPlayerDisconnect(player_id)
-  local pid = tonumber(player_id) or 0
+  local pid = validPlayerId(player_id)
+  if pid == nil then
+    return
+  end
   local p = onlinePlayers[pid]
   if p then
     local entry = scoresByName[p.name]
@@ -807,13 +1124,20 @@ function nohesi_onPlayerDisconnect(player_id)
     end
     onlinePlayers[pid] = nil
   end
+  rateBuckets[pid] = nil
   releaseSlot(pid)
   broadcastPlayers()
   broadcastLeaderboard(true)
 end
 
 function nohesi_onRequestConfig(player_id, data)
-  local pid = tonumber(player_id) or 0
+  local pid = validPlayerId(player_id)
+  if pid == nil then
+    return
+  end
+  if not checkRateLimit(pid, "req_config", 0.5, 2) then
+    return
+  end
   ensurePlayerTracked(pid)
   sendConfigToClient(pid)
   sendSpawnAssign(pid, nil, false)
@@ -823,46 +1147,130 @@ function nohesi_onRequestConfig(player_id, data)
 end
 
 function nohesi_onPing(player_id, data)
-  local pid = tonumber(player_id) or 0
-  local payload = type(data) == "string" and data or tostring(data or "")
-  triggerClient(pid, "NoHesi_Pong", payload)
+  local pid = validPlayerId(player_id)
+  if pid == nil then
+    return
+  end
+  if not checkRateLimit(pid, "ping", 1.0, 2) then
+    return
+  end
+  if type(data) ~= "string" then
+    data = tostring(data or "")
+  end
+  if #data > MAX_PING_BYTES then
+    return
+  end
+  local cleanPayload = stripControlChars(data)
+  triggerClient(pid, "NoHesi_Pong", cleanPayload)
 end
 
 function nohesi_onScoreUpdate(player_id, data)
-  local entry = ensurePlayerTracked(player_id)
-  local parsed = jsonDecode(data)
+  local pid = validPlayerId(player_id)
+  if pid == nil then
+    return
+  end
+  if not checkRateLimit(pid, "score_update", 2.0, 3) then
+    return
+  end
+  if type(data) ~= "string" or #data > MAX_JSON_PAYLOAD_BYTES then
+    return
+  end
+  local entry = ensurePlayerTracked(pid)
+  if not entry then
+    return
+  end
+  local parsed = jsonDecode(data, MAX_JSON_PAYLOAD_BYTES)
   if type(parsed) ~= "table" then
     return
   end
 
-  local newScore = math.max(0, math.floor(tonumber(parsed.score) or 0))
-  local newBest = math.max(0, math.floor(tonumber(parsed.bestScore) or 0))
-  local newMult = round2(clamp(tonumber(parsed.multiplier) or 1.0, 1.0, 10.0))
-  local newNearMisses = math.max(0, math.floor(tonumber(parsed.nearMisses) or 0))
-  local newSpeed = math.max(0, math.floor(tonumber(parsed.speedKmh) or 0))
+  local rawScore = tonumber(parsed.score)
+  local rawBest = parsed.bestScore ~= nil and tonumber(parsed.bestScore) or rawScore
+  local rawMult = parsed.multiplier ~= nil and tonumber(parsed.multiplier) or 1.0
+  local rawNearMisses = parsed.nearMisses ~= nil and tonumber(parsed.nearMisses) or 0
+  local rawSpeed = parsed.speedKmh ~= nil and tonumber(parsed.speedKmh) or 0
 
-  entry.score = newScore
-  entry.bestScore = math.max(entry.bestScore or 0, newBest, newScore)
+  if not isFinite(rawScore) or not isFinite(rawBest) or not isFinite(rawMult)
+    or not isFinite(rawNearMisses) or not isFinite(rawSpeed)
+  then
+    return
+  end
+
+  local now = os.time()
+  local elapsed = clamp(now - (entry.lastScoreUpdateAt or now), 1, 60)
+  entry.lastScoreUpdateAt = now
+
+  local clampedScore = math.floor(clamp(rawScore, 0, MAX_SCORE))
+  local prevScore = math.floor(clamp(entry.score or 0, 0, MAX_SCORE))
+  local acceptedScore = clampedScore
+  if clampedScore > prevScore then
+    local maxAllowedDelta = math.floor(elapsed * MAX_SCORE_GAIN_PER_SEC + MAX_SCORE_BURST_GAIN)
+    if (clampedScore - prevScore) > maxAllowedDelta then
+      acceptedScore = math.min(MAX_SCORE, prevScore + maxAllowedDelta)
+    end
+  end
+
+  local clampedBest = math.floor(clamp(rawBest, 0, MAX_SCORE))
+  local prevBest = math.floor(clamp(entry.bestScore or 0, 0, MAX_SCORE))
+  -- Never allow bestScore to jump above legitimately tracked score or existing best
+  local acceptedBest = math.max(prevBest, acceptedScore)
+  if clampedBest > acceptedBest then
+    clampedBest = acceptedBest
+  end
+
+  local newMult = round2(clamp(rawMult, 1.0, 10.0))
+
+  local clampedNearMisses = math.floor(clamp(rawNearMisses, 0, MAX_NEAR_MISSES))
+  local prevNearMisses = math.floor(clamp(entry.nearMisses or 0, 0, MAX_NEAR_MISSES))
+  if clampedNearMisses > prevNearMisses then
+    local maxNmDelta = math.floor(elapsed * 8 + 6)
+    clampedNearMisses = math.min(MAX_NEAR_MISSES, prevNearMisses + math.min(clampedNearMisses - prevNearMisses, maxNmDelta))
+  end
+
+  local newSpeed = math.floor(clamp(rawSpeed, 0, MAX_SPEED_KMH))
+
+  entry.score = acceptedScore
+  entry.bestScore = math.max(acceptedBest, clampedBest)
   entry.multiplier = newMult
-  entry.nearMisses = newNearMisses
+  entry.nearMisses = clampedNearMisses
   entry.speedKmh = newSpeed
 
   broadcastLeaderboard(false)
 end
 
 function nohesi_onNearMiss(player_id, data)
-  local entry = ensurePlayerTracked(player_id)
-  local parsed = jsonDecode(data)
+  local pid = validPlayerId(player_id)
+  if pid == nil then
+    return
+  end
+  if not checkRateLimit(pid, "near_miss", 4.0, 6) then
+    return
+  end
+  if type(data) ~= "string" or #data > MAX_JSON_PAYLOAD_BYTES then
+    return
+  end
+  local entry = ensurePlayerTracked(pid)
+  if not entry then
+    return
+  end
+  local parsed = jsonDecode(data, MAX_JSON_PAYLOAD_BYTES)
   if type(parsed) ~= "table" then
+    return
+  end
+
+  local rawPts = tonumber(parsed.points) or 0
+  local rawMult = tonumber(parsed.multiplier) or entry.multiplier or 1.0
+  local rawSpd = tonumber(parsed.speedKmh) or entry.speedKmh or 0
+  if not isFinite(rawPts) or not isFinite(rawMult) or not isFinite(rawSpd) then
     return
   end
 
   local kind = (type(parsed.kind) == "string" and VALID_BONUS_KINDS[parsed.kind])
     and parsed.kind
     or "near_miss"
-  local pts = math.max(0, math.floor(tonumber(parsed.points) or 0))
-  local mult = round2(clamp(tonumber(parsed.multiplier) or entry.multiplier or 1.0, 1.0, 10.0))
-  local spd = math.max(0, math.floor(tonumber(parsed.speedKmh) or entry.speedKmh or 0))
+  local pts = math.floor(clamp(rawPts, 0, MAX_NEAR_MISS_POINTS))
+  local mult = round2(clamp(rawMult, 1.0, 10.0))
+  local spd = math.floor(clamp(rawSpd, 0, MAX_SPEED_KMH))
 
   emitEvent({
     type = "near_miss",
@@ -875,15 +1283,34 @@ function nohesi_onNearMiss(player_id, data)
 end
 
 function nohesi_onSaveSpawn(player_id, data)
-  local entry = ensurePlayerTracked(player_id)
-  local parsed = jsonDecode(data)
+  local pid = validPlayerId(player_id)
+  if pid == nil then
+    return
+  end
+  if not checkRateLimit(pid, "save_spawn", 0.2, 1) then
+    sendChat(pid, "[NoHesi] Aguarda 5 segundos antes de guardar outro spawn.")
+    return
+  end
+  if type(data) ~= "string" or #data > MAX_JSON_PAYLOAD_BYTES then
+    return
+  end
+  local entry = ensurePlayerTracked(pid)
+  if not entry then
+    return
+  end
+  if not isPlayerAdmin(pid, entry.name) then
+    sendChat(pid, "[NoHesi] Permissão negada: apenas o host ou administradores (adminPlayers) podem guardar spawns.")
+    return
+  end
+
+  local parsed = jsonDecode(data, MAX_JSON_PAYLOAD_BYTES)
   if type(parsed) ~= "table" then
     return
   end
 
-  local zone = sanitizeZone(parsed, entry.name)
+  local zone = sanitizeZone(parsed, entry.name, true)
   if not zone then
-    sendChat(player_id, "[NoHesi] Coordenadas de spawn inválidas.")
+    sendChat(pid, "[NoHesi] Coordenadas de spawn inválidas.")
     return
   end
 
@@ -916,7 +1343,16 @@ function nohesi_onSaveSpawn(player_id, data)
 end
 
 function nohesi_onChatMessage(player_id, player_name, message)
-  local msg = trim(message)
+  local pid = validPlayerId(player_id)
+  if pid == nil then
+    if tonumber(player_id) == -1 then
+      pid = -1
+    else
+      return 0
+    end
+  end
+
+  local msg = trim(stripControlChars(tostring(message or "")))
   if msg == "" or msg:sub(1, 1) ~= "/" then
     return 0
   end
@@ -926,26 +1362,43 @@ function nohesi_onChatMessage(player_id, player_name, message)
     return 0
   end
   cmd = cmd:lower()
-  rest = trim(rest or "")
+  rest = trim(stripControlChars(rest or ""))
+
+  if cmd ~= "/nohesi"
+    and cmd ~= "/leaderboard"
+    and cmd ~= "/lb"
+    and cmd ~= "/spawns"
+    and cmd ~= "/setspawn"
+    and cmd ~= "/tp"
+    and cmd ~= "/car"
+    and cmd ~= "/traffic"
+  then
+    return 0
+  end
+
+  if pid >= 0 and not checkRateLimit(pid, "chat_cmd", 1.0, 3) then
+    sendChat(pid, "[NoHesi] Demasiados comandos. Tenta novamente num segundo.")
+    return 1
+  end
 
   if cmd == "/nohesi" then
     sendChat(
-      player_id,
-      "[NoHesi v2] Comandos: /lb (Leaderboard) | /spawns | /setspawn <nome> | /tp <nome> | /car (Carro da Sala) | /traffic"
+      pid,
+      "[NoHesi v3] Comandos: /lb (Leaderboard) | /spawns | /setspawn <nome> (admin) | /tp <nome> | /car (Carro da Sala) | /traffic"
     )
     return 1
   elseif cmd == "/leaderboard" or cmd == "/lb" then
     local entries = buildSortedLeaderboard()
     if #entries == 0 then
-      sendChat(player_id, "[NoHesi] Ainda sem pontuações registadas.")
+      sendChat(pid, "[NoHesi] Ainda sem pontuações registadas.")
     else
-      sendChat(player_id, "[NoHesi] --- TOP 5 LEADERBOARD ---")
+      sendChat(pid, "[NoHesi] --- TOP 5 LEADERBOARD ---")
       local limit = math.min(5, #entries)
       for i = 1, limit do
         local e = entries[i]
         sendChat(
-          player_id,
-          string.format("#%d %s - Best: %d | Combo: x%.1f | NM: %d", i, e.name, e.bestScore, e.multiplier, e.nearMisses)
+          pid,
+          string.format("#%d %s - Best: %.0f | Combo: x%.1f | NM: %.0f", i, e.name, e.bestScore, e.multiplier, e.nearMisses)
         )
       end
     end
@@ -953,8 +1406,8 @@ function nohesi_onChatMessage(player_id, player_name, message)
   elseif cmd == "/spawns" then
     if #customSpawns == 0 then
       sendChat(
-        player_id,
-        "[NoHesi] Sem spawns custom guardados (ativo: default). Usa /setspawn <nome> ou 'Guardar Spawn' no HUD!"
+        pid,
+        "[NoHesi] Sem spawns custom guardados (ativo: default). Admins podem usar /setspawn <nome>."
       )
     else
       local names = {}
@@ -963,48 +1416,67 @@ function nohesi_onChatMessage(player_id, player_name, message)
         names[#names + 1] = marker .. customSpawns[i].name
       end
       sendChat(
-        player_id,
+        pid,
         "[NoHesi] Spawns da sala (*=ativo): " .. table.concat(names, ", ") .. " | Usa /tp <nome>"
       )
     end
     return 1
   elseif cmd == "/setspawn" then
+    if pid < 0 then
+      print("[NoHesi] /setspawn requer um jogador em jogo com posição de veículo.")
+      return 1
+    end
+    local entry = ensurePlayerTracked(pid)
+    local pName = (entry and entry.name) or safeGetPlayerName(pid)
+    if not isPlayerAdmin(pid, pName) then
+      sendChat(pid, "[NoHesi] Permissão negada: apenas o host ou administradores (adminPlayers) podem guardar spawns.")
+      return 1
+    end
     local spotName = rest ~= "" and rest:sub(1, 36) or ("Highway Spot #" .. tostring(#customSpawns + 1))
-    triggerClient(player_id, "NoHesi_RequestSaveSpawn", { name = spotName })
-    sendChat(player_id, "[NoHesi] A guardar posição atual como spawn '" .. spotName .. "'...")
+    triggerClient(pid, "NoHesi_RequestSaveSpawn", { name = spotName })
+    sendChat(pid, "[NoHesi] A guardar posição atual como spawn '" .. spotName .. "'...")
     return 1
   elseif cmd == "/tp" then
-    if rest == "" or rest:lower() == "default" then
-      local zone = (rest:lower() == "default") and { id = "default", name = "Default" } or findCustomZone(activeSpawnZoneId)
-      sendSpawnAssign(player_id, zone or { id = "default", name = "Default" }, true)
-      sendChat(player_id, "[NoHesi] A teleportar em formação (Slot #" .. tostring((playerSlots[tonumber(player_id) or 0] or 0) + 1) .. ")...")
+    if pid < 0 then
+      return 1
+    end
+    ensurePlayerTracked(pid)
+    local cleanTarget = rest:sub(1, 48)
+    if cleanTarget == "" or cleanTarget:lower() == "default" then
+      local zone = (cleanTarget:lower() == "default") and { id = "default", name = "Default" } or findCustomZone(activeSpawnZoneId)
+      sendSpawnAssign(pid, zone or { id = "default", name = "Default" }, true)
+      sendChat(pid, "[NoHesi] A teleportar em formação (Slot #" .. tostring((playerSlots[pid] or 0) + 1) .. ")...")
     else
-      local zone = findCustomZone(rest)
+      local zone = findCustomZone(cleanTarget)
       if zone then
-        sendSpawnAssign(player_id, zone, true)
-        sendChat(player_id, "[NoHesi] A teleportar para '" .. zone.name .. "' em formação!")
+        sendSpawnAssign(pid, zone, true)
+        sendChat(pid, "[NoHesi] A teleportar para '" .. zone.name .. "' em formação!")
       else
         -- Allow teleporting to native map SpawnSphere by name
-        sendSpawnAssign(player_id, { id = rest, name = rest, objectname = rest }, true)
-        sendChat(player_id, "[NoHesi] A procurar spawn '" .. rest .. "' no mapa...")
+        sendSpawnAssign(pid, { id = cleanTarget, name = cleanTarget, objectname = cleanTarget }, true)
+        sendChat(pid, "[NoHesi] A procurar spawn '" .. cleanTarget .. "' no mapa...")
       end
     end
     return 1
   elseif cmd == "/car" then
-    triggerClient(player_id, "NoHesi_RespawnCar", "")
+    if pid < 0 then
+      return 1
+    end
+    triggerClient(pid, "NoHesi_RespawnCar", "")
     sendChat(
-      player_id,
+      pid,
       "[NoHesi] A carregar carro da sala (" .. tostring(config.starterVehicleModel or "etkc") .. ")..."
     )
     return 1
   elseif cmd == "/traffic" then
     sendChat(
-      player_id,
+      pid,
       string.format(
-        "[NoHesi v2] Preset: %s | Tráfego: %d carros @ %d km/h (Risco %.2f, Modo %s) | Variance: %s | Recycle: %s | Vel. Min: %d km/h",
+        "[NoHesi v3] Preset: %s | Tráfego: %.0f carros @ %.0f km/h (Estilo %s, Risco %.2f, Modo %s) | Variance: %s | Recycle: %s | Vel. Min: %.0f km/h",
         tostring(config.presetId or "nohesi_classic"),
         config.trafficCount,
         math.floor(config.trafficSpeedKmh),
+        tostring(config.trafficAiStyle or "highway_flow"),
         config.trafficRisk,
         tostring(config.trafficAiMode),
         config.smartTrafficVariance and "ON" or "OFF",
@@ -1040,10 +1512,13 @@ function onInit()
     if type(MP.GetPlayers) == "function" then
       local ok, current = pcall(MP.GetPlayers)
       if ok and type(current) == "table" then
-        for pid, _ in pairs(current) do
-          ensurePlayerTracked(pid)
-          sendConfigToClient(pid)
-          sendSpawnAssign(pid, nil, false)
+        for rawPid, _ in pairs(current) do
+          local pid = validPlayerId(rawPid)
+          if pid ~= nil then
+            ensurePlayerTracked(pid)
+            sendConfigToClient(pid)
+            sendSpawnAssign(pid, nil, false)
+          end
         end
       end
     end
@@ -1051,5 +1526,5 @@ function onInit()
 
   broadcastPlayers()
   broadcastLeaderboard(true)
-  print("[NoHesi] BeamMP v2.0 Server plugin initialized.")
+  print("[NoHesi] BeamMP v3.7.0 Server plugin initialized.")
 end

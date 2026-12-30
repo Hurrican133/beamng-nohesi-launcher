@@ -43,6 +43,8 @@ export type BonusEventKind =
   | 'thread_needle'
   | 'speed_demon';
 
+export type TrafficAiStyle = 'realistic' | 'highway_flow' | 'aggressive';
+
 export interface NoHesiSettings {
   presetId?: GameplayPresetId | 'custom';
   mapId: string;
@@ -51,6 +53,10 @@ export interface NoHesiSettings {
   trafficSpeedKmh: number;
   trafficRisk: number;
   trafficAiMode: 'traffic' | 'random';
+  trafficAiStyle: TrafficAiStyle;
+  modernTrafficFleet: boolean;
+  trafficSignalsAndLights: boolean;
+  trafficPoliceEnabled: boolean;
   minScoreSpeedKmh: number;
   nearMissDistanceM: number;
   closeCallDistanceM: number;
@@ -64,6 +70,7 @@ export interface NoHesiSettings {
   starterVehicleModel: string;
   starterVehicleConfig: string;
   activeSpawnZoneId: string;
+  adminPlayers?: string[];
 }
 
 export type PerfProfileId = 'auto' | 'quality' | 'balanced_70' | 'ultra_fps';

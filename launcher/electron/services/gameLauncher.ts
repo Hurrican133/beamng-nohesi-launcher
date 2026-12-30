@@ -1,4 +1,4 @@
-import { spawn } from 'child_process';
+import { type ChildProcess, spawn } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -130,6 +130,16 @@ export function resolveGfxLaunchArgs(
   return ['-gfx', 'd3d12', '-gfxfallback'];
 }
 
+function attachSpawnErrorHandler(child: ChildProcess, label: string): void {
+  child.on('error', (err) => {
+    console.error(`[gameLauncher] Failed to spawn ${label}:`, err.message);
+  });
+}
+
+function isUncPath(p: string): boolean {
+  return /^\\\\/.test(p) || /^\/\//.test(p) || /^\\\\\?\\UNC\\/i.test(p);
+}
+
 export async function launchBeamMP(
   configOrExe: PersistedAppConfig | string,
   connectAddress?: string
@@ -192,6 +202,7 @@ export async function launchBeamMP(
         stdio: 'ignore',
         windowsHide: false,
       });
+      attachSpawnErrorHandler(launcherChild, 'BeamMP-Launcher.exe (--no-launch)');
       launcherChild.unref();
 
       setTimeout(() => {
@@ -202,9 +213,13 @@ export async function launchBeamMP(
             stdio: 'ignore',
             windowsHide: false,
           });
+          attachSpawnErrorHandler(gameChild, 'BeamNG.drive.x64.exe (direct GFX)');
           gameChild.unref();
-        } catch {
-          // Best-effort delayed GFX launch
+        } catch (err) {
+          console.error(
+            '[gameLauncher] Delayed BeamNG direct GFX spawn failed:',
+            err instanceof Error ? err.message : String(err)
+          );
         }
       }, 1500);
 
@@ -217,6 +232,7 @@ export async function launchBeamMP(
       stdio: 'ignore',
       windowsHide: false,
     });
+    attachSpawnErrorHandler(child, 'BeamMP-Launcher.exe');
     child.unref();
     return { ok: true, copiedToClipboard };
   } catch (err) {
@@ -277,6 +293,7 @@ export async function launchSolo(config: PersistedAppConfig): Promise<ActionResu
       stdio: 'ignore',
       windowsHide: false,
     });
+    attachSpawnErrorHandler(child, path.basename(gameExe));
     child.unref();
     return { ok: true };
   } catch (err) {
@@ -308,9 +325,15 @@ export async function openExternalUrl(rawUrl: string): Promise<ActionResult> {
 }
 
 export async function openLocalPath(targetPath: string): Promise<ActionResult> {
-  const trimmed = (targetPath || '').trim();
+  if (typeof targetPath !== 'string') {
+    return { ok: false, error: 'Caminho inválido.' };
+  }
+  const trimmed = targetPath.trim();
   if (!trimmed) {
     return { ok: false, error: 'Caminho vazio.' };
+  }
+  if (isUncPath(trimmed)) {
+    return { ok: false, error: 'Caminhos UNC de rede não são permitidos.' };
   }
   if (!fs.existsSync(trimmed)) {
     return { ok: false, error: `Caminho não encontrado: ${trimmed}` };

@@ -209,6 +209,7 @@ local rt = {
   starterPending = false,
   starterTimer = 0,
   starterRetryCount = 0,
+  pendingStarterModelOverride = nil,
 
   autoLayoutPending = false,
   autoLayoutTimer = 0,
@@ -249,17 +250,32 @@ local function logWarn(msg)
   end
 end
 
+local function isFinite(n)
+  return type(n) == "number" and n == n and n ~= math.huge and n ~= -math.huge
+end
+
 local function clamp(val, minVal, maxVal)
+  if not isFinite(val) then return minVal end
   if val < minVal then return minVal end
   if val > maxVal then return maxVal end
   return val
 end
 
+local function isUnicycleVehicle(veh)
+  if not veh or type(veh.getJBeamFilename) ~= "function" then
+    return false
+  end
+  local ok, jbeam = pcall(function() return veh:getJBeamFilename() end)
+  return ok and type(jbeam) == "string" and jbeam:lower() == "unicycle"
+end
+
 local function round1(val)
+  if not isFinite(val) then return 0 end
   return math.floor(val * 10 + 0.5) / 10
 end
 
 local function round2(val)
+  if not isFinite(val) then return 0 end
   return math.floor(val * 100 + 0.5) / 100
 end
 
@@ -427,6 +443,11 @@ local function mergeConfig(source)
     return
   end
 
+  local function finiteNum(v)
+    local n = tonumber(v)
+    return isFinite(n) and n or nil
+  end
+
   if type(source.presetId) == "string" and source.presetId ~= "" then
     cfg.presetId = source.presetId
   end
@@ -436,14 +457,17 @@ local function mergeConfig(source)
   if type(source.customMapPath) == "string" then
     cfg.customMapPath = source.customMapPath
   end
-  if tonumber(source.trafficCount) then
-    cfg.trafficCount = math.floor(clamp(tonumber(source.trafficCount), 0, 40))
+  local tc = finiteNum(source.trafficCount)
+  if tc then
+    cfg.trafficCount = math.floor(clamp(tc, 0, 40))
   end
-  if tonumber(source.trafficSpeedKmh) then
-    cfg.trafficSpeedKmh = clamp(tonumber(source.trafficSpeedKmh), 30, 300)
+  local ts = finiteNum(source.trafficSpeedKmh)
+  if ts then
+    cfg.trafficSpeedKmh = clamp(ts, 30, 300)
   end
-  if tonumber(source.trafficRisk) then
-    cfg.trafficRisk = clamp(tonumber(source.trafficRisk), 0.05, 1.5)
+  local tr = finiteNum(source.trafficRisk)
+  if tr then
+    cfg.trafficRisk = clamp(tr, 0.05, 1.5)
   end
   if type(source.trafficAiMode) == "string" then
     -- Always enforce "traffic" mode ("random" breaks lane keeping & forward braking in BeamNG v0.41)
@@ -464,20 +488,24 @@ local function mergeConfig(source)
   if type(source.trafficPoliceEnabled) == "boolean" then
     cfg.trafficPoliceEnabled = source.trafficPoliceEnabled
   end
-  if tonumber(source.minScoreSpeedKmh) then
-    cfg.minScoreSpeedKmh = clamp(tonumber(source.minScoreSpeedKmh), 20, 250)
+  local ms = finiteNum(source.minScoreSpeedKmh)
+  if ms then
+    cfg.minScoreSpeedKmh = clamp(ms, 20, 250)
   end
-  if tonumber(source.nearMissDistanceM) then
-    cfg.nearMissDistanceM = clamp(tonumber(source.nearMissDistanceM), 0.8, 10.0)
+  local nm = finiteNum(source.nearMissDistanceM)
+  if nm then
+    cfg.nearMissDistanceM = clamp(nm, 0.8, 10.0)
   end
-  if tonumber(source.closeCallDistanceM) then
-    cfg.closeCallDistanceM = clamp(tonumber(source.closeCallDistanceM), 0.4, 8.0)
+  local cc = finiteNum(source.closeCallDistanceM)
+  if cc then
+    cfg.closeCallDistanceM = clamp(cc, 0.4, 8.0)
   end
   if cfg.closeCallDistanceM > cfg.nearMissDistanceM then
     cfg.closeCallDistanceM = cfg.nearMissDistanceM
   end
-  if tonumber(source.multiplierDecaySec) then
-    cfg.multiplierDecaySec = clamp(tonumber(source.multiplierDecaySec), 1.0, 30.0)
+  local md = finiteNum(source.multiplierDecaySec)
+  if md then
+    cfg.multiplierDecaySec = clamp(md, 1.0, 30.0)
   end
   if type(source.crashResetsCombo) == "boolean" then
     cfg.crashResetsCombo = source.crashResetsCombo
@@ -741,29 +769,50 @@ local function resolveZoneTransform(zone)
   end
 
   -- Priority 1: Explicit pos + rot coordinates (saved custom spawn)
-  if type(zone.pos) == "table" and tonumber(zone.pos.x) and tonumber(zone.pos.y) and tonumber(zone.pos.z) then
-    local basePos = vec3(tonumber(zone.pos.x), tonumber(zone.pos.y), tonumber(zone.pos.z))
+  if type(zone.pos) == "table" then
+    local px = tonumber(zone.pos.x)
+    local py = tonumber(zone.pos.y)
+    local pz = tonumber(zone.pos.z)
+    if not isFinite(px) or not isFinite(py) or not isFinite(pz)
+      or math.abs(px) >= 1e5 or math.abs(py) >= 1e5 or math.abs(pz) >= 1e5
+    then
+      return nil
+    end
+
+    local basePos = vec3(px, py, pz)
     local rotTbl = type(zone.rot) == "table" and zone.rot or { x = 0, y = 0, z = 0, w = 1 }
-    local baseRot = quat(
-      tonumber(rotTbl.x) or 0,
-      tonumber(rotTbl.y) or 0,
-      tonumber(rotTbl.z) or 0,
-      tonumber(rotTbl.w) or 1
-    )
+    local rx = rotTbl.x ~= nil and tonumber(rotTbl.x) or 0
+    local ry = rotTbl.y ~= nil and tonumber(rotTbl.y) or 0
+    local rz = rotTbl.z ~= nil and tonumber(rotTbl.z) or 0
+    local rw = rotTbl.w ~= nil and tonumber(rotTbl.w) or 1
+    if not isFinite(rx) or not isFinite(ry) or not isFinite(rz) or not isFinite(rw) then
+      rx, ry, rz, rw = 0, 0, 0, 1
+    end
+    local baseRot = quat(rx, ry, rz, rw)
 
     local up = vec3(0, 0, 1)
-    if type(zone.up) == "table" and tonumber(zone.up.x) then
-      local u = vec3(tonumber(zone.up.x), tonumber(zone.up.y) or 0, tonumber(zone.up.z) or 1)
-      if u:length() > 0.001 then
-        up = u:normalized()
+    if type(zone.up) == "table" then
+      local ux = tonumber(zone.up.x)
+      local uy = zone.up.y ~= nil and tonumber(zone.up.y) or 0
+      local uz = zone.up.z ~= nil and tonumber(zone.up.z) or 1
+      if isFinite(ux) and isFinite(uy) and isFinite(uz) then
+        local u = vec3(ux, uy, uz)
+        if u:length() > 0.001 then
+          up = u:normalized()
+        end
       end
     end
 
     local forward = nil
-    if type(zone.forward) == "table" and tonumber(zone.forward.x) then
-      local f = vec3(tonumber(zone.forward.x), tonumber(zone.forward.y) or 1, tonumber(zone.forward.z) or 0)
-      if f:length() > 0.001 then
-        forward = f:normalized()
+    if type(zone.forward) == "table" then
+      local fx = tonumber(zone.forward.x)
+      local fy = zone.forward.y ~= nil and tonumber(zone.forward.y) or 1
+      local fz = zone.forward.z ~= nil and tonumber(zone.forward.z) or 0
+      if isFinite(fx) and isFinite(fy) and isFinite(fz) then
+        local f = vec3(fx, fy, fz)
+        if f:length() > 0.001 then
+          forward = f:normalized()
+        end
       end
     end
     if not forward then
@@ -915,6 +964,9 @@ local function applyStarterVehicle(force)
     if not isOwnPlayerVehicle(veh) then
       return false
     end
+    if isUnicycleVehicle(veh) then
+      return false
+    end
 
     local okModel, curModel = pcall(function() return veh:getJBeamFilename() end)
     if not force and okModel and type(curModel) == "string" and curModel:lower() == model:lower() then
@@ -1062,6 +1114,7 @@ local function buildHudPayload()
     fps = 0,
     boostTier = 0,
     perfProfile = "auto",
+    profile = "auto",
     resolvedProfile = "balanced_70",
     adaptiveFpsEnabled = true,
     targetFps = 70,
@@ -1080,6 +1133,9 @@ local function buildHudPayload()
       recommendedProfile = "balanced_70",
     },
   }
+  if type(perfState) == "table" and perfState.profile == nil then
+    perfState.profile = perfState.perfProfile or "auto"
+  end
 
   state.rivalDelta = computeRivalDelta()
 
@@ -1096,6 +1152,14 @@ local function buildHudPayload()
   end
   local pingMs = getEffectivePingMs()
 
+  local unitLength = "metric"
+  if type(settings) == "table" and type(settings.getValue) == "function" then
+    local okUnit, rawUnit = pcall(settings.getValue, "uiUnitLength")
+    if okUnit and type(rawUnit) == "string" and rawUnit ~= "" then
+      unitLength = rawUnit
+    end
+  end
+
   return {
     active = state.active,
     score = math.floor(state.score),
@@ -1106,6 +1170,7 @@ local function buildHudPayload()
     comboRatio = round2(comboRatio),
     comboPct = comboPct,
     speedKmh = math.floor(state.speedKmh + 0.5),
+    unitLength = unitLength,
     minScoreSpeedKmh = math.floor(cfg.minScoreSpeedKmh),
     nearMisses = state.nearMisses,
     closeCalls = state.closeCalls,
@@ -1239,8 +1304,9 @@ local function onServerSpawnAssign(dataStr)
     return
   end
 
-  if tonumber(parsed.slot) then
-    state.spawnSlot = math.max(0, math.floor(tonumber(parsed.slot)))
+  local rawSlot = tonumber(parsed.slot)
+  if isFinite(rawSlot) then
+    state.spawnSlot = math.max(0, math.floor(rawSlot))
   end
   if type(parsed.playerName) == "string" and parsed.playerName ~= "" then
     rt.localPlayerName = parsed.playerName
@@ -1303,20 +1369,20 @@ local function onServerPong(dataStr)
     return
   end
   local sentAt = tonumber(dataStr)
-  if not sentAt then
+  if not isFinite(sentAt) then
     local parsed = safeJsonDecode(dataStr)
     if type(parsed) == "table" then
       sentAt = tonumber(parsed.t) or tonumber(parsed.ts)
     end
   end
-  if not sentAt then
+  if not isFinite(sentAt) then
     return
   end
   local rttMs = (nowHighResSec() - sentAt) * 1000.0
-  if rttMs < 0 or rttMs > 15000 then
+  if not isFinite(rttMs) or rttMs < 0 or rttMs > 15000 then
     return
   end
-  if rt.emaPingMs < 0 then
+  if rt.emaPingMs < 0 or not isFinite(rt.emaPingMs) then
     rt.emaPingMs = rttMs
   else
     rt.emaPingMs = rt.emaPingMs * 0.65 + rttMs * 0.35
@@ -1326,18 +1392,54 @@ end
 
 local function registerBeamMPHandlers()
   state.isMultiplayer = isBeamMP()
-  if not hasBeamMPApi() or rt.mpHandlersRegistered then
+  if not hasBeamMPApi() then
     return
   end
+
+  -- Hot-reload safe global trampoline: Ctrl+L swaps handler functions without stacking duplicate AddEventHandler listeners
+  local dispatch = _G.__nohesiMpDispatch
+  if type(dispatch) ~= "table" then
+    dispatch = { registered = false, handlers = {} }
+    _G.__nohesiMpDispatch = dispatch
+  end
+
+  dispatch.handlers = {
+    NoHesi_ConfigSync = onServerConfigSync,
+    NoHesi_Leaderboard = onServerLeaderboardSync,
+    NoHesi_SpawnAssign = onServerSpawnAssign,
+    NoHesi_SpawnsSync = onServerSpawnsSync,
+    NoHesi_RequestSaveSpawn = onServerRequestSaveSpawn,
+    NoHesi_RespawnCar = onServerRespawnCar,
+    NoHesi_Pong = onServerPong,
+  }
+
+  if not dispatch.registered then
+    dispatch.registered = true
+    local eventNames = {
+      "NoHesi_ConfigSync",
+      "NoHesi_Leaderboard",
+      "NoHesi_SpawnAssign",
+      "NoHesi_SpawnsSync",
+      "NoHesi_RequestSaveSpawn",
+      "NoHesi_RespawnCar",
+      "NoHesi_Pong",
+    }
+    for i = 1, #eventNames do
+      local evName = eventNames[i]
+      pcall(AddEventHandler, evName, function(...)
+        local d = _G.__nohesiMpDispatch
+        local fn = d and d.handlers and d.handlers[evName]
+        if type(fn) == "function" then
+          return fn(...)
+        end
+      end)
+    end
+    logInfo("Registered BeamMP v3 trampoline client event handlers.")
+  else
+    logInfo("Updated BeamMP v3 trampoline client event handlers after hot-reload.")
+  end
+
   rt.mpHandlersRegistered = true
-  pcall(AddEventHandler, "NoHesi_ConfigSync", onServerConfigSync)
-  pcall(AddEventHandler, "NoHesi_Leaderboard", onServerLeaderboardSync)
-  pcall(AddEventHandler, "NoHesi_SpawnAssign", onServerSpawnAssign)
-  pcall(AddEventHandler, "NoHesi_SpawnsSync", onServerSpawnsSync)
-  pcall(AddEventHandler, "NoHesi_RequestSaveSpawn", onServerRequestSaveSpawn)
-  pcall(AddEventHandler, "NoHesi_RespawnCar", onServerRespawnCar)
-  pcall(AddEventHandler, "NoHesi_Pong", onServerPong)
-  logInfo("Registered BeamMP v2 client event handlers.")
 end
 
 local function requestServerConfig()
@@ -1382,7 +1484,7 @@ local function getCandidateTrafficVehicles(playerId)
     if ok and type(trafficList) == "table" and #trafficList > 0 then
       state.trafficCountActive = #trafficList
       state.trafficActive = true
-      return trafficList
+      return trafficList, true
     end
   end
 
@@ -1399,7 +1501,7 @@ local function getCandidateTrafficVehicles(playerId)
       end
     end
   end
-  return fallback
+  return fallback, false
 end
 
 local function triggerCrash()
@@ -1517,7 +1619,7 @@ local function checkNearMisses(playerId, playerObj, speedKmh, dirX, dirY, dirZ)
     return
   end
 
-  local candidates = getCandidateTrafficVehicles(playerId)
+  local candidates, isActiveTraffic = getCandidateTrafficVehicles(playerId)
   if #candidates == 0 then
     return
   end
@@ -1552,76 +1654,91 @@ local function checkNearMisses(playerId, playerObj, speedKmh, dirX, dirY, dirZ)
       if not lastHit or (rt.simTime - lastHit) >= C.VEHICLE_COOLDOWN_SEC then
         local other = map.objects[vehId]
         if other and other.pos and other.vel then
-          local dx = other.pos.x - pPos.x
-          local dy = other.pos.y - pPos.y
-          local dz = other.pos.z - pPos.z
+          local ovx = tonumber(other.vel.x) or 0
+          local ovy = tonumber(other.vel.y) or 0
+          local ovz = tonumber(other.vel.z) or 0
+          local otherSpeedMs = math.sqrt(ovx * ovx + ovy * ovy + ovz * ovz)
 
-          if math.abs(dz) < 3.5 then
-            local distSq = dx * dx + dy * dy + dz * dz
-            if distSq <= nearThreshSq and distSq > 0.25 then
-              local dist = math.sqrt(distSq)
-              local along = dx * dirX + dy * dirY + dz * dirZ
-              local lateralSq = distSq - (along * along)
-              local lateralDist = lateralSq > 0 and math.sqrt(lateralSq) or 0
+          -- Require target speed > 3.0 m/s (or active AI traffic) so parked cars never award near-misses
+          if isActiveTraffic or otherSpeedMs > 3.0 then
+            local dx = other.pos.x - pPos.x
+            local dy = other.pos.y - pPos.y
+            local dz = other.pos.z - pPos.z
 
-              if math.abs(along) <= 3.5 and lateralDist >= 1.2 then
-                local tDirX, tDirY, tDirZ = extractNormalizedDir(other)
-                local headingDot = 1.0
-                if tDirX then
-                  headingDot = dirX * tDirX + dirY * tDirY + dirZ * tDirZ
+            if math.abs(dz) < 3.5 then
+              local distSq = dx * dx + dy * dy + dz * dz
+              if distSq <= nearThreshSq and distSq > 0.25 then
+                local along = dx * dirX + dy * dirY + dz * dirZ
+                local lateralSq = distSq - (along * along)
+                local lateralDist = lateralSq > 0 and math.sqrt(lateralSq) or 0
+
+                if math.abs(along) <= 3.5 and lateralDist >= 1.2 then
+                  local tDirX, tDirY, tDirZ = extractNormalizedDir(other)
+                  local headingDot = 1.0
+                  if tDirX then
+                    headingDot = dirX * tDirX + dirY * tDirY + dirZ * tDirZ
+                  end
+
+                  local isWrongWayPass = (headingDot < -0.5)
+                  -- Use lateralDist so 3D longitudinal approach does not steal CLOSE CALL into NEAR MISS
+                  local isClose = (lateralDist <= closeThresh)
+
+                  local kind, label, basePts, multInc
+                  if isWrongWayPass and isClose then
+                    kind = "wrong_way"
+                    label = "WRONG-WAY CLOSE CALL!"
+                    basePts = 1750
+                    multInc = 1.5
+                    state.isWrongWay = true
+                    rt.wrongWayTimer = C.WRONG_WAY_DECAY_SEC
+                  elseif isWrongWayPass then
+                    kind = "wrong_way"
+                    label = "WRONG WAY!"
+                    basePts = 750
+                    multInc = 0.5
+                    state.isWrongWay = true
+                    rt.wrongWayTimer = C.WRONG_WAY_DECAY_SEC
+                  elseif isClose then
+                    kind = "close_call"
+                    label = "CLOSE CALL!"
+                    basePts = 1000
+                    multInc = 1.0
+                  else
+                    kind = "near_miss"
+                    label = "NEAR MISS!"
+                    basePts = 500
+                    multInc = 0.5
+                  end
+
+                  local pts = math.floor(basePts * state.multiplier)
+                  state.score = state.score + pts
+                  state.multiplier = round2(math.min(C.MAX_MULTIPLIER, state.multiplier + multInc))
+                  state.comboTimer = cfg.multiplierDecaySec
+                  state.nearMisses = state.nearMisses + 1
+                  if isClose then
+                    state.closeCalls = state.closeCalls + 1
+                  end
+                  state.bestScore = math.max(state.bestScore, math.floor(state.score))
+
+                  rt.vehicleCooldowns[vehId] = rt.simTime
+                  setEvent(kind, label, pts)
+
+                  if not rt.hudConnected then
+                    showUiMessage(
+                      label .. " +" .. tostring(pts) .. " pts (x" .. string.format("%.1f", state.multiplier) .. ") | Score: " .. tostring(math.floor(state.score)),
+                      2.5,
+                      "nohesi_score",
+                      "info"
+                    )
+                  end
+
+                  sendNearMissEvent(kind, pts, state.multiplier, speedKmh)
+                  sendScoreUpdate(true)
+                  pushHudUpdate()
+
+                  local side = (dx * rX + dy * rY + dz * rZ) >= 0 and 1 or -1
+                  checkThreadTheNeedle(vehId, side, speedKmh)
                 end
-
-                local isWrongWayPass = (headingDot < -0.5)
-                local isClose = (dist <= closeThresh)
-
-                local kind, label, basePts, multInc
-                if isWrongWayPass then
-                  kind = "wrong_way"
-                  label = "WRONG WAY!"
-                  basePts = 750
-                  multInc = 0.5
-                  state.isWrongWay = true
-                  rt.wrongWayTimer = C.WRONG_WAY_DECAY_SEC
-                elseif isClose then
-                  kind = "close_call"
-                  label = "CLOSE CALL!"
-                  basePts = 1000
-                  multInc = 1.0
-                else
-                  kind = "near_miss"
-                  label = "NEAR MISS!"
-                  basePts = 500
-                  multInc = 0.5
-                end
-
-                local pts = math.floor(basePts * state.multiplier)
-                state.score = state.score + pts
-                state.multiplier = round2(math.min(C.MAX_MULTIPLIER, state.multiplier + multInc))
-                state.comboTimer = cfg.multiplierDecaySec
-                state.nearMisses = state.nearMisses + 1
-                if isClose then
-                  state.closeCalls = state.closeCalls + 1
-                end
-                state.bestScore = math.max(state.bestScore, math.floor(state.score))
-
-                rt.vehicleCooldowns[vehId] = rt.simTime
-                setEvent(kind, label, pts)
-
-                if not rt.hudConnected then
-                  showUiMessage(
-                    label .. " +" .. tostring(pts) .. " pts (x" .. string.format("%.1f", state.multiplier) .. ") | Score: " .. tostring(math.floor(state.score)),
-                    2.5,
-                    "nohesi_score",
-                    "info"
-                  )
-                end
-
-                sendNearMissEvent(kind, pts, state.multiplier, speedKmh)
-                sendScoreUpdate(true)
-                pushHudUpdate()
-
-                local side = (dx * rX + dy * rY + dz * rZ) >= 0 and 1 or -1
-                checkThreadTheNeedle(vehId, side, speedKmh)
               end
             end
           end
@@ -1893,8 +2010,8 @@ function M.saveCurrentSpawn(name)
     return false
   end
   local veh = be:getPlayerVehicle(0)
-  if not veh then
-    state.statusMessage = "Nenhum veículo ativo para guardar spawn"
+  if not veh or isUnicycleVehicle(veh) then
+    state.statusMessage = "Entra num veículo antes de guardar um spawn"
     pushHudUpdate()
     return false
   end
@@ -2146,8 +2263,69 @@ function M.setStarterVehicleModel(modelKey)
   cfg.starterVehicleEnabled = true
   cfg.starterVehicleConfig = ""
   rt.starterAppliedForLevel = false
+  rt.pendingStarterModelOverride = clean
   logInfo("Updated starter vehicle model: " .. clean)
   return true
+end
+
+local function resetSessionState(clearPendingStarter)
+  state.score = 0
+  state.bestScore = 0
+  state.multiplier = 1.0
+  state.comboTimer = 0
+  state.speedKmh = 0
+  state.nearMisses = 0
+  state.closeCalls = 0
+  state.isWrongWay = false
+  state.isSpeedDemon = false
+  state.trafficActive = false
+  state.trafficCountActive = 0
+  state.leaderboard = {}
+  state.rivalDelta = nil
+  state.spawnSlot = 0
+  state.lastEvent = nil
+  state.statusMessage = ""
+
+  rt.lastPlayerId = -1
+  rt.prevDamage = 0
+  rt.lastCrashTime = -10
+  rt.lastThreadNeedleTime = -10
+  rt.vehicleCooldowns = {}
+  rt.recentPasses = {}
+  rt.wrongWayTimer = 0
+  rt.speedDemonAccum = 0
+  rt.autoSpawnPending = false
+  rt.autoSpawnTimer = 0
+  rt.autoSpawnDone = false
+  rt.starterAppliedForLevel = false
+  rt.starterPending = false
+  rt.starterTimer = 0
+  rt.starterRetryCount = 0
+  rt.autoLayoutPending = false
+  rt.autoLayoutTimer = 0
+  rt.autoLayoutDone = false
+  rt.pendingSpawnTeleport = nil
+  rt.hudHintPending = false
+  rt.hudHintTimer = 0
+  rt.hudHintShown = false
+  rt.emaPingMs = -1
+  rt.lastPongRealTime = -100
+  rt.mpPingAccum = 0
+  rt.serverSyncedSpawns = {}
+  rt.discoveredNativeSpawns = {}
+
+  if clearPendingStarter then
+    rt.pendingStarterModelOverride = nil
+  end
+
+  loadDefaultConfig()
+  loadLocalSpawns()
+  if not clearPendingStarter and type(rt.pendingStarterModelOverride) == "string" and rt.pendingStarterModelOverride ~= "" then
+    cfg.starterVehicleModel = rt.pendingStarterModelOverride
+    cfg.starterVehicleEnabled = true
+    cfg.starterVehicleConfig = ""
+  end
+  rebuildSpawnZonesList()
 end
 
 -- ============================================================================
@@ -2179,7 +2357,19 @@ function M.onExtensionLoaded()
 end
 
 function M.onExtensionUnloaded()
-  logInfo("NoHesi v2.0 extension unloaded.")
+  if type(_G.__nohesiMpDispatch) == "table" then
+    _G.__nohesiMpDispatch.handlers = nil
+  end
+  logInfo("NoHesi v3.7.0 extension unloaded.")
+end
+
+function M.onClientEndMission()
+  local perf = getPerfExt()
+  if perf and type(perf.onMissionUnloaded) == "function" then
+    pcall(perf.onMissionUnloaded)
+  end
+  resetSessionState(true)
+  logInfo("Session state reset on onClientEndMission.")
 end
 
 function M.onWorldReadyState(readyState)
@@ -2187,6 +2377,20 @@ function M.onWorldReadyState(readyState)
     local perf = getPerfExt()
     if perf and type(perf.onMissionLoaded) == "function" then
       pcall(perf.onMissionLoaded)
+    end
+
+    if type(rt.pendingStarterModelOverride) == "string" and rt.pendingStarterModelOverride ~= "" then
+      cfg.starterVehicleModel = rt.pendingStarterModelOverride
+      cfg.starterVehicleEnabled = true
+      cfg.starterVehicleConfig = ""
+      rt.pendingStarterModelOverride = nil
+    end
+
+    state.isMultiplayer = isBeamMP()
+    if not state.isMultiplayer then
+      state.leaderboard = {}
+      state.rivalDelta = nil
+      rt.serverSyncedSpawns = {}
     end
 
     rt.lastPlayerId = -1
@@ -2231,20 +2435,7 @@ function M.onWorldReadyState(readyState)
       pcall(perf.onMissionUnloaded)
     end
 
-    rt.autoSpawnPending = false
-    rt.autoSpawnTimer = 0
-    rt.starterAppliedForLevel = false
-    rt.starterPending = false
-    rt.starterTimer = 0
-    rt.autoLayoutPending = false
-    rt.autoLayoutTimer = 0
-    rt.autoLayoutDone = false
-    rt.pendingSpawnTeleport = nil
-    rt.hudHintPending = false
-    rt.hudHintTimer = 0
-    rt.emaPingMs = -1
-    rt.lastPongRealTime = -100
-    rt.mpPingAccum = 0
+    resetSessionState(false)
   end
 end
 
@@ -2516,12 +2707,18 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
     end
   end
 
-  -- 7. Crash detection & continuous scoring
+  -- 7. Crash detection & continuous scoring (skip when player is on foot / unicycle)
+  local playerVeh = (type(be.getPlayerVehicle) == "function") and be:getPlayerVehicle(0) or nil
+  local isWalkingMode = isUnicycleVehicle(playerVeh)
+
   local curDamage = tonumber(playerObj.damage) or 0
   local damageDelta = curDamage - rt.prevDamage
   rt.prevDamage = curDamage
 
-  if state.active and simDt > 0 and damageDelta > C.CRASH_DAMAGE_THRESHOLD and (rt.simTime - rt.lastCrashTime) > C.CRASH_COOLDOWN_SEC then
+  if isWalkingMode then
+    state.isSpeedDemon = false
+    rt.speedDemonAccum = 0
+  elseif state.active and simDt > 0 and damageDelta > C.CRASH_DAMAGE_THRESHOLD and (rt.simTime - rt.lastCrashTime) > C.CRASH_COOLDOWN_SEC then
     triggerCrash()
   elseif state.active and simDt > 0 then
     if speedKmh >= cfg.minScoreSpeedKmh then

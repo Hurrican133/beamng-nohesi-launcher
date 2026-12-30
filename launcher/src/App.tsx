@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { useAppStore } from './store/useAppStore';
+import { cleanupIPC, useAppStore } from './store/useAppStore';
 import { TitleBar } from './components/TitleBar';
 import { Sidebar } from './components/Sidebar';
 import { ToastContainer } from './components/ToastContainer';
@@ -16,6 +16,9 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     void init();
+    return () => {
+      cleanupIPC();
+    };
   }, [init]);
 
   const renderScreen = () => {

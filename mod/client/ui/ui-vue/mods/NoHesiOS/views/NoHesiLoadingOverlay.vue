@@ -91,9 +91,10 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from "vue"
+import { computed, onMounted, onUnmounted, ref, watch } from "vue"
 import { useBridge } from "@/bridge"
 import * as screenCover from "@/services/screenCover"
+import { nohesiOs } from "../shared/nohesiBridge.js"
 
 const COVER_CLASS = "nh-loading-cover"
 const COVER_STYLE_ID = "nohesi-loading-cover-style"
@@ -166,6 +167,8 @@ const tipIndex = ref(0)
 let tipIntervalId = null
 let fadeTimeoutId = null
 let coverReleaseTimeoutId = null
+let cancelFallbackTimerId = null
+let stopScreenCoverWatch = null
 let detectedUnitScale = false
 let loadSessionCount = 0
 
@@ -331,6 +334,13 @@ function clearCoverReleaseTimer() {
   }
 }
 
+function clearCancelFallbackTimer() {
+  if (cancelFallbackTimerId !== null) {
+    clearTimeout(cancelFallbackTimerId)
+    cancelFallbackTimerId = null
+  }
+}
+
 function stopTipTimer() {
   if (tipIntervalId !== null) {
     clearInterval(tipIntervalId)
@@ -405,6 +415,7 @@ function activateOverlay(nextInfobox = "") {
 function deactivateOverlay() {
   isActive.value = false
   stopTipTimer()
+  clearCancelFallbackTimer()
   cancelling.value = false
   infobox.value = ""
 
@@ -424,9 +435,20 @@ function deactivateOverlay() {
 }
 
 function onLoadingScreen(data) {
-  if (!data || typeof data !== "object") return
-  // Scope strictly to progress loading; let custom fade-to-black screens pass through untouched.
-  if (data.custom) return
+  if (!data || typeof data !== "object") {
+    if (isActive.value || isVisible.value) {
+      deactivateOverlay()
+    }
+    return
+  }
+  // Scope strictly to progress loading; let custom fade-to-black screens pass through untouched,
+  // but always deactivate our overlay first if it was active/visible to prevent permanent deadlock.
+  if (data.custom) {
+    if (isActive.value || isVisible.value) {
+      deactivateOverlay()
+    }
+    return
+  }
 
   if (data.active) {
     activateOverlay(data.infobox)
@@ -514,18 +536,47 @@ function onProgressUpdate(payload) {
 async function cancelMultiplayerJoin() {
   if (cancelling.value) return
   cancelling.value = true
+  clearCancelFallbackTimer()
+  cancelFallbackTimerId = setTimeout(() => {
+    cancelFallbackTimerId = null
+    cancelling.value = false
+  }, 4500)
+
+  let cancelled = false
   try {
-    await lua?.multiplayer_sessionManager?.cancelJoiningSession?.()
+    const res = await nohesiOs.cancelMultiplayerJoin()
+    if (res && typeof res === "object") {
+      cancelled = res.ok !== false
+    } else {
+      cancelled = res !== false && res !== undefined && res !== null
+    }
   } catch (err) {
-    console.warn("[NoHesiLoading] cancelJoiningSession failed:", err)
+    console.warn("[NoHesiLoading] nohesiOs.cancelMultiplayerJoin failed:", err)
+    try {
+      const fallbackFn = lua?.extensions?.multiplayer_sessionManager?.cancelJoiningSession
+      if (typeof fallbackFn === "function") {
+        const res = await fallbackFn()
+        cancelled = res !== false
+      }
+    } catch (fallbackErr) {
+      console.warn("[NoHesiLoading] cancelJoiningSession fallback failed:", fallbackErr)
+    }
+  }
+
+  if (!cancelled) {
+    clearCancelFallbackTimer()
     cancelling.value = false
   }
 }
 
+function getScreenCoverRef() {
+  const sc = screenCover?.default || screenCover
+  return sc?.loadingScreen || screenCover?.loadingScreen || null
+}
+
 function hydrateInitialState() {
   try {
-    const sc = screenCover?.default || screenCover
-    const ls = sc?.loadingScreen || screenCover?.loadingScreen
+    const ls = getScreenCoverRef()
     const state = ls && typeof ls === "object" && "value" in ls ? ls.value : ls
     const active = Boolean(state?.active)
     const isCustom = Boolean(state?.custom) ||
@@ -541,17 +592,45 @@ function hydrateInitialState() {
   }
 }
 
+function setupScreenCoverWatcher() {
+  try {
+    const ls = getScreenCoverRef()
+    if (!ls || typeof ls !== "object") return
+    stopScreenCoverWatch = watch(
+      () => ("value" in ls ? ls.value : ls),
+      (state) => {
+        if (!state || typeof state !== "object" || state.custom || !state.active) {
+          if (isActive.value || isVisible.value) {
+            deactivateOverlay()
+          }
+        } else if (state.active && !state.custom && !isActive.value) {
+          activateOverlay(state.infobox || "")
+        }
+      },
+      { deep: true }
+    )
+  } catch (err) {
+    // ignore non-reactive screenCover guard errors
+  }
+}
+
 onMounted(() => {
   ensureCoverStyleTag()
   events.on("LoadingScreen", onLoadingScreen)
   events.on("UpdateLoadingProgressV2", onProgressUpdate)
   hydrateInitialState()
+  setupScreenCoverWatcher()
 })
 
 onUnmounted(() => {
   stopTipTimer()
   clearFadeTimer()
   clearCoverReleaseTimer()
+  clearCancelFallbackTimer()
+  if (typeof stopScreenCoverWatch === "function") {
+    stopScreenCoverWatch()
+    stopScreenCoverWatch = null
+  }
   events.off("LoadingScreen", onLoadingScreen)
   events.off("UpdateLoadingProgressV2", onProgressUpdate)
   setBodyCover(false)

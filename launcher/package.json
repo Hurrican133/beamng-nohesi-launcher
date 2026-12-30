@@ -1,6 +1,6 @@
 {
   "name": "beamng-nohesi-launcher",
-  "version": "3.6.1",
+  "version": "3.7.0",
   "private": true,
   "nohesiUpdateRepo": "Hurrican133/beamng-nohesi-launcher",
   "nohesiShutokoUrl": "",
@@ -17,7 +17,7 @@
     "dist": "npm run build && electron-builder --win"
   },
   "dependencies": {
-    "adm-zip": "^0.5.16",
+    "adm-zip": "^0.7.2",
     "lucide-react": "^0.475.0",
     "zustand": "^5.0.3"
   },

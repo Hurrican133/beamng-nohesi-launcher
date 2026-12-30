@@ -3,6 +3,7 @@ import os from 'os';
 import path from 'path';
 import type {
   AppPaths,
+  GameplayPresetId,
   GfxBackend,
   LocalPerformanceSettings,
   NoHesiSettings,
@@ -10,6 +11,7 @@ import type {
   PersistedAppConfig,
   RecentServer,
   ServerConfig,
+  TrafficAiStyle,
 } from '../src/types/ipc';
 
 export const DEFAULT_PATHS: AppPaths = {
@@ -39,6 +41,10 @@ export const DEFAULT_NOHESI_SETTINGS: NoHesiSettings = {
   trafficSpeedKmh: 110,
   trafficRisk: 0.6,
   trafficAiMode: 'traffic',
+  trafficAiStyle: 'realistic',
+  modernTrafficFleet: true,
+  trafficSignalsAndLights: true,
+  trafficPoliceEnabled: false,
   minScoreSpeedKmh: 80,
   nearMissDistanceM: 2.6,
   closeCallDistanceM: 1.6,
@@ -52,6 +58,7 @@ export const DEFAULT_NOHESI_SETTINGS: NoHesiSettings = {
   starterVehicleModel: 'etkc',
   starterVehicleConfig: '',
   activeSpawnZoneId: 'default',
+  adminPlayers: [],
 };
 
 export const DEFAULT_LOCAL_PERFORMANCE: LocalPerformanceSettings = {
@@ -79,6 +86,249 @@ const VALID_GFX_BACKENDS: ReadonlySet<GfxBackend> = new Set([
   'vulkan',
   'dx11',
 ]);
+
+const VALID_TRAFFIC_AI_STYLES: ReadonlySet<TrafficAiStyle> = new Set([
+  'realistic',
+  'highway_flow',
+  'aggressive',
+]);
+
+const VALID_PRESET_IDS: ReadonlySet<GameplayPresetId | 'custom'> = new Set([
+  'chill_cruise',
+  'nohesi_classic',
+  'insane_traffic',
+  'wrong_way_chaos',
+  'custom',
+]);
+
+const AUTHKEY_ENC_PREFIX = 'enc:';
+const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F]/g;
+
+function getElectronModule(): typeof import('electron') | null {
+  try {
+    // Lazy require so pure helpers remain testable outside Electron runtime
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    return require('electron') as typeof import('electron');
+  } catch {
+    return null;
+  }
+}
+
+function clampNumber(raw: unknown, min: number, max: number, fallback: number): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+function clampInt(raw: unknown, min: number, max: number, fallback: number): number {
+  return Math.round(clampNumber(raw, min, max, fallback));
+}
+
+function clampFloat(
+  raw: unknown,
+  min: number,
+  max: number,
+  fallback: number,
+  decimals = 2
+): number {
+  const factor = Math.pow(10, decimals);
+  return Math.round(clampNumber(raw, min, max, fallback) * factor) / factor;
+}
+
+export function sanitizeLocalPath(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.replace(CONTROL_CHARS_RE, '').trim();
+  if (!trimmed) return '';
+  // Reject UNC network paths (\\server\share, //server/share, \\?\UNC\...)
+  if (/^\\\\/.test(trimmed) || /^\/\//.test(trimmed) || /^\\\\\?\\UNC\\/i.test(trimmed)) {
+    return '';
+  }
+  return trimmed;
+}
+
+export function sanitizeStarterVehicleModel(raw: unknown, fallback = 'etkc'): string {
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = raw.trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+  return cleaned || fallback;
+}
+
+export function sanitizeAdminPlayers(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const cleaned = item.replace(CONTROL_CHARS_RE, '').trim().slice(0, 48);
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(cleaned);
+    if (result.length >= 16) break;
+  }
+  return result;
+}
+
+export function normalizeNoHesiSettings(
+  raw?: Partial<NoHesiSettings> | null,
+  fallback: NoHesiSettings = DEFAULT_NOHESI_SETTINGS
+): NoHesiSettings {
+  const base = fallback || DEFAULT_NOHESI_SETTINGS;
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ...base,
+      adminPlayers: [...(base.adminPlayers || [])],
+    };
+  }
+
+  const presetId: GameplayPresetId | 'custom' =
+    typeof raw.presetId === 'string' && VALID_PRESET_IDS.has(raw.presetId as GameplayPresetId | 'custom')
+      ? (raw.presetId as GameplayPresetId | 'custom')
+      : (base.presetId ?? 'nohesi_classic');
+
+  const mapId =
+    typeof raw.mapId === 'string'
+      ? raw.mapId.replace(CONTROL_CHARS_RE, '').trim().slice(0, 128) || base.mapId
+      : base.mapId;
+
+  const customMapPath =
+    typeof raw.customMapPath === 'string'
+      ? raw.customMapPath.replace(CONTROL_CHARS_RE, '').trim().slice(0, 260)
+      : base.customMapPath;
+
+  const trafficCount = clampInt(raw.trafficCount, 0, 25, base.trafficCount);
+  const trafficSpeedKmh = clampInt(raw.trafficSpeedKmh, 40, 220, base.trafficSpeedKmh);
+  const trafficRisk = clampFloat(raw.trafficRisk, 0.1, 1.0, base.trafficRisk, 2);
+  const trafficAiMode: 'traffic' | 'random' =
+    raw.trafficAiMode === 'random' || raw.trafficAiMode === 'traffic'
+      ? raw.trafficAiMode
+      : base.trafficAiMode;
+  const trafficAiStyle: TrafficAiStyle =
+    typeof raw.trafficAiStyle === 'string' &&
+    VALID_TRAFFIC_AI_STYLES.has(raw.trafficAiStyle as TrafficAiStyle)
+      ? (raw.trafficAiStyle as TrafficAiStyle)
+      : base.trafficAiStyle;
+
+  const minScoreSpeedKmh = clampInt(raw.minScoreSpeedKmh, 40, 200, base.minScoreSpeedKmh);
+  const nearMissDistanceM = clampFloat(raw.nearMissDistanceM, 1.5, 8.0, base.nearMissDistanceM, 2);
+  const closeCallDistanceM = clampFloat(
+    raw.closeCallDistanceM,
+    0.8,
+    nearMissDistanceM,
+    Math.min(base.closeCallDistanceM, nearMissDistanceM),
+    2
+  );
+  const multiplierDecaySec = clampFloat(
+    raw.multiplierDecaySec,
+    1.5,
+    15.0,
+    base.multiplierDecaySec,
+    2
+  );
+
+  const starterVehicleModel = sanitizeStarterVehicleModel(
+    raw.starterVehicleModel,
+    base.starterVehicleModel || 'etkc'
+  );
+  const starterVehicleConfig =
+    typeof raw.starterVehicleConfig === 'string'
+      ? raw.starterVehicleConfig.replace(CONTROL_CHARS_RE, '').trim().slice(0, 128)
+      : base.starterVehicleConfig;
+  const activeSpawnZoneId =
+    typeof raw.activeSpawnZoneId === 'string'
+      ? raw.activeSpawnZoneId.replace(CONTROL_CHARS_RE, '').trim().slice(0, 64) || 'default'
+      : base.activeSpawnZoneId || 'default';
+
+  const adminPlayers =
+    raw.adminPlayers !== undefined
+      ? sanitizeAdminPlayers(raw.adminPlayers)
+      : sanitizeAdminPlayers(base.adminPlayers);
+
+  return {
+    presetId,
+    mapId,
+    customMapPath,
+    trafficCount,
+    trafficSpeedKmh,
+    trafficRisk,
+    trafficAiMode,
+    trafficAiStyle,
+    modernTrafficFleet:
+      typeof raw.modernTrafficFleet === 'boolean'
+        ? raw.modernTrafficFleet
+        : base.modernTrafficFleet,
+    trafficSignalsAndLights:
+      typeof raw.trafficSignalsAndLights === 'boolean'
+        ? raw.trafficSignalsAndLights
+        : base.trafficSignalsAndLights,
+    trafficPoliceEnabled:
+      typeof raw.trafficPoliceEnabled === 'boolean'
+        ? raw.trafficPoliceEnabled
+        : base.trafficPoliceEnabled,
+    minScoreSpeedKmh,
+    nearMissDistanceM,
+    closeCallDistanceM,
+    multiplierDecaySec,
+    crashResetsCombo:
+      typeof raw.crashResetsCombo === 'boolean' ? raw.crashResetsCombo : base.crashResetsCombo,
+    autoSpawnTraffic:
+      typeof raw.autoSpawnTraffic === 'boolean' ? raw.autoSpawnTraffic : base.autoSpawnTraffic,
+    smartTrafficVariance:
+      typeof raw.smartTrafficVariance === 'boolean'
+        ? raw.smartTrafficVariance
+        : base.smartTrafficVariance,
+    smartTrafficRecycle:
+      typeof raw.smartTrafficRecycle === 'boolean'
+        ? raw.smartTrafficRecycle
+        : base.smartTrafficRecycle,
+    simpleTrafficVehicles:
+      typeof raw.simpleTrafficVehicles === 'boolean'
+        ? raw.simpleTrafficVehicles
+        : base.simpleTrafficVehicles,
+    starterVehicleEnabled:
+      typeof raw.starterVehicleEnabled === 'boolean'
+        ? raw.starterVehicleEnabled
+        : base.starterVehicleEnabled,
+    starterVehicleModel,
+    starterVehicleConfig,
+    activeSpawnZoneId,
+    adminPlayers,
+  };
+}
+
+function encryptAuthKeyForDisk(plaintext: string): string {
+  const key = typeof plaintext === 'string' ? plaintext : '';
+  if (!key) return '';
+  if (key.startsWith(AUTHKEY_ENC_PREFIX)) return key;
+
+  try {
+    const electron = getElectronModule();
+    if (electron?.safeStorage?.isEncryptionAvailable?.()) {
+      const encrypted = electron.safeStorage.encryptString(key);
+      return `${AUTHKEY_ENC_PREFIX}${encrypted.toString('base64')}`;
+    }
+  } catch {
+    // Fall back to plaintext when Electron safeStorage is unavailable
+  }
+  return key;
+}
+
+function decryptAuthKeyFromDisk(stored: unknown): string {
+  if (typeof stored !== 'string' || !stored) return '';
+  if (stored.startsWith(AUTHKEY_ENC_PREFIX)) {
+    try {
+      const electron = getElectronModule();
+      if (electron?.safeStorage?.isEncryptionAvailable?.()) {
+        const buf = Buffer.from(stored.slice(AUTHKEY_ENC_PREFIX.length), 'base64');
+        return electron.safeStorage.decryptString(buf);
+      }
+    } catch {
+      return '';
+    }
+    return '';
+  }
+  return stored;
+}
 
 export function normalizeLocalPerformance(
   raw?: Partial<LocalPerformanceSettings> | null
@@ -151,7 +401,10 @@ export function createDefaultConfig(): PersistedAppConfig {
   return {
     paths: { ...DEFAULT_PATHS },
     serverConfig: { ...DEFAULT_SERVER_CONFIG },
-    nohesiSettings: { ...DEFAULT_NOHESI_SETTINGS },
+    nohesiSettings: {
+      ...DEFAULT_NOHESI_SETTINGS,
+      adminPlayers: [],
+    },
     localPerformance: { ...DEFAULT_LOCAL_PERFORMANCE },
     recentServers: [],
     lastModSyncAt: undefined,
@@ -180,15 +433,13 @@ export function resolveMapPathFromSettings(settings: NoHesiSettings, fallbackMap
 
 function getConfigFilePath(): string {
   let userDataDir = '';
-  try {
-    // Lazy require so pure helpers remain testable outside Electron runtime
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const electron = require('electron') as typeof import('electron');
-    if (electron?.app?.getPath) {
+  const electron = getElectronModule();
+  if (electron?.app?.getPath) {
+    try {
       userDataDir = electron.app.getPath('userData');
+    } catch {
+      userDataDir = '';
     }
-  } catch {
-    userDataDir = '';
   }
 
   if (!userDataDir) {
@@ -203,23 +454,53 @@ function mergeConfig(raw: Partial<PersistedAppConfig> | null | undefined): Persi
     return defaults;
   }
 
-  const mergedNoHesi: NoHesiSettings = {
-    ...defaults.nohesiSettings,
-    ...(raw.nohesiSettings || {}),
-  };
+  const mergedNoHesi: NoHesiSettings = normalizeNoHesiSettings(
+    raw.nohesiSettings,
+    defaults.nohesiSettings
+  );
 
   const mergedLocalPerf: LocalPerformanceSettings = normalizeLocalPerformance(
     raw.localPerformance
   );
 
+  const rawServer: Partial<ServerConfig> =
+    raw.serverConfig && typeof raw.serverConfig === 'object' ? raw.serverConfig : {};
   const mergedServer: ServerConfig = {
     ...defaults.serverConfig,
-    ...(raw.serverConfig || {}),
+    ...rawServer,
+    name:
+      typeof rawServer.name === 'string'
+        ? rawServer.name.replace(CONTROL_CHARS_RE, '')
+        : defaults.serverConfig.name,
+    description:
+      typeof rawServer.description === 'string'
+        ? rawServer.description.replace(CONTROL_CHARS_RE, '')
+        : defaults.serverConfig.description,
+    authKey:
+      typeof rawServer.authKey === 'string'
+        ? rawServer.authKey.replace(CONTROL_CHARS_RE, '').trim()
+        : defaults.serverConfig.authKey,
+    map:
+      typeof rawServer.map === 'string'
+        ? rawServer.map.replace(CONTROL_CHARS_RE, '').trim() || defaults.serverConfig.map
+        : defaults.serverConfig.map,
+    port: clampInt(rawServer.port, 1024, 65535, defaults.serverConfig.port),
+    maxPlayers: clampInt(rawServer.maxPlayers, 1, 100, defaults.serverConfig.maxPlayers),
+    maxCars: clampInt(rawServer.maxCars, 1, 200, defaults.serverConfig.maxCars),
+    isPrivate:
+      typeof rawServer.isPrivate === 'boolean'
+        ? rawServer.isPrivate
+        : defaults.serverConfig.isPrivate,
+    debug:
+      typeof rawServer.debug === 'boolean' ? rawServer.debug : defaults.serverConfig.debug,
   };
 
+  const rawPaths = raw.paths && typeof raw.paths === 'object' ? raw.paths : {};
   const mergedPaths: AppPaths = {
-    ...defaults.paths,
-    ...(raw.paths || {}),
+    beamngInstallDir: sanitizeLocalPath((rawPaths as Partial<AppPaths>).beamngInstallDir),
+    beamngUserDir: sanitizeLocalPath((rawPaths as Partial<AppPaths>).beamngUserDir),
+    beammpLauncherExe: sanitizeLocalPath((rawPaths as Partial<AppPaths>).beammpLauncherExe),
+    beammpServerExe: sanitizeLocalPath((rawPaths as Partial<AppPaths>).beammpServerExe),
   };
 
   const recentServers: RecentServer[] = Array.isArray(raw.recentServers)
@@ -264,7 +545,34 @@ export class ConfigStore {
       if (fs.existsSync(this.filePath)) {
         const content = fs.readFileSync(this.filePath, 'utf-8');
         const parsed = JSON.parse(content) as Partial<PersistedAppConfig>;
+        const rawStoredAuthKey =
+          parsed?.serverConfig && typeof parsed.serverConfig.authKey === 'string'
+            ? parsed.serverConfig.authKey
+            : '';
+        if (parsed?.serverConfig && rawStoredAuthKey) {
+          parsed.serverConfig = {
+            ...parsed.serverConfig,
+            authKey: decryptAuthKeyFromDisk(rawStoredAuthKey),
+          };
+        }
         this.cache = mergeConfig(parsed);
+
+        // Silently migrate legacy plaintext authKey on disk to safeStorage when available
+        if (
+          rawStoredAuthKey &&
+          !rawStoredAuthKey.startsWith(AUTHKEY_ENC_PREFIX) &&
+          this.cache.serverConfig.authKey
+        ) {
+          try {
+            const electron = getElectronModule();
+            if (electron?.safeStorage?.isEncryptionAvailable?.()) {
+              this.writeConfigToDisk(this.cache);
+            }
+          } catch {
+            // Non-fatal; will encrypt on next save
+          }
+        }
+
         return this.cache;
       }
     } catch {
@@ -275,61 +583,69 @@ export class ConfigStore {
     return this.cache;
   }
 
-  public save(config: PersistedAppConfig): PersistedAppConfig {
-    const normalized = mergeConfig(config);
-    this.cache = normalized;
+  private writeConfigToDisk(normalized: PersistedAppConfig): void {
+    const diskPayload: PersistedAppConfig = {
+      ...normalized,
+      serverConfig: {
+        ...normalized.serverConfig,
+        authKey: encryptAuthKeyForDisk(normalized.serverConfig.authKey),
+      },
+    };
+    const serialized = JSON.stringify(diskPayload, null, 2) + '\n';
     try {
       const dir = path.dirname(this.filePath);
       fs.mkdirSync(dir, { recursive: true });
       const tmpPath = `${this.filePath}.tmp`;
-      fs.writeFileSync(tmpPath, JSON.stringify(normalized, null, 2) + '\n', 'utf-8');
+      fs.writeFileSync(tmpPath, serialized, 'utf-8');
       fs.renameSync(tmpPath, this.filePath);
     } catch {
       try {
-        fs.writeFileSync(this.filePath, JSON.stringify(normalized, null, 2) + '\n', 'utf-8');
+        fs.writeFileSync(this.filePath, serialized, 'utf-8');
       } catch {
         // Ignore write error in restricted environments; in-memory cache remains updated
       }
     }
+  }
+
+  public save(config: PersistedAppConfig): PersistedAppConfig {
+    const normalized = mergeConfig(config);
+    this.cache = normalized;
+    this.writeConfigToDisk(normalized);
     return normalized;
   }
 
   public savePaths(paths: AppPaths): PersistedAppConfig {
     const current = this.get();
+    const safeInput = paths && typeof paths === 'object' ? paths : ({} as Partial<AppPaths>);
     return this.save({
       ...current,
       paths: {
-        beamngInstallDir: (paths.beamngInstallDir || '').trim(),
-        beamngUserDir: (paths.beamngUserDir || '').trim(),
-        beammpLauncherExe: (paths.beammpLauncherExe || '').trim(),
-        beammpServerExe: (paths.beammpServerExe || '').trim(),
+        beamngInstallDir: sanitizeLocalPath(safeInput.beamngInstallDir),
+        beamngUserDir: sanitizeLocalPath(safeInput.beamngUserDir),
+        beammpLauncherExe: sanitizeLocalPath(safeInput.beammpLauncherExe),
+        beammpServerExe: sanitizeLocalPath(safeInput.beammpServerExe),
       },
     });
   }
 
   public saveServerConfig(cfg: ServerConfig): PersistedAppConfig {
     const current = this.get();
+    const safeInput = cfg && typeof cfg === 'object' ? cfg : ({} as Partial<ServerConfig>);
     return this.save({
       ...current,
       serverConfig: {
         ...current.serverConfig,
-        ...cfg,
-        port: Math.max(1024, Math.min(65535, Math.round(Number(cfg.port) || 30814))),
-        maxPlayers: Math.max(1, Math.min(100, Math.round(Number(cfg.maxPlayers) || 10))),
-        maxCars: Math.max(1, Math.min(200, Math.round(Number(cfg.maxCars) || 20))),
+        ...safeInput,
+        port: clampInt(safeInput.port, 1024, 65535, current.serverConfig.port || 30814),
+        maxPlayers: clampInt(safeInput.maxPlayers, 1, 100, current.serverConfig.maxPlayers || 10),
+        maxCars: clampInt(safeInput.maxCars, 1, 200, current.serverConfig.maxCars || 20),
       },
     });
   }
 
   public saveNoHesiSettings(settings: NoHesiSettings): PersistedAppConfig {
     const current = this.get();
-    const nextSettings: NoHesiSettings = {
-      ...current.nohesiSettings,
-      ...settings,
-      starterVehicleModel: (settings.starterVehicleModel ?? current.nohesiSettings.starterVehicleModel ?? 'etkc').trim() || 'etkc',
-      starterVehicleConfig: (settings.starterVehicleConfig ?? current.nohesiSettings.starterVehicleConfig ?? '').trim(),
-      activeSpawnZoneId: (settings.activeSpawnZoneId ?? current.nohesiSettings.activeSpawnZoneId ?? 'default').trim() || 'default',
-    };
+    const nextSettings = normalizeNoHesiSettings(settings, current.nohesiSettings);
     const resolvedMap = resolveMapPathFromSettings(nextSettings, current.serverConfig.map);
     return this.save({
       ...current,

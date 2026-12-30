@@ -370,6 +370,7 @@
         "Starting up secondary UI": "A finalizar arranque da interface...",
       };
       function attachTranslator() {
+        const bootEl = document.getElementById("ui-boot");
         const el = document.querySelector("[data-boot-text]");
         if (!el) return;
         const apply = () => {
@@ -381,8 +382,28 @@
         };
         apply();
         if (typeof MutationObserver === "function") {
-          const obs = new MutationObserver(apply);
-          obs.observe(el, { childList: true, characterData: true, subtree: true });
+          let textObs = null;
+          let bootObs = null;
+          let cleanupTimer = null;
+          const cleanup = () => {
+            if (textObs) { textObs.disconnect(); textObs = null; }
+            if (bootObs) { bootObs.disconnect(); bootObs = null; }
+            if (cleanupTimer !== null) { clearTimeout(cleanupTimer); cleanupTimer = null; }
+          };
+          if (bootEl && bootEl.classList.contains("ui-boot-fade-out")) {
+            return;
+          }
+          textObs = new MutationObserver(apply);
+          textObs.observe(el, { childList: true, characterData: true, subtree: true });
+          if (bootEl) {
+            bootObs = new MutationObserver(() => {
+              if (!bootEl.isConnected || bootEl.classList.contains("ui-boot-fade-out")) {
+                cleanup();
+              }
+            });
+            bootObs.observe(bootEl, { attributes: true, attributeFilter: ["class"] });
+          }
+          cleanupTimer = setTimeout(cleanup, 30000);
         }
       }
       if (document.readyState === "loading") {

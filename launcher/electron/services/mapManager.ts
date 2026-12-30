@@ -17,11 +17,13 @@ import type {
 export const SHUTOKO_OFFICIAL_URL =
   'https://www.beamng.com/threads/tokyos-shuto-expressway-metropolitan-expressway.61259/';
 
-const LEVEL_INFO_REGEX = /^levels\/([^/]+)\/info\.json$/i;
+const LEVEL_INFO_REGEX = /^levels\/([A-Za-z0-9_-]+)\/info\.json$/i;
 const SHUTOKO_REGEX = /shuto|shutoko|c1|tokyo|wangan|srp/i;
 const ADM_ZIP_MAX_BYTES = 128 * 1024 * 1024; // 128 MB threshold before switching to streaming CD reader
 const MAX_CENTRAL_DIR_BYTES = 64 * 1024 * 1024;
 const MAX_INFO_JSON_BYTES = 16 * 1024 * 1024;
+const MAX_JSON_RESPONSE_BYTES = 2 * 1024 * 1024;
+const MAX_MAP_DOWNLOAD_BYTES = 3 * 1024 * 1024 * 1024; // 3 GB cap
 const MIN_SHUTOKO_ZIP_BYTES = 100 * 1024; // 100 KB
 const MAX_NON_MATCHING_ZIPS = 10;
 const USER_AGENT = 'BeamNG-NoHesi-Launcher';
@@ -344,11 +346,16 @@ export function extractLevelInfoStreaming(zipPath: string): ExtractedLevelInfo |
         }
 
         if (
+          !Number.isFinite(uncompressedSize) ||
+          !Number.isFinite(compressedSize) ||
+          uncompressedSize < 0 ||
+          compressedSize < 0 ||
+          uncompressedSize > MAX_INFO_JSON_BYTES ||
           compressedSize > MAX_INFO_JSON_BYTES ||
           localHeaderOffset < 0 ||
           localHeaderOffset + 30 > fileSize
         ) {
-          return { id: match[1], infoText: '' };
+          return null;
         }
 
         const locBuf = readExact(fd, 30, localHeaderOffset);
@@ -366,9 +373,22 @@ export function extractLevelInfoStreaming(zipPath: string): ExtractedLevelInfo |
         const rawData = readExact(fd, compressedSize, dataOffset);
         let infoText = '';
         if (compressionMethod === 0) {
+          if (rawData.length > MAX_INFO_JSON_BYTES) {
+            return null;
+          }
           infoText = rawData.toString('utf-8');
         } else if (compressionMethod === 8) {
-          infoText = zlib.inflateRawSync(rawData).toString('utf-8');
+          try {
+            infoText = zlib
+              .inflateRawSync(rawData, { maxOutputLength: MAX_INFO_JSON_BYTES })
+              .toString('utf-8');
+          } catch (err) {
+            const code = (err as NodeJS.ErrnoException)?.code;
+            if (code === 'ERR_BUFFER_TOO_LARGE') {
+              return null;
+            }
+            infoText = '';
+          }
         }
 
         return { id: match[1], infoText };
@@ -392,10 +412,44 @@ function extractLevelInfoWithAdmZip(zipPath: string): ExtractedLevelInfo | null 
     const normalized = normalizeZipEntryName(entry.entryName);
     const match = normalized.match(LEVEL_INFO_REGEX);
     if (match?.[1]) {
+      const uncompressedSize = entry.header?.size ?? 0;
+      const compressedSize = entry.header?.compressedSize ?? 0;
+      if (
+        !Number.isFinite(uncompressedSize) ||
+        !Number.isFinite(compressedSize) ||
+        uncompressedSize < 0 ||
+        compressedSize < 0 ||
+        uncompressedSize > MAX_INFO_JSON_BYTES ||
+        compressedSize > MAX_INFO_JSON_BYTES
+      ) {
+        return null;
+      }
+
       let infoText = '';
       try {
-        infoText = entry.getData().toString('utf-8');
-      } catch {
+        const rawData = entry.getCompressedData();
+        const method = entry.header?.method ?? 0;
+        if (method === 0) {
+          if (rawData.length > MAX_INFO_JSON_BYTES) {
+            return null;
+          }
+          infoText = rawData.toString('utf-8');
+        } else if (method === 8) {
+          infoText = zlib
+            .inflateRawSync(rawData, { maxOutputLength: MAX_INFO_JSON_BYTES })
+            .toString('utf-8');
+        } else {
+          const data = entry.getData();
+          if (data.length > MAX_INFO_JSON_BYTES) {
+            return null;
+          }
+          infoText = data.toString('utf-8');
+        }
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code === 'ERR_BUFFER_TOO_LARGE') {
+          return null;
+        }
         infoText = '';
       }
       return { id: match[1], infoText };
@@ -652,10 +706,81 @@ function invalidateCacheForPath(filePath: string): void {
 }
 
 /**
+ * Removes stale or timestamped `.zip` copies in `<ServerDir>/Resources/Client` and
+ * `<BeamNGUserDir>/mods` that contain the same map `id` (excluding `keepFileName`
+ * and `nohesi.zip`). Prevents multi-GB duplicate map accumulation on reinstalls.
+ */
+export function removeStaleMapCopiesForId(
+  mapId: string,
+  keepFileName: string,
+  paths: AppPaths
+): number {
+  const cleanId = String(mapId ?? '').trim().toLowerCase();
+  if (!cleanId) return 0;
+  const keepLower = path.basename(String(keepFileName ?? '')).toLowerCase();
+
+  const targetDirs: string[] = [];
+  const serverExe = (paths?.beammpServerExe || '').trim();
+  if (serverExe) {
+    targetDirs.push(path.join(path.dirname(serverExe), 'Resources', 'Client'));
+  }
+  const userDir = (paths?.beamngUserDir || '').trim();
+  if (userDir) {
+    targetDirs.push(path.join(userDir, 'mods'));
+  }
+
+  let removedCount = 0;
+  for (const dirPath of targetDirs) {
+    let entries: fs.Dirent[];
+    try {
+      if (!fs.existsSync(dirPath) || !fs.statSync(dirPath).isDirectory()) {
+        continue;
+      }
+      entries = fs.readdirSync(dirPath, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const lowerName = entry.name.toLowerCase();
+      if (!lowerName.endsWith('.zip')) continue;
+      if (lowerName === 'nohesi.zip') continue;
+      if (keepLower && lowerName === keepLower) continue;
+
+      const fullPath = path.join(dirPath, entry.name);
+      const inspected = inspectZipCached(fullPath);
+      if (inspected && inspected.id.toLowerCase() === cleanId) {
+        try {
+          fs.unlinkSync(fullPath);
+          invalidateCacheForPath(fullPath);
+          removedCount += 1;
+        } catch {
+          // Best-effort cleanup; ignore locked files
+        }
+      }
+    }
+  }
+
+  return removedCount;
+}
+
+/**
  * Validates a map `.zip` via `inspectMapZip` and copies it into both
  * `<ServerDir>/Resources/Client/<basename>` and `<BeamNGUserDir>/mods/<basename>`.
  */
 export function importMapZip(zipPath: string, paths: AppPaths): ImportMapResult {
+  const candidateBase = path.basename((zipPath || '').trim()).toLowerCase();
+  if (candidateBase === 'nohesi.zip') {
+    return {
+      ok: false,
+      copiedTargets: [],
+      warnings: [],
+      error:
+        'O ficheiro NoHesi.zip é reservado ao mod principal e não pode ser importado como mapa.',
+    };
+  }
+
   const inspected = inspectMapZip(zipPath);
   if (!inspected.ok || !inspected.map) {
     return {
@@ -1115,7 +1240,13 @@ function fetchHttpsJson<T>(
 
         if (status >= 300 && status < 400 && res.headers.location) {
           res.resume();
-          const nextUrl = new URL(res.headers.location, urlStr).toString();
+          let nextUrl: string;
+          try {
+            nextUrl = new URL(res.headers.location, urlStr).toString();
+          } catch {
+            finishResolve(null);
+            return;
+          }
           signal.removeEventListener('abort', onAbort);
           onRequest?.(null);
           fetchHttpsJson<T>(nextUrl, timeoutMs, signal, onRequest, redirectDepth + 1).then(
@@ -1132,7 +1263,25 @@ function fetchHttpsJson<T>(
         }
 
         const chunks: Buffer[] = [];
-        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        let totalBytes = 0;
+        res.on('data', (chunk: Buffer) => {
+          if (settled) return;
+          totalBytes += chunk.length;
+          if (totalBytes > MAX_JSON_RESPONSE_BYTES) {
+            res.destroy();
+            req.destroy();
+            finishResolve(null);
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on('aborted', () => {
+          if (signal.aborted) {
+            finishReject(new DownloadCancelledError());
+          } else {
+            finishResolve(null);
+          }
+        });
         res.on('end', () => {
           try {
             const parsedJson = JSON.parse(Buffer.concat(chunks).toString('utf-8')) as T;
@@ -1306,12 +1455,22 @@ function downloadHttpsZipWithRedirects(
         const expectedBytes = Number.isFinite(headerLen) && headerLen > 0 ? headerLen : 0;
         const totalBytes = expectedBytes > 0 ? expectedBytes : fallbackTotalBytes;
 
+        if (expectedBytes > MAX_MAP_DOWNLOAD_BYTES) {
+          res.resume();
+          fail(new Error('O ficheiro de mapa excede o limite máximo permitido (3 GB).'));
+          return;
+        }
+
         let downloadedBytes = 0;
         fileStream = fs.createWriteStream(tmpDestPath);
 
         res.on('data', (chunk: Buffer) => {
           if (settled) return;
           downloadedBytes += chunk.length;
+          if (downloadedBytes > MAX_MAP_DOWNLOAD_BYTES) {
+            fail(new Error('O ficheiro de mapa excede o limite máximo permitido (3 GB).'));
+            return;
+          }
           onProgress(downloadedBytes, totalBytes);
         });
 

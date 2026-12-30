@@ -3,7 +3,6 @@ import { useBridge } from "@/bridge"
 import {
   ROUTE_SOURCE_ID,
   NOHESI_MAIN_ROUTE,
-  NOHESI_OPTIONS_ROUTE,
 } from "./shared/constants.js"
 import { nohesiOs } from "./shared/nohesiBridge.js"
 import { installNoHesiGlobalTheme, uninstallNoHesiGlobalTheme } from "./shared/nohesiTheme.js"
@@ -180,8 +179,8 @@ async function maybeInterceptOptions(routeName) {
   try {
     const shouldIntercept = await nohesiOs.shouldInterceptVanillaOptions()
     if (!shouldIntercept) return false
-    const navRes = await lua.extensions.ui_router.navigate(NOHESI_OPTIONS_ROUTE, {})
-    return navRes?.result !== false
+    const navRes = await nohesiOs.openOptions()
+    return navRes !== false && navRes?.result !== false
   } catch (err) {
     return false
   } finally {
@@ -234,6 +233,7 @@ export async function onLoad() {
 
   const routeResult = await registerRoutes()
   if (!routeResult?.success) {
+    uninstallNoHesiGlobalTheme()
     unmountLoadingOverlay()
     return
   }

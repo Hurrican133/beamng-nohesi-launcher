@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Car,
   Check,
@@ -70,6 +70,25 @@ const SETTINGS_TABS: SettingsTabDef[] = [
   { id: 'maps', label: 'Mapas & Carro', Icon: Map },
   { id: 'server', label: 'Servidor BeamMP', Icon: Server },
 ];
+
+function parseAdminPlayersInput(raw: string): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const part of raw.split(/[,;\n]+/)) {
+    const cleaned = part.trim().slice(0, 48);
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(cleaned);
+    if (result.length >= 16) break;
+  }
+  return result;
+}
+
+function formatAdminPlayersInput(list?: string[]): string {
+  return Array.isArray(list) ? list.join(', ') : '';
+}
 
 function formatDownloadedMb(downloadedBytes: number, totalBytes: number): string {
   const dlMb = downloadedBytes / (1024 * 1024);
@@ -167,7 +186,24 @@ export const SettingsScreen: React.FC = () => {
   const [serverDraft, setServerDraft] = useState<ServerConfig>(config.serverConfig);
   const [perfDraft, setPerfDraft] = useState<LocalPerformanceSettings>(config.localPerformance);
   const [shutokoUrlDraft, setShutokoUrlDraft] = useState<string>(config.shutokoDownloadUrl || '');
+  const [adminPlayersText, setAdminPlayersText] = useState<string>(() =>
+    formatAdminPlayersInput(config.nohesiSettings.adminPlayers)
+  );
   const [showAuthKey, setShowAuthKey] = useState(false);
+
+  const lastSyncedNohesiRef = useRef<string>(JSON.stringify(config.nohesiSettings));
+  const lastSyncedServerRef = useRef<string>(JSON.stringify(config.serverConfig));
+  const lastSyncedPerfRef = useRef<string>(JSON.stringify(config.localPerformance));
+  const lastSyncedShutokoUrlRef = useRef<string>(config.shutokoDownloadUrl || '');
+
+  const nohesiDraftRef = useRef(nohesiDraft);
+  nohesiDraftRef.current = nohesiDraft;
+  const serverDraftRef = useRef(serverDraft);
+  serverDraftRef.current = serverDraft;
+  const perfDraftRef = useRef(perfDraft);
+  perfDraftRef.current = perfDraft;
+  const shutokoUrlDraftRef = useRef(shutokoUrlDraft);
+  shutokoUrlDraftRef.current = shutokoUrlDraft;
 
   const [hardwareInfo, setHardwareInfo] = useState<HardwareInfo | null>(null);
   const [loadingHardware, setLoadingHardware] = useState(false);
@@ -200,16 +236,44 @@ export const SettingsScreen: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    setNohesiDraft(config.nohesiSettings);
-    setServerDraft(config.serverConfig);
-  }, [config.nohesiSettings, config.serverConfig]);
+    const serialized = JSON.stringify(config.nohesiSettings);
+    if (serialized === lastSyncedNohesiRef.current) return;
+    const isDraftDirty = JSON.stringify(nohesiDraftRef.current) !== lastSyncedNohesiRef.current;
+    lastSyncedNohesiRef.current = serialized;
+    if (!isDraftDirty) {
+      setNohesiDraft(config.nohesiSettings);
+      setAdminPlayersText(formatAdminPlayersInput(config.nohesiSettings.adminPlayers));
+    }
+  }, [config.nohesiSettings]);
 
   useEffect(() => {
-    setPerfDraft(config.localPerformance);
+    const serialized = JSON.stringify(config.serverConfig);
+    if (serialized === lastSyncedServerRef.current) return;
+    const isDraftDirty = JSON.stringify(serverDraftRef.current) !== lastSyncedServerRef.current;
+    lastSyncedServerRef.current = serialized;
+    if (!isDraftDirty) {
+      setServerDraft(config.serverConfig);
+    }
+  }, [config.serverConfig]);
+
+  useEffect(() => {
+    const serialized = JSON.stringify(config.localPerformance);
+    if (serialized === lastSyncedPerfRef.current) return;
+    const isDraftDirty = JSON.stringify(perfDraftRef.current) !== lastSyncedPerfRef.current;
+    lastSyncedPerfRef.current = serialized;
+    if (!isDraftDirty) {
+      setPerfDraft(config.localPerformance);
+    }
   }, [config.localPerformance]);
 
   useEffect(() => {
-    setShutokoUrlDraft(config.shutokoDownloadUrl || '');
+    const nextUrl = config.shutokoDownloadUrl || '';
+    if (nextUrl === lastSyncedShutokoUrlRef.current) return;
+    const isDraftDirty = shutokoUrlDraftRef.current !== lastSyncedShutokoUrlRef.current;
+    lastSyncedShutokoUrlRef.current = nextUrl;
+    if (!isDraftDirty) {
+      setShutokoUrlDraft(nextUrl);
+    }
   }, [config.shutokoDownloadUrl]);
 
   const isShutokoBusy =
@@ -230,7 +294,12 @@ export const SettingsScreen: React.FC = () => {
 
   const handleSaveShutokoUrl = async (e: React.FormEvent) => {
     e.preventDefault();
-    await saveShutokoDownloadUrl(shutokoUrlDraft);
+    const res = await saveShutokoDownloadUrl(shutokoUrlDraft);
+    if (res.ok) {
+      const latestUrl = useAppStore.getState().config.shutokoDownloadUrl || '';
+      lastSyncedShutokoUrlRef.current = latestUrl;
+      setShutokoUrlDraft(latestUrl);
+    }
   };
 
   const draftPresetId = useMemo(() => detectActivePreset(nohesiDraft), [nohesiDraft]);
@@ -293,7 +362,12 @@ export const SettingsScreen: React.FC = () => {
       useVulkan: nextUseVulkan,
     };
     setPerfDraft(next);
-    await saveLocalPerformance(next);
+    const ok = await saveLocalPerformance(next);
+    if (ok) {
+      const latestPerf = useAppStore.getState().config.localPerformance;
+      lastSyncedPerfRef.current = JSON.stringify(latestPerf);
+      setPerfDraft(latestPerf);
+    }
   };
 
   const handleApplyPreLaunchNow = async () => {
@@ -404,9 +478,13 @@ export const SettingsScreen: React.FC = () => {
   };
 
   const handleReset = () => {
+    lastSyncedNohesiRef.current = JSON.stringify(config.nohesiSettings);
+    lastSyncedServerRef.current = JSON.stringify(config.serverConfig);
+    lastSyncedPerfRef.current = JSON.stringify(config.localPerformance);
     setNohesiDraft(config.nohesiSettings);
     setServerDraft(config.serverConfig);
     setPerfDraft(config.localPerformance);
+    setAdminPlayersText(formatAdminPlayersInput(config.nohesiSettings.adminPlayers));
   };
 
   const handleSave = async (syncAfter: boolean) => {
@@ -421,6 +499,7 @@ export const SettingsScreen: React.FC = () => {
       starterVehicleModel: nohesiDraft.starterVehicleModel.trim() || 'etkc',
       starterVehicleConfig: nohesiDraft.starterVehicleConfig.trim(),
       activeSpawnZoneId: nohesiDraft.activeSpawnZoneId || 'default',
+      adminPlayers: parseAdminPlayersInput(adminPlayersText),
     };
     const cleanedServer: ServerConfig = {
       ...serverDraft,
@@ -429,9 +508,22 @@ export const SettingsScreen: React.FC = () => {
       maxCars: Math.min(100, Math.max(1, Number(serverDraft.maxCars) || 20)),
     };
     if (isPerfDirty) {
-      await saveLocalPerformance(perfDraft);
+      const perfOk = await saveLocalPerformance(perfDraft);
+      if (perfOk) {
+        const latestPerf = useAppStore.getState().config.localPerformance;
+        lastSyncedPerfRef.current = JSON.stringify(latestPerf);
+        setPerfDraft(latestPerf);
+      }
     }
-    await saveAllSettings(cleanedServer, cleanedNoHesi, syncAfter);
+    const ok = await saveAllSettings(cleanedServer, cleanedNoHesi, syncAfter);
+    if (ok) {
+      const latestConfig = useAppStore.getState().config;
+      lastSyncedNohesiRef.current = JSON.stringify(latestConfig.nohesiSettings);
+      lastSyncedServerRef.current = JSON.stringify(latestConfig.serverConfig);
+      setNohesiDraft(latestConfig.nohesiSettings);
+      setServerDraft(latestConfig.serverConfig);
+      setAdminPlayersText(formatAdminPlayersInput(latestConfig.nohesiSettings.adminPlayers));
+    }
   };
 
   return (
@@ -1036,7 +1128,11 @@ export const SettingsScreen: React.FC = () => {
                             km/h
                           </span>
                           <span>
-                            {preset.values.trafficAiMode === 'random' ? 'Chaos AI' : 'Faixas'}
+                            {preset.values.trafficAiStyle === 'aggressive'
+                              ? 'Agressivo'
+                              : preset.values.trafficAiStyle === 'highway_flow'
+                                ? 'Autoestrada'
+                                : 'Realista'}
                           </span>
                         </div>
                       </button>
@@ -2240,6 +2336,51 @@ export const SettingsScreen: React.FC = () => {
                         {showAuthKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                       </button>
                     </div>
+                  </div>
+
+                  {/* Admins da Sala (Spawns) */}
+                  <div className="md:col-span-2">
+                    <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                      <label
+                        htmlFor="server-admin-players"
+                        className="flex items-center gap-1.5 text-xs font-semibold text-[#F4F6F8]"
+                      >
+                        <ShieldCheck className="h-3.5 w-3.5 text-[#10B981]" />
+                        <span>Admins da Sala (Spawns)</span>
+                        <span className="rounded-full border border-white/[0.1] bg-[#141821] px-2 py-0.5 text-[10px] font-medium text-[#94A3B8]">
+                          Opcional
+                        </span>
+                        {(nohesiDraft.adminPlayers?.length ?? 0) > 0 && (
+                          <span className="telemetry-num rounded-full border border-[#10B981]/30 bg-[#10B981]/10 px-2 py-0.5 text-[10px] font-semibold text-[#10B981]">
+                            {nohesiDraft.adminPlayers?.length} / 16
+                          </span>
+                        )}
+                      </label>
+                      <span className="text-[11px] text-[#64748B]">
+                        Separados por vírgula (ex: HostNick, Amigo1)
+                      </span>
+                    </div>
+
+                    <input
+                      id="server-admin-players"
+                      type="text"
+                      value={adminPlayersText}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setAdminPlayersText(raw);
+                        setNohesiDraft((p) => ({
+                          ...p,
+                          adminPlayers: parseAdminPlayersInput(raw),
+                        }));
+                      }}
+                      placeholder="Nomes BeamMP autorizados para /setspawn e guardar spawns (vazio = só consola/host)"
+                      className="telemetry-num w-full rounded-lg border border-white/[0.08] bg-[#090B0E] px-3 py-2 text-xs text-[#F4F6F8] placeholder-[#64748B] outline-none focus:border-white/30"
+                    />
+                    <p className="mt-1 text-[11px] text-[#94A3B8]">
+                      Jogadores nesta lista podem usar{' '}
+                      <code className="telemetry-num text-[#F4F6F8]">/setspawn</code> e guardar
+                      novas zonas de encontro no servidor.
+                    </p>
                   </div>
                 </div>
               </section>
