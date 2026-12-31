@@ -2952,6 +2952,186 @@ local function safeGetFiniteNumberSetting(key, fallback, minVal, maxVal)
   return n
 end
 
+local FFB_ALLOWED_FREQS = {
+  [0] = true,
+  [100] = true,
+  [200] = true,
+  [250] = true,
+  [333] = true,
+  [500] = true,
+  [1000] = true,
+  [2000] = true,
+}
+
+local function clampFfbNumber(raw, fallback, minVal, maxVal)
+  local n = tonumber(raw)
+  if not isFinite(n) then return fallback end
+  if minVal and n < minVal then n = minVal end
+  if maxVal and n > maxVal then n = maxVal end
+  return n
+end
+
+local function isSteeringFfbCandidate(devname, devtype, binding)
+  if type(binding) ~= "table" or binding.unused == true then return false end
+  if binding.action ~= "steering" then return false end
+  local dt = tostring(devtype or ""):lower()
+  if dt == "keyboard" or dt == "mouse" then return false end
+  return true
+end
+
+function M.getFfbSnapshot()
+  local cib = (type(extensions) == "table" and extensions.core_input_bindings) or _G.core_input_bindings
+  if type(cib) ~= "table" or type(cib.bindings) ~= "table" then
+    return { available = false, devices = {} }
+  end
+
+  local devices = {}
+  for _, dev in ipairs(cib.bindings) do
+    local contents = type(dev) == "table" and dev.contents or nil
+    local devname = type(dev) == "table" and tostring(dev.devname or "") or ""
+    if type(contents) == "table" and type(contents.bindings) == "table" and devname ~= "" then
+      local devtype = tostring(contents.devicetype or "")
+      local chosen = nil
+      for _, b in ipairs(contents.bindings) do
+        if isSteeringFfbCandidate(devname, devtype, b) then
+          if not chosen or (b.isForceEnabled == true and chosen.isForceEnabled ~= true) then
+            chosen = b
+          end
+        end
+      end
+      if chosen then
+        local ffb = type(chosen.ffb) == "table" and chosen.ffb or {}
+        local freq = math.floor(clampFfbNumber(ffb.frequency, 0, 0, 2000) + 0.5)
+        if not FFB_ALLOWED_FREQS[freq] then freq = 0 end
+        local updType = math.floor(clampFfbNumber(ffb.updateType, 0, 0, 1) + 0.5)
+        local isWheel = devtype:lower() == "wheel" or devname:lower():find("wheel", 1, true) ~= nil
+        local label = trim(tostring(contents.name or ""))
+        if label == "" then label = devname end
+        table.insert(devices, {
+          devname = devname,
+          name = label,
+          devicetype = devtype,
+          control = tostring(chosen.control or ""),
+          isWheel = isWheel,
+          isForceEnabled = chosen.isForceEnabled == true,
+          isForceInverted = chosen.isForceInverted == true,
+          forceCoef = math.floor(clampFfbNumber(ffb.forceCoef, 100, 0, 1000) + 0.5),
+          smoothing = math.floor(clampFfbNumber(ffb.smoothing, 150, 0, 500) + 0.5),
+          lowspeedCoef = ffb.lowspeedCoef ~= false,
+          softlockForce = clampFfbNumber(ffb.softlockForce, 0.5, 0.0, 1.0),
+          gforceCoef = clampFfbNumber(ffb.gforceCoef, 0.0, 0.0, 0.20),
+          frequency = freq,
+          updateType = updType,
+          angle = math.floor(clampFfbNumber(chosen.angle, 900, 180, 2520) + 0.5),
+        })
+      end
+    end
+  end
+
+  table.sort(devices, function(a, b)
+    if a.isWheel ~= b.isWheel then return a.isWheel end
+    if a.isForceEnabled ~= b.isForceEnabled then return a.isForceEnabled end
+    return tostring(a.devname) < tostring(b.devname)
+  end)
+
+  return {
+    available = true,
+    devices = devices,
+  }
+end
+
+function M.setFfbConfig(devname, patch)
+  local targetDev = trim(stripControlChars(tostring(devname or "")))
+  if targetDev == "" then
+    return { ok = false, error = "Dispositivo de volante inválido." }
+  end
+  if type(patch) ~= "table" then
+    return { ok = false, error = "Parâmetros FFB inválidos." }
+  end
+
+  local cib = (type(extensions) == "table" and extensions.core_input_bindings) or _G.core_input_bindings
+  if type(cib) ~= "table" or type(cib.bindings) ~= "table" or type(cib.saveBindingsToDisk) ~= "function" then
+    return { ok = false, error = "API core_input_bindings indisponível." }
+  end
+
+  local matchedDev = nil
+  for _, dev in ipairs(cib.bindings) do
+    if type(dev) == "table" and tostring(dev.devname or "") == targetDev then
+      matchedDev = dev
+      break
+    end
+  end
+  if not matchedDev or type(matchedDev.contents) ~= "table" or type(matchedDev.contents.bindings) ~= "table" then
+    return { ok = false, error = "Volante não encontrado nos dispositivos ligados." }
+  end
+
+  local clonedContents = deepcopy(matchedDev.contents)
+  local devtype = tostring(clonedContents.devicetype or "")
+  local wantControl = type(patch.control) == "string" and trim(patch.control) or ""
+  local targetBinding = nil
+  for _, b in ipairs(clonedContents.bindings) do
+    if isSteeringFfbCandidate(targetDev, devtype, b) then
+      if wantControl ~= "" and tostring(b.control or "") == wantControl then
+        targetBinding = b
+        break
+      end
+      if not targetBinding or (b.isForceEnabled == true and targetBinding.isForceEnabled ~= true) then
+        targetBinding = b
+      end
+    end
+  end
+
+  if not targetBinding then
+    return { ok = false, error = "Nenhuma ligação de direção (steering) encontrada neste dispositivo." }
+  end
+
+  if type(targetBinding.ffb) ~= "table" then
+    targetBinding.ffb = {}
+  end
+
+  if patch.isForceEnabled ~= nil then
+    targetBinding.isForceEnabled = patch.isForceEnabled == true
+  end
+  if patch.isForceInverted ~= nil then
+    targetBinding.isForceInverted = patch.isForceInverted == true
+  end
+  if patch.forceCoef ~= nil then
+    targetBinding.ffb.forceCoef = math.floor(clampFfbNumber(patch.forceCoef, 100, 0, 1000) + 0.5)
+  end
+  if patch.smoothing ~= nil then
+    targetBinding.ffb.smoothing = math.floor(clampFfbNumber(patch.smoothing, 150, 0, 500) + 0.5)
+  end
+  if patch.lowspeedCoef ~= nil then
+    targetBinding.ffb.lowspeedCoef = patch.lowspeedCoef == true
+  end
+  if patch.softlockForce ~= nil then
+    targetBinding.ffb.softlockForce = clampFfbNumber(patch.softlockForce, 0.5, 0.0, 1.0)
+  end
+  if patch.gforceCoef ~= nil then
+    targetBinding.ffb.gforceCoef = clampFfbNumber(patch.gforceCoef, 0.0, 0.0, 0.20)
+  end
+  if patch.frequency ~= nil then
+    local freq = math.floor(clampFfbNumber(patch.frequency, 0, 0, 2000) + 0.5)
+    targetBinding.ffb.frequency = FFB_ALLOWED_FREQS[freq] and freq or 0
+  end
+  if patch.updateType ~= nil then
+    targetBinding.ffb.updateType = math.floor(clampFfbNumber(patch.updateType, 0, 0, 1) + 0.5)
+  end
+  if patch.angle ~= nil then
+    targetBinding.angle = math.floor(clampFfbNumber(patch.angle, 900, 180, 2520) + 0.5)
+  end
+
+  local okSave, errSave = pcall(cib.saveBindingsToDisk, clonedContents)
+  if not okSave then
+    return { ok = false, error = "Falha ao guardar Force Feedback: " .. tostring(errSave) }
+  end
+
+  return {
+    ok = true,
+    ffb = M.getFfbSnapshot(),
+  }
+end
+
 function M.getOptionsSnapshot()
   local displays = extractGraphicModes("GraphicDisplayDriver")
   local resolutions = extractGraphicModes("GraphicDisplayResolutions")
@@ -3046,6 +3226,7 @@ function M.getOptionsSnapshot()
     refreshRates = refreshRates,
     perf = perfData,
     beammp = M.getBeamMPStatus(),
+    ffb = M.getFfbSnapshot(),
   }
 end
 

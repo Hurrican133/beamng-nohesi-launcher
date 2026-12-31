@@ -957,6 +957,310 @@
               <span>Controlos</span>
             </div>
 
+            <!-- Essential Controls: Force Feedback (Volante) -->
+            <div v-if="showGroup('controls', 'ffb')" class="nho-group">
+              <div class="nho-group-head">
+                <div>
+                  <span class="nho-kicker">VOLANTE &amp; DIREÇÃO</span>
+                  <h3>Force Feedback (FFB)</h3>
+                </div>
+                <div class="nho-row-actions">
+                  <span v-if="activeFfbDevice" class="nho-status-badge" :class="{ 'is-on': activeFfbDevice.isForceEnabled }">
+                    <span class="nho-dot" :class="{ 'is-on': activeFfbDevice.isForceEnabled }" />
+                    <span>{{ activeFfbDevice.name }}</span>
+                  </span>
+                  <button
+                    type="button"
+                    class="nho-ghost-btn"
+                    :disabled="ffbRefreshing"
+                    @click="refreshFfb"
+                  >
+                    {{ ffbRefreshing ? "A detetar..." : "Detetar Volante" }}
+                  </button>
+                </div>
+              </div>
+
+              <div v-if="ffbDevices.length === 0" class="nho-group-body">
+                <div class="nho-row">
+                  <div class="nho-row-copy">
+                    <strong>Nenhum volante ou comando de direção detetado</strong>
+                    <span>Liga o teu volante USB (Logitech, Thrustmaster, Fanatec, Moza) e clica em Detetar Volante.</span>
+                  </div>
+                </div>
+              </div>
+
+              <div v-else-if="activeFfbDevice" class="nho-group-body">
+                <div v-if="ffbDevices.length > 1" class="nho-row">
+                  <div class="nho-row-copy">
+                    <strong>Dispositivo Ativo</strong>
+                    <span>Seleciona o volante ou comando cujos ajustes de Force Feedback queres editar.</span>
+                  </div>
+                  <div class="nho-row-control">
+                    <div class="nho-pill-row">
+                      <button
+                        v-for="dev in ffbDevices"
+                        :key="dev.devname"
+                        type="button"
+                        class="nho-pill"
+                        :class="{ 'is-active': selectedFfbDevname === dev.devname }"
+                        @click="selectedFfbDevname = dev.devname"
+                      >
+                        {{ dev.name }}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div v-if="isRowVisible('ffbEnabled')" class="nho-row">
+                  <div class="nho-row-copy">
+                    <strong>Ativar Force Feedback</strong>
+                    <span>Liga ou desliga o retorno de força no volante em tempo real.</span>
+                  </div>
+                  <div class="nho-row-control">
+                    <button
+                      type="button"
+                      role="switch"
+                      :aria-checked="activeFfbDevice.isForceEnabled"
+                      class="nho-switch"
+                      :class="{ 'is-on': activeFfbDevice.isForceEnabled }"
+                      @click="toggleFfbField('isForceEnabled', 'Force Feedback')"
+                    >
+                      <span class="nho-switch-thumb" />
+                    </button>
+                  </div>
+                </div>
+
+                <div v-if="isRowVisible('ffbStrength')" class="nho-row">
+                  <div class="nho-row-copy">
+                    <strong>Força (Strength)</strong>
+                    <span>Intensidade geral do Force Feedback na direção (0 – 600).</span>
+                  </div>
+                  <div class="nho-row-control">
+                    <div class="nho-slider-ctrl">
+                      <input
+                        type="range"
+                        class="nho-range"
+                        min="0"
+                        max="600"
+                        step="5"
+                        :value="activeFfbDevice.forceCoef"
+                        @input="onFfbSliderInput('forceCoef', $event, true)"
+                        @change="onFfbSliderCommit('forceCoef', $event, true, 'Força FFB')"
+                      />
+                      <span class="nho-num nho-val">{{ activeFfbDevice.forceCoef }}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div v-if="isRowVisible('ffbSmoothing')" class="nho-row">
+                  <div class="nho-row-copy">
+                    <strong>Suavização (Smoothing)</strong>
+                    <span>Filtra vibrações bruscas da estrada; valores mais baixos dão resposta mais direta.</span>
+                  </div>
+                  <div class="nho-row-control">
+                    <div class="nho-slider-ctrl">
+                      <input
+                        type="range"
+                        class="nho-range"
+                        min="0"
+                        max="500"
+                        step="10"
+                        :value="activeFfbDevice.smoothing"
+                        @input="onFfbSliderInput('smoothing', $event, true)"
+                        @change="onFfbSliderCommit('smoothing', $event, true, 'Suavização FFB')"
+                      />
+                      <span class="nho-num nho-val">{{ activeFfbDevice.smoothing }}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div v-if="isRowVisible('ffbInverted')" class="nho-row">
+                  <div class="nho-row-copy">
+                    <strong>Inverter Force Feedback</strong>
+                    <span>Ativa se o volante puxar para o lado errado em curvas (comum em vários modelos).</span>
+                  </div>
+                  <div class="nho-row-control">
+                    <button
+                      type="button"
+                      role="switch"
+                      :aria-checked="activeFfbDevice.isForceInverted"
+                      class="nho-switch"
+                      :class="{ 'is-on': activeFfbDevice.isForceInverted }"
+                      @click="toggleFfbField('isForceInverted', 'Inverter FFB')"
+                    >
+                      <span class="nho-switch-thumb" />
+                    </button>
+                  </div>
+                </div>
+
+                <div v-if="isRowVisible('ffbLowSpeed')" class="nho-row">
+                  <div class="nho-row-copy">
+                    <strong>Reduzir Força a Baixa Velocidade</strong>
+                    <span>Evita vibração excessiva quando o carro está parado ou a manobrar em Tatsumi PA.</span>
+                  </div>
+                  <div class="nho-row-control">
+                    <button
+                      type="button"
+                      role="switch"
+                      :aria-checked="activeFfbDevice.lowspeedCoef"
+                      class="nho-switch"
+                      :class="{ 'is-on': activeFfbDevice.lowspeedCoef }"
+                      @click="toggleFfbField('lowspeedCoef', 'Redução FFB a baixa velocidade')"
+                    >
+                      <span class="nho-switch-thumb" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Collapsible Advanced: Force Feedback Avançado (5) -->
+            <div v-if="activeFfbDevice && showGroup('controls', 'ffbAdvanced')" class="nho-group nho-adv-group">
+              <button
+                v-if="!isSearching"
+                type="button"
+                class="nho-adv-toggle"
+                :aria-expanded="advancedOpen.ffb"
+                @click="advancedOpen.ffb = !advancedOpen.ffb"
+              >
+                <div class="nho-adv-toggle-left">
+                  <div class="nho-adv-title-line">
+                    <strong>Force Feedback Avançado (5)</strong>
+                    <span class="nho-adv-pill">Opções Avançadas</span>
+                  </div>
+                  <span>Força lateral (G-Force), batente Soft Lock, ângulo de direção, taxa Hz e tipo de atualização.</span>
+                </div>
+                <div class="nho-adv-toggle-right">
+                  <span>{{ advancedOpen.ffb ? "Ocultar" : "Mostrar" }}</span>
+                  <span class="nho-adv-chevron" :class="{ 'is-open': advancedOpen.ffb }" aria-hidden="true">▾</span>
+                </div>
+              </button>
+
+              <div v-else class="nho-group-head nho-adv-search-head">
+                <div>
+                  <span class="nho-kicker">OPÇÕES AVANÇADAS</span>
+                  <h3>Force Feedback Avançado</h3>
+                </div>
+              </div>
+
+              <Transition name="nho-adv-reveal">
+                <div v-if="isSearching || advancedOpen.ffb" class="nho-group-body nho-adv-body">
+                  <div v-if="isRowVisible('ffbGforce')" class="nho-row">
+                    <div class="nho-row-copy">
+                      <strong>Força Lateral / G-Force (Side Accel)</strong>
+                      <span>Adiciona sensação de aceleração lateral no volante em curvas rápidas na C1.</span>
+                    </div>
+                    <div class="nho-row-control">
+                      <div class="nho-slider-ctrl">
+                        <input
+                          type="range"
+                          class="nho-range"
+                          min="0"
+                          max="0.20"
+                          step="0.01"
+                          :value="activeFfbDevice.gforceCoef"
+                          @input="onFfbSliderInput('gforceCoef', $event, false)"
+                          @change="onFfbSliderCommit('gforceCoef', $event, false, 'Força Lateral FFB')"
+                        />
+                        <span class="nho-num nho-val">{{ Math.round((activeFfbDevice.gforceCoef || 0) * 100) }}%</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div v-if="isRowVisible('ffbSoftlock')" class="nho-row">
+                    <div class="nho-row-copy">
+                      <strong>Força de Batente (Soft Lock)</strong>
+                      <span>Resistência ao atingir o limite de rotação do carro atual.</span>
+                    </div>
+                    <div class="nho-row-control">
+                      <div class="nho-slider-ctrl">
+                        <input
+                          type="range"
+                          class="nho-range"
+                          min="0"
+                          max="1"
+                          step="0.05"
+                          :value="activeFfbDevice.softlockForce"
+                          @input="onFfbSliderInput('softlockForce', $event, false)"
+                          @change="onFfbSliderCommit('softlockForce', $event, false, 'Soft Lock')"
+                        />
+                        <span class="nho-num nho-val">{{ Math.round((activeFfbDevice.softlockForce || 0) * 100) }}%</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div v-if="isRowVisible('ffbAngle')" class="nho-row">
+                    <div class="nho-row-copy">
+                      <strong>Ângulo de Direção (°)</strong>
+                      <span>Rotação total do volante (deve corresponder ao software Logitech/Thrustmaster/Moza).</span>
+                    </div>
+                    <div class="nho-row-control">
+                      <div class="nho-seg nho-seg-lg">
+                        <button
+                          v-for="deg in FFB_ANGLE_OPTS"
+                          :key="deg"
+                          type="button"
+                          class="nho-seg-btn nho-num"
+                          :class="{ 'is-active': Number(activeFfbDevice.angle) === deg }"
+                          @click="patchFfb({ angle: deg }, `Ângulo de direção: ${deg}°`)"
+                        >
+                          {{ deg }}°
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div v-if="isRowVisible('ffbFrequency')" class="nho-row">
+                    <div class="nho-row-copy">
+                      <strong>Taxa de Atualização FFB (Hz)</strong>
+                      <span>Limite de frequência enviado ao volante; Auto recomenda-se para a maioria dos volantes.</span>
+                    </div>
+                    <div class="nho-row-control">
+                      <div class="nho-pill-row">
+                        <button
+                          v-for="hz in FFB_FREQ_OPTS"
+                          :key="hz.value"
+                          type="button"
+                          class="nho-pill nho-num"
+                          :class="{ 'is-active': Number(activeFfbDevice.frequency) === hz.value }"
+                          @click="patchFfb({ frequency: hz.value }, `Taxa FFB: ${hz.label}`)"
+                        >
+                          {{ hz.label }}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div v-if="isRowVisible('ffbUpdateType')" class="nho-row">
+                    <div class="nho-row-copy">
+                      <strong>Modo de Atualização FFB</strong>
+                      <span>Rápido (padrão) reduz carga de CPU; Completo força atualização a cada passo físico.</span>
+                    </div>
+                    <div class="nho-row-control">
+                      <div class="nho-seg nho-seg-sm">
+                        <button
+                          type="button"
+                          class="nho-seg-btn"
+                          :class="{ 'is-active': Number(activeFfbDevice.updateType) === 0 }"
+                          @click="patchFfb({ updateType: 0 }, 'Atualização FFB: Rápido')"
+                        >
+                          Rápido
+                        </button>
+                        <button
+                          type="button"
+                          class="nho-seg-btn"
+                          :class="{ 'is-active': Number(activeFfbDevice.updateType) === 1 }"
+                          @click="patchFfb({ updateType: 1 }, 'Atualização FFB: Completo')"
+                        >
+                          Completo
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </Transition>
+            </div>
+
             <div v-if="visibleKeybinds.length > 0" class="nho-group">
               <div class="nho-group-head">
                 <div>
@@ -1177,6 +1481,16 @@ const ASSIST_OPTS = [
   { key: "off", label: "Desligado" },
 ]
 
+const FFB_ANGLE_OPTS = [540, 720, 900, 1080]
+
+const FFB_FREQ_OPTS = [
+  { value: 0, label: "Auto" },
+  { value: 200, label: "200 Hz" },
+  { value: 333, label: "333 Hz" },
+  { value: 500, label: "500 Hz" },
+  { value: 1000, label: "1000 Hz" },
+]
+
 const ESSENTIAL_AUDIO_SLIDERS = [
   {
     id: "audioMaster",
@@ -1316,7 +1630,17 @@ const SEARCH_REGISTRY = [
   { id: "missionMarkers", tab: "gameplay", group: "advanced", text: "marcadores de desafios mapa missoes icones freeroam" },
   { id: "gasStations", tab: "gameplay", group: "advanced", text: "marcadores de postos de combustivel bombas gasolina estacoes freeroam" },
   { id: "freeroamExtras", tab: "gameplay", group: "advanced", text: "marcadores de drift arranque drag race freeroam icones" },
-  // Controls — Hardware
+  // Controls — Force Feedback & Hardware
+  { id: "ffbEnabled", tab: "controls", group: "ffb", text: "ativar force feedback ffb volante direcao ligar desligar" },
+  { id: "ffbStrength", tab: "controls", group: "ffb", text: "forca strength force feedback ffb intensidade volante peso" },
+  { id: "ffbSmoothing", tab: "controls", group: "ffb", text: "suavizacao smoothing force feedback ffb vibracao filtro volante" },
+  { id: "ffbInverted", tab: "controls", group: "ffb", text: "inverter force feedback ffb direcao volante contrario" },
+  { id: "ffbLowSpeed", tab: "controls", group: "ffb", text: "reduzir forca baixa velocidade parado force feedback ffb volante" },
+  { id: "ffbGforce", tab: "controls", group: "ffbAdvanced", text: "forca lateral g-force side accel force feedback ffb curvas volante" },
+  { id: "ffbSoftlock", tab: "controls", group: "ffbAdvanced", text: "batente soft lock limite rotacao force feedback ffb volante" },
+  { id: "ffbAngle", tab: "controls", group: "ffbAdvanced", text: "angulo direcao graus 540 720 900 1080 rotacao volante ffb" },
+  { id: "ffbFrequency", tab: "controls", group: "ffbAdvanced", text: "taxa atualizacao hz frequencia 200 333 500 1000 force feedback ffb" },
+  { id: "ffbUpdateType", tab: "controls", group: "ffbAdvanced", text: "modo atualizacao rapido completo update type force feedback ffb" },
   { id: "hardwareFfb", tab: "controls", group: "hardware", text: "controlos volante comando force feedback ffb pedais logitech thrustmaster fanatec moza mapeamento" },
   // BeamMP
   { id: "beammpStatus", tab: "beammp", group: "status", text: "beammp multiplayer servidor lista servidores conta login launcher ip porta" },
@@ -1348,6 +1672,19 @@ const advancedOpen = reactive({
   display: false,
   audio: false,
   gameplay: false,
+  ffb: false,
+})
+
+const ffbDevices = ref([])
+const selectedFfbDevname = ref("")
+const ffbRefreshing = ref(false)
+
+const activeFfbDevice = computed(() => {
+  if (!ffbDevices.value.length) return null
+  return (
+    ffbDevices.value.find(d => d.devname === selectedFfbDevname.value) ||
+    ffbDevices.value[0]
+  )
 })
 
 const displayList = ref([])
@@ -1497,7 +1834,10 @@ function showGroup(tabId, groupId) {
 function showTabSection(tabId) {
   if (!isSearching.value) return activeTab.value === tabId
   if (tabId === "controls") {
-    return visibleKeybinds.value.length > 0 || matchedIdSet.value.has("hardwareFfb")
+    return (
+      visibleKeybinds.value.length > 0 ||
+      matchedRegistryItems.value.some(item => item.tab === "controls")
+    )
   }
   return matchedRegistryItems.value.some(item => item.tab === tabId)
 }
@@ -1624,6 +1964,7 @@ async function loadOptions() {
         beammp.lastIp = snap.beammp.lastIp || "127.0.0.1"
         beammp.lastPort = snap.beammp.lastPort || 30814
       }
+      applyFfbSnapshot(snap.ffb)
     }
   } catch (err) {
     flashStatus("Erro ao ler definições do BeamNG.", "error")
@@ -1749,6 +2090,82 @@ async function setTargetFps(fps) {
     perf.targetFps = prev
     flashStatus("Não foi possível definir o alvo de FPS.", "error")
   }
+}
+
+function applyFfbSnapshot(ffbSnap) {
+  const list = ffbSnap && typeof ffbSnap === "object" ? toLuaArray(ffbSnap.devices) : []
+  ffbDevices.value = list
+  if (list.length === 0) {
+    selectedFfbDevname.value = ""
+    return
+  }
+  if (!list.some(d => d.devname === selectedFfbDevname.value)) {
+    selectedFfbDevname.value = list[0].devname
+  }
+}
+
+async function refreshFfb() {
+  if (ffbRefreshing.value) return
+  ffbRefreshing.value = true
+  try {
+    const snap = await nohesiOs.getFfbSnapshot()
+    applyFfbSnapshot(snap)
+    if (ffbDevices.value.length > 0) {
+      flashStatus(`Volante detetado: ${activeFfbDevice.value?.name || ffbDevices.value[0].devname}`)
+    } else {
+      flashStatus("Nenhum volante detetado. Verifica a ligação USB.", "warn")
+    }
+  } catch (err) {
+    flashStatus("Erro ao detetar dispositivos de volante.", "error")
+  } finally {
+    ffbRefreshing.value = false
+  }
+}
+
+async function patchFfb(patch, label) {
+  const dev = activeFfbDevice.value
+  if (!dev) return
+  const payload = { ...patch, control: dev.control }
+  try {
+    const res = await nohesiOs.setFfbConfig(dev.devname, payload)
+    if (res && res.ok !== false) {
+      if (res.ffb) applyFfbSnapshot(res.ffb)
+      flashStatus(label || "Force Feedback atualizado", "info")
+    } else {
+      flashStatus(res?.error || "Não foi possível guardar o Force Feedback.", "error")
+      await refreshFfb()
+    }
+  } catch (err) {
+    flashStatus(err?.message || "Falha ao aplicar Force Feedback.", "error")
+    await refreshFfb()
+  }
+}
+
+async function toggleFfbField(field, label) {
+  const dev = activeFfbDevice.value
+  if (!dev) return
+  const next = !dev[field]
+  dev[field] = next
+  await patchFfb({ [field]: next }, `${label}: ${next ? "Ligado" : "Desligado"}`)
+}
+
+function onFfbSliderInput(field, event, isInt) {
+  const dev = activeFfbDevice.value
+  if (!dev) return
+  const raw = parseFloat(event?.target?.value)
+  if (!Number.isFinite(raw)) return
+  dev[field] = isInt ? Math.round(raw) : raw
+}
+
+async function onFfbSliderCommit(field, event, isInt, label) {
+  const raw = parseFloat(event?.target?.value)
+  if (!Number.isFinite(raw)) return
+  const val = isInt ? Math.round(raw) : raw
+  const suffix =
+    field === "gforceCoef" || field === "softlockForce"
+      ? `${Math.round(val * 100)}%`
+      : String(val)
+  await patchFfb({ [field]: val }, `${label}: ${suffix}`)
 }
 
 async function restoreGraphics() {

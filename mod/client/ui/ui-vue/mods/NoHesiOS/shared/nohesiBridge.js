@@ -156,6 +156,9 @@ export const nohesiOs = {
   openBeamngOptions: () => callNoHesiOs("openBeamngOptions"),
   getOptionsSnapshot: () => callLuaExtension("nohesi_os", "getOptionsSnapshot", [], HEAVY_TIMEOUT_MS),
   setOptionValue: (key, value) => callNoHesiOs("setOptionValue", key, value),
+  getFfbSnapshot: () => callNoHesiOs("getFfbSnapshot"),
+  setFfbConfig: (devname, patch) =>
+    callLuaExtension("nohesi_os", "setFfbConfig", [String(devname || ""), patch || {}], HEAVY_TIMEOUT_MS),
   applyDisplaySettings: (mode, resolution, refreshRate, vsync, displayDriver = "") =>
     callLuaExtension(
       "nohesi_os",
