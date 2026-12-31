@@ -120,28 +120,42 @@
           </div>
         </div>
 
-        <!-- NEW v4.0: Virtual 3D Rearview Mirror Card -->
+        <!-- v4.6.0: Triple Virtual 3D Rearview Mirrors Card -->
         <div class="nh-surface-card nh-mirror-card">
           <div class="nh-card-head">
             <div>
               <span class="nh-kicker">VISÃO TRASEIRA · GPU RENDER</span>
-              <h3>Retrovisor Virtual 3D</h3>
+              <h3>Retrovisores Virtuais 3D</h3>
             </div>
-            <button
-              type="button"
-              role="switch"
-              :aria-checked="mirror.enabled"
-              class="nh-toggle-pill"
-              :class="{ 'is-on': mirror.enabled }"
-              @click="toggleMirror"
-            >
-              <span class="nh-toggle-dot" aria-hidden="true" />
-              <span>{{ mirror.enabled ? "ON" : "OFF" }}</span>
-            </button>
+            <span class="nh-shortcut-pill" title="Alternar modo em jogo">
+              Atalho em jogo: <kbd>Alt + M</kbd>
+            </span>
           </div>
 
           <div class="nh-mirror-controls">
             <div class="nh-setting-block">
+              <div class="nh-field-row">
+                <span class="nh-field-label">MODO DE ESPELHOS</span>
+                <span class="nh-field-hint">{{ mirrorModeHint }}</span>
+              </div>
+              <div class="nh-seg3-row" role="radiogroup" aria-label="Modo dos Retrovisores Virtuais 3D">
+                <button
+                  v-for="m in MIRROR_MODES"
+                  :key="m.id"
+                  type="button"
+                  role="radio"
+                  :aria-checked="mirror.mode === m.id"
+                  :disabled="updatingMirrorMode"
+                  class="nh-cap-btn"
+                  :class="{ 'is-active': mirror.mode === m.id, 'is-off-active': m.id === 'off' && mirror.mode === 'off' }"
+                  @click="setMirrorMode(m)"
+                >
+                  {{ m.label }}
+                </button>
+              </div>
+            </div>
+
+            <div class="nh-setting-block" :class="{ 'is-dimmed': mirror.mode === 'off' }">
               <span class="nh-field-label">QUALIDADE</span>
               <div class="nh-seg3-row">
                 <button
@@ -157,7 +171,10 @@
               </div>
             </div>
 
-            <div class="nh-mirror-split">
+            <div
+              class="nh-mirror-split"
+              :class="{ 'is-single': mirror.mode !== 'center', 'is-dimmed': mirror.mode === 'off' }"
+            >
               <div class="nh-setting-block">
                 <span class="nh-field-label">FOV</span>
                 <div class="nh-seg3-row">
@@ -174,8 +191,8 @@
                 </div>
               </div>
 
-              <div class="nh-setting-block">
-                <span class="nh-field-label">POSIÇÃO</span>
+              <div v-if="mirror.mode === 'center'" class="nh-setting-block">
+                <span class="nh-field-label">POSIÇÃO (CENTRAL)</span>
                 <div class="nh-seg3-row">
                   <button
                     v-for="pos in MIRROR_POSITIONS"
@@ -374,6 +391,12 @@ const PERF_PROFILES = [
 
 const TARGET_FPS_OPTIONS = [60, 70, 90, 120]
 
+const MIRROR_MODES = [
+  { id: "triple", label: "3 Espelhos" },
+  { id: "center", label: "Só Central" },
+  { id: "off", label: "Desligado" },
+]
+
 const MIRROR_QUALITIES = [
   { id: "low", label: "Leve" },
   { id: "normal", label: "Normal" },
@@ -390,17 +413,38 @@ const MIRROR_POSITIONS = [
 
 const updatingPerfProfile = ref(false)
 const updatingTargetFps = ref(false)
+const updatingMirrorMode = ref(false)
 
 const mirror = ref({
   enabled: true,
+  mode: "triple",
   quality: "normal",
   fov: 80,
   position: "top_center",
 })
 
+const mirrorModeHint = computed(() => {
+  if (mirror.value.mode === "triple") return "Posição automática · LEDs Ângulo Morto"
+  if (mirror.value.mode === "center") return "Apenas espelho superior"
+  return "Desativado (0% GPU)"
+})
+
+function normalizeMirrorMode(modeVal, enabledVal) {
+  const raw = typeof modeVal === "string" ? modeVal.trim().toLowerCase() : ""
+  if (raw === "triple" || raw === "center" || raw === "off") return raw
+  if (typeof enabledVal === "boolean") return enabledVal ? "triple" : "off"
+  return null
+}
+
 function syncMirrorFromObj(src) {
   if (!src || typeof src !== "object") return
-  if (typeof src.enabled === "boolean") mirror.value.enabled = src.enabled
+  if (!updatingMirrorMode.value) {
+    const resolvedMode = normalizeMirrorMode(src.mode, src.enabled)
+    if (resolvedMode) {
+      mirror.value.mode = resolvedMode
+      mirror.value.enabled = resolvedMode !== "off"
+    }
+  }
   if (typeof src.quality === "string" && src.quality) mirror.value.quality = src.quality
   if (Number.isFinite(Number(src.fov)) && Number(src.fov) > 0) mirror.value.fov = Math.round(Number(src.fov))
   if (typeof src.position === "string" && src.position) mirror.value.position = src.position
@@ -661,26 +705,38 @@ async function loadMirrorState() {
   }
 }
 
-async function toggleMirror() {
-  const prev = mirror.value.enabled
-  const next = !prev
-  mirror.value.enabled = next
+async function setMirrorMode(modeObj) {
+  if (!modeObj || updatingMirrorMode.value || mirror.value.mode === modeObj.id) return
+  const prevMode = mirror.value.mode
+  const prevEnabled = mirror.value.enabled
+  mirror.value.mode = modeObj.id
+  mirror.value.enabled = modeObj.id !== "off"
+  updatingMirrorMode.value = true
   try {
-    const res = await nohesiMirror.setEnabled(next)
-    if (res == null || res?.ok === false) {
-      mirror.value.enabled = prev
-      emit("toast", { text: res?.error || "Não foi possível alternar o retrovisor 3D.", kind: "error" })
+    const res = await nohesiMirror.setMode(modeObj.id)
+    if (res == null || res === false || res?.ok === false) {
+      mirror.value.mode = prevMode
+      mirror.value.enabled = prevEnabled
+      emit("toast", { text: res?.error || "Não foi possível alterar o modo dos retrovisores.", kind: "error" })
       return
     }
-    const applied = Boolean(res?.enabled ?? (typeof res === "boolean" ? res : next))
-    mirror.value.enabled = applied
+    const appliedMode = normalizeMirrorMode(res?.mode, res?.enabled) || modeObj.id
+    mirror.value.mode = appliedMode
+    mirror.value.enabled = appliedMode !== "off"
+    const appliedLabel = MIRROR_MODES.find(m => m.id === appliedMode)?.label || modeObj.label
     emit("toast", {
-      text: applied ? "Retrovisor Virtual 3D ativado." : "Retrovisor Virtual 3D desligado.",
+      text:
+        appliedMode === "off"
+          ? "Retrovisores Virtuais 3D desligados."
+          : `Retrovisores Virtuais 3D: ${appliedLabel}`,
       kind: "info",
     })
   } catch (err) {
-    mirror.value.enabled = prev
-    emit("toast", { text: "Não foi possível alternar o retrovisor 3D.", kind: "error" })
+    mirror.value.mode = prevMode
+    mirror.value.enabled = prevEnabled
+    emit("toast", { text: "Não foi possível alterar o modo dos retrovisores.", kind: "error" })
+  } finally {
+    updatingMirrorMode.value = false
   }
 }
 
@@ -1058,10 +1114,55 @@ onMounted(() => {
   gap: 10px;
 }
 
+.nh-mirror-controls .is-dimmed {
+  opacity: 0.56;
+  transition: opacity 0.14s ease;
+}
+
+.nh-mirror-controls .is-dimmed:hover {
+  opacity: 0.88;
+}
+
 .nh-mirror-split {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
+}
+
+.nh-mirror-split.is-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.nh-shortcut-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  background: #0d1016;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #94a3b8;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nh-shortcut-pill kbd {
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: #171d28;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #f4f6f8;
+}
+
+.nh-cap-btn.is-off-active {
+  background: rgba(225, 29, 72, 0.18);
+  border-color: rgba(225, 29, 72, 0.55);
+  color: #fda4af;
 }
 
 .nh-primary-btn {

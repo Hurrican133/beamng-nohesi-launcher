@@ -1,7 +1,7 @@
 {
   "name": "NoHesi Speedo",
   "author": "NoHesi",
-  "version": "4.5",
+  "version": "4.6",
   "description": "NoHesi Frameless GT3 Motorsport Digital RPM Taper, Speedometer, Gear, Pedals & Live Telemetry Cluster",
   "directive": "noHesiSpeedo",
   "domElement": "<no-hesi-speedo></no-hesi-speedo>",
@@ -15,7 +15,7 @@
   "interactive": "no",
   "preserveAspectRatio": false,
   "css": {
-    "width": "340px",
+    "width": "412px",
     "height": "158px",
     "bottom": "20px",
     "right": "22px"

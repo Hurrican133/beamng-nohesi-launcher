@@ -5,7 +5,7 @@
   "apps": [
     {
       "appName": "noHesiHud",
-      "appVersion": 7,
+      "appVersion": 8,
       "placement": {
         "top": "108px",
         "left": "0",
@@ -13,17 +13,17 @@
         "margin": "auto",
         "position": "absolute",
         "width": "440px",
-        "height": "220px"
+        "height": "280px"
       }
     },
     {
       "appName": "noHesiSpeedo",
-      "appVersion": 6,
+      "appVersion": 7,
       "placement": {
         "bottom": "20px",
         "right": "22px",
         "position": "absolute",
-        "width": "340px",
+        "width": "412px",
         "height": "158px"
       }
     },
@@ -53,7 +53,7 @@
       "appName": "topCenterApps",
       "appVersion": 1,
       "placement": {
-        "top": "336px",
+        "top": "396px",
         "left": "0",
         "right": "0",
         "margin": "auto",

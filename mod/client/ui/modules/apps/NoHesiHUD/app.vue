@@ -41,6 +41,26 @@
         ></div>
       </div>
 
+      <!-- Razor-Thin 2px Multiplier Tier Progress Hairline + Next Tier Target -->
+      <div class="nhp-tier-wrap">
+        <div class="nhp-tier-track">
+          <div
+            ref="tierFillRef"
+            class="nhp-tier-fill"
+            :class="multTierClass"
+          ></div>
+          <div ref="tierSweepRef" class="nhp-tier-sweep" aria-hidden="true"></div>
+        </div>
+        <span class="nhp-tier-next" :class="multTierClass">{{ nextTierLabel }}</span>
+      </div>
+
+      <!-- Dynamic Min-Speed Micro Hint (Fades out smoothly past minScoreSpeedKmh) -->
+      <Transition name="nhp-hint-tr">
+        <div v-if="showMinSpeedHint && !ui.drawer" class="nhp-min-speed-hint">
+          ACELERA &gt; {{ state.minScoreSpeedKmh }} KM/H
+        </div>
+      </Transition>
+
       <!-- Compact Timed Duel Pill (Only when a duel is active) -->
       <div v-if="state.duel.active" class="nhp-duel-pill">
         <span class="nhp-duel-tag">DUELO</span>
@@ -79,10 +99,10 @@
           <button
             type="button"
             class="nhp-micro-btn"
-            :class="{ 'is-toggle-on': state.mirror.enabled, 'is-muted': !state.mirror.enabled }"
-            @click="toggleMirror"
+            :class="{ 'is-toggle-on': state.mirror.mode !== 'off', 'is-muted': state.mirror.mode === 'off' }"
+            @click="cycleMirror"
           >
-            Espelho
+            {{ mirrorModeLabel }}
           </button>
           <button
             type="button"
@@ -111,19 +131,90 @@
       </div>
     </div>
 
-    <!-- Clean Floating Event Callouts & Rival Delta (Hidden when a drawer is open) -->
+    <!-- Clean Floating Context Pills, Stacked Callouts, Rival Delta & Run Summary (Hidden when a drawer is open) -->
     <div v-if="!ui.drawer" class="nhp-below-stack">
-      <Transition name="nhp-callout-tr">
-        <div v-if="toast.visible" class="nhp-callout-wrap">
-          <div ref="calloutRef" class="nhp-callout" :class="'kind-' + toast.kind">
-            <span class="nhp-callout-label">{{ toast.label }}</span>
-            <span v-if="toast.points > 0" class="nhp-callout-pts">+{{ formatNumber(toast.points) }}</span>
+      <!-- Compact Speed Trap Ahead & Multiplayer Convoy Compass Pills -->
+      <div v-if="showSpeedTrapAlert || state.nearestFriend" class="nhp-context-row">
+        <Transition name="nhp-pill-tr">
+          <div v-if="showSpeedTrapAlert" class="nhp-trap-pill">
+            <span class="nhp-trap-dot" aria-hidden="true"></span>
+            <span class="nhp-trap-tag">RADAR</span>
+            <span class="nhp-pill-sep">·</span>
+            <span class="nhp-trap-name">{{ state.nextSpeedTrap.name }}</span>
+            <span class="nhp-pill-sep">·</span>
+            <span class="nhp-trap-dist">{{ state.nextSpeedTrap.distM }}m</span>
+            <template v-if="state.nextSpeedTrap.recordKmh > 0">
+              <span class="nhp-pill-sep">·</span>
+              <span class="nhp-trap-rec">REC {{ state.nextSpeedTrap.recordKmh }} KM/H</span>
+            </template>
+          </div>
+        </Transition>
+
+        <Transition name="nhp-pill-tr">
+          <div v-if="state.nearestFriend" class="nhp-compass-pill">
+            <span
+              class="nhp-compass-arrow"
+              :style="{ transform: `rotate(${compassDisplayDeg}deg) translateZ(0)` }"
+              aria-hidden="true"
+            >
+              <svg viewBox="0 0 10 10" width="9" height="9" class="nhp-compass-svg">
+                <path d="M5 0.6L9.2 9.2L5 7.1L0.8 9.2Z" fill="currentColor" />
+              </svg>
+            </span>
+            <span class="nhp-compass-name">{{ state.nearestFriend.name }}</span>
+            <span class="nhp-pill-sep">·</span>
+            <span class="nhp-compass-dist">{{ state.nearestFriend.distM }}m</span>
+            <span class="nhp-compass-dir">{{ state.nearestFriend.dirLabel }}</span>
+          </div>
+        </Transition>
+      </div>
+
+      <!-- Stacked Animated Maneuver Feed (up to 3 fluid callouts, pure GPU translate3d + opacity) -->
+      <TransitionGroup name="nhp-feed-tr" tag="div" class="nhp-callout-feed">
+        <div v-for="item in calloutFeed" :key="item.id" class="nhp-callout-wrap">
+          <div class="nhp-callout" :class="'kind-' + item.kind">
+            <span v-if="item.kind === 'new_pb'" class="nhp-pb-star" aria-hidden="true">★</span>
+            <span class="nhp-callout-label">{{ item.label }}</span>
+            <span v-if="item.points > 0" class="nhp-callout-pts">+{{ formatNumber(item.points) }}</span>
           </div>
         </div>
-      </Transition>
+      </TransitionGroup>
+
       <div v-if="state.rivalDelta && state.rivalDelta.gap > 0" class="nhp-rival-line">
         A <strong>{{ formatNumber(state.rivalDelta.gap) }}</strong> pts de <strong>{{ state.rivalDelta.targetName }}</strong>
       </div>
+
+      <!-- 4.2s Floating Compact Resumo da Run Card (Non-blocking, hides immediately on new score) -->
+      <Transition name="nhp-summary-tr">
+        <div v-if="runSummaryCard.visible" class="nhp-summary-card" :class="{ 'is-new-pb': runSummaryCard.isNewPB }">
+          <div class="nhp-summary-head">
+            <span class="nhp-summary-title">RESUMO DA RUN</span>
+            <span v-if="runSummaryCard.isNewPB" class="nhp-summary-pb">★ NOVO PB!</span>
+          </div>
+          <div class="nhp-summary-grid">
+            <div class="nhp-summary-cell">
+              <span class="nhp-summary-lbl">PONTOS</span>
+              <span class="nhp-summary-val is-primary">{{ formatNumber(runSummaryCard.score) }}</span>
+            </div>
+            <div class="nhp-summary-cell">
+              <span class="nhp-summary-lbl">MÁX MULT</span>
+              <span class="nhp-summary-val">{{ formatMult(runSummaryCard.maxMult) }}</span>
+            </div>
+            <div class="nhp-summary-cell">
+              <span class="nhp-summary-lbl">PASSES</span>
+              <span class="nhp-summary-val">{{ runSummaryCard.nearMisses }}</span>
+            </div>
+            <div class="nhp-summary-cell">
+              <span class="nhp-summary-lbl">VEL MÁX</span>
+              <span class="nhp-summary-val">{{ runSummaryCard.maxSpeedKmh }}<em>km/h</em></span>
+            </div>
+            <div class="nhp-summary-cell">
+              <span class="nhp-summary-lbl">TEMPO</span>
+              <span class="nhp-summary-val">{{ formatClock(runSummaryCard.durationSec) }}</span>
+            </div>
+          </div>
+        </div>
+      </Transition>
     </div>
 
     <!-- Collapsible Drawers: Top 5 Leaderboard / Painel Rápido Carbono -->
@@ -292,7 +383,8 @@ const scoreNumRef = ref(null)
 const bestScoreRef = ref(null)
 const multTagRef = ref(null)
 const comboFillRef = ref(null)
-const calloutRef = ref(null)
+const tierFillRef = ref(null)
+const tierSweepRef = ref(null)
 const spawnPickerRef = ref(null)
 const radarLeftRef = ref(null)
 const radarRightRef = ref(null)
@@ -381,6 +473,13 @@ function playSfx(kind) {
       scheduleTone(ctx, "triangle", 587, 587, t0, 0.085, 0.65)
       scheduleTone(ctx, "triangle", 880, 880, t0 + 0.045, 0.09, 0.7)
       scheduleTone(ctx, "sine", 1175, 1175, t0 + 0.09, 0.11, 0.75)
+    } else if (kind === "new_pb") {
+      // Celebratory rising arpeggio chime (C5 -> E5 -> G5 -> C6 -> E6)
+      scheduleTone(ctx, "triangle", 523.25, 523.25, t0, 0.09, 0.62)
+      scheduleTone(ctx, "triangle", 659.25, 659.25, t0 + 0.055, 0.095, 0.68)
+      scheduleTone(ctx, "triangle", 783.99, 783.99, t0 + 0.11, 0.105, 0.72)
+      scheduleTone(ctx, "sine", 1046.5, 1046.5, t0 + 0.165, 0.14, 0.78)
+      scheduleTone(ctx, "sine", 1318.51, 1318.51, t0 + 0.22, 0.18, 0.74)
     } else if (kind === "crash") {
       scheduleTone(ctx, "sine", 135, 42, t0, 0.14, 1.0, 220)
     }
@@ -403,7 +502,15 @@ function updateRadarBar(el, dist) {
   el.style.transform = `skewX(-12deg) scaleY(${proximity.toFixed(3)})`
 }
 
-let toastTimer = null
+const CALLOUT_MAX_ITEMS = 3
+const CALLOUT_TTL_MS = 2300
+const RUN_SUMMARY_TTL_MS = 4200
+
+const calloutTimers = new Map()
+let nextCalloutId = 1
+let runSummaryTimer = null
+let lastRunSummarySeq = 0
+let hasReceivedFirstUpdate = false
 let initTimer = null
 let lastEventKey = null
 let lastServerZoneId = ""
@@ -430,6 +537,22 @@ let comboRefilling = false
 let isHudPaused = false
 let lastRenderedCombo = -1
 
+// Razor-thin tier progress hairline + crossing sweep animation (144fps+ GPU)
+let tierProgressTarget = 0
+let tierProgressAnim = 0
+let lastRenderedTierProgress = -1
+let tierSweepActive = false
+let tierSweepElapsed = 0
+const TIER_SWEEP_DUR = 0.46
+
+// Shortest-arc continuous compass rotation so ±180° crossing never spins backward
+const compassDisplayDeg = ref(0)
+let hasCompassAngle = false
+let lastRawCompassDeg = 0
+
+// Reactive min-speed hint flag (only flips when threshold/state actually changes)
+const showMinSpeedHint = ref(false)
+
 // GPU spring micro-punch states (scale3d, zero layout shift)
 let scoreScale = 1.0
 let scoreScaleVel = 0.0
@@ -438,10 +561,6 @@ let scoreSpringActive = false
 let multScale = 1.0
 let multScaleVel = 0.0
 let multSpringActive = false
-
-let toastScale = 1.0
-let toastScaleVel = 0.0
-let toastSpringActive = false
 
 const state = reactive({
   active: true,
@@ -480,7 +599,11 @@ const state = reactive({
   },
   mirror: {
     enabled: true,
+    mode: "triple",
   },
+  nextSpeedTrap: null,
+  nearestFriend: null,
+  runSummary: null,
   perf: {
     fps: 0,
     boostTier: 0,
@@ -502,11 +625,16 @@ const ui = reactive({
   sfxEnabled: loadSfxPref(),
 })
 
-const toast = reactive({
+const calloutFeed = reactive([])
+
+const runSummaryCard = reactive({
   visible: false,
-  kind: "info",
-  label: "",
-  points: 0,
+  score: 0,
+  maxMult: 1.0,
+  nearMisses: 0,
+  maxSpeedKmh: 0,
+  durationSec: 0,
+  isNewPB: false,
 })
 
 const presets = [
@@ -553,6 +681,42 @@ const multTierClass = computed(() => {
   return "tier-base"
 })
 
+const nextTierLabel = computed(() => {
+  const m = Number(state.multiplier) || 1.0
+  if (m >= 10.0) return "×10.0 MAX"
+  if (m >= 5.0) return "×10.0"
+  if (m >= 2.0) return "×5.0"
+  return "×2.0"
+})
+
+const mirrorModeLabel = computed(() => {
+  const mode = state.mirror.mode
+  if (mode === "off") return "Espelho OFF"
+  if (mode === "center") return "Central"
+  return "3 Espelhos"
+})
+
+const showSpeedTrapAlert = computed(() => {
+  const trap = state.nextSpeedTrap
+  return !!(trap && trap.name && Number.isFinite(trap.distM) && trap.distM <= 450)
+})
+
+function computeTierProgress(mult) {
+  const m = Number.isFinite(mult) ? mult : 1.0
+  if (m >= 10.0) return 1.0
+  if (m >= 5.0) return clamp((m - 5.0) / 5.0, 0, 1)
+  if (m >= 2.0) return clamp((m - 2.0) / 3.0, 0, 1)
+  return clamp((m - 1.0) / 1.0, 0, 1)
+}
+
+function getTierIndex(mult) {
+  const m = Number.isFinite(mult) ? mult : 1.0
+  if (m >= 10.0) return 3
+  if (m >= 5.0) return 2
+  if (m >= 2.0) return 1
+  return 0
+}
+
 function clamp(val, minVal, maxVal) {
   if (!Number.isFinite(val)) return minVal
   if (val < minVal) return minVal
@@ -587,9 +751,13 @@ function toggleSfx() {
   }
 }
 
-function toggleMirror() {
-  state.mirror.enabled = !state.mirror.enabled
-  const lua = "if extensions.nohesi_mirror then extensions.nohesi_mirror.toggle() end"
+function cycleMirror() {
+  const cur = state.mirror.mode
+  const next = cur === "triple" ? "center" : cur === "center" ? "off" : "triple"
+  state.mirror.mode = next
+  state.mirror.enabled = next !== "off"
+  const lua =
+    'if extensions.nohesi_mirror and type(extensions.nohesi_mirror.cycleMode) == "function" then extensions.nohesi_mirror.cycleMode() elseif extensions.nohesi_mirror and type(extensions.nohesi_mirror.toggle) == "function" then extensions.nohesi_mirror.toggle() end'
   if (typeof api?.engineLua === "function") {
     api.engineLua(lua)
   } else if (typeof window !== "undefined" && typeof window.bngApi?.engineLua === "function") {
@@ -645,24 +813,70 @@ function onOutsideClick(event) {
   ui.spawnMenuOpen = false
 }
 
-function showToast(ev) {
-  if (!ev || !ev.label) return
-  const wasVisible = toast.visible
-  toast.kind = ev.kind || "info"
-  toast.label = ev.label
-  toast.points = Math.floor(Number(ev.points) || 0)
-  toast.visible = true
-  // Instant crisp GPU re-pop when a new callout replaces an active toast
-  if (wasVisible) {
-    toastScale = 1.085
-    toastScaleVel = 0.0
-    toastSpringActive = true
+function dismissCallout(id) {
+  const t = calloutTimers.get(id)
+  if (t) {
+    clearTimeout(t)
+    calloutTimers.delete(id)
   }
-  if (toastTimer) clearTimeout(toastTimer)
-  toastTimer = setTimeout(() => {
-    toast.visible = false
-    toastTimer = null
-  }, 2200)
+  const idx = calloutFeed.findIndex((item) => item.id === id)
+  if (idx !== -1) {
+    calloutFeed.splice(idx, 1)
+  }
+}
+
+function pushCallout(ev) {
+  if (!ev || !ev.label) return
+  const id = nextCalloutId++
+  const entry = {
+    id,
+    kind: String(ev.kind || "info"),
+    label: String(ev.label),
+    points: Math.floor(Number(ev.points) || 0),
+  }
+  while (calloutFeed.length >= CALLOUT_MAX_ITEMS) {
+    const oldest = calloutFeed.shift()
+    if (oldest) {
+      const oldTimer = calloutTimers.get(oldest.id)
+      if (oldTimer) {
+        clearTimeout(oldTimer)
+        calloutTimers.delete(oldest.id)
+      }
+    }
+  }
+  calloutFeed.push(entry)
+  const timer = setTimeout(() => {
+    dismissCallout(id)
+  }, CALLOUT_TTL_MS)
+  calloutTimers.set(id, timer)
+}
+
+function hideRunSummary() {
+  if (runSummaryTimer) {
+    clearTimeout(runSummaryTimer)
+    runSummaryTimer = null
+  }
+  if (runSummaryCard.visible) {
+    runSummaryCard.visible = false
+  }
+}
+
+function showRunSummary(summary) {
+  if (!summary || typeof summary !== "object") return
+  const score = Math.floor(Number(summary.score) || 0)
+  if (score < 3000) return
+  runSummaryCard.score = score
+  runSummaryCard.maxMult = Number.isFinite(Number(summary.maxMult)) ? Number(summary.maxMult) : 1.0
+  runSummaryCard.nearMisses = Math.max(0, Math.floor(Number(summary.nearMisses) || 0))
+  runSummaryCard.maxSpeedKmh = Math.max(0, Math.floor(Number(summary.maxSpeedKmh) || 0))
+  runSummaryCard.durationSec = Math.max(1, Math.floor(Number(summary.durationSec) || 1))
+  runSummaryCard.isNewPB = !!summary.isNewPB
+  runSummaryCard.visible = true
+  if (runSummaryTimer) clearTimeout(runSummaryTimer)
+  runSummaryTimer = setTimeout(() => {
+    runSummaryCard.visible = false
+    runSummaryTimer = null
+  }, RUN_SUMMARY_TTL_MS)
 }
 
 function toggleDrawer(name) {
@@ -823,30 +1037,30 @@ function renderHudFrame(now) {
     }
   }
 
-  // 5. GPU Micro-Pop on Consecutive Callout Toast Replacement (preserves skewX(-8deg))
-  if (toastSpringActive) {
-    if (!calloutRef.value) {
-      toastScale = 1.0
-      toastScaleVel = 0.0
-      toastSpringActive = false
-    } else {
-      const steps = dt > 0.016 ? 2 : 1
-      const h = dt / steps
-      for (let s = 0; s < steps; s++) {
-        const accel = -420.0 * (toastScale - 1.0) - 24.0 * toastScaleVel
-        toastScaleVel += accel * h
-        toastScale += toastScaleVel * h
-      }
-      toastScale = clamp(toastScale, 0.97, 1.12)
-      if (Math.abs(toastScale - 1.0) < 0.0004 && Math.abs(toastScaleVel) < 0.005) {
-        toastScale = 1.0
-        toastScaleVel = 0.0
-        toastSpringActive = false
-        calloutRef.value.style.transform = "skewX(-8deg) scale3d(1, 1, 1)"
-      } else {
-        const ts = toastScale.toFixed(4)
-        calloutRef.value.style.transform = `skewX(-8deg) scale3d(${ts}, ${ts}, 1)`
-      }
+  // 5. Razor-Thin 2px Multiplier Tier Progress Hairline & GPU Crossing Sweep
+  const tierDiff = tierProgressTarget - tierProgressAnim
+  if (Math.abs(tierDiff) <= 0.001) {
+    tierProgressAnim = tierProgressTarget
+  } else {
+    tierProgressAnim += tierDiff * (1 - Math.exp(-18 * dt))
+  }
+  const clampedTier = clamp(tierProgressAnim, 0, 1)
+  if (tierFillRef.value && (Math.abs(clampedTier - lastRenderedTierProgress) > 0.0004 || (clampedTier === 0 && lastRenderedTierProgress !== 0))) {
+    tierFillRef.value.style.transform = `scale3d(${clampedTier.toFixed(4)}, 1, 1)`
+    lastRenderedTierProgress = clampedTier
+  }
+
+  if (tierSweepActive && tierSweepRef.value) {
+    tierSweepElapsed += dt
+    const p = clamp(tierSweepElapsed / TIER_SWEEP_DUR, 0, 1)
+    const eased = 1 - Math.pow(1 - p, 2)
+    const tx = -110 + eased * 240
+    const alpha = p < 0.25 ? p / 0.25 : 1 - (p - 0.25) / 0.75
+    tierSweepRef.value.style.opacity = clamp(alpha, 0, 1).toFixed(3)
+    tierSweepRef.value.style.transform = `translate3d(${tx.toFixed(1)}%, 0, 0)`
+    if (p >= 1) {
+      tierSweepActive = false
+      tierSweepRef.value.style.opacity = "0"
     }
   }
 
@@ -864,6 +1078,9 @@ function onNoHesiUpdate(data) {
 
   // Score rolling target + instant snap on reset/crash + GPU micro-punch on gain
   const nextScore = Math.max(0, Math.floor(Number(data.score) || 0))
+  if (nextScore > 0 && runSummaryCard.visible) {
+    hideRunSummary()
+  }
   if (nextScore === 0 || nextScore < targetScore) {
     targetScore = nextScore
     displayedScore = nextScore
@@ -896,18 +1113,28 @@ function onNoHesiUpdate(data) {
     targetBestScore = nextBest
   }
 
-  // Multiplier badge + GPU spring punch whenever multiplier climbs + tier_up SFX at x5.0 / x10.0
+  // Multiplier badge + GPU spring punch + tier hairline sweep + tier_up SFX at x5.0 / x10.0
   const nextMult = Number.isFinite(Number(data.multiplier)) ? Number(data.multiplier) : 1.0
+  const prevTier = getTierIndex(lastMultiplier)
+  const nextTier = getTierIndex(nextMult)
   let playedTierUp = false
   if (hasInitializedMult && nextMult > lastMultiplier + 0.04) {
     multScale = Math.max(multScale, 1.16)
     multScaleVel = Math.max(multScaleVel, 0.35)
     multSpringActive = true
+    if (nextTier > prevTier) {
+      tierSweepActive = true
+      tierSweepElapsed = 0
+      tierProgressAnim = 0
+    }
     if ((lastMultiplier < 5.0 && nextMult >= 5.0) || (lastMultiplier < 10.0 && nextMult >= 10.0)) {
       playSfx("tier_up")
       playedTierUp = true
     }
+  } else if (nextTier < prevTier) {
+    tierProgressAnim = computeTierProgress(nextMult)
   }
+  tierProgressTarget = computeTierProgress(nextMult)
   hasInitializedMult = true
   lastMultiplier = nextMult
   state.multiplier = nextMult
@@ -950,8 +1177,14 @@ function onNoHesiUpdate(data) {
     comboTarget = incomingRatio
   }
 
-  state.speedKmh = Math.floor(Number(data.speedKmh) || 0)
-  state.minScoreSpeedKmh = Math.floor(Number(data.minScoreSpeedKmh) || 80)
+  const nextSpeedKmh = Math.floor(Number(data.speedKmh) || 0)
+  const nextMinSpeedKmh = Math.floor(Number(data.minScoreSpeedKmh) || 80)
+  state.speedKmh = nextSpeedKmh
+  state.minScoreSpeedKmh = nextMinSpeedKmh
+  const shouldHintMinSpeed = isActive && nextScore === 0 && nextSpeedKmh < nextMinSpeedKmh
+  if (showMinSpeedHint.value !== shouldHintMinSpeed) {
+    showMinSpeedHint.value = shouldHintMinSpeed
+  }
   state.nearMisses = Math.floor(Number(data.nearMisses) || 0)
   state.closeCalls = Math.floor(Number(data.closeCalls) || 0)
   state.isWrongWay = !!data.isWrongWay
@@ -1002,8 +1235,69 @@ function onNoHesiUpdate(data) {
     state.duel.active = false
   }
 
-  if (data.mirror && typeof data.mirror === "object" && data.mirror.enabled !== undefined) {
-    state.mirror.enabled = data.mirror.enabled !== false
+  if (data.mirror && typeof data.mirror === "object") {
+    const rawMode = typeof data.mirror.mode === "string" ? data.mirror.mode : ""
+    if (rawMode === "triple" || rawMode === "center" || rawMode === "off") {
+      state.mirror.mode = rawMode
+      state.mirror.enabled = rawMode !== "off"
+    } else if (data.mirror.enabled !== undefined) {
+      const en = data.mirror.enabled !== false
+      state.mirror.enabled = en
+      if (!en) state.mirror.mode = "off"
+      else if (state.mirror.mode === "off") state.mirror.mode = "triple"
+    }
+  }
+
+  // Next Speed Trap Ahead (distM <= 450 displayed by HUD)
+  if (data.nextSpeedTrap && typeof data.nextSpeedTrap === "object" && data.nextSpeedTrap.name) {
+    state.nextSpeedTrap = {
+      id: String(data.nextSpeedTrap.id || ""),
+      name: String(data.nextSpeedTrap.name),
+      distM: Math.max(0, Math.round(Number(data.nextSpeedTrap.distM) || 0)),
+      recordKmh: Math.max(0, Math.round(Number(data.nextSpeedTrap.recordKmh) || 0)),
+      recordHolder: String(data.nextSpeedTrap.recordHolder || ""),
+    }
+  } else {
+    state.nextSpeedTrap = null
+  }
+
+  // Convoy Compass (nearest multiplayer friend with shortest-arc smooth angle)
+  if (data.nearestFriend && typeof data.nearestFriend === "object" && data.nearestFriend.name) {
+    const rawAng = Number.isFinite(Number(data.nearestFriend.relAngleDeg))
+      ? Number(data.nearestFriend.relAngleDeg)
+      : 0
+    if (!hasCompassAngle) {
+      hasCompassAngle = true
+      lastRawCompassDeg = rawAng
+      compassDisplayDeg.value = rawAng
+    } else {
+      const delta = ((((rawAng - lastRawCompassDeg) % 360) + 540) % 360) - 180
+      lastRawCompassDeg = rawAng
+      compassDisplayDeg.value += delta
+    }
+    state.nearestFriend = {
+      name: String(data.nearestFriend.name),
+      distM: Math.max(0, Math.round(Number(data.nearestFriend.distM) || 0)),
+      relAngleDeg: rawAng,
+      dirLabel: String(data.nearestFriend.dirLabel || ""),
+    }
+  } else {
+    state.nearestFriend = null
+    hasCompassAngle = false
+  }
+
+  // Crash Run Summary (deduplicated by runSummary.seq; ignore stale summary on first mount)
+  if (data.runSummary && typeof data.runSummary === "object") {
+    const seq = Math.floor(Number(data.runSummary.seq) || 0)
+    state.runSummary = data.runSummary
+    if (seq > 0 && seq !== lastRunSummarySeq) {
+      lastRunSummarySeq = seq
+      if (hasReceivedFirstUpdate && nextScore === 0) {
+        showRunSummary(data.runSummary)
+      }
+    }
+  } else {
+    state.runSummary = null
   }
 
   if (data.perf && typeof data.perf === "object") {
@@ -1024,9 +1318,11 @@ function onNoHesiUpdate(data) {
     if (evKey !== null && evKey !== lastEventKey) {
       lastEventKey = evKey
       state.lastEvent = data.lastEvent
-      showToast(data.lastEvent)
+      pushCallout(data.lastEvent)
       const evKind = String(data.lastEvent.kind || "")
-      if (evKind === "crash") {
+      if (evKind === "new_pb") {
+        playSfx("new_pb")
+      } else if (evKind === "crash") {
         playSfx("crash")
       } else if (
         !playedTierUp &&
@@ -1042,6 +1338,8 @@ function onNoHesiUpdate(data) {
       }
     }
   }
+
+  hasReceivedFirstUpdate = true
 }
 
 onMounted(() => {
@@ -1058,12 +1356,20 @@ onUnmounted(() => {
   events.off("NoHesiUpdate", onNoHesiUpdate)
   window.removeEventListener("click", onOutsideClick)
   hasInitializedMult = false
+  hasReceivedFirstUpdate = false
   if (rafId) {
     cancelAnimationFrame(rafId)
     rafId = 0
   }
   setTyping(false)
-  if (toastTimer) clearTimeout(toastTimer)
+  for (const timer of calloutTimers.values()) {
+    clearTimeout(timer)
+  }
+  calloutTimers.clear()
+  if (runSummaryTimer) {
+    clearTimeout(runSummaryTimer)
+    runSummaryTimer = null
+  }
   if (initTimer) clearTimeout(initTimer)
   if (audioCtx) {
     try { audioCtx.close() } catch (_) {}
@@ -1324,6 +1630,119 @@ onUnmounted(() => {
   background: #F59E0B;
 }
 
+/* Razor-Thin 2px Multiplier Tier Progress Hairline + Next Tier Target */
+.nhp-tier-wrap {
+  position: relative;
+  width: 260px;
+  height: 2px;
+  margin-top: 3px;
+  display: flex;
+  align-items: center;
+}
+
+.nhp-tier-track {
+  position: relative;
+  width: 260px;
+  height: 2px;
+  background: rgba(7, 9, 13, 0.52);
+  border-radius: 1px;
+  transform: skewX(-12deg) translateZ(0);
+  overflow: hidden;
+  contain: layout style paint;
+}
+
+.nhp-tier-fill {
+  width: 100%;
+  height: 100%;
+  background: rgba(203, 213, 225, 0.72);
+  transform-origin: left center;
+  transform: scale3d(0, 1, 1);
+  will-change: transform;
+  transition: background-color 0.14s ease;
+}
+
+.nhp-tier-fill.tier-white {
+  background: rgba(255, 255, 255, 0.92);
+}
+
+.nhp-tier-fill.tier-crimson {
+  background: #E11D48;
+}
+
+.nhp-tier-fill.tier-max {
+  background: #F59E0B;
+}
+
+.nhp-tier-sweep {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 48%;
+  height: 100%;
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.98) 50%, transparent 100%);
+  opacity: 0;
+  transform: translate3d(-110%, 0, 0);
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+.nhp-tier-next {
+  position: absolute;
+  left: calc(100% + 7px);
+  top: 50%;
+  transform: translate3d(0, -50%, 0);
+  font-size: 7.5px;
+  line-height: 1;
+  font-weight: 800;
+  font-style: italic;
+  letter-spacing: 0.08em;
+  font-variant-numeric: tabular-nums;
+  color: #94A3B8;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.95), 0 1px 2px rgba(0, 0, 0, 0.98);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.nhp-tier-next.tier-white {
+  color: #E2E8F0;
+}
+
+.nhp-tier-next.tier-crimson {
+  color: #FDA4AF;
+}
+
+.nhp-tier-next.tier-max {
+  color: #FCD34D;
+}
+
+/* Dynamic Min-Speed Micro Floating Hint (Pure GPU fade out past min speed) */
+.nhp-min-speed-hint {
+  margin-top: 4px;
+  font-size: 9px;
+  line-height: 1.1;
+  font-weight: 800;
+  font-style: italic;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+  color: #94A3B8;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.94), 0 1px 2px rgba(0, 0, 0, 0.98);
+  white-space: nowrap;
+  will-change: opacity, transform;
+  pointer-events: none;
+}
+
+.nhp-hint-tr-enter-active,
+.nhp-hint-tr-leave-active {
+  transition: opacity 0.22s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nhp-hint-tr-enter-from,
+.nhp-hint-tr-leave-to {
+  opacity: 0;
+  transform: translate3d(0, -3px, 0);
+}
+
 /* Compact Skewed Timed Duel Pill */
 .nhp-duel-pill {
   margin-top: 6px;
@@ -1518,13 +1937,13 @@ onUnmounted(() => {
   background: #E2E8F0;
 }
 
-/* Electric Floating Italic Callouts & Rival Delta (GPU-composited slide on hover) */
+/* Electric Floating Context Pills, Stacked Callouts, Rival Delta & Run Summary (GPU slide on hover) */
 .nhp-below-stack {
-  margin-top: 7px;
+  margin-top: 6px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   width: 100%;
   max-width: 440px;
   pointer-events: none;
@@ -1537,40 +1956,210 @@ onUnmounted(() => {
   transform: translate3d(0, 32px, 0);
 }
 
+/* Context Micro-Pills Row: RADAR À FRENTE & Convoy Compass */
+.nhp-context-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  max-width: 100%;
+}
+
+.nhp-pill-tr-enter-active {
+  transition: opacity 0.18s ease-out, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nhp-pill-tr-leave-active {
+  transition: opacity 0.15s ease-in, transform 0.16s cubic-bezier(0.4, 0, 1, 1);
+}
+
+.nhp-pill-tr-enter-from,
+.nhp-pill-tr-leave-to {
+  opacity: 0;
+  transform: skewX(-8deg) translate3d(0, -5px, 0);
+}
+
+.nhp-trap-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px 2px 7px;
+  border-radius: 2px;
+  background: rgba(7, 9, 13, 0.80);
+  border: 1px solid rgba(225, 29, 72, 0.45);
+  border-left: 3px solid #E11D48;
+  transform: skewX(-8deg) translateZ(0);
+  font-size: 9px;
+  line-height: 1.2;
+  font-weight: 800;
+  font-style: italic;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+  color: #F8FAFC;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.92);
+  will-change: transform, opacity;
+  white-space: nowrap;
+}
+
+.nhp-trap-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #E11D48;
+  flex-shrink: 0;
+  will-change: opacity, transform;
+  animation: nhp-crimson-pulse 0.72s ease-in-out infinite alternate;
+}
+
+@keyframes nhp-crimson-pulse {
+  from {
+    opacity: 0.38;
+    transform: scale3d(0.84, 0.84, 1);
+  }
+  to {
+    opacity: 1;
+    transform: scale3d(1.12, 1.12, 1);
+  }
+}
+
+.nhp-trap-tag {
+  color: #FDA4AF;
+  font-weight: 900;
+}
+
+.nhp-trap-name {
+  color: #FFFFFF;
+  max-width: 128px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nhp-trap-dist {
+  color: #F8FAFC;
+  font-weight: 900;
+}
+
+.nhp-trap-rec {
+  color: #FCD34D;
+  font-weight: 900;
+}
+
+.nhp-pill-sep {
+  color: rgba(148, 163, 184, 0.55);
+}
+
+.nhp-compass-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px 2px 7px;
+  border-radius: 2px;
+  background: rgba(7, 9, 13, 0.76);
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  border-left: 3px solid #38BDF8;
+  transform: skewX(-8deg) translateZ(0);
+  font-size: 9px;
+  line-height: 1.2;
+  font-weight: 800;
+  font-style: italic;
+  letter-spacing: 0.06em;
+  font-variant-numeric: tabular-nums;
+  color: #E2E8F0;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.92);
+  will-change: transform, opacity;
+  white-space: nowrap;
+}
+
+.nhp-compass-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 11px;
+  height: 11px;
+  color: #38BDF8;
+  flex-shrink: 0;
+  will-change: transform;
+  transition: transform 0.16s linear;
+}
+
+.nhp-compass-svg {
+  display: block;
+}
+
+.nhp-compass-name {
+  color: #FFFFFF;
+  font-weight: 900;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nhp-compass-dist {
+  color: #7DD3FC;
+  font-weight: 900;
+}
+
+.nhp-compass-dir {
+  color: #94A3B8;
+  font-size: 8.5px;
+  text-transform: uppercase;
+}
+
+/* Stacked Fluid Maneuver Callout Feed (Max 3, GPU translate3d + opacity upward glide) */
+.nhp-callout-feed {
+  position: relative;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
 .nhp-callout-wrap {
+  width: 100%;
   display: flex;
   justify-content: center;
   will-change: transform, opacity;
 }
 
-.nhp-callout-tr-enter-active {
+.nhp-feed-tr-move {
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nhp-feed-tr-enter-active {
   transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease-out;
 }
 
-.nhp-callout-tr-leave-active {
-  transition: transform 0.18s cubic-bezier(0.4, 0, 1, 1), opacity 0.15s ease-in;
+.nhp-feed-tr-leave-active {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  transition: transform 0.2s cubic-bezier(0.4, 0, 1, 1), opacity 0.16s ease-in;
 }
 
-.nhp-callout-tr-enter-from {
+.nhp-feed-tr-enter-from {
   opacity: 0;
-  transform: translate3d(0, -10px, 0) scale3d(0.92, 0.92, 1);
+  transform: translate3d(0, 12px, 0) scale3d(0.94, 0.94, 1);
 }
 
-.nhp-callout-tr-leave-to {
+.nhp-feed-tr-leave-to {
   opacity: 0;
-  transform: translate3d(0, -6px, 0) scale3d(0.95, 0.95, 1);
+  transform: translate3d(0, -10px, 0) scale3d(0.95, 0.95, 1);
 }
 
 .nhp-callout {
   display: inline-flex;
   align-items: center;
-  gap: 9px;
-  padding: 4px 12px 4px 10px;
+  gap: 8px;
+  padding: 3.5px 12px 3.5px 10px;
   border-radius: 2px;
   background: rgba(7, 9, 13, 0.78);
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-left: 3px solid #FFFFFF;
-  font-size: 11px;
+  font-size: 10.5px;
   line-height: 1.15;
   font-weight: 900;
   font-style: italic;
@@ -1600,6 +2189,20 @@ onUnmounted(() => {
   border-left-color: #10B981;
 }
 
+.nhp-callout.kind-new_pb {
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.28) 0%, rgba(28, 20, 6, 0.9) 55%, rgba(7, 9, 13, 0.9) 100%);
+  border-color: rgba(251, 191, 36, 0.65);
+  border-left: 3px solid #F59E0B;
+}
+
+.nhp-pb-star {
+  color: #FBBF24;
+  font-style: normal;
+  font-size: 11px;
+  line-height: 1;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+
 .nhp-callout-label {
   color: #FFFFFF;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
@@ -1609,12 +2212,20 @@ onUnmounted(() => {
   color: #FDA4AF;
 }
 
+.nhp-callout.kind-new_pb .nhp-callout-label {
+  color: #FDE68A;
+}
+
 .nhp-callout-pts {
   font-weight: 900;
   font-style: italic;
   letter-spacing: 0.02em;
   color: #FFFFFF;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+
+.nhp-callout.kind-new_pb .nhp-callout-pts {
+  color: #FBBF24;
 }
 
 .nhp-callout.kind-close_call .nhp-callout-pts,
@@ -1652,6 +2263,128 @@ onUnmounted(() => {
   font-weight: 900;
 }
 
+/* Compact Floating 4.2s Resumo da Run Motorsport Card */
+.nhp-summary-card {
+  width: 100%;
+  max-width: 396px;
+  box-sizing: border-box;
+  margin-top: 2px;
+  padding: 6px 10px 7px 10px;
+  border-radius: 3px;
+  background: rgba(7, 9, 13, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-left: 3px solid #E11D48;
+  will-change: opacity, transform;
+  pointer-events: none;
+}
+
+.nhp-summary-card.is-new-pb {
+  border-color: rgba(251, 191, 36, 0.48);
+  border-left-color: #F59E0B;
+}
+
+.nhp-summary-tr-enter-active {
+  transition: opacity 0.22s ease-out, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nhp-summary-tr-leave-active {
+  transition: opacity 0.24s ease-in, transform 0.22s cubic-bezier(0.4, 0, 1, 1);
+}
+
+.nhp-summary-tr-enter-from {
+  opacity: 0;
+  transform: translate3d(0, 10px, 0);
+}
+
+.nhp-summary-tr-leave-to {
+  opacity: 0;
+  transform: translate3d(0, -6px, 0);
+}
+
+.nhp-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+}
+
+.nhp-summary-title {
+  font-size: 9px;
+  line-height: 1;
+  font-weight: 900;
+  font-style: italic;
+  letter-spacing: 0.14em;
+  color: #CBD5E1;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+
+.nhp-summary-pb {
+  padding: 1.5px 7px;
+  border-radius: 2px;
+  background: #F59E0B;
+  color: #07090D;
+  font-size: 8.5px;
+  line-height: 1.1;
+  font-weight: 900;
+  font-style: italic;
+  letter-spacing: 0.08em;
+  transform: skewX(-10deg) translateZ(0);
+}
+
+.nhp-summary-grid {
+  display: grid;
+  grid-template-columns: 1.25fr 0.95fr 0.8fr 1.1fr 0.85fr;
+  gap: 6px;
+  align-items: end;
+}
+
+.nhp-summary-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.nhp-summary-lbl {
+  font-size: 7.5px;
+  line-height: 1;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: #94A3B8;
+  white-space: nowrap;
+}
+
+.nhp-summary-val {
+  font-size: 13px;
+  line-height: 1.05;
+  font-weight: 900;
+  font-style: italic;
+  font-variant-numeric: tabular-nums;
+  color: #FFFFFF;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+  white-space: nowrap;
+}
+
+.nhp-summary-val.is-primary {
+  color: #F8FAFC;
+}
+
+.nhp-summary-card.is-new-pb .nhp-summary-val.is-primary {
+  color: #FCD34D;
+}
+
+.nhp-summary-val em {
+  font-size: 7.5px;
+  font-weight: 700;
+  font-style: italic;
+  color: #94A3B8;
+  margin-left: 2px;
+}
+
 /* Carbon Minimalista Drawers (GPU-composited entrance/exit, sized cleanly for 440px) */
 .nhp-drawer {
   position: relative;
@@ -1666,7 +2399,7 @@ onUnmounted(() => {
   border: 1px solid rgba(255, 255, 255, 0.14);
   flex: 0 1 auto;
   min-height: 0;
-  max-height: 118px;
+  max-height: 152px;
   overflow-y: auto;
   overflow-x: hidden;
   will-change: transform, opacity;

@@ -1,5 +1,6 @@
 {
   "bindings": [
-    { "control": "f9", "action": "nohesi_toggle_hub" }
+    { "control": "f9", "action": "nohesi_toggle_hub" },
+    { "control": "alt m", "action": "nohesi_cycle_mirrors" }
   ]
 }

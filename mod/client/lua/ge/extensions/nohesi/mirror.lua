@@ -1,17 +1,49 @@
--- NoHesi v4.5.0 - Real 3D GPU Virtual Rearview Mirror (BeamNG.drive v0.41 Client GE Lua)
--- Renders a backward-facing RenderView with synced main-view exposure
--- directly into a frameless, non-interactive ImGui overlay with horizontal mirror flip.
+-- NoHesi v4.6.0 - Triple 3D GPU Virtual Mirrors with Blind-Spot LEDs (BeamNG.drive v0.41 Client GE Lua)
+-- Renders Center + Left Wing + Right Wing backward-facing RenderViews with per-view GPU RenderSettings
+-- overrides, synced main-view exposure, and ImGui DrawList Blind-Spot Warning LED strips.
 
 local M = {}
 
 local LOG_TAG = "nohesi_mirror"
 local SETTINGS_PATH = "settings/nohesi_mirror.json"
-local RENDER_VIEW_NAME = "nohesi_rear_mirror"
 
-local QUALITY_PRESETS = {
+local VIEW_NAME_CENTER = "nohesi_rear_mirror"
+local VIEW_NAME_LEFT = "nohesi_left_mirror"
+local VIEW_NAME_RIGHT = "nohesi_right_mirror"
+
+local CENTER_PRESETS = {
   low = { w = 384, h = 108 },
   normal = { w = 512, h = 144 },
   high = { w = 640, h = 180 },
+}
+
+local SIDE_PRESETS = {
+  low = { w = 192, h = 96 },
+  normal = { w = 256, h = 128 },
+  high = { w = 320, h = 160 },
+}
+
+local VALID_MODES = {
+  triple = true,
+  center = true,
+  off = true,
+}
+
+local ACTIVE_MODES = {
+  triple = true,
+  center = true,
+}
+
+local MODE_CYCLE_NEXT = {
+  triple = "center",
+  center = "off",
+  off = "triple",
+}
+
+local MODE_TOAST_LABELS = {
+  triple = "RETROVISORES · 3 ESPELHOS",
+  center = "RETROVISORES · SÓ CENTRAL",
+  off = "RETROVISORES · DESLIGADO",
 }
 
 local VALID_POSITIONS = {
@@ -34,10 +66,22 @@ local PAUSE_ROUTE_KEYWORDS = {
 
 local FOV_MIN = 50
 local FOV_MAX = 120
+local SIDE_FOV_SCALE = 0.85
+local SIDE_FOV_MIN = 48
+local SIDE_FOV_MAX = 105
 local NEAR_CLIP = 0.25
 local FAR_CLIP = 900.0
 
+local SIDE_YAW_RAD = math.rad(14.0)
+local SIDE_YAW_COS = math.cos(SIDE_YAW_RAD)
+local SIDE_YAW_SIN = math.sin(SIDE_YAW_RAD)
+
+local BSM_MAX_DIST = 12.0
+local BSM_DANGER_DIST = 4.5
+
 local DEFAULT_CFG = {
+  mode = "triple",
+  lastActiveMode = "triple",
   enabled = true,
   quality = "normal",
   fov = 80,
@@ -45,17 +89,45 @@ local DEFAULT_CFG = {
 }
 
 local cfg = {
+  mode = DEFAULT_CFG.mode,
+  lastActiveMode = DEFAULT_CFG.lastActiveMode,
   enabled = DEFAULT_CFG.enabled,
   quality = DEFAULT_CFG.quality,
   fov = DEFAULT_CFG.fov,
   position = DEFAULT_CFG.position,
 }
 
-local renderView = nil
-local appliedQuality = nil
-local appliedFov = nil
+local views = {
+  center = {
+    name = VIEW_NAME_CENTER,
+    windowId = "##NoHesiRearMirror",
+    rv = nil,
+    appliedQuality = nil,
+    appliedFov = nil,
+    needsExposureSync = true,
+  },
+  left = {
+    name = VIEW_NAME_LEFT,
+    windowId = "##NoHesiLeftMirror",
+    rv = nil,
+    appliedQuality = nil,
+    appliedFov = nil,
+    needsExposureSync = true,
+  },
+  right = {
+    name = VIEW_NAME_RIGHT,
+    windowId = "##NoHesiRightMirror",
+    rv = nil,
+    appliedQuality = nil,
+    appliedFov = nil,
+    needsExposureSync = true,
+  },
+}
+
 local imUtils = nil
 local imUtilsTried = false
+local pulseT = 0.0
+local sidePaceToggle = 0
 
 -- ============================================================================
 -- Helpers
@@ -90,8 +162,12 @@ local function getImUtils()
   return imUtils
 end
 
-local function getPreset(quality)
-  return QUALITY_PRESETS[quality] or QUALITY_PRESETS.normal
+local function getCenterPreset(quality)
+  return CENTER_PRESETS[quality] or CENTER_PRESETS.normal
+end
+
+local function getSideFov(centerFov)
+  return clamp((tonumber(centerFov) or DEFAULT_CFG.fov) * SIDE_FOV_SCALE, SIDE_FOV_MIN, SIDE_FOV_MAX)
 end
 
 local function isInMission()
@@ -171,6 +247,22 @@ local function getActivePlayerVehicle()
   return veh
 end
 
+local function readBlindSpotState()
+  if type(extensions) == "table"
+    and type(extensions.nohesi_main) == "table"
+    and type(extensions.nohesi_main.getBlindSpot) == "function" then
+    local ok, bs = pcall(extensions.nohesi_main.getBlindSpot)
+    if ok and type(bs) == "table" then
+      return bs
+    end
+  end
+  return nil
+end
+
+local function isAnyViewActive()
+  return (views.center.rv ~= nil) or (views.left.rv ~= nil) or (views.right.rv ~= nil)
+end
+
 -- ============================================================================
 -- Settings Persistence
 -- ============================================================================
@@ -179,9 +271,13 @@ local function persistSettings()
   if type(jsonWriteFile) ~= "function" then
     return false
   end
+  local mode = VALID_MODES[cfg.mode] and cfg.mode or DEFAULT_CFG.mode
+  local lastActive = ACTIVE_MODES[cfg.lastActiveMode] and cfg.lastActiveMode or DEFAULT_CFG.lastActiveMode
   local payload = {
-    enabled = cfg.enabled == true,
-    quality = QUALITY_PRESETS[cfg.quality] and cfg.quality or DEFAULT_CFG.quality,
+    enabled = (mode ~= "off"),
+    mode = mode,
+    lastActiveMode = lastActive,
+    quality = CENTER_PRESETS[cfg.quality] and cfg.quality or DEFAULT_CFG.quality,
     fov = math.floor(clamp(tonumber(cfg.fov) or DEFAULT_CFG.fov, FOV_MIN, FOV_MAX) + 0.5),
     position = VALID_POSITIONS[cfg.position] and cfg.position or DEFAULT_CFG.position,
   }
@@ -194,6 +290,8 @@ local function persistSettings()
 end
 
 local function loadSettings()
+  cfg.mode = DEFAULT_CFG.mode
+  cfg.lastActiveMode = DEFAULT_CFG.lastActiveMode
   cfg.enabled = DEFAULT_CFG.enabled
   cfg.quality = DEFAULT_CFG.quality
   cfg.fov = DEFAULT_CFG.fov
@@ -204,12 +302,30 @@ local function loadSettings()
   end
   local ok, loaded = pcall(jsonReadFile, SETTINGS_PATH)
   if ok and type(loaded) == "table" then
-    if type(loaded.enabled) == "boolean" then
-      cfg.enabled = loaded.enabled
+    if type(loaded.mode) == "string" then
+      local m = loaded.mode:lower()
+      if VALID_MODES[m] then
+        cfg.mode = m
+      end
+    elseif type(loaded.enabled) == "boolean" then
+      -- Backwards-compatible migration from v4.5.0 boolean-only settings
+      cfg.mode = loaded.enabled and "triple" or "off"
     end
+
+    if type(loaded.lastActiveMode) == "string" then
+      local lam = loaded.lastActiveMode:lower()
+      if ACTIVE_MODES[lam] then
+        cfg.lastActiveMode = lam
+      end
+    elseif ACTIVE_MODES[cfg.mode] then
+      cfg.lastActiveMode = cfg.mode
+    end
+
+    cfg.enabled = (cfg.mode ~= "off")
+
     if type(loaded.quality) == "string" then
       local q = loaded.quality:lower()
-      if QUALITY_PRESETS[q] then
+      if CENTER_PRESETS[q] then
         cfg.quality = q
       end
     end
@@ -226,32 +342,61 @@ local function loadSettings()
 end
 
 -- ============================================================================
--- RenderView Lifecycle
+-- RenderView Lifecycle & Per-View GPU Optimization
 -- ============================================================================
 
-local function destroyRenderView()
-  appliedQuality = nil
-  appliedFov = nil
-  if renderView then
+local function destroyViewSlot(slot)
+  if not slot then return end
+  slot.appliedQuality = nil
+  slot.appliedFov = nil
+  slot.needsExposureSync = true
+  if slot.rv then
     if RenderViewManagerInstance and type(RenderViewManagerInstance.destroyView) == "function" then
-      pcall(RenderViewManagerInstance.destroyView, RenderViewManagerInstance, renderView)
+      pcall(RenderViewManagerInstance.destroyView, RenderViewManagerInstance, slot.rv)
     end
-    renderView = nil
+    slot.rv = nil
   end
 end
 
-local function ensureRenderView()
+local function destroySideViews()
+  destroyViewSlot(views.left)
+  destroyViewSlot(views.right)
+end
+
+local function destroyAllViews()
+  destroyViewSlot(views.center)
+  destroyViewSlot(views.left)
+  destroyViewSlot(views.right)
+end
+
+local function applyRenderSettingsOverride(rv)
+  if not rv then return end
+  if RenderSettings and type(RenderSettings.getGlobals) == "function" then
+    local okS, s = pcall(RenderSettings.getGlobals)
+    if okS and s then
+      pcall(function()
+        s.meshDetailAdjust = (s.meshDetailAdjust or 1) * 0.55
+        s.groundCoverScale = 0
+        s.vehicleMirrorsEnabled = false
+        s.vehicleDynamicReflectionsEnabled = false
+        rv.settingsOverride = s
+        rv.settingsOverrideEnabled = true
+      end)
+    end
+  end
+end
+
+local function ensureViewSlot(slot, presets, fov)
   if not RenderViewManagerInstance or type(RenderViewManagerInstance.getOrCreateView) ~= "function" then
     return false
   end
 
-  local preset = getPreset(cfg.quality)
-  local fov = clamp(tonumber(cfg.fov) or DEFAULT_CFG.fov, FOV_MIN, FOV_MAX)
-
+  local preset = presets[cfg.quality] or presets.normal
   local newlyCreated = false
-  local rv = renderView
+  local rv = slot.rv
+
   if not rv then
-    local ok, created = pcall(RenderViewManagerInstance.getOrCreateView, RenderViewManagerInstance, RENDER_VIEW_NAME)
+    local ok, created = pcall(RenderViewManagerInstance.getOrCreateView, RenderViewManagerInstance, slot.name)
     if not ok or not created then
       return false
     end
@@ -264,20 +409,25 @@ local function ensureRenderView()
       rv.luaOwned = true
       rv.renderCubemap = false
       rv.renderEditorIcons = false
-      rv.namedTexTargetColor = RENDER_VIEW_NAME
+      rv.namedTexTargetColor = slot.name
     end)
     if not okInit then
-      logWarn("RenderView init failed: " .. tostring(errInit))
+      logWarn("RenderView init failed (" .. slot.name .. "): " .. tostring(errInit))
       if RenderViewManagerInstance and type(RenderViewManagerInstance.destroyView) == "function" then
         pcall(RenderViewManagerInstance.destroyView, RenderViewManagerInstance, rv)
       end
       return false
     end
-    appliedQuality = nil
-    appliedFov = nil
+    pcall(function()
+      rv.renderEditorGizmo = false
+    end)
+    applyRenderSettingsOverride(rv)
+    slot.appliedQuality = nil
+    slot.appliedFov = nil
+    slot.needsExposureSync = true
   end
 
-  if appliedQuality ~= cfg.quality or appliedFov ~= fov then
+  if slot.appliedQuality ~= cfg.quality or slot.appliedFov ~= fov then
     local w, h = preset.w, preset.h
     local okCfg, errCfg = pcall(function()
       rv.resolution = Point2I(w, h)
@@ -286,48 +436,88 @@ local function ensureRenderView()
       rv.fov = fov
     end)
     if not okCfg then
-      logWarn("RenderView configure failed: " .. tostring(errCfg))
+      logWarn("RenderView configure failed (" .. slot.name .. "): " .. tostring(errCfg))
       if newlyCreated then
         if RenderViewManagerInstance and type(RenderViewManagerInstance.destroyView) == "function" then
           pcall(RenderViewManagerInstance.destroyView, RenderViewManagerInstance, rv)
         end
       else
-        destroyRenderView()
+        destroyViewSlot(slot)
       end
       return false
     end
-    appliedQuality = cfg.quality
-    appliedFov = fov
+    slot.appliedQuality = cfg.quality
+    slot.appliedFov = fov
   end
 
-  renderView = rv
+  slot.rv = rv
   return true
 end
 
-local function syncMainViewExposure(rv)
-  if not rv then return end
+local function readMainViewExposure()
   local localExposure = scenetree and scenetree.findObject and scenetree.findObject("PostEffectLocalExposureObject") or nil
   local mainView = RenderViewManagerInstance and RenderViewManagerInstance.getView and RenderViewManagerInstance:getView("main") or nil
+
   if localExposure then
     local autoExp = localExposure.autoExposure == true
     if not autoExp and localExposure.manualEV ~= nil then
-      rv.useManualEV = true
-      rv.manualEV = localExposure.manualEV
-    else
-      rv.useManualEV = false
-      rv.manualEV = 0
-      if mainView and mainView.currentExposure and mainView.currentExposure > 0 then
-        rv.currentExposure = mainView.currentExposure
-      end
+      return true, localExposure.manualEV, nil
     end
-  elseif mainView and mainView.currentExposure and mainView.currentExposure > 0 then
+    local exp = (mainView and mainView.currentExposure and mainView.currentExposure > 0) and mainView.currentExposure or nil
+    return false, 0, exp
+  end
+
+  local exp = (mainView and mainView.currentExposure and mainView.currentExposure > 0) and mainView.currentExposure or nil
+  return false, 0, exp
+end
+
+local function applyExposureToView(rv, useManual, manualEV, curExp)
+  if not rv then return end
+  if useManual then
+    rv.useManualEV = true
+    rv.manualEV = manualEV
+  else
     rv.useManualEV = false
-    rv.currentExposure = mainView.currentExposure
+    rv.manualEV = 0
+    if curExp and curExp > 0 then
+      rv.currentExposure = curExp
+    end
   end
 end
 
-local function updateCameraTransform(veh)
-  if not renderView or not veh then
+local function syncMainViewExposures(includeSides)
+  local okExp, useManual, manualEV, curExp = pcall(readMainViewExposure)
+  if not okExp then
+    return
+  end
+
+  if views.center.rv then
+    pcall(applyExposureToView, views.center.rv, useManual, manualEV, curExp)
+    views.center.needsExposureSync = false
+  end
+
+  if includeSides then
+    -- Stagger ongoing side-mirror exposure updates across alternating frames (immediate on creation)
+    if views.left.rv and (views.left.needsExposureSync or sidePaceToggle == 0) then
+      pcall(applyExposureToView, views.left.rv, useManual, manualEV, curExp)
+      views.left.needsExposureSync = false
+    end
+    if views.right.rv and (views.right.needsExposureSync or sidePaceToggle == 1) then
+      pcall(applyExposureToView, views.right.rv, useManual, manualEV, curExp)
+      views.right.needsExposureSync = false
+    end
+  end
+end
+
+local function setViewCameraMatrix(rv, camPos, lookDir, upVec)
+  local rot = quatFromDir(lookDir, upVec)
+  local mat = QuatF(rot.x, rot.y, rot.z, rot.w):getMatrix()
+  mat:setPosition(camPos)
+  rv.cameraMatrix = mat
+end
+
+local function updateCameraTransforms(veh, includeSides)
+  if not veh then
     return false
   end
 
@@ -347,41 +537,86 @@ local function updateCameraTransform(veh)
 
     local fwdN = forward / fwdLen
     local upN = up / upLen
-    local camPos = pos + upN * 1.55 - fwdN * 0.45
-    local rot = quatFromDir(-fwdN, upN)
-    local mat = QuatF(rot.x, rot.y, rot.z, rot.w):getMatrix()
-    mat:setPosition(camPos)
-    renderView.cameraMatrix = mat
+    local backN = -fwdN
+
+    -- Center roof-interior rearview mount
+    if views.center.rv then
+      local centerPos = pos + upN * 1.55 - fwdN * 0.45
+      setViewCameraMatrix(views.center.rv, centerPos, backN, upN)
+    end
+
+    -- Left & Right door wing mounts yawed 14 deg outward into adjacent blind-spot lanes
+    if includeSides and (views.left.rv or views.right.rv) then
+      local rightVec = fwdN:cross(upN)
+      local rightLen = rightVec:length()
+      if rightLen >= 1e-4 then
+        local rightN = rightVec / rightLen
+        local doorBase = pos + upN * 1.12 - fwdN * 0.15
+
+        if views.left.rv then
+          local leftPos = doorBase - rightN * 1.05
+          local leftDir = backN * SIDE_YAW_COS - rightN * SIDE_YAW_SIN
+          local lLen = leftDir:length()
+          if lLen >= 1e-4 then
+            leftDir = leftDir / lLen
+          end
+          setViewCameraMatrix(views.left.rv, leftPos, leftDir, upN)
+        end
+
+        if views.right.rv then
+          local rightPos = doorBase + rightN * 1.05
+          local rightDir = backN * SIDE_YAW_COS + rightN * SIDE_YAW_SIN
+          local rLen = rightDir:length()
+          if rLen >= 1e-4 then
+            rightDir = rightDir / rLen
+          end
+          setViewCameraMatrix(views.right.rv, rightPos, rightDir, upN)
+        end
+      end
+    end
+
     return true
   end)
 
   if not okMat then
-    logWarn("updateCameraTransform failed: " .. tostring(resMat))
+    logWarn("updateCameraTransforms failed: " .. tostring(resMat))
     return false
   end
   return resMat == true
 end
 
 -- ============================================================================
--- ImGui Mirror Overlay
+-- ImGui Mirror Overlay + Blind-Spot Warning LEDs
 -- ============================================================================
 
-local function drawMirrorOverlay()
-  local im = ui_imgui
-  if type(im) ~= "table" then
-    return
+local function resolveViewport(im)
+  local vpX, vpY, vpW, vpH = 0, 0, 1920, 1080
+  if type(im.GetMainViewport) == "function" then
+    local okVp, vp = pcall(im.GetMainViewport)
+    if okVp and vp and vp.Size and vp.Size.x > 0 and vp.Size.y > 0 then
+      vpX = vp.Pos.x
+      vpY = vp.Pos.y
+      vpW = vp.Size.x
+      vpH = vp.Size.y
+      return vpX, vpY, vpW, vpH
+    end
   end
-
-  local utils = getImUtils()
-  if not utils or type(utils.texObj) ~= "function" then
-    return
+  if type(im.GetIO) == "function" then
+    local okIo, io = pcall(im.GetIO)
+    if okIo and io and io.DisplaySize and io.DisplaySize.x > 0 and io.DisplaySize.y > 0 then
+      vpW = io.DisplaySize.x
+      vpH = io.DisplaySize.y
+    end
   end
+  return vpX, vpY, vpW, vpH
+end
 
-  -- Resolve freshly per frame (BeamNG viewDemo.lua / camPathEditor.lua:2412 O(1) lookup)
-  -- so we never pin a NULL/stale FFI ImTextureHandler before allocation or after FSR3/DLSS switches.
-  local okT, t = pcall(utils.texObj, "#" .. RENDER_VIEW_NAME)
+local function resolveViewTextureId(utils, viewName)
+  -- Resolve freshly per frame (BeamNG O(1) lookup) so we never pin a NULL/stale
+  -- FFI ImTextureHandler before allocation or after FSR3/DLSS switches.
+  local okT, t = pcall(utils.texObj, "#" .. viewName)
   if not (okT and type(t) == "table" and t.tex) then
-    return
+    return nil
   end
 
   local texSize = t.size
@@ -398,53 +633,160 @@ local function drawMirrorOverlay()
       return tonumber(texSize.x), tonumber(texSize.y)
     end)
     if okDim and texW ~= nil and texH ~= nil and (texW <= 0 or texH <= 0) then
-      return
+      return nil
     end
   end
 
   local okId, texId = pcall(t.tex.getID, t.tex)
   if not okId or not texId or texId == nil then
+    return nil
+  end
+  return texId
+end
+
+local function drawBlindSpotLed(im, side, dist, posX, posY, winW, winH)
+  if type(im.GetWindowDrawList) ~= "function"
+    or type(im.GetColorU322) ~= "function"
+    or type(im.ImDrawList_AddRectFilled) ~= "function" then
     return
   end
 
-  local vpX, vpY, vpW, vpH = 0, 0, 1920, 1080
-  if type(im.GetMainViewport) == "function" then
-    local okVp, vp = pcall(im.GetMainViewport)
-    if okVp and vp and vp.Size and vp.Size.x > 0 and vp.Size.y > 0 then
-      vpX = vp.Pos.x
-      vpY = vp.Pos.y
-      vpW = vp.Size.x
-      vpH = vp.Size.y
-    end
-  elseif type(im.GetIO) == "function" then
-    local okIo, io = pcall(im.GetIO)
-    if okIo and io and io.DisplaySize and io.DisplaySize.x > 0 and io.DisplaySize.y > 0 then
-      vpW = io.DisplaySize.x
-      vpH = io.DisplaySize.y
-    end
+  local dl = im.GetWindowDrawList()
+  if not dl then
+    return
   end
 
-  -- Cap dispH <= 90px and keep posY = vpY + 8 with pad = 3 so posY + winH <= vpY + 104,
-  -- cleanly above NoHesiHUD (top: 108px) on 1080p, 1440p, and 4K.
-  local scale = clamp(vpH / 1080.0, 0.75, 1.0)
-  local dispH = math.min(90, math.floor(90 * scale + 0.5))
-  local dispW = math.floor(dispH * 4.35 + 0.5)
-  local pad = 3
+  local r, g, b, alpha
+  if dist <= BSM_DANGER_DIST then
+    -- Pulsing racing crimson (#E11D48) for imminent blind-spot danger
+    r = 225 / 255
+    g = 29 / 255
+    b = 72 / 255
+    alpha = 0.72 + 0.28 * math.abs(math.sin(pulseT * 10.0))
+  else
+    -- Crisp amber (#F59E0B) for approaching vehicle in blind-spot zone
+    r = 245 / 255
+    g = 158 / 255
+    b = 11 / 255
+    alpha = 0.92
+  end
+
+  local ledCol = im.GetColorU322(im.ImVec4(r, g, b, alpha))
+  local bgCol = im.GetColorU322(im.ImVec4(6 / 255, 8 / 255, 11 / 255, 0.76))
+  local roundFlags = im.ImDrawFlags_RoundCornersAll or 0
+
+  local x1, x2, triX
+  if side == "left" then
+    x1 = posX + 4
+    x2 = posX + 9
+    triX = posX + 13
+  else
+    x1 = posX + winW - 9
+    x2 = posX + winW - 4
+    triX = posX + winW - 23
+  end
+
+  local y1 = posY + 12
+  local y2 = posY + winH - 12
+  if y2 <= y1 + 4 then
+    y1 = posY + 6
+    y2 = posY + winH - 6
+  end
+
+  -- Dark backing slot behind the 5px LED strip for crisp contrast against bright sky/headlights
+  im.ImDrawList_AddRectFilled(dl, im.ImVec2(x1 - 1, y1 - 1), im.ImVec2(x2 + 1, y2 + 1), bgCol, 3.0, roundFlags)
+  -- Glowing 5px vertical LED strip along the outer edge of the mirror bezel
+  im.ImDrawList_AddRectFilled(dl, im.ImVec2(x1, y1), im.ImVec2(x2, y2), ledCol, 2.5, roundFlags)
+
+  -- Small outer corner warning triangle accent
+  if type(im.ImDrawList_AddTriangleFilled) == "function" then
+    local ty = posY + 12
+    im.ImDrawList_AddTriangleFilled(
+      dl,
+      im.ImVec2(triX + 5, ty - 1),
+      im.ImVec2(triX - 1, ty + 10),
+      im.ImVec2(triX + 11, ty + 10),
+      bgCol
+    )
+    im.ImDrawList_AddTriangleFilled(
+      dl,
+      im.ImVec2(triX + 5, ty),
+      im.ImVec2(triX, ty + 9),
+      im.ImVec2(triX + 10, ty + 9),
+      ledCol
+    )
+  end
+end
+
+local function drawMirrorWindow(im, utils, flags, slot, posX, posY, dispW, dispH, pad, bsmSide, bsmDist)
+  if not slot or not slot.rv then
+    return
+  end
+
+  local texId = resolveViewTextureId(utils, slot.name)
+  if not texId then
+    return
+  end
+
   local winW = dispW + pad * 2
   local winH = dispH + pad * 2
 
-  local posX, posY
-  if cfg.position == "top_left" then
-    posX = vpX + math.floor(20 * scale + 0.5)
-    posY = vpY + 8
-  elseif cfg.position == "top_right" then
-    posX = vpX + vpW - winW - math.floor(20 * scale + 0.5)
-    posY = vpY + 8
+  local hasBsm = (bsmSide ~= nil) and (bsmDist ~= nil) and (bsmDist >= 0.0) and (bsmDist <= BSM_MAX_DIST)
+  local borderCol
+  if hasBsm and bsmDist <= BSM_DANGER_DIST then
+    borderCol = im.ImVec4(225 / 255, 29 / 255, 72 / 255, 0.72)
+  elseif hasBsm then
+    borderCol = im.ImVec4(245 / 255, 158 / 255, 11 / 255, 0.52)
   else
-    -- top_center: positioned cleanly above NoHesiHUD (top: 108px)
-    posX = vpX + math.floor((vpW - winW) * 0.5 + 0.5)
-    posY = vpY + 8
+    borderCol = im.ImVec4(255 / 255, 255 / 255, 255 / 255, 0.12)
   end
+
+  im.SetNextWindowPos(im.ImVec2(posX, posY), im.Cond_Always)
+  im.SetNextWindowSize(im.ImVec2(winW, winH), im.Cond_Always)
+
+  im.PushStyleVar2(im.StyleVar_WindowPadding, im.ImVec2(pad, pad))
+  im.PushStyleVar1(im.StyleVar_WindowBorderSize, 1.0)
+  im.PushStyleVar1(im.StyleVar_WindowRounding, 10.0)
+  -- Matte deep-carbon automotive housing (#06080B) with subtle gunmetal/BSM rim
+  im.PushStyleColor2(im.Col_WindowBg, im.ImVec4(6 / 255, 8 / 255, 11 / 255, 0.96))
+  im.PushStyleColor2(im.Col_Border, borderCol)
+
+  local okBegin, opened = pcall(im.Begin, slot.windowId, nil, flags)
+  if okBegin then
+    if opened then
+      -- Horizontally flipped UVs (1,0) -> (0,1) for authentic mirror reflection
+      local okImg, errImg = pcall(im.Image, texId, im.ImVec2(dispW, dispH), im.ImVec2(1, 0), im.ImVec2(0, 1))
+      if not okImg then
+        logWarn("im.Image failed (" .. slot.windowId .. "): " .. tostring(errImg))
+      end
+      if hasBsm then
+        local okLed, errLed = pcall(drawBlindSpotLed, im, bsmSide, bsmDist, posX, posY, winW, winH)
+        if not okLed then
+          logWarn("drawBlindSpotLed failed (" .. slot.windowId .. "): " .. tostring(errLed))
+        end
+      end
+    end
+    pcall(im.End)
+  end
+
+  pcall(im.PopStyleColor, 2)
+  pcall(im.PopStyleVar, 3)
+end
+
+local function drawMirrorOverlays(includeSides)
+  local im = ui_imgui
+  if type(im) ~= "table" then
+    return
+  end
+
+  local utils = getImUtils()
+  if not utils or type(utils.texObj) ~= "function" then
+    return
+  end
+
+  local vpX, vpY, vpW, vpH = resolveViewport(im)
+  local scale = clamp(vpH / 1080.0, 0.75, 1.0)
+  local pad = 3
 
   local flags = bit.bor(
     im.WindowFlags_NoTitleBar,
@@ -461,67 +803,123 @@ local function drawMirrorOverlay()
     im.WindowFlags_NoDocking or 0
   )
 
-  im.SetNextWindowPos(im.ImVec2(posX, posY), im.Cond_Always)
-  im.SetNextWindowSize(im.ImVec2(winW, winH), im.Cond_Always)
+  -- Center Mirror: cap dispH <= 90px at posY = vpY + 8 so bottom <= vpY + 104px (above NoHesiHUD at 108px)
+  local dispH = math.min(90, math.floor(90 * scale + 0.5))
+  local dispW = math.floor(dispH * 4.35 + 0.5)
+  local centerWinW = dispW + pad * 2
 
-  im.PushStyleVar2(im.StyleVar_WindowPadding, im.ImVec2(pad, pad))
-  im.PushStyleVar1(im.StyleVar_WindowBorderSize, 1.0)
-  im.PushStyleVar1(im.StyleVar_WindowRounding, 10.0)
-  -- Matte deep-carbon automotive housing (#06080B) with ultra-subtle dark gunmetal rim
-  im.PushStyleColor2(im.Col_WindowBg, im.ImVec4(6 / 255, 8 / 255, 11 / 255, 0.96))
-  im.PushStyleColor2(im.Col_Border, im.ImVec4(255 / 255, 255 / 255, 255 / 255, 0.12))
-
-  local okBegin, opened = pcall(im.Begin, "##NoHesiRearMirror", nil, flags)
-  if okBegin then
-    if opened then
-      -- Horizontally flipped UVs (1,0) -> (0,1) for authentic rearview mirror reflection
-      local okImg, errImg = pcall(im.Image, texId, im.ImVec2(dispW, dispH), im.ImVec2(1, 0), im.ImVec2(0, 1))
-      if not okImg then
-        logWarn("im.Image failed: " .. tostring(errImg))
-      end
-    end
-    pcall(im.End)
+  local centerX, centerY
+  if includeSides then
+    -- Automatic top-center placement in triple mode so wing mirrors own the corners
+    centerX = vpX + math.floor((vpW - centerWinW) * 0.5 + 0.5)
+    centerY = vpY + 8
+  elseif cfg.position == "top_left" then
+    centerX = vpX + math.floor(20 * scale + 0.5)
+    centerY = vpY + 8
+  elseif cfg.position == "top_right" then
+    centerX = vpX + vpW - centerWinW - math.floor(20 * scale + 0.5)
+    centerY = vpY + math.max(46, math.floor(48 * scale + 0.5))
+  else
+    centerX = vpX + math.floor((vpW - centerWinW) * 0.5 + 0.5)
+    centerY = vpY + 8
   end
 
-  pcall(im.PopStyleColor, 2)
-  pcall(im.PopStyleVar, 3)
+  drawMirrorWindow(im, utils, flags, views.center, centerX, centerY, dispW, dispH, pad, nil, nil)
+
+  -- Left & Right Wing Mirrors with Blind-Spot Warning LEDs (triple mode only)
+  if includeSides then
+    local bs = readBlindSpotState()
+    local leftDist = bs and tonumber(bs.leftDist) or -1
+    local rightDist = bs and tonumber(bs.rightDist) or -1
+
+    local sideH = math.min(104, math.floor(104 * scale + 0.5))
+    local sideW = math.floor(sideH * 2.0 + 0.5)
+    local sideWinW = sideW + pad * 2
+    local marginX = math.floor(18 * scale + 0.5)
+
+    local leftX = vpX + marginX
+    local leftY = vpY + math.floor(14 * scale + 0.5)
+    drawMirrorWindow(im, utils, flags, views.left, leftX, leftY, sideW, sideH, pad, "left", leftDist)
+
+    -- Right Wing positioned cleanly below NoHesiTelemetry (top: 14px; height: 28px -> bottom 42px)
+    local rightX = vpX + vpW - sideWinW - marginX
+    local rightY = vpY + math.max(46, math.floor(48 * scale + 0.5))
+    drawMirrorWindow(im, utils, flags, views.right, rightX, rightY, sideW, sideH, pad, "right", rightDist)
+  end
 end
 
 -- ============================================================================
--- Public API Contract
+-- Public API Contract (Shared Contract 1)
 -- ============================================================================
 
 function M.getState()
-  local preset = getPreset(cfg.quality)
+  local preset = getCenterPreset(cfg.quality)
   return {
-    enabled = cfg.enabled == true,
+    enabled = (cfg.mode ~= "off"),
+    mode = cfg.mode,
     quality = cfg.quality,
     fov = cfg.fov,
     position = cfg.position,
     width = preset.w,
     height = preset.h,
-    active = (renderView ~= nil),
+    active = isAnyViewActive(),
   }
 end
 
-function M.setEnabled(v)
-  cfg.enabled = (v == true)
-  persistSettings()
-  if not cfg.enabled then
-    destroyRenderView()
+function M.setMode(mode)
+  local clean = tostring(mode or ""):lower()
+  if not VALID_MODES[clean] then
+    logWarn("Invalid mirror mode: " .. tostring(mode))
+    return { ok = false, mode = cfg.mode, enabled = (cfg.mode ~= "off") }
   end
-  logInfo("Rearview mirror enabled=" .. tostring(cfg.enabled))
-  return { ok = true, enabled = (cfg.enabled == true) }
+
+  cfg.mode = clean
+  if ACTIVE_MODES[clean] then
+    cfg.lastActiveMode = clean
+  end
+  cfg.enabled = (cfg.mode ~= "off")
+  persistSettings()
+
+  if cfg.mode == "off" then
+    destroyAllViews()
+  elseif cfg.mode == "center" then
+    destroySideViews()
+  end
+
+  logInfo("Virtual mirrors mode=" .. cfg.mode .. " enabled=" .. tostring(cfg.enabled))
+  return { ok = true, mode = cfg.mode, enabled = cfg.enabled }
+end
+
+function M.cycleMode()
+  local nextMode = MODE_CYCLE_NEXT[cfg.mode] or "triple"
+  local res = M.setMode(nextMode)
+
+  local label = MODE_TOAST_LABELS[cfg.mode] or MODE_TOAST_LABELS.triple
+  if type(extensions) == "table"
+    and type(extensions.nohesi_main) == "table"
+    and type(extensions.nohesi_main.notifyToast) == "function" then
+    pcall(extensions.nohesi_main.notifyToast, label)
+  end
+
+  return res
+end
+
+function M.setEnabled(v)
+  if v == true then
+    local target = ACTIVE_MODES[cfg.lastActiveMode] and cfg.lastActiveMode or "triple"
+    return M.setMode(target)
+  end
+  return M.setMode("off")
 end
 
 function M.setQuality(q)
   local clean = tostring(q or "normal"):lower()
-  if not QUALITY_PRESETS[clean] then
+  if not CENTER_PRESETS[clean] then
     clean = "normal"
   end
   cfg.quality = clean
   persistSettings()
-  logInfo("Rearview mirror quality=" .. cfg.quality)
+  logInfo("Virtual mirrors quality=" .. cfg.quality)
   return cfg.quality
 end
 
@@ -530,7 +928,7 @@ function M.setFov(f)
   if num then
     cfg.fov = math.floor(clamp(num, FOV_MIN, FOV_MAX) + 0.5)
     persistSettings()
-    logInfo("Rearview mirror fov=" .. tostring(cfg.fov))
+    logInfo("Virtual mirrors fov=" .. tostring(cfg.fov))
   end
   return cfg.fov
 end
@@ -542,7 +940,7 @@ function M.setPosition(p)
   end
   cfg.position = clean
   persistSettings()
-  logInfo("Rearview mirror position=" .. cfg.position)
+  logInfo("Virtual mirrors position=" .. cfg.position)
   return cfg.position
 end
 
@@ -555,14 +953,22 @@ end
 -- ============================================================================
 
 function M.onUpdate(dtReal, dtSim, dtRaw)
-  if not cfg.enabled or not isInMission() then
-    if renderView then
-      destroyRenderView()
+  local dt = tonumber(dtReal) or 0.016
+  if dt > 0 and dt < 0.25 then
+    pulseT = pulseT + dt
+    if pulseT > 6283.185 then
+      pulseT = pulseT - 6283.185
+    end
+  end
+
+  if cfg.mode == "off" or not isInMission() then
+    if isAnyViewActive() then
+      destroyAllViews()
     end
     return
   end
 
-  -- Pause drawing cleanly on temporary pause/menu/photomode/bigmap/freecam routes without destroying the GPU RenderView
+  -- Pause drawing cleanly on temporary pause/menu/photomode/bigmap/freecam routes without destroying GPU RenderViews
   if isMenuOrPauseRoute() or isFreeCameraActive() then
     return
   end
@@ -572,33 +978,66 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
     return
   end
 
-  if not ensureRenderView() then
+  local includeSides = (cfg.mode == "triple")
+  if not includeSides and (views.left.rv or views.right.rv) then
+    destroySideViews()
+  end
+
+  local centerFov = clamp(tonumber(cfg.fov) or DEFAULT_CFG.fov, FOV_MIN, FOV_MAX)
+  local centerOk = ensureViewSlot(views.center, CENTER_PRESETS, centerFov)
+
+  local leftOk = false
+  local rightOk = false
+  if includeSides then
+    local sideFov = getSideFov(centerFov)
+    leftOk = ensureViewSlot(views.left, SIDE_PRESETS, sideFov)
+    rightOk = ensureViewSlot(views.right, SIDE_PRESETS, sideFov)
+  end
+
+  if not (centerOk or leftOk or rightOk) then
     return
   end
 
-  if not updateCameraTransform(veh) then
+  if not updateCameraTransforms(veh, includeSides) then
     return
   end
 
-  pcall(syncMainViewExposure, renderView)
+  sidePaceToggle = (sidePaceToggle + 1) % 2
+  syncMainViewExposures(includeSides)
 
-  drawMirrorOverlay()
+  drawMirrorOverlays(includeSides)
 end
 
 function M.onClientEndMission()
-  destroyRenderView()
+  destroyAllViews()
 end
 
 function M.onWorldReadyState(readyState)
   if readyState == 0 then
-    destroyRenderView()
+    destroyAllViews()
   end
+end
+
+function M.onSerialize()
+  destroyAllViews()
+  return {
+    mode = cfg.mode,
+    lastActiveMode = cfg.lastActiveMode,
+    quality = cfg.quality,
+    fov = cfg.fov,
+    position = cfg.position,
+  }
+end
+
+function M.onDeserialized()
+  loadSettings()
 end
 
 function M.onExtensionLoaded()
   loadSettings()
   logInfo(string.format(
-    "NoHesi v4.5.0 rearview mirror loaded (enabled=%s, quality=%s, fov=%d, position=%s).",
+    "NoHesi v4.6.0 triple virtual mirrors loaded (mode=%s, enabled=%s, quality=%s, fov=%d, position=%s).",
+    tostring(cfg.mode),
     tostring(cfg.enabled),
     tostring(cfg.quality),
     cfg.fov,
@@ -607,8 +1046,8 @@ function M.onExtensionLoaded()
 end
 
 function M.onExtensionUnloaded()
-  destroyRenderView()
-  logInfo("NoHesi v4.5.0 rearview mirror unloaded.")
+  destroyAllViews()
+  logInfo("NoHesi v4.6.0 triple virtual mirrors unloaded.")
 end
 
 return M

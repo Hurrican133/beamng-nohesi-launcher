@@ -1,5 +1,20 @@
 <template>
   <div ref="rootRef" class="nhc-root">
+    <!-- Frameless Floating Mini 2D Animated G-Meter (58x58px, pure GPU translate3d @ 144fps+) -->
+    <div class="nhc-gmeter" aria-hidden="true">
+      <div class="nhc-g-dial">
+        <svg class="nhc-g-svg" viewBox="0 0 58 58" width="58" height="58">
+          <circle cx="29" cy="29" r="24" class="nhc-g-bg" />
+          <circle cx="29" cy="29" r="16" class="nhc-g-ring" />
+          <circle cx="29" cy="29" r="8" class="nhc-g-ring" />
+          <line x1="29" y1="5" x2="29" y2="53" class="nhc-g-axis" />
+          <line x1="5" y1="29" x2="53" y2="29" class="nhc-g-axis" />
+        </svg>
+        <span ref="gDotRef" class="nhc-g-dot"></span>
+      </div>
+      <span ref="gValRef" class="nhc-g-val">0.0G</span>
+    </div>
+
     <div class="nhc-cluster">
       <!-- Top Progressive Rising Taper 32-LED RPM Strip + Micro Italic Readout -->
       <div class="nhc-rpm-section">
@@ -19,12 +34,13 @@
         </div>
       </div>
 
-      <!-- Center Hero Row: Slanted Gear Badge + Massive Italic Speed + Vertical Pedals -->
+      <!-- Center Hero Row: Slanted Gear Badge + Optimal SHIFT Badge + Massive Italic Speed + Vertical Pedals -->
       <div class="nhc-main-row">
         <div ref="gearBoxRef" class="nhc-gear-badge gear-neutral">
           <span ref="gearBgRef" class="nhc-gear-bg"></span>
           <span class="nhc-gear-cap">GEAR</span>
           <span ref="gearValRef" class="nhc-gear-val">N</span>
+          <span ref="shiftBadgeRef" class="nhc-shift-badge">SHIFT</span>
         </div>
 
         <div class="nhc-speed-block">
@@ -70,9 +86,12 @@
         <span ref="sigRightRef" class="nhc-sig nhc-sig-right">▶</span>
       </div>
 
-      <!-- Conditional Skewed Turbo Boost Strip (Turbo Cars Only) -->
+      <!-- Conditional Skewed Turbo Boost Strip + Direct-DOM BOV / OVERBOOST Flash Pill -->
       <div v-if="hasTurbo" class="nhc-turbo-row">
-        <span class="nhc-turbo-lbl">BOOST</span>
+        <div class="nhc-turbo-head">
+          <span ref="turboLblRef" class="nhc-turbo-lbl">BOOST</span>
+          <span ref="boostFlashRef" class="nhc-boost-pill"></span>
+        </div>
         <div class="nhc-turbo-track">
           <div ref="turboFillRef" class="nhc-turbo-fill"></div>
         </div>
@@ -98,6 +117,18 @@ const SEGMENT_ITEMS = Array.from({ length: SEGMENT_COUNT }, (_, i) => ({
 }))
 
 const PSI_PER_BAR = 14.5038
+const KPA_PER_BAR = 100.0
+const GRAVITY_MS2 = 9.81
+const G_METER_MAX_G = 1.5
+const G_METER_RADIUS_PX = 24
+const G_METER_HIGH_G = 0.85
+const SHIFT_RPM_RATIO = 0.91
+const OVERBOOST_RATIO = 0.85
+const BOV_FLASH_MS = 380
+const BOV_FALLBACK_WINDOW_MS = 180
+const BOV_RECENT_WINDOW_MS = 450
+const BOV_COOLDOWN_MS = 450
+const BOV_HIST_LEN = 16
 const METRIC_SPEED_MULT = 3.6
 const IMPERIAL_SPEED_MULT = 2.23694
 const HIGHSPEED_METRIC = 200
@@ -114,12 +145,15 @@ let lastRawSpeedMs = 0
 
 // Direct DOM refs — driven natively at 144–240+ FPS inside rAF (zero per-frame Vue reactivity)
 const rootRef = ref(null)
+const gDotRef = ref(null)
+const gValRef = ref(null)
 const ledStripRef = ref(null)
 const rpmRibbonRef = ref(null)
 const rpmValRef = ref(null)
 const gearBoxRef = ref(null)
 const gearBgRef = ref(null)
 const gearValRef = ref(null)
+const shiftBadgeRef = ref(null)
 const speedValRef = ref(null)
 const clutchColRef = ref(null)
 const clutchFillRef = ref(null)
@@ -134,6 +168,8 @@ const indTcsRef = ref(null)
 const indEscRef = ref(null)
 const indHbRef = ref(null)
 const indLightRef = ref(null)
+const turboLblRef = ref(null)
+const boostFlashRef = ref(null)
 const turboFillRef = ref(null)
 const turboValRef = ref(null)
 const turboReadoutRef = ref(null)
@@ -150,6 +186,8 @@ let targetMaxRpm = 8000
 let targetRedline = 6960
 let targetRedlineRatio = 0.87
 let targetGear = "N"
+let targetGx = 0
+let targetGy = 0
 
 // Plain non-reactive indicator targets (from existing electrics stream)
 let targetSigLeft = false
@@ -160,6 +198,14 @@ let targetEsc = false
 let targetHb = false
 let targetLightMode = 0 // 0 = off, 1 = lowbeam, 2 = highbeam
 
+// Zero-allocation BOV ring buffer & edge-detection state
+const bovHistBoost = new Float32Array(BOV_HIST_LEN)
+const bovHistTs = new Float64Array(BOV_HIST_LEN)
+let bovHistIdx = 0
+let prevBovEngaged = 0
+let bovFlashUntilTs = 0
+let lastBovTriggerTs = 0
+
 // Plain non-reactive animated values (interpolated at 144–240+ FPS in rAF)
 let animRpm = 0
 let animSpeed = 0
@@ -168,6 +214,8 @@ let animBrake = 0
 let animClutch = 0
 let animBoostBar = 0
 let animBoostRatio = 0
+let animGx = 0
+let animGy = 0
 
 // Gear shift pop spring state
 let gearScale = 1.0
@@ -201,6 +249,12 @@ let lastThrottleActive = false
 let lastBoostTransform = -1
 let lastBoostText = ""
 let lastOverboost = false
+let lastBoostTagMode = 0 // 0 = none, 1 = BOV, 2 = OVERBOOST
+let lastShiftActive = false
+let lastGPosX = 999
+let lastGPosY = 999
+let lastGText = ""
+let lastGHigh = false
 let lastSigLeft = false
 let lastSigRight = false
 let lastAbs = false
@@ -236,6 +290,11 @@ function getGearKind(gearStr) {
   if (!gearStr || gearStr === "N" || gearStr === "P") return "gear-neutral"
   if (gearStr.charAt(0) === "R") return "gear-reverse"
   return "gear-active"
+}
+
+function isForwardShiftGear(gearStr) {
+  if (!gearStr) return false
+  return /^(?:[MS])?[1-8]$/.test(gearStr)
 }
 
 function applyUnitLength(rawUnit) {
@@ -332,6 +391,7 @@ function renderFrame(now) {
   const aSpd = 1 - Math.exp(-22 * dt)
   const aPed = 1 - Math.exp(-32 * dt)
   const aBst = 1 - Math.exp(-18 * dt)
+  const aG = 1 - Math.exp(-24 * dt)
 
   const rpmDiff = targetRpm - animRpm
   animRpm = Math.abs(rpmDiff) < 0.5 ? targetRpm : animRpm + rpmDiff * aRpm
@@ -353,6 +413,12 @@ function renderFrame(now) {
 
   const bstBarDiff = targetBoostBar - animBoostBar
   animBoostBar = Math.abs(bstBarDiff) < 0.001 ? targetBoostBar : animBoostBar + bstBarDiff * aBst
+
+  const gxDiff = targetGx - animGx
+  animGx = Math.abs(gxDiff) < 0.001 ? targetGx : animGx + gxDiff * aG
+
+  const gyDiff = targetGy - animGy
+  animGy = Math.abs(gyDiff) < 0.001 ? targetGy : animGy + gyDiff * aG
 
   // Compute LED zone thresholds (only touch DOM classes if car redline ratio changed)
   const { redIdx, warnIdx } = computeZoneIndices(targetRedlineRatio)
@@ -425,6 +491,13 @@ function renderFrame(now) {
     }
     if (ribbonEl) ribbonEl.style.opacity = ""
     if (gearBgEl) gearBgEl.style.opacity = ""
+  }
+
+  // 3b. Optimal SHIFT Flash Indicator (rpmRatio >= 0.91 on forward gear 1..8)
+  const shiftActive = rpmRatio >= SHIFT_RPM_RATIO && targetMaxRpm > 0 && isForwardShiftGear(targetGear)
+  if (shiftActive !== lastShiftActive) {
+    lastShiftActive = shiftActive
+    if (shiftBadgeRef.value) shiftBadgeRef.value.classList.toggle("is-active", shiftActive)
   }
 
   // 4. Oversized Gear readout + accent color state + crisp GPU spring pop (1.12 -> 1.0)
@@ -557,18 +630,42 @@ function renderFrame(now) {
     }
   }
 
-  // 8. Conditional Turbo Boost bar via GPU-composited scaleX (ZERO width reflow)
+  // 8. Conditional Turbo Boost bar + BOV / OVERBOOST Direct-DOM Flash Pill
   if (hasTurbo.value && turboFillRef.value) {
     if (Math.abs(animBoostRatio - lastBoostTransform) > 0.0004) {
       turboFillRef.value.style.transform = `scale3d(${animBoostRatio.toFixed(4)}, 1, 1)`
       lastBoostTransform = animBoostRatio
     }
-    const overboost = animBoostRatio >= 0.82
+    const overboost = animBoostRatio >= OVERBOOST_RATIO
     if (overboost !== lastOverboost) {
       lastOverboost = overboost
       turboFillRef.value.classList.toggle("is-overboost", overboost)
       if (turboReadoutRef.value) turboReadoutRef.value.classList.toggle("is-overboost", overboost)
     }
+
+    const bovFlashing = ts < bovFlashUntilTs
+    const nextBoostTagMode = bovFlashing ? 1 : overboost ? 2 : 0
+    if (nextBoostTagMode !== lastBoostTagMode) {
+      lastBoostTagMode = nextBoostTagMode
+      const flashEl = boostFlashRef.value
+      const lblEl = turboLblRef.value
+      if (flashEl) {
+        if (nextBoostTagMode === 1) {
+          flashEl.textContent = "BOV"
+          flashEl.className = "nhc-boost-pill is-bov"
+        } else if (nextBoostTagMode === 2) {
+          flashEl.textContent = "OVERBOOST"
+          flashEl.className = "nhc-boost-pill is-overboost"
+        } else {
+          flashEl.textContent = ""
+          flashEl.className = "nhc-boost-pill"
+        }
+      }
+      if (lblEl) {
+        lblEl.classList.toggle("is-hidden", nextBoostTagMode !== 0)
+      }
+    }
+
     const displayBar = Math.abs(animBoostBar) < 0.005 ? 0 : animBoostBar
     const boostTxt = (displayBar >= 0 ? "+" : "") + displayBar.toFixed(2)
     if (boostTxt !== lastBoostText && turboValRef.value) {
@@ -577,15 +674,47 @@ function renderFrame(now) {
     }
   }
 
+  // 9. Mini 2D Animated G-Meter (100% GPU translate3d @ 144fps+, verified v0.41 signs)
+  const totalG = Math.hypot(animGx, animGy)
+  let dispGx = animGx
+  let dispGy = animGy
+  if (totalG > G_METER_MAX_G) {
+    const scale = G_METER_MAX_G / totalG
+    dispGx *= scale
+    dispGy *= scale
+  }
+  const gPx = (dispGx / G_METER_MAX_G) * G_METER_RADIUS_PX
+  const gPy = (-dispGy / G_METER_MAX_G) * G_METER_RADIUS_PX
+  if (gDotRef.value && (Math.abs(gPx - lastGPosX) > 0.05 || Math.abs(gPy - lastGPosY) > 0.05)) {
+    lastGPosX = gPx
+    lastGPosY = gPy
+    gDotRef.value.style.transform = `translate3d(${gPx.toFixed(2)}px, ${gPy.toFixed(2)}px, 0)`
+  }
+  const isHighG = totalG > G_METER_HIGH_G
+  if (isHighG !== lastGHigh) {
+    lastGHigh = isHighG
+    if (gDotRef.value) gDotRef.value.classList.toggle("is-high-g", isHighG)
+    if (gValRef.value) gValRef.value.classList.toggle("is-high-g", isHighG)
+  }
+  const gDisplayVal = totalG < 0.04 ? 0 : totalG
+  const gTxt = gDisplayVal.toFixed(1) + "G"
+  if (gTxt !== lastGText && gValRef.value) {
+    lastGText = gTxt
+    gValRef.value.textContent = gTxt
+  }
+
   rafId = requestAnimationFrame(renderFrame)
 }
 
-useStreams(["electrics", "engineInfo"], streams => {
+useStreams(["electrics", "engineInfo", "forcedInductionInfo"], streams => {
   if (!streams || typeof streams !== "object") return
 
   const e = streams.electrics && typeof streams.electrics === "object" ? streams.electrics : null
   const eng = Array.isArray(streams.engineInfo) ? streams.engineInfo : null
-  if (!e && !eng) return
+  const fi = streams.forcedInductionInfo && typeof streams.forcedInductionInfo === "object"
+    ? streams.forcedInductionInfo
+    : null
+  if (!e && !eng && !fi) return
 
   let rawMaxRpm = eng ? safeNum(eng[1], NaN) : NaN
   if (!Number.isFinite(rawMaxRpm) || rawMaxRpm < 1500) {
@@ -609,18 +738,67 @@ useStreams(["electrics", "engineInfo"], streams => {
   lastRawSpeedMs = Math.abs(Number.isFinite(rawSpeedMs) ? rawSpeedMs : 0)
   const displaySpeed = lastRawSpeedMs * speedMultiplier
 
+  const throttleVal = clamp(e ? safeNum(e.throttle, 0) : 0, 0, 1)
+
   let rawBoostPsi = e ? safeNum(e.turboBoost, NaN) : NaN
   if (!Number.isFinite(rawBoostPsi) && e) rawBoostPsi = safeNum(e.boost, NaN)
   const rawMaxPsi = e ? safeNum(e.boostMax, NaN) : NaN
+  const fiBoostKpa = fi ? safeNum(fi.boost, NaN) : NaN
+  const fiMaxKpa = fi ? safeNum(fi.maxBoost, NaN) : NaN
+
   const turboPresent = (Number.isFinite(rawMaxPsi) && rawMaxPsi > 1.0)
     || (Number.isFinite(rawBoostPsi) && rawBoostPsi > 0.15)
+    || (Number.isFinite(fiMaxKpa) && fiMaxKpa > 10.0)
+    || (Number.isFinite(fiBoostKpa) && fiBoostKpa > 5.0)
 
   let boostBar = 0
   let boostRatio = 0
   if (turboPresent) {
-    boostBar = Number.isFinite(rawBoostPsi) ? rawBoostPsi / PSI_PER_BAR : 0
-    const maxBar = Number.isFinite(rawMaxPsi) && rawMaxPsi > 2 ? rawMaxPsi / PSI_PER_BAR : 2.0
+    if (Number.isFinite(rawBoostPsi)) {
+      boostBar = rawBoostPsi / PSI_PER_BAR
+    } else if (Number.isFinite(fiBoostKpa)) {
+      boostBar = fiBoostKpa / KPA_PER_BAR
+    }
+    let maxBar = 2.0
+    if (Number.isFinite(rawMaxPsi) && rawMaxPsi > 2) {
+      maxBar = rawMaxPsi / PSI_PER_BAR
+    } else if (Number.isFinite(fiMaxKpa) && fiMaxKpa > 15) {
+      maxBar = fiMaxKpa / KPA_PER_BAR
+    }
     boostRatio = clamp(Math.max(0, boostBar) / Math.max(0.5, maxBar), 0, 1)
+
+    // BOV / flutter detection (zero allocation circular history)
+    const nowTs = performance.now()
+    bovHistBoost[bovHistIdx] = boostBar
+    bovHistTs[bovHistIdx] = nowTs
+    bovHistIdx = (bovHistIdx + 1) % BOV_HIST_LEN
+
+    let peak180 = -99
+    let peakRecent = -99
+    for (let i = 0; i < BOV_HIST_LEN; i++) {
+      const sampleTs = bovHistTs[i]
+      if (sampleTs <= 0) continue
+      const age = nowTs - sampleTs
+      const sampleBar = bovHistBoost[i]
+      if (age <= BOV_FALLBACK_WINDOW_MS && sampleBar > peak180) peak180 = sampleBar
+      if (age <= BOV_RECENT_WINDOW_MS && sampleBar > peakRecent) peakRecent = sampleBar
+    }
+
+    const curBov = fi && safeNum(fi.bovEngaged, 0) >= 0.5 ? 1 : 0
+    const primaryTrigger = curBov === 1 && prevBovEngaged === 0 && peakRecent >= 0.25
+    const fallbackTrigger = curBov === 0
+      && throttleVal < 0.25
+      && peak180 >= 0.45
+      && (peak180 - boostBar) >= 0.28
+      && (nowTs - lastBovTriggerTs) >= BOV_COOLDOWN_MS
+
+    if (primaryTrigger || fallbackTrigger) {
+      bovFlashUntilTs = nowTs + BOV_FLASH_MS
+      lastBovTriggerTs = nowTs
+    }
+    prevBovEngaged = curBov
+  } else {
+    prevBovEngaged = 0
   }
 
   // Write ONLY plain JS targets (zero Vue reactivity cost on telemetry ticks)
@@ -629,12 +807,21 @@ useStreams(["electrics", "engineInfo"], streams => {
   targetRedlineRatio = clamp(redline / maxRpm, 0.72, 0.94)
   targetRpm = rpm
   targetSpeed = displaySpeed
-  targetThrottle = clamp(e ? safeNum(e.throttle, 0) : 0, 0, 1)
+  targetThrottle = throttleVal
   targetBrake = clamp(e ? safeNum(e.brake, 0) : 0, 0, 1)
   targetClutch = clamp(e ? safeNum(e.clutch, safeNum(e.clutch_input, 0)) : 0, 0, 1)
   targetBoostBar = boostBar
   targetBoostRatio = boostRatio
   targetGear = formatGear(e, eng)
+
+  // G-force targets from electrics.accXSmooth / accYSmooth (m/s^2 -> G)
+  if (e) {
+    targetGx = clamp(safeNum(e.accXSmooth, 0) / GRAVITY_MS2, -G_METER_MAX_G, G_METER_MAX_G)
+    targetGy = clamp(safeNum(e.accYSmooth, 0) / GRAVITY_MS2, -G_METER_MAX_G, G_METER_MAX_G)
+  } else {
+    targetGx = 0
+    targetGy = 0
+  }
 
   // Live electrics indicators (already in electrics stream — zero extra perf cost)
   if (e) {
@@ -669,6 +856,10 @@ useStreams(["electrics", "engineInfo"], streams => {
     lastBoostTransform = -1
     lastBoostText = ""
     lastOverboost = false
+    lastBoostTagMode = 0
+    bovFlashUntilTs = 0
+    prevBovEngaged = 0
+    bovHistTs.fill(0)
   }
 })
 
@@ -714,6 +905,7 @@ onUnmounted(() => {
   display: flex;
   align-items: flex-end;
   justify-content: flex-end;
+  gap: 8px;
   background: transparent;
   font-family: 'Segoe UI', Inter, Roboto, Arial, sans-serif;
   color: #FFFFFF;
@@ -722,9 +914,89 @@ onUnmounted(() => {
   contain: layout style paint;
 }
 
+/* Frameless Floating Mini 2D Animated G-Meter (58x58px, zero bulky box) */
+.nhc-gmeter {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 62px;
+  flex-shrink: 0;
+  margin-bottom: 16px;
+  background: transparent;
+}
+
+.nhc-g-dial {
+  position: relative;
+  width: 58px;
+  height: 58px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  contain: layout style paint;
+}
+
+.nhc-g-svg {
+  display: block;
+  width: 58px;
+  height: 58px;
+}
+
+.nhc-g-bg {
+  fill: rgba(7, 9, 13, 0.40);
+  stroke: rgba(255, 255, 255, 0.14);
+  stroke-width: 1;
+}
+
+.nhc-g-ring {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.16);
+  stroke-width: 1;
+}
+
+.nhc-g-axis {
+  stroke: rgba(255, 255, 255, 0.16);
+  stroke-width: 1;
+}
+
+.nhc-g-dot {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 7px;
+  height: 7px;
+  margin: -3.5px 0 0 -3.5px;
+  border-radius: 50%;
+  background: #FFFFFF;
+  transform: translate3d(0, 0, 0);
+  will-change: transform;
+  transition: background-color 0.08s ease;
+}
+
+.nhc-g-dot.is-high-g {
+  background: #E11D48;
+}
+
+.nhc-g-val {
+  font-size: 9.5px;
+  line-height: 1;
+  font-weight: 800;
+  font-style: italic;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+  color: #CBD5E1;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.94), 0 1px 2px rgba(0, 0, 0, 0.98);
+  white-space: nowrap;
+}
+
+.nhc-g-val.is-high-g {
+  color: #FB7185;
+}
+
 /* Frameless Floating Open Motorsport Cluster — zero boxy dark rectangle, zero hard border */
 .nhc-cluster {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   box-sizing: border-box;
   padding: 5px 11px 6px 11px;
   border-radius: 0 0 10px 0;
@@ -934,6 +1206,44 @@ onUnmounted(() => {
   line-height: 1.05;
 }
 
+/* Optimal SHIFT Flash Indicator beside Gear Bracket (Pure GPU opacity pulse) */
+.nhc-shift-badge {
+  position: absolute;
+  left: calc(100% + 4px);
+  top: 2px;
+  z-index: 3;
+  padding: 2px 6px;
+  border-radius: 2px;
+  background: #E11D48;
+  color: #FFFFFF;
+  font-size: 8.5px;
+  line-height: 1.05;
+  font-weight: 900;
+  font-style: italic;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+  transform: skewX(-12deg) translateZ(0);
+  opacity: 0;
+  will-change: opacity;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.nhc-shift-badge.is-active {
+  opacity: 1;
+  animation: nhc-shift-pulse 0.22s ease-in-out infinite alternate;
+}
+
+@keyframes nhc-shift-pulse {
+  from {
+    opacity: 0.35;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 /* Massive Italic Digital Speed + Stacked Unit Tag */
 .nhc-speed-block {
   flex: 1;
@@ -1136,12 +1446,22 @@ onUnmounted(() => {
   background: rgba(56, 189, 248, 0.18);
 }
 
-/* Conditional Slim Skewed Turbo Boost Strip (100% GPU-Composited scaleX) */
+/* Conditional Slim Skewed Turbo Boost Strip + Direct-DOM BOV / OVERBOOST Flash Pill */
 .nhc-turbo-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 13px;
+  gap: 7px;
+  min-height: 14px;
+}
+
+.nhc-turbo-head {
+  position: relative;
+  width: 56px;
+  height: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex-shrink: 0;
 }
 
 .nhc-turbo-lbl {
@@ -1151,7 +1471,58 @@ onUnmounted(() => {
   letter-spacing: 0.14em;
   color: #94A3B8;
   text-shadow: 0 1px 6px rgba(0, 0, 0, 0.95);
-  flex-shrink: 0;
+  transition: opacity 0.08s ease;
+}
+
+.nhc-turbo-lbl.is-hidden {
+  opacity: 0;
+}
+
+.nhc-boost-pill {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translate3d(0, -50%, 0) skewX(-12deg);
+  padding: 1.5px 5px;
+  border-radius: 2px;
+  font-size: 7.5px;
+  line-height: 1.05;
+  font-weight: 900;
+  font-style: italic;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  opacity: 0;
+  will-change: opacity;
+  pointer-events: none;
+}
+
+.nhc-boost-pill.is-bov {
+  opacity: 1;
+  background: #38BDF8;
+  color: #07090D;
+  text-shadow: none;
+  animation: nhc-bov-flash 0.38s ease-out forwards;
+}
+
+.nhc-boost-pill.is-overboost {
+  opacity: 1;
+  background: #E11D48;
+  color: #FFFFFF;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+  animation: nhc-shift-pulse 0.28s ease-in-out infinite alternate;
+}
+
+@keyframes nhc-bov-flash {
+  0% {
+    opacity: 1;
+  }
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0.2;
+  }
 }
 
 .nhc-turbo-track {

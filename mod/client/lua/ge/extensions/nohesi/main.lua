@@ -1,4 +1,4 @@
--- NoHesi v4.3.0 - BeamNG.drive Client GE Lua Core Extension
+-- NoHesi v4.6.0 - BeamNG.drive Client GE Lua Core Extension
 -- Integrates Adaptive FPS Optimizer (nohesi_perf), Smart Multi-Speed Traffic (nohesi_traffic),
 -- Advanced Combos (Wrong-Way, Thread the Needle, Speed Demon), Starter Vehicle Auto-Spawn,
 -- Anti-Overlap Formation Spawn Zones, and BeamMP multiplayer synchronization.
@@ -42,6 +42,9 @@ local C = {
   SPEED_TRAP_MIN_KMH = 150.0,
   SPEED_TRAP_COOLDOWN_SEC = 25.0,
   SPEED_TRAP_MAX_Z_DELTA = 15.0,
+  SPEED_TRAP_AHEAD_MAX_DIST_M = 500.0,
+  SPEED_TRAP_AHEAD_MAX_Z_DELTA = 45.0,
+  SPEED_TRAP_AHEAD_MIN_DOT = 0.35,
 
   TANDEM_CHECK_INTERVAL = 0.25,
   TANDEM_MAX_DIST_M = 32.0,
@@ -51,6 +54,9 @@ local C = {
   TANDEM_ACTIVATE_SEC = 2.0,
   TANDEM_BONUS_INTERVAL_SEC = 4.0,
   TANDEM_SCORE_MULT = 1.35,
+
+  CONVOY_COMPASS_MAX_DIST_M = 5000.0,
+  RUN_SUMMARY_MIN_SCORE = 3000,
 
   ONLINE_PLAYERS_REFRESH_INTERVAL = 1.0,
 }
@@ -229,6 +235,9 @@ local state = {
     standings = {},
   },
   speedTraps = {},
+  nextSpeedTrap = nil,
+  nearestFriend = nil,
+  runSummary = nil,
 }
 
 -- Consolidated runtime state table (keeps LuaJIT upvalue count low across closures)
@@ -306,6 +315,16 @@ local rt = {
   onlinePlayersAccum = 1.0,
   onlinePlayersCache = {},
   lastDuelWinnerKey = "",
+
+  runStartSimTime = -1,
+  runMaxMult = 1.0,
+  runMaxSpeedKmh = 0,
+  runStartBestScore = 0,
+  pbHitThisRun = false,
+  runSummarySeq = 0,
+  scratchNextSpeedTrap = { id = "", name = "", distM = 0, recordKmh = 0, recordHolder = "" },
+  scratchNearestFriend = { name = "", distM = 0, relAngleDeg = 0, dirLabel = "" },
+  scratchTrafficSet = {},
 }
 
 -- ============================================================================
@@ -625,9 +644,9 @@ local function loadDefaultConfig()
     local ok, loaded = pcall(jsonReadFile, C.CONFIG_PATH)
     if ok and type(loaded) == "table" then
       mergeConfig(loaded)
-      logInfo("Loaded v4.3.0 config from " .. C.CONFIG_PATH)
+      logInfo("Loaded v4.6.0 config from " .. C.CONFIG_PATH)
     else
-      logInfo("Config file not found or unreadable; using default NoHesi v4.3.0 settings.")
+      logInfo("Config file not found or unreadable; using default NoHesi v4.6.0 settings.")
     end
   end
 end
@@ -1677,6 +1696,9 @@ local function buildHudPayload(forceFull)
     },
     duel = state.duel,
     mirror = mirrorState,
+    nextSpeedTrap = state.nextSpeedTrap,
+    nearestFriend = state.nearestFriend,
+    runSummary = state.runSummary,
   }
 
   if includeSlow then
@@ -1768,7 +1790,7 @@ local function onServerConfigSync(dataStr)
     trafficExt.applyTrafficVars(cfg)
   end
 
-  logInfo("Synced NoHesi v4.3.0 config from BeamMP server (preset=" .. tostring(cfg.presetId) .. ").")
+  logInfo("Synced NoHesi v4.6.0 config from BeamMP server (preset=" .. tostring(cfg.presetId) .. ").")
   pushHudUpdate(true)
 end
 
@@ -1955,6 +1977,9 @@ local function onServerRecordsSync(dataStr)
     if isFinite(pb) and pb > state.bestScore then
       state.bestScore = math.floor(pb)
     end
+  end
+  if state.score == 0 then
+    rt.runStartBestScore = math.floor(state.bestScore or 0)
   end
   pushHudUpdate(true)
 end
@@ -2268,9 +2293,74 @@ local function getCandidateTrafficVehicles(playerId)
   return fallback, false
 end
 
+local function resetRunTracking(baselineBest)
+  rt.runStartSimTime = -1
+  rt.runMaxMult = 1.0
+  rt.runMaxSpeedKmh = 0
+  rt.pbHitThisRun = false
+  rt.runStartBestScore = math.floor(tonumber(baselineBest) or tonumber(state.bestScore) or 0)
+end
+
+local function beginRunIfNeeded()
+  if state.active and rt.runStartSimTime < 0 then
+    rt.runStartSimTime = rt.simTime
+    rt.runMaxMult = state.multiplier
+    rt.runMaxSpeedKmh = state.speedKmh
+    rt.runStartBestScore = math.floor(state.bestScore or 0)
+    rt.pbHitThisRun = false
+  end
+end
+
+local function checkPersonalBestHit()
+  if not state.active or state.score <= 0 then
+    return
+  end
+  if rt.runStartSimTime < 0 then
+    rt.runStartSimTime = rt.simTime
+    rt.runMaxMult = state.multiplier
+    rt.runMaxSpeedKmh = state.speedKmh
+    rt.runStartBestScore = math.floor(state.bestScore or 0)
+    rt.pbHitThisRun = false
+  else
+    if state.multiplier > rt.runMaxMult then
+      rt.runMaxMult = state.multiplier
+    end
+    if state.speedKmh > rt.runMaxSpeedKmh then
+      rt.runMaxSpeedKmh = state.speedKmh
+    end
+  end
+  local curScore = math.floor(state.score)
+  if not rt.pbHitThisRun and rt.runStartBestScore > 0 and curScore > rt.runStartBestScore then
+    rt.pbHitThisRun = true
+    setEvent("new_pb", "NOVO RECORDE PESSOAL!", curScore)
+    rt.hudDirty = true
+  end
+end
+
 local function triggerCrash()
   rt.lastCrashTime = rt.simTime
-  state.bestScore = math.max(state.bestScore, math.floor(state.score))
+  local runScore = math.floor(state.score)
+  state.bestScore = math.max(state.bestScore, runScore)
+
+  if cfg.crashResetsCombo == true then
+    if runScore >= C.RUN_SUMMARY_MIN_SCORE then
+      rt.runSummarySeq = rt.runSummarySeq + 1
+      local startT = (rt.runStartSimTime >= 0) and rt.runStartSimTime or rt.simTime
+      local peakMult = math.max(rt.runMaxMult, state.multiplier)
+      local peakSpeed = math.max(rt.runMaxSpeedKmh, state.speedKmh)
+      state.runSummary = {
+        seq = rt.runSummarySeq,
+        score = runScore,
+        maxMult = round2(peakMult),
+        nearMisses = state.nearMisses,
+        maxSpeedKmh = math.floor(peakSpeed + 0.5),
+        durationSec = math.max(1, math.floor((rt.simTime - startT) + 0.5)),
+        isNewPB = (runScore > rt.runStartBestScore),
+      }
+    end
+    resetRunTracking(math.max(state.bestScore, state.score))
+  end
+
   setEvent("crash", "CRASH!", 0)
 
   if cfg.crashResetsCombo then
@@ -2356,6 +2446,7 @@ local function checkThreadTheNeedle(vehId, side, speedKmh)
     rt.recentPasses = {}
     local basePts = oppositeSides and 2200 or 1800
     local pts = math.floor(basePts * state.multiplier)
+    beginRunIfNeeded()
     state.score = state.score + pts
     state.multiplier = round2(math.min(C.MAX_MULTIPLIER, state.multiplier + 1.5))
     state.comboTimer = cfg.multiplierDecaySec
@@ -2418,6 +2509,7 @@ local function checkNearMisses(playerId, playerObj, speedKmh, dirX, dirY, dirZ, 
   end
   local nearThreshSq = nearThresh * nearThresh
   local doNearMiss = (canScoreNearMiss == true and speedKmh >= cfg.minScoreSpeedKmh)
+  local didScoreNearMiss = false
 
   for i = 1, #candidates do
     local vehId = candidates[i]
@@ -2502,6 +2594,7 @@ local function checkNearMisses(playerId, playerObj, speedKmh, dirX, dirY, dirZ, 
                     end
 
                     local pts = math.floor(basePts * state.multiplier)
+                    beginRunIfNeeded()
                     state.score = state.score + pts
                     state.multiplier = round2(math.min(C.MAX_MULTIPLIER, state.multiplier + multInc))
                     state.comboTimer = cfg.multiplierDecaySec
@@ -2510,6 +2603,7 @@ local function checkNearMisses(playerId, playerObj, speedKmh, dirX, dirY, dirZ, 
                       state.closeCalls = state.closeCalls + 1
                     end
                     state.bestScore = math.max(state.bestScore, math.floor(state.score))
+                    didScoreNearMiss = true
 
                     rt.vehicleCooldowns[vehId] = rt.simTime
                     setEvent(kind, label, pts)
@@ -2579,6 +2673,9 @@ local function checkNearMisses(playerId, playerObj, speedKmh, dirX, dirY, dirZ, 
 
   state.blindSpot.leftDist = leftDist >= 0 and round1(leftDist) or -1
   state.blindSpot.rightDist = rightDist >= 0 and round1(rightDist) or -1
+  if didScoreNearMiss then
+    checkPersonalBestHit()
+  end
 end
 
 -- ============================================================================
@@ -2607,93 +2704,134 @@ local function resolveRemoteVehicleOwnerName(vehId)
   return "Amigo"
 end
 
-local function checkSpeedTraps(playerPos, speedKmh)
-  if not state.active or speedKmh < C.SPEED_TRAP_MIN_KMH or not playerPos then
+local function checkSpeedTraps(playerPos, speedKmh, dirX, dirY)
+  if not state.active or not playerPos then
+    state.nextSpeedTrap = nil
     return
   end
   local lvl = getCurrentLevelName()
   local traps = SPEED_TRAPS_BY_MAP[lvl]
   if type(traps) ~= "table" or #traps == 0 then
+    state.nextSpeedTrap = nil
     return
   end
 
   local px = tonumber(playerPos.x) or 0
   local py = tonumber(playerPos.y) or 0
   local pz = tonumber(playerPos.z) or 0
+  local maxAheadDist = C.SPEED_TRAP_AHEAD_MAX_DIST_M
+  local maxAheadDistSq = maxAheadDist * maxAheadDist
+  local bestAheadTrap = nil
+  local bestAheadDist = maxAheadDist + 1.0
+  local triggeredPass = false
 
   for i = 1, #traps do
     local trap = traps[i]
     local lastTs = rt.speedTrapCooldowns[trap.id]
     if not lastTs or (rt.simTime - lastTs) >= C.SPEED_TRAP_COOLDOWN_SEC then
       local dz = math.abs(pz - (tonumber(trap.pos.z) or pz))
-      if dz <= C.SPEED_TRAP_MAX_Z_DELTA then
-        local dx = px - trap.pos.x
-        local dy = py - trap.pos.y
-        local r = trap.radius or 40
-        if (dx * dx + dy * dy) <= (r * r) then
-          rt.speedTrapCooldowns[trap.id] = rt.simTime
-          local spdInt = math.floor(speedKmh)
-          local pts = math.floor(speedKmh * 2)
-          state.score = state.score + pts
-          state.bestScore = math.max(state.bestScore, math.floor(state.score))
-          local curModel = (type(rt.curPlayerModel) == "string" and rt.curPlayerModel ~= "") and rt.curPlayerModel or (cfg.starterVehicleModel or "")
+      local dx = trap.pos.x - px
+      local dy = trap.pos.y - py
+      local distSq = dx * dx + dy * dy
+      local r = trap.radius or 40
+      local rSq = r * r
 
-          if isBeamMP() then
-            setEvent("speed_trap", trap.name .. " · " .. tostring(spdInt) .. " km/h", pts)
-            pcall(TriggerServerEvent, "NoHesi_SpeedTrapPass", safeJsonEncode({
-              trapId = trap.id,
-              trapName = trap.name,
-              speedKmh = spdInt,
-              vehicle = curModel,
-            }))
-          else
-            -- Update local Solo speed trap leaderboard records
-            local isNewSoloRecord = false
-            local existingIdx = nil
-            for j = 1, #state.speedTraps do
-              if state.speedTraps[j].trapId == trap.id then
-                existingIdx = j
-                break
-              end
-            end
-            if existingIdx then
-              if spdInt > (tonumber(state.speedTraps[existingIdx].speedKmh) or 0) then
-                state.speedTraps[existingIdx].speedKmh = spdInt
-                state.speedTraps[existingIdx].vehicle = curModel
-                state.speedTraps[existingIdx].holder = "Solo"
-                state.speedTraps[existingIdx].ts = rt.realTime
-                isNewSoloRecord = true
-              end
-            else
-              state.speedTraps[#state.speedTraps + 1] = {
-                trapId = trap.id,
-                trapName = trap.name,
-                holder = "Solo",
-                speedKmh = spdInt,
-                vehicle = curModel,
-                ts = rt.realTime,
-              }
-              isNewSoloRecord = true
-            end
-            if isNewSoloRecord then
-              table.sort(state.speedTraps, function(a, b)
-                if a.speedKmh ~= b.speedKmh then
-                  return a.speedKmh > b.speedKmh
-                end
-                return a.trapName:lower() < b.trapName:lower()
-              end)
-              rt.slowHudDirty = true
-              setEvent("speed_trap", "NOVO RECORDE! " .. trap.name .. " · " .. tostring(spdInt) .. " km/h", pts)
-            else
-              setEvent("speed_trap", trap.name .. " · " .. tostring(spdInt) .. " km/h", pts)
+      if not triggeredPass and speedKmh >= C.SPEED_TRAP_MIN_KMH and dz <= C.SPEED_TRAP_MAX_Z_DELTA and distSq <= rSq then
+        triggeredPass = true
+        rt.speedTrapCooldowns[trap.id] = rt.simTime
+        local spdInt = math.floor(speedKmh)
+        local pts = math.floor(speedKmh * 2)
+        beginRunIfNeeded()
+        state.score = state.score + pts
+        state.bestScore = math.max(state.bestScore, math.floor(state.score))
+        local curModel = (type(rt.curPlayerModel) == "string" and rt.curPlayerModel ~= "") and rt.curPlayerModel or (cfg.starterVehicleModel or "")
+
+        if isBeamMP() then
+          setEvent("speed_trap", trap.name .. " · " .. tostring(spdInt) .. " km/h", pts)
+          pcall(TriggerServerEvent, "NoHesi_SpeedTrapPass", safeJsonEncode({
+            trapId = trap.id,
+            trapName = trap.name,
+            speedKmh = spdInt,
+            vehicle = curModel,
+          }))
+        else
+          -- Update local Solo speed trap leaderboard records
+          local isNewSoloRecord = false
+          local existingIdx = nil
+          for j = 1, #state.speedTraps do
+            if state.speedTraps[j].trapId == trap.id then
+              existingIdx = j
+              break
             end
           end
+          if existingIdx then
+            if spdInt > (tonumber(state.speedTraps[existingIdx].speedKmh) or 0) then
+              state.speedTraps[existingIdx].speedKmh = spdInt
+              state.speedTraps[existingIdx].vehicle = curModel
+              state.speedTraps[existingIdx].holder = "Solo"
+              state.speedTraps[existingIdx].ts = rt.realTime
+              isNewSoloRecord = true
+            end
+          else
+            state.speedTraps[#state.speedTraps + 1] = {
+              trapId = trap.id,
+              trapName = trap.name,
+              holder = "Solo",
+              speedKmh = spdInt,
+              vehicle = curModel,
+              ts = rt.realTime,
+            }
+            isNewSoloRecord = true
+          end
+          if isNewSoloRecord then
+            table.sort(state.speedTraps, function(a, b)
+              if a.speedKmh ~= b.speedKmh then
+                return a.speedKmh > b.speedKmh
+              end
+              return a.trapName:lower() < b.trapName:lower()
+            end)
+            rt.slowHudDirty = true
+            setEvent("speed_trap", "NOVO RECORDE! " .. trap.name .. " · " .. tostring(spdInt) .. " km/h", pts)
+          else
+            setEvent("speed_trap", trap.name .. " · " .. tostring(spdInt) .. " km/h", pts)
+          end
+        end
 
-          rt.hudDirty = true
-          break
+        checkPersonalBestHit()
+        rt.hudDirty = true
+      elseif dirX and dirY and dz <= C.SPEED_TRAP_AHEAD_MAX_Z_DELTA and distSq > rSq and distSq <= maxAheadDistSq then
+        local distM = math.sqrt(distSq)
+        if distM > r and distM <= maxAheadDist then
+          local fwdDot = (dx * dirX + dy * dirY) / distM
+          if fwdDot > C.SPEED_TRAP_AHEAD_MIN_DOT and distM < bestAheadDist then
+            bestAheadDist = distM
+            bestAheadTrap = trap
+          end
         end
       end
     end
+  end
+
+  if bestAheadTrap then
+    local recKmh = 0
+    local recHolder = ""
+    for j = 1, #state.speedTraps do
+      local st = state.speedTraps[j]
+      if st and st.trapId == bestAheadTrap.id then
+        recKmh = tonumber(st.speedKmh) or 0
+        recHolder = tostring(st.holder or "")
+        break
+      end
+    end
+    local nt = rt.scratchNextSpeedTrap
+    nt.id = bestAheadTrap.id
+    nt.name = bestAheadTrap.name
+    nt.distM = math.floor(bestAheadDist + 0.5)
+    nt.recordKmh = recKmh
+    nt.recordHolder = recHolder
+    state.nextSpeedTrap = nt
+  else
+    state.nextSpeedTrap = nil
   end
 end
 
@@ -2706,16 +2844,26 @@ local function resetTandemState()
 end
 
 local function updateTandemConvoy(dtCheck, playerId, playerObj, speedKmh, dirX, dirY, dirZ)
-  if not state.isMultiplayer or speedKmh < C.TANDEM_MIN_KMH or not dirX or not playerObj or not playerObj.pos then
+  if not state.isMultiplayer or not isBeamMP() or not dirX or not playerObj or not playerObj.pos then
     resetTandemState()
+    state.nearestFriend = nil
+    return
+  end
+  if type(map) ~= "table" or type(map.objects) ~= "table" then
+    resetTandemState()
+    state.nearestFriend = nil
     return
   end
   if type(MPVehicleGE) ~= "table" or type(MPVehicleGE.isOwn) ~= "function" then
     resetTandemState()
+    state.nearestFriend = nil
     return
   end
 
-  local trafficSet = {}
+  local trafficSet = rt.scratchTrafficSet
+  for k in pairs(trafficSet) do
+    trafficSet[k] = nil
+  end
   if gameplay_traffic and type(gameplay_traffic.getTrafficList) == "function" then
     local okT, tList = pcall(gameplay_traffic.getTrafficList)
     if okT and type(tList) == "table" then
@@ -2726,34 +2874,51 @@ local function updateTandemConvoy(dtCheck, playerId, playerObj, speedKmh, dirX, 
   end
 
   local pPos = playerObj.pos
+  local canTandem = (speedKmh >= C.TANDEM_MIN_KMH)
   local maxDistSq = C.TANDEM_MAX_DIST_M * C.TANDEM_MAX_DIST_M
   local minPartnerSpeedMs = C.TANDEM_PARTNER_MIN_KMH / 3.6
   local minPartnerSpeedSq = minPartnerSpeedMs * minPartnerSpeedMs
   local bestVehId = nil
   local bestDistSq = maxDistSq + 1
 
+  local maxCompassDistSq = C.CONVOY_COMPASS_MAX_DIST_M * C.CONVOY_COMPASS_MAX_DIST_M
+  local bestFriendId = nil
+  local bestFriendDistSq = maxCompassDistSq + 1
+  local bestFriendDx = 0
+  local bestFriendDy = 0
+
   for vehId, other in pairs(map.objects) do
-    if vehId ~= playerId and not trafficSet[vehId] and other and other.pos and other.vel then
+    if vehId ~= playerId and not trafficSet[vehId] and other and other.pos then
       local okOwn, own = pcall(MPVehicleGE.isOwn, vehId)
       if okOwn and own == false then
-        local ovx = tonumber(other.vel.x) or 0
-        local ovy = tonumber(other.vel.y) or 0
-        local ovz = tonumber(other.vel.z) or 0
-        local otherSpeedSq = ovx * ovx + ovy * ovy + ovz * ovz
-        if otherSpeedSq >= minPartnerSpeedSq then
-          local isPartnerUnicycle = false
-          if be and type(be.getObjectByID) == "function" then
-            local okObj, otherVeh = pcall(be.getObjectByID, be, vehId)
-            if okObj and otherVeh and isUnicycleVehicle(otherVeh) then
-              isPartnerUnicycle = true
-            end
+        local isOtherUnicycle = false
+        if be and type(be.getObjectByID) == "function" then
+          local okObj, otherVeh = pcall(be.getObjectByID, be, vehId)
+          if okObj and otherVeh and isUnicycleVehicle(otherVeh) then
+            isOtherUnicycle = true
           end
-          if not isPartnerUnicycle then
-            local dx = other.pos.x - pPos.x
-            local dy = other.pos.y - pPos.y
-            local dz = other.pos.z - pPos.z
-            local distSq = dx * dx + dy * dy + dz * dz
-            if distSq <= maxDistSq and distSq < bestDistSq then
+        end
+        if not isOtherUnicycle then
+          local dx = other.pos.x - pPos.x
+          local dy = other.pos.y - pPos.y
+          local dz = other.pos.z - pPos.z
+          local distSq = dx * dx + dy * dy + dz * dz
+
+          -- Convoy Compass: nearest remote MP friend within 5000m (independent of 100 km/h Tandem gate)
+          if distSq <= maxCompassDistSq and distSq < bestFriendDistSq then
+            bestFriendId = vehId
+            bestFriendDistSq = distSq
+            bestFriendDx = dx
+            bestFriendDy = dy
+          end
+
+          -- Tandem Bonus: close parallel driving >= 100 km/h
+          if canTandem and other.vel and distSq <= maxDistSq and distSq < bestDistSq then
+            local ovx = tonumber(other.vel.x) or 0
+            local ovy = tonumber(other.vel.y) or 0
+            local ovz = tonumber(other.vel.z) or 0
+            local otherSpeedSq = ovx * ovx + ovy * ovy + ovz * ovz
+            if otherSpeedSq >= minPartnerSpeedSq then
               local tDirX, tDirY, tDirZ = extractNormalizedDir(other)
               if tDirX then
                 local dot = dirX * tDirX + dirY * tDirY + dirZ * tDirZ
@@ -2769,7 +2934,33 @@ local function updateTandemConvoy(dtCheck, playerId, playerObj, speedKmh, dirX, 
     end
   end
 
-  if bestVehId ~= nil then
+  if bestFriendId ~= nil then
+    local bestDist = math.sqrt(bestFriendDistSq)
+    local fwdComp = bestFriendDx * dirX + bestFriendDy * dirY
+    local rightComp = bestFriendDx * dirY - bestFriendDy * dirX
+    local relAngleDeg = math.floor(math.deg(math.atan2(rightComp, fwdComp)) + 0.5)
+    local absAng = math.abs(relAngleDeg)
+    local dirLabel
+    if absAng <= 45 then
+      dirLabel = "à frente"
+    elseif absAng >= 135 then
+      dirLabel = "atrás"
+    elseif relAngleDeg > 0 then
+      dirLabel = "direita"
+    else
+      dirLabel = "esquerda"
+    end
+    local nf = rt.scratchNearestFriend
+    nf.name = resolveRemoteVehicleOwnerName(bestFriendId)
+    nf.distM = math.floor(bestDist + 0.5)
+    nf.relAngleDeg = relAngleDeg
+    nf.dirLabel = dirLabel
+    state.nearestFriend = nf
+  else
+    state.nearestFriend = nil
+  end
+
+  if canTandem and bestVehId ~= nil then
     rt.tandemTimer = rt.tandemTimer + dtCheck
     if rt.tandemTimer >= C.TANDEM_ACTIVATE_SEC then
       state.tandem.active = true
@@ -2781,9 +2972,11 @@ local function updateTandemConvoy(dtCheck, playerId, playerObj, speedKmh, dirX, 
         rt.tandemBonusAccum = rt.tandemBonusAccum - C.TANDEM_BONUS_INTERVAL_SEC
         if state.active then
           local pts = math.floor(300 * state.multiplier)
+          beginRunIfNeeded()
           state.score = state.score + pts
           state.bestScore = math.max(state.bestScore, math.floor(state.score))
           setEvent("tandem", "TANDEM BONUS!", pts)
+          checkPersonalBestHit()
           rt.hudDirty = true
           sendScoreUpdate(true)
         end
@@ -3597,6 +3790,7 @@ function M.resetRun()
   rt.speedDemonAccum = 0
   rt.recentPasses = {}
   rt.vehicleCooldowns = {}
+  resetRunTracking(state.bestScore)
   state.lastEvent = nil
   state.statusMessage = "Run reiniciada"
 
@@ -3611,6 +3805,7 @@ function M.toggleActive()
     state.comboTimer = 0
     state.isWrongWay = false
     state.isSpeedDemon = false
+    state.nextSpeedTrap = nil
     rt.wrongWayTimer = 0
     rt.speedDemonAccum = 0
     state.statusMessage = "Pontuação em pausa"
@@ -3651,6 +3846,16 @@ end
 
 function M.getHudSnapshot()
   return buildHudPayload(true)
+end
+
+function M.getBlindSpot()
+  return state.blindSpot
+end
+
+function M.notifyToast(label)
+  setEvent("info", tostring(label or ""), 0)
+  rt.hudDirty = true
+  return true
 end
 
 function M.setStarterVehicleModel(modelKey)
@@ -3701,6 +3906,10 @@ local function resetSessionState(clearPendingStarter)
     standings = {},
   }
   state.speedTraps = {}
+  state.nextSpeedTrap = nil
+  state.nearestFriend = nil
+  state.runSummary = nil
+  resetRunTracking(0)
 
   rt.lastPlayerId = -1
   rt.isWalkingMode = false
@@ -3786,7 +3995,7 @@ function M.onExtensionLoaded()
   discoverNativeSpawnSpheres()
   rebuildSpawnZonesList()
   refreshBeamngUiApps()
-  logInfo("NoHesi v4.3.0 extension loaded (MP=" .. tostring(state.isMultiplayer) .. ", preset=" .. tostring(cfg.presetId) .. ").")
+  logInfo("NoHesi v4.6.0 extension loaded (MP=" .. tostring(state.isMultiplayer) .. ", preset=" .. tostring(cfg.presetId) .. ").")
   if isInMission() then
     pushHudUpdate(true)
   end
@@ -3796,7 +4005,7 @@ function M.onExtensionUnloaded()
   if type(_G.__nohesiMpDispatch) == "table" then
     _G.__nohesiMpDispatch.handlers = nil
   end
-  logInfo("NoHesi v4.3.0 extension unloaded.")
+  logInfo("NoHesi v4.6.0 extension unloaded.")
 end
 
 function M.onClientEndMission()
@@ -3843,6 +4052,11 @@ function M.onWorldReadyState(readyState)
     rt.speedDemonAccum = 0
     state.isWrongWay = false
     state.isSpeedDemon = false
+    state.nextSpeedTrap = nil
+    state.nearestFriend = nil
+    if state.score == 0 then
+      resetRunTracking(state.bestScore)
+    end
 
     rt.autoSpawnDone = false
     rt.autoSpawnPending = false
@@ -3956,11 +4170,12 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
       rt.onlinePlayersAccum = 0
       M.getOnlinePlayers()
     end
-  elseif rt.emaPingMs >= 0 or #rt.onlinePlayersCache > 0 then
+  elseif rt.emaPingMs >= 0 or #rt.onlinePlayersCache > 0 or state.nearestFriend ~= nil then
     rt.emaPingMs = -1
     rt.lastPongRealTime = -100
     rt.mpPingAccum = 0
     rt.onlinePlayersCache = {}
+    state.nearestFriend = nil
   end
 
   -- Adaptive FPS optimizer (per-player local; ONLY active inside a mission with running simulation)
@@ -4002,6 +4217,8 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
   if not be then
     state.blindSpot.leftDist = -1
     state.blindSpot.rightDist = -1
+    state.nextSpeedTrap = nil
+    state.nearestFriend = nil
     resetTandemState()
     if rt.hudAccum >= hudInterval then
       rt.hudAccum = 0
@@ -4017,6 +4234,8 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
     state.speedKmh = 0
     state.blindSpot.leftDist = -1
     state.blindSpot.rightDist = -1
+    state.nextSpeedTrap = nil
+    state.nearestFriend = nil
     resetTandemState()
 
     if state.isMultiplayer then
@@ -4066,6 +4285,8 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
   if not map or not map.objects then
     state.blindSpot.leftDist = -1
     state.blindSpot.rightDist = -1
+    state.nextSpeedTrap = nil
+    state.nearestFriend = nil
     resetTandemState()
     if rt.hudAccum >= hudInterval then
       rt.hudAccum = 0
@@ -4080,6 +4301,8 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
     state.speedKmh = 0
     state.blindSpot.leftDist = -1
     state.blindSpot.rightDist = -1
+    state.nextSpeedTrap = nil
+    state.nearestFriend = nil
     resetTandemState()
     if rt.hudAccum >= hudInterval then
       rt.hudAccum = 0
@@ -4168,7 +4391,7 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
         rt.autoSpawnDone = true
         if not state.trafficActive and (cfg.trafficCount or 0) > 0 then
           showUiMessage(
-            "NoHesi v4.3.0 ativo! Tráfego inteligente a arrancar... Acelera >" .. tostring(math.floor(cfg.minScoreSpeedKmh)) .. " km/h!",
+            "NoHesi v4.6.0 ativo! Tráfego inteligente a arrancar... Acelera >" .. tostring(math.floor(cfg.minScoreSpeedKmh)) .. " km/h!",
             6,
             "nohesi",
             "info"
@@ -4261,17 +4484,19 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
     rt.speedDemonAccum = 0
     state.blindSpot.leftDist = -1
     state.blindSpot.rightDist = -1
+    state.nextSpeedTrap = nil
+    state.nearestFriend = nil
     resetTandemState()
   elseif state.active and simDt > 0 and damageDelta > C.CRASH_DAMAGE_THRESHOLD and (rt.simTime - rt.lastCrashTime) > C.CRASH_COOLDOWN_SEC then
     triggerCrash()
   elseif simDt > 0 then
-    -- 4 Hz Speed Traps
+    -- 4 Hz Speed Traps & Next Speed Trap Ahead
     if rt.speedTrapCheckAccum >= C.SPEED_TRAP_CHECK_INTERVAL then
       rt.speedTrapCheckAccum = 0
-      checkSpeedTraps(playerObj.pos, speedKmh)
+      checkSpeedTraps(playerObj.pos, speedKmh, dirX, dirY)
     end
 
-    -- 4 Hz Multiplayer Tandem / Convoy Bonus
+    -- 4 Hz Multiplayer Tandem Bonus & Convoy Compass
     if rt.tandemCheckAccum >= C.TANDEM_CHECK_INTERVAL then
       local tandemDt = rt.tandemCheckAccum
       rt.tandemCheckAccum = 0
@@ -4282,8 +4507,10 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
       if speedKmh >= cfg.minScoreSpeedKmh then
         local speedRate = 25.0 + (speedKmh - cfg.minScoreSpeedKmh) * 0.45
         local tandemBonus = state.tandem.active and C.TANDEM_SCORE_MULT or 1.0
+        beginRunIfNeeded()
         state.score = state.score + (speedRate * state.multiplier * tandemBonus * simDt)
         state.bestScore = math.max(state.bestScore, math.floor(state.score))
+        checkPersonalBestHit()
       end
 
       if speedKmh >= C.SPEED_DEMON_KMH then
@@ -4292,12 +4519,14 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
         if rt.speedDemonAccum >= C.SPEED_DEMON_TICK_SEC then
           rt.speedDemonAccum = rt.speedDemonAccum - C.SPEED_DEMON_TICK_SEC
           local pts = math.floor(400 * state.multiplier)
+          beginRunIfNeeded()
           state.score = state.score + pts
           state.multiplier = round2(math.min(C.MAX_MULTIPLIER, state.multiplier + 0.25))
           state.comboTimer = cfg.multiplierDecaySec
           state.bestScore = math.max(state.bestScore, math.floor(state.score))
 
           setEvent("speed_demon", "SPEED DEMON!", pts)
+          checkPersonalBestHit()
           sendNearMissEvent("speed_demon", pts, state.multiplier, speedKmh)
           sendScoreUpdate(true)
           rt.hudDirty = true
@@ -4305,6 +4534,23 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
       else
         state.isSpeedDemon = false
         rt.speedDemonAccum = 0
+      end
+
+      if state.score > 0 then
+        if rt.runStartSimTime < 0 then
+          rt.runStartSimTime = rt.simTime
+          rt.runMaxMult = state.multiplier
+          rt.runMaxSpeedKmh = state.speedKmh
+          rt.runStartBestScore = math.floor(state.bestScore or 0)
+          rt.pbHitThisRun = false
+        else
+          if state.multiplier > rt.runMaxMult then
+            rt.runMaxMult = state.multiplier
+          end
+          if state.speedKmh > rt.runMaxSpeedKmh then
+            rt.runMaxSpeedKmh = state.speedKmh
+          end
+        end
       end
 
       if state.comboTimer > 0 then
