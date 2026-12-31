@@ -545,6 +545,7 @@ import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from "
 import { useBridge } from "@/bridge"
 import { nohesiOs, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
 import { inputMode, useGamepadNav } from "../shared/useGamepadNav.js"
+import { playUiTab } from "../shared/uiSfx.js"
 
 const BG_MAIN_URL = "/ui/ui-vue/mods/NoHesiOS/assets/bg-main.jpg"
 const FALLBACK_IMG = "/ui/images/appDefault.png"
@@ -684,6 +685,9 @@ const confirmQuit = ref(false)
 let quitResetTimer = null
 
 function setSection(section) {
+  if (activeSection.value !== section) {
+    playUiTab()
+  }
   userSwitchedSection = true
   activeSection.value = section
   spawnMenuOpen.value = false
@@ -1588,6 +1592,17 @@ onUnmounted(() => {
   object-fit: cover;
   object-position: center;
   display: block;
+  will-change: transform;
+  animation: nh-bg-drift 28s ease-in-out infinite alternate;
+}
+
+@keyframes nh-bg-drift {
+  0% {
+    transform: scale(1.02) translate3d(0, 0, 0);
+  }
+  100% {
+    transform: scale(1.065) translate3d(-1.2%, -0.8%, 0);
+  }
 }
 
 .nh-bg-scrim {

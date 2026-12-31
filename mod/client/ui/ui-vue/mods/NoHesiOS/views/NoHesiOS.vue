@@ -1,6 +1,8 @@
 <template>
   <div class="nh-scrim" @click.self="closeHub">
     <div ref="shellRef" class="nh-shell" role="dialog" aria-label="NoHesi OS">
+      <!-- Top Motorsport Telemetry Accent Line (GPU sweep on open & tab change) -->
+      <div :key="tabSweepKey" class="nh-top-sweep" aria-hidden="true" />
       <!-- Minimalist Header (56px) -->
       <header class="nh-header">
         <div class="nh-header-left">
@@ -52,7 +54,7 @@
 
       <!-- Main Body Stage (only active tab mounted via v-if) -->
       <main class="nh-stage">
-        <Transition name="nh-tab-fade" mode="out-in">
+        <Transition :name="tabTransitionName" mode="out-in">
           <NoHesiMap
             v-if="activeTab === 'map'"
             key="map"
@@ -124,6 +126,15 @@
         </div>
 
         <div class="nh-footer-actions">
+          <button
+            type="button"
+            class="nh-foot-btn nh-sfx-btn"
+            :class="{ 'is-muted': !uiSfxEnabled }"
+            title="Ativar ou silenciar micro-cliques sonoros dos menus NoHesi OS"
+            @click="onToggleUiSfx"
+          >
+            {{ uiSfxEnabled ? "Som UI: ON" : "Som UI: OFF" }}
+          </button>
           <button type="button" class="nh-foot-btn" @click="openBeamngOptions">
             Opções
           </button>
@@ -173,6 +184,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from "vue"
 import { useBridge } from "@/bridge"
 import { nohesiOs, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
 import { inputMode, useGamepadNav } from "../shared/useGamepadNav.js"
+import { playUiBack, playUiConfirm, playUiOpen, playUiTab, toggleUiSfx, uiSfxEnabled } from "../shared/uiSfx.js"
 import NoHesiMap from "./NoHesiMap.vue"
 import GarageTab from "../tabs/GarageTab.vue"
 import WorldTab from "../tabs/WorldTab.vue"
@@ -206,6 +218,9 @@ const PRESET_LABELS = {
 }
 
 const activeTab = ref("map")
+const tabDirection = ref("next")
+const tabSweepKey = ref(0)
+const tabTransitionName = computed(() => (tabDirection.value === "prev" ? "nh-tab-prev" : "nh-tab-next"))
 const shellRef = ref(null)
 const isHubOpen = ref(true)
 const garageTabRef = ref(null)
@@ -510,8 +525,15 @@ function onNoHesiUpdate(data) {
   }
 }
 
-function selectTab(tabId) {
+function selectTab(tabId, { silent = false } = {}) {
   if (!VALID_TAB_IDS.has(tabId)) return
+  const prevIdx = TABS.findIndex(t => t.id === activeTab.value)
+  const nextIdx = TABS.findIndex(t => t.id === tabId)
+  if (prevIdx >= 0 && nextIdx >= 0 && prevIdx !== nextIdx) {
+    tabDirection.value = nextIdx > prevIdx ? "next" : "prev"
+    tabSweepKey.value += 1
+    if (!silent) playUiTab()
+  }
   setCEFTyping(false)
   activeTab.value = tabId
   if (typeof nohesiOs.setActiveHubTab === "function") {
@@ -522,6 +544,11 @@ function selectTab(tabId) {
     lastNoHesiUpdateAt = Date.now()
     applyNoHesiPayload(latestRawPayload, { forceLists: true })
   }
+}
+
+function onToggleUiSfx() {
+  const enabled = toggleUiSfx()
+  showToast(enabled ? "Som tátil dos menus ativado." : "Som tátil dos menus silenciado.", "info")
 }
 
 function stepTab(delta) {
@@ -579,6 +606,7 @@ async function syncInitialHubTab() {
 async function closeHub() {
   if (closingHub) return
   closingHub = true
+  playUiBack()
   isHubOpen.value = false
   setCEFTyping(false)
   try {
@@ -668,6 +696,7 @@ function onKeyDown(event) {
 }
 
 onMounted(() => {
+  playUiOpen()
   events.on("NoHesiUpdate", onNoHesiUpdate)
   events.on("NoHesiSetTab", onSetTab)
   window.addEventListener("keydown", onKeyDown)
@@ -807,11 +836,51 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 
+.nh-top-sweep {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  z-index: 4;
+  pointer-events: none;
+  background: linear-gradient(90deg, rgba(225, 29, 72, 0) 0%, #e11d48 50%, rgba(255, 255, 255, 0.7) 100%);
+  transform-origin: left center;
+  animation: nh-top-sweep-in 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes nh-top-sweep-in {
+  0% {
+    opacity: 0.95;
+    transform: scaleX(0);
+  }
+  65% {
+    opacity: 0.85;
+    transform: scaleX(1);
+  }
+  100% {
+    opacity: 0.25;
+    transform: scaleX(1);
+  }
+}
+
 .nh-brand-bar {
   width: 2px;
   height: 18px;
   background: #e11d48;
   border-radius: 1px;
+  animation: nh-brand-breathe 3.2s ease-in-out infinite;
+}
+
+@keyframes nh-brand-breathe {
+  0%, 100% {
+    opacity: 0.78;
+    transform: scaleY(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scaleY(1.06);
+  }
 }
 
 .nh-brand-wordmark {
@@ -944,23 +1013,62 @@ onUnmounted(() => {
   padding-right: 4px;
 }
 
-/* Tab Stage Cross-Glide Transition (144 FPS GPU-composited) */
-.nh-tab-fade-enter-active {
-  transition: opacity 130ms cubic-bezier(0.22, 1, 0.36, 1), transform 130ms cubic-bezier(0.22, 1, 0.36, 1);
+/* Directional Tab Stage Transitions (144 FPS GPU-composited) */
+.nh-tab-next-enter-active,
+.nh-tab-prev-enter-active {
+  transition: opacity 150ms cubic-bezier(0.22, 1, 0.36, 1), transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.nh-tab-fade-leave-active {
-  transition: opacity 100ms ease-in, transform 100ms ease-in;
+.nh-tab-next-leave-active,
+.nh-tab-prev-leave-active {
+  transition: opacity 105ms ease-in, transform 105ms ease-in;
 }
 
-.nh-tab-fade-enter-from {
+.nh-tab-next-enter-from {
   opacity: 0;
-  transform: translate3d(0, 5px, 0);
+  transform: translate3d(16px, 0, 0);
 }
 
-.nh-tab-fade-leave-to {
+.nh-tab-next-leave-to {
   opacity: 0;
-  transform: translate3d(0, -4px, 0);
+  transform: translate3d(-12px, 0, 0);
+}
+
+.nh-tab-prev-enter-from {
+  opacity: 0;
+  transform: translate3d(-16px, 0, 0);
+}
+
+.nh-tab-prev-leave-to {
+  opacity: 0;
+  transform: translate3d(12px, 0, 0);
+}
+
+/* Global AAA Motorsport Micro-Polish for All 7 Tabs (GPU-only, 0 FPS impact) */
+.nh-shell :deep(.nh-card) {
+  position: relative;
+  transition: border-color 160ms ease, background-color 160ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nh-shell :deep(.nh-card:hover) {
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.nh-shell :deep(.nh-card-head h3) {
+  letter-spacing: -0.01em;
+}
+
+.nh-shell :deep(button) {
+  transition: transform 110ms cubic-bezier(0.22, 1, 0.36, 1), border-color 140ms ease, background-color 140ms ease, color 140ms ease, opacity 140ms ease;
+}
+
+.nh-shell :deep(button:active:not(:disabled)) {
+  transform: scale(0.975);
+}
+
+.nh-foot-btn.nh-sfx-btn.is-muted {
+  color: #64748b;
+  border-color: rgba(255, 255, 255, 0.05);
 }
 
 .nh-footer {

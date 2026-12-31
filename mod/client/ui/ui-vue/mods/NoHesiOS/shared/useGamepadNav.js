@@ -1,6 +1,7 @@
 import { nextTick, onMounted, onUnmounted, ref, watch } from "vue"
 import { useBridge } from "@/bridge"
 import { nohesiGamepadNav } from "./nohesiBridge.js"
+import { playUiBack, playUiConfirm, playUiHover } from "./uiSfx.js"
 
 const FOCUS_CLASS = "nh-gp-focus"
 const LUA_FALLBACK_SILENCE_MS = 600
@@ -504,6 +505,7 @@ export function useGamepadNav(options = {}) {
         cur.type === "range"
       ) {
         adjustRangeInput(cur, action, repeatCount)
+        playUiHover()
         return
       }
 
@@ -513,6 +515,7 @@ export function useGamepadNav(options = {}) {
       const nextEl = findNextSpatialElement(cur, action, candidates)
       if (nextEl) {
         setFocus(nextEl)
+        playUiHover()
       }
       return
     }
@@ -520,6 +523,7 @@ export function useGamepadNav(options = {}) {
     if (action === "confirm") {
       const cur = ensureFocus()
       if (!cur) return
+      playUiConfirm()
       const tag = String(cur.tagName || "").toUpperCase()
       if ((tag === "INPUT" && cur.type !== "range") || tag === "TEXTAREA") {
         cur.focus()

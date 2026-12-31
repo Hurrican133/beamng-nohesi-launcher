@@ -60,7 +60,7 @@
             <div
               v-if="hasDeterminateProgress"
               class="nh-load-fill"
-              :style="{ width: `${progressPercent}%` }"
+              :style="{ transform: `scaleX(${Math.max(0, Math.min(1, progressPercent / 100))})` }"
             ></div>
             <div v-else class="nh-load-sweep"></div>
           </div>
@@ -83,7 +83,9 @@
             <span class="nh-load-tip-tag">DICA</span>
             <span class="nh-load-tip-index">{{ formattedTipIndex }}</span>
           </div>
-          <p class="nh-load-tip-text">{{ currentTip }}</p>
+          <Transition name="nh-tip-fade" mode="out-in">
+            <p :key="currentTip" class="nh-load-tip-text">{{ currentTip }}</p>
+          </Transition>
         </aside>
       </footer>
     </div>
@@ -138,11 +140,11 @@ const STAGE_PT_MAP = {
 }
 
 const NOHESI_TIPS = [
-  "Carrega em ESC ou F9 dentro do mapa para abrir o NoHesi OS (Garagem, Tráfego e Ambiente).",
-  "Ultrapassagens a menos de 1.6m em alta velocidade ativam o bónus Close Call.",
-  "Na aba Ambiente podes alternar entre Meia-Noite, Pôr do Sol e Chuva com 1 clique.",
-  "O Tráfego Inteligente recicla carros automaticamente à tua frente na autoestrada.",
-  "Podes trocar de carro em qualquer momento na Garagem Rápida (ESC / F9).",
+  "Carrega em ESC ou Options (DualSense / G29) para abrir o Centro de Controlo NoHesi OS.",
+  "Pressiona M ou Share (G29) para saltar diretamente para o Mapa Interativo e teletransportes.",
+  "Ultrapassagens a menos de 1.6m em alta velocidade ativam o bónus Close Call e multiplicador.",
+  "Usa Alt + M para alternar rapidamente os Retrovisores Virtuais 3D com aviso de ângulo morto.",
+  "Na aba HUD & Espelhos podes posicionar qualquer widget e ajustar a escala até 200%.",
 ]
 
 const { lua, events } = useBridge()
@@ -820,9 +822,12 @@ onUnmounted(() => {
 }
 
 .nh-load-fill {
+  width: 100%;
   height: 100%;
-  background-color: #f8fafc;
-  transition: width 180ms linear;
+  background: linear-gradient(90deg, #e11d48 0%, #f8fafc 100%);
+  transform-origin: left center;
+  will-change: transform;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .nh-load-sweep {
@@ -893,6 +898,36 @@ onUnmounted(() => {
 
 .nh-load-stage-item.is-active .nh-load-stage-dot {
   background-color: #e11d48;
+  animation: nhStagePulse 1.4s ease-in-out infinite;
+}
+
+@keyframes nhStagePulse {
+  0%, 100% {
+    opacity: 0.7;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.45);
+  }
+}
+
+.nh-tip-fade-enter-active {
+  transition: opacity 240ms cubic-bezier(0.22, 1, 0.36, 1), transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nh-tip-fade-leave-active {
+  transition: opacity 160ms ease-in, transform 160ms ease-in;
+}
+
+.nh-tip-fade-enter-from {
+  opacity: 0;
+  transform: translate3d(0, 6px, 0);
+}
+
+.nh-tip-fade-leave-to {
+  opacity: 0;
+  transform: translate3d(0, -5px, 0);
 }
 
 .nh-load-stage-item.is-active .nh-load-stage-label {
