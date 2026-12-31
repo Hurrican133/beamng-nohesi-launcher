@@ -1,8 +1,8 @@
 <template>
   <div
+    ref="hudRootRef"
     class="nhp-root"
     :class="{ 'is-paused': !state.active, 'has-drawer': !!ui.drawer }"
-    :style="{ '--nh-hud-scale': hudLayout.scale, '--nh-hud-x': hudLayout.x + 'px', '--nh-hud-y': hudLayout.y + 'px' }"
   >
     <!-- Frameless Floating Assetto Corsa NoHesi Telemetry Stage -->
     <div class="nhp-stage">
@@ -392,18 +392,13 @@ const radarRightRef = ref(null)
 
 const SFX_STORAGE_KEY = "nohesi_hud_sfx"
 const HUD_SCALE_STORAGE_KEY = "nohesi_hud_scale"
-const HUD_LAYOUT_STORAGE_KEY = "nohesi_hud_layout_v1"
-const HUD_SCALE_MIN = 0.75
-const HUD_SCALE_MAX = 1.50
-const HUD_SAFE_X_MIN = -420
-const HUD_SAFE_X_MAX = 420
-const HUD_SAFE_Y_MIN = -40
-const HUD_SAFE_Y_MAX = 320
-const MINIMAP_SAFE_X_MIN = -40
-const MINIMAP_SAFE_X_MAX = 520
-const MINIMAP_SAFE_Y_MIN = -320
-const MINIMAP_SAFE_Y_MAX = 40
+const HUD_LAYOUT_STORAGE_KEY = "nohesi_hud_layout_v2"
+const HUD_SCALE_MIN = 0.50
+const HUD_SCALE_MAX = 2.00
+const HUD_DEF_SCORE = { x: 50, y: 14, scale: 1.0 }
+const HUD_DEF_MINIMAP = { x: 8, y: 86, scale: 1.0 }
 const SFX_MASTER_GAIN = 0.22
+const hudRootRef = ref(null)
 let audioCtx = null
 let minimapRetryTimer = null
 
@@ -414,42 +409,28 @@ function parseHudScale(raw) {
   return clamp(n, HUD_SCALE_MIN, HUD_SCALE_MAX)
 }
 
+function normalizePercentLayout(raw, def) {
+  if (!raw || typeof raw !== "object") return { ...def }
+  const x = Number(raw.x)
+  const y = Number(raw.y)
+  return {
+    x: Number.isFinite(x) ? clamp(Math.round(x * 10) / 10, 2, 98) : def.x,
+    y: Number.isFinite(y) ? clamp(Math.round(y * 10) / 10, 2, 98) : def.y,
+    scale: parseHudScale(raw.scale ?? def.scale),
+  }
+}
+
 function readHudLayout() {
-  let fallbackScale = 1.0
   try {
-    const savedScale = window.localStorage?.getItem(HUD_SCALE_STORAGE_KEY)
-    if (savedScale !== null && savedScale !== undefined && savedScale !== "") {
-      fallbackScale = parseHudScale(savedScale)
-    }
     const raw = window.localStorage?.getItem(HUD_LAYOUT_STORAGE_KEY)
     if (raw) {
       const parsed = JSON.parse(raw)
-      const w = parsed && typeof parsed === "object" ? parsed.score : null
-      if (w && typeof w === "object") {
-        return {
-          scale: parseHudScale(w.scale ?? fallbackScale),
-          x: clamp(Math.round(Number(w.x) || 0), HUD_SAFE_X_MIN, HUD_SAFE_X_MAX),
-          y: clamp(Math.round(Number(w.y) || 0), HUD_SAFE_Y_MIN, HUD_SAFE_Y_MAX),
-        }
+      if (parsed && typeof parsed === "object" && parsed.score) {
+        return normalizePercentLayout(parsed.score, HUD_DEF_SCORE)
       }
     }
-  } catch (_) {
-    // ignore storage errors
-  }
-  return { scale: fallbackScale, x: 0, y: 0 }
-}
-
-const hudLayout = ref(readHudLayout())
-
-function normalizeMinimapLayout(raw) {
-  if (!raw || typeof raw !== "object") {
-    return { scale: 1.0, x: 0, y: 0 }
-  }
-  return {
-    scale: parseHudScale(raw.scale),
-    x: clamp(Math.round(Number(raw.x) || 0), MINIMAP_SAFE_X_MIN, MINIMAP_SAFE_X_MAX),
-    y: clamp(Math.round(Number(raw.y) || 0), MINIMAP_SAFE_Y_MIN, MINIMAP_SAFE_Y_MAX),
-  }
+  } catch (_) {}
+  return { ...HUD_DEF_SCORE }
 }
 
 function readMinimapLayout() {
@@ -457,15 +438,35 @@ function readMinimapLayout() {
     const raw = window.localStorage?.getItem(HUD_LAYOUT_STORAGE_KEY)
     if (raw) {
       const parsed = JSON.parse(raw)
-      const m = parsed && typeof parsed === "object" ? parsed.minimap : null
-      if (m && typeof m === "object") {
-        return normalizeMinimapLayout(m)
+      if (parsed && typeof parsed === "object" && parsed.minimap) {
+        return normalizePercentLayout(parsed.minimap, HUD_DEF_MINIMAP)
       }
     }
-  } catch (_) {
-    // ignore storage errors
-  }
-  return { scale: 1.0, x: 0, y: 0 }
+  } catch (_) {}
+  return { ...HUD_DEF_MINIMAP }
+}
+
+const hudLayout = ref(readHudLayout())
+
+function applyContainerPercentLayout(el, layout) {
+  if (!el || !el.style) return
+  el.style.position = "fixed"
+  el.style.left = `${layout.x}%`
+  el.style.top = `${layout.y}%`
+  el.style.right = "auto"
+  el.style.bottom = "auto"
+  el.style.margin = "0"
+  el.style.overflow = "visible"
+  el.style.zIndex = "25"
+  el.style.transformOrigin = "center center"
+  el.style.transform = `translate3d(-50%, -50%, 0) scale(${layout.scale})`
+}
+
+function applyScoreOuterLayout(layout) {
+  const root = hudRootRef.value
+  if (!root) return
+  const host = root.closest?.("[bng-app], .bng-app") || root.parentElement || root
+  applyContainerPercentLayout(host, layout || hudLayout.value)
 }
 
 function clearMinimapRetry() {
@@ -479,9 +480,8 @@ function applyMinimapLayout(overrideLayout = null) {
   if (typeof document === "undefined") return false
   const el = document.querySelector('[bng-app="navigation"], .bng-app-navigation, #navigation')
   if (!el) return false
-  const layout = overrideLayout || readMinimapLayout()
-  el.style.transformOrigin = "bottom left"
-  el.style.transform = `translate3d(${layout.x}px, ${layout.y}px, 0) scale(${layout.scale})`
+  const host = el.closest?.("[bng-app], .bng-app") || el
+  applyContainerPercentLayout(host, overrideLayout || readMinimapLayout())
   return true
 }
 
@@ -502,26 +502,21 @@ function scheduleMinimapApply(overrideLayout = null) {
 
 function onHudLayoutEvent(ev) {
   const m = ev?.detail?.minimap
-  scheduleMinimapApply(m && typeof m === "object" ? normalizeMinimapLayout(m) : null)
+  scheduleMinimapApply(m && typeof m === "object" ? normalizePercentLayout(m, HUD_DEF_MINIMAP) : null)
   const w = ev?.detail?.score
-  if (w && typeof w === "object") {
-    hudLayout.value = {
-      scale: parseHudScale(w.scale),
-      x: clamp(Math.round(Number(w.x) || 0), HUD_SAFE_X_MIN, HUD_SAFE_X_MAX),
-      y: clamp(Math.round(Number(w.y) || 0), HUD_SAFE_Y_MIN, HUD_SAFE_Y_MAX),
-    }
-    return
-  }
-  hudLayout.value = readHudLayout()
+  hudLayout.value = w && typeof w === "object" ? normalizePercentLayout(w, HUD_DEF_SCORE) : readHudLayout()
+  applyScoreOuterLayout(hudLayout.value)
 }
 
 function onHudScaleEvent(ev) {
   hudLayout.value = { ...hudLayout.value, scale: parseHudScale(ev?.detail) }
+  applyScoreOuterLayout(hudLayout.value)
 }
 
 function onHudScaleStorage(ev) {
   if (ev && ev.key && ev.key !== HUD_SCALE_STORAGE_KEY && ev.key !== HUD_LAYOUT_STORAGE_KEY) return
   hudLayout.value = readHudLayout()
+  applyScoreOuterLayout(hudLayout.value)
   scheduleMinimapApply()
 }
 
@@ -1476,6 +1471,7 @@ function onNoHesiUpdate(data) {
 
 onMounted(() => {
   hudLayout.value = readHudLayout()
+  applyScoreOuterLayout(hudLayout.value)
   scheduleMinimapApply()
   events.on("NoHesiUpdate", onNoHesiUpdate)
   window.addEventListener("click", onOutsideClick)
@@ -1533,8 +1529,6 @@ onUnmounted(() => {
   background: transparent;
   pointer-events: none;
   overflow: visible;
-  transform-origin: top center;
-  transform: translate3d(var(--nh-hud-x, 0px), var(--nh-hud-y, 0px), 0) scale(var(--nh-hud-scale, 1));
 }
 
 /* Frameless Floating Assetto Corsa NoHesi Stage (ZERO dark box container) */

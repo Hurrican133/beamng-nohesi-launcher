@@ -1,8 +1,5 @@
 <template>
-  <div
-    class="nht-root"
-    :style="{ '--nh-hud-scale': hudLayout.scale, '--nh-hud-x': hudLayout.x + 'px', '--nh-hud-y': hudLayout.y + 'px' }"
-  >
+  <div ref="rootEl" class="nht-root">
     <div ref="pillEl" class="nht-pill">
       <!-- FPS + Frametime Group -->
       <div class="nht-group">
@@ -39,14 +36,12 @@ const fpsFtEl = ref(null)
 const pingDotEl = ref(null)
 const pingValEl = ref(null)
 
+const rootEl = ref(null)
 const HUD_SCALE_STORAGE_KEY = "nohesi_hud_scale"
-const HUD_LAYOUT_STORAGE_KEY = "nohesi_hud_layout_v1"
-const HUD_SCALE_MIN = 0.75
-const HUD_SCALE_MAX = 1.50
-const HUD_SAFE_X_MIN = -520
-const HUD_SAFE_X_MAX = 80
-const HUD_SAFE_Y_MIN = -20
-const HUD_SAFE_Y_MAX = 320
+const HUD_LAYOUT_STORAGE_KEY = "nohesi_hud_layout_v2"
+const HUD_SCALE_MIN = 0.50
+const HUD_SCALE_MAX = 2.00
+const HUD_DEF_TELEMETRY = { x: 80, y: 4, scale: 1.0 }
 
 const isOnline = ref(false)
 
@@ -57,53 +52,65 @@ function parseHudScale(raw) {
   return clamp(n, HUD_SCALE_MIN, HUD_SCALE_MAX)
 }
 
+function normalizePercentLayout(raw) {
+  if (!raw || typeof raw !== "object") return { ...HUD_DEF_TELEMETRY }
+  const x = Number(raw.x)
+  const y = Number(raw.y)
+  return {
+    x: Number.isFinite(x) ? clamp(Math.round(x * 10) / 10, 2, 98) : HUD_DEF_TELEMETRY.x,
+    y: Number.isFinite(y) ? clamp(Math.round(y * 10) / 10, 2, 98) : HUD_DEF_TELEMETRY.y,
+    scale: parseHudScale(raw.scale ?? HUD_DEF_TELEMETRY.scale),
+  }
+}
+
 function readHudLayout() {
-  let fallbackScale = 1.0
   try {
-    const savedScale = window.localStorage?.getItem(HUD_SCALE_STORAGE_KEY)
-    if (savedScale !== null && savedScale !== undefined && savedScale !== "") {
-      fallbackScale = parseHudScale(savedScale)
-    }
     const raw = window.localStorage?.getItem(HUD_LAYOUT_STORAGE_KEY)
     if (raw) {
       const parsed = JSON.parse(raw)
-      const w = parsed && typeof parsed === "object" ? parsed.telemetry : null
-      if (w && typeof w === "object") {
-        return {
-          scale: parseHudScale(w.scale ?? fallbackScale),
-          x: clamp(Math.round(Number(w.x) || 0), HUD_SAFE_X_MIN, HUD_SAFE_X_MAX),
-          y: clamp(Math.round(Number(w.y) || 0), HUD_SAFE_Y_MIN, HUD_SAFE_Y_MAX),
-        }
+      if (parsed && typeof parsed === "object" && parsed.telemetry) {
+        return normalizePercentLayout(parsed.telemetry)
       }
     }
-  } catch (_) {
-    // ignore storage errors
-  }
-  return { scale: fallbackScale, x: 0, y: 0 }
+  } catch (_) {}
+  return { ...HUD_DEF_TELEMETRY }
 }
 
 const hudLayout = ref(readHudLayout())
 
+function applyOuterLayout(layout) {
+  const root = rootEl.value
+  if (!root) return
+  const host = root.closest?.("[bng-app], .bng-app") || root.parentElement || root
+  if (!host || !host.style) return
+  const l = layout || hudLayout.value
+  host.style.position = "fixed"
+  host.style.left = `${l.x}%`
+  host.style.top = `${l.y}%`
+  host.style.right = "auto"
+  host.style.bottom = "auto"
+  host.style.margin = "0"
+  host.style.overflow = "visible"
+  host.style.zIndex = "30"
+  host.style.transformOrigin = "center center"
+  host.style.transform = `translate3d(-50%, -50%, 0) scale(${l.scale})`
+}
+
 function onHudLayoutEvent(ev) {
   const w = ev?.detail?.telemetry
-  if (w && typeof w === "object") {
-    hudLayout.value = {
-      scale: parseHudScale(w.scale),
-      x: clamp(Math.round(Number(w.x) || 0), HUD_SAFE_X_MIN, HUD_SAFE_X_MAX),
-      y: clamp(Math.round(Number(w.y) || 0), HUD_SAFE_Y_MIN, HUD_SAFE_Y_MAX),
-    }
-    return
-  }
-  hudLayout.value = readHudLayout()
+  hudLayout.value = w && typeof w === "object" ? normalizePercentLayout(w) : readHudLayout()
+  applyOuterLayout(hudLayout.value)
 }
 
 function onHudScaleEvent(ev) {
   hudLayout.value = { ...hudLayout.value, scale: parseHudScale(ev?.detail) }
+  applyOuterLayout(hudLayout.value)
 }
 
 function onHudScaleStorage(ev) {
   if (ev && ev.key && ev.key !== HUD_SCALE_STORAGE_KEY && ev.key !== HUD_LAYOUT_STORAGE_KEY) return
   hudLayout.value = readHudLayout()
+  applyOuterLayout(hudLayout.value)
 }
 
 const TIER_CLASSES = ["tier-good", "tier-warn", "tier-crit", "tier-solo"]
@@ -320,6 +327,7 @@ function tick(now) {
 onMounted(() => {
   mounted = true
   hudLayout.value = readHudLayout()
+  applyOuterLayout(hudLayout.value)
   window.addEventListener("nohesi-hud-layout", onHudLayoutEvent)
   window.addEventListener("nohesi-hud-scale", onHudScaleEvent)
   window.addEventListener("storage", onHudScaleStorage)
@@ -354,9 +362,7 @@ onUnmounted(() => {
   color: #F4F6F8;
   user-select: none;
   pointer-events: none;
-  contain: layout style paint;
-  transform-origin: top right;
-  transform: translate3d(var(--nh-hud-x, 0px), var(--nh-hud-y, 0px), 0) scale(var(--nh-hud-scale, 1));
+  overflow: visible;
 }
 
 .nht-pill {

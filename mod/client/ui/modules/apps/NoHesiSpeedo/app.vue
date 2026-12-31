@@ -1,9 +1,5 @@
 <template>
-  <div
-    ref="rootRef"
-    class="nhc-root"
-    :style="{ '--nh-hud-scale': hudLayout.scale, '--nh-hud-x': hudLayout.x + 'px', '--nh-hud-y': hudLayout.y + 'px' }"
-  >
+  <div ref="rootRef" class="nhc-root">
     <!-- Frameless Floating Mini 2D Animated G-Meter (58x58px, pure GPU translate3d @ 144fps+) -->
     <div class="nhc-gmeter" aria-hidden="true">
       <div class="nhc-g-dial">
@@ -140,13 +136,10 @@ const HIGHSPEED_IMPERIAL = 124
 
 // Minimal reactive state — ONLY updates on car swap or unit switch (structural DOM changes)
 const HUD_SCALE_STORAGE_KEY = "nohesi_hud_scale"
-const HUD_LAYOUT_STORAGE_KEY = "nohesi_hud_layout_v1"
-const HUD_SCALE_MIN = 0.75
-const HUD_SCALE_MAX = 1.50
-const HUD_SAFE_X_MIN = -520
-const HUD_SAFE_X_MAX = 80
-const HUD_SAFE_Y_MIN = -320
-const HUD_SAFE_Y_MAX = 40
+const HUD_LAYOUT_STORAGE_KEY = "nohesi_hud_layout_v2"
+const HUD_SCALE_MIN = 0.50
+const HUD_SCALE_MAX = 2.00
+const HUD_DEF_SPEEDO = { x: 88, y: 87, scale: 1.0 }
 
 function parseHudScale(raw) {
   const v = (raw && typeof raw === "object") ? raw.scale : raw
@@ -155,55 +148,67 @@ function parseHudScale(raw) {
   return clamp(n, HUD_SCALE_MIN, HUD_SCALE_MAX)
 }
 
+function normalizePercentLayout(raw) {
+  if (!raw || typeof raw !== "object") return { ...HUD_DEF_SPEEDO }
+  const x = Number(raw.x)
+  const y = Number(raw.y)
+  return {
+    x: Number.isFinite(x) ? clamp(Math.round(x * 10) / 10, 2, 98) : HUD_DEF_SPEEDO.x,
+    y: Number.isFinite(y) ? clamp(Math.round(y * 10) / 10, 2, 98) : HUD_DEF_SPEEDO.y,
+    scale: parseHudScale(raw.scale ?? HUD_DEF_SPEEDO.scale),
+  }
+}
+
 function readHudLayout() {
-  let fallbackScale = 1.0
   try {
-    const savedScale = window.localStorage?.getItem(HUD_SCALE_STORAGE_KEY)
-    if (savedScale !== null && savedScale !== undefined && savedScale !== "") {
-      fallbackScale = parseHudScale(savedScale)
-    }
     const raw = window.localStorage?.getItem(HUD_LAYOUT_STORAGE_KEY)
     if (raw) {
       const parsed = JSON.parse(raw)
-      const w = parsed && typeof parsed === "object" ? parsed.speedo : null
-      if (w && typeof w === "object") {
-        return {
-          scale: parseHudScale(w.scale ?? fallbackScale),
-          x: clamp(Math.round(Number(w.x) || 0), HUD_SAFE_X_MIN, HUD_SAFE_X_MAX),
-          y: clamp(Math.round(Number(w.y) || 0), HUD_SAFE_Y_MIN, HUD_SAFE_Y_MAX),
-        }
+      if (parsed && typeof parsed === "object" && parsed.speedo) {
+        return normalizePercentLayout(parsed.speedo)
       }
     }
-  } catch (_) {
-    // ignore storage errors
-  }
-  return { scale: fallbackScale, x: 0, y: 0 }
+  } catch (_) {}
+  return { ...HUD_DEF_SPEEDO }
 }
 
 const hudLayout = ref(readHudLayout())
 const hasTurbo = ref(false)
 const speedUnitLabel = ref("KM/H")
 
+function applyOuterLayout(layout) {
+  const root = rootRef.value
+  if (!root) return
+  const host = root.closest?.("[bng-app], .bng-app") || root.parentElement || root
+  if (!host || !host.style) return
+  const l = layout || hudLayout.value
+  host.style.position = "fixed"
+  host.style.left = `${l.x}%`
+  host.style.top = `${l.y}%`
+  host.style.right = "auto"
+  host.style.bottom = "auto"
+  host.style.margin = "0"
+  host.style.overflow = "visible"
+  host.style.zIndex = "25"
+  host.style.transformOrigin = "center center"
+  host.style.transform = `translate3d(-50%, -50%, 0) scale(${l.scale})`
+}
+
 function onHudLayoutEvent(ev) {
   const w = ev?.detail?.speedo
-  if (w && typeof w === "object") {
-    hudLayout.value = {
-      scale: parseHudScale(w.scale),
-      x: clamp(Math.round(Number(w.x) || 0), HUD_SAFE_X_MIN, HUD_SAFE_X_MAX),
-      y: clamp(Math.round(Number(w.y) || 0), HUD_SAFE_Y_MIN, HUD_SAFE_Y_MAX),
-    }
-    return
-  }
-  hudLayout.value = readHudLayout()
+  hudLayout.value = w && typeof w === "object" ? normalizePercentLayout(w) : readHudLayout()
+  applyOuterLayout(hudLayout.value)
 }
 
 function onHudScaleEvent(ev) {
   hudLayout.value = { ...hudLayout.value, scale: parseHudScale(ev?.detail) }
+  applyOuterLayout(hudLayout.value)
 }
 
 function onHudScaleStorage(ev) {
   if (ev && ev.key && ev.key !== HUD_SCALE_STORAGE_KEY && ev.key !== HUD_LAYOUT_STORAGE_KEY) return
   hudLayout.value = readHudLayout()
+  applyOuterLayout(hudLayout.value)
 }
 
 // Speed unit state (metric KM/H vs imperial MPH)
@@ -933,6 +938,7 @@ useStreams(["electrics", "engineInfo", "forcedInductionInfo"], streams => {
 
 onMounted(() => {
   hudLayout.value = readHudLayout()
+  applyOuterLayout(hudLayout.value)
   window.addEventListener("nohesi-hud-layout", onHudLayoutEvent)
   window.addEventListener("nohesi-hud-scale", onHudScaleEvent)
   window.addEventListener("storage", onHudScaleStorage)
@@ -986,9 +992,7 @@ onUnmounted(() => {
   color: #FFFFFF;
   user-select: none;
   pointer-events: none;
-  contain: layout style paint;
-  transform-origin: bottom right;
-  transform: translate3d(var(--nh-hud-x, 0px), var(--nh-hud-y, 0px), 0) scale(var(--nh-hud-scale, 1));
+  overflow: visible;
 }
 
 /* Frameless Floating Mini 2D Animated G-Meter (58x58px, zero bulky box) */

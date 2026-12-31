@@ -36,6 +36,11 @@
 
           <!-- Safe-Zone Dashed Box for Currently Selected Element -->
           <div class="nh-safe-box" :style="activeSafeBoxStyle" aria-hidden="true" />
+          <div
+            v-if="selectedWidget === 'mirror_left' || selectedWidget === 'mirror_right'"
+            class="nh-half-divider"
+            aria-hidden="true"
+          />
 
           <!-- Draggable Mirror 1: Left -->
           <button
@@ -234,14 +239,14 @@
             <div class="nh-slider-row">
               <div class="nh-slider-head">
                 <span class="nh-label">POSIÇÃO HORIZONTAL (X)</span>
-                <strong class="nh-num nh-val">{{ formatSignedPx(activeWidgetState.x) }}</strong>
+                <strong class="nh-num nh-val">{{ formatPct(activeWidgetState.x) }}</strong>
               </div>
               <input
                 type="range"
                 class="nh-range"
                 :min="activeWidgetMeta.xMin"
                 :max="activeWidgetMeta.xMax"
-                step="2"
+                step="1"
                 :value="activeWidgetState.x"
                 @input="onWidgetAxisInput('x', $event)"
                 @change="onWidgetSliderCommit"
@@ -251,14 +256,14 @@
             <div class="nh-slider-row">
               <div class="nh-slider-head">
                 <span class="nh-label">POSIÇÃO VERTICAL (Y)</span>
-                <strong class="nh-num nh-val">{{ formatSignedPx(activeWidgetState.y) }}</strong>
+                <strong class="nh-num nh-val">{{ formatPct(activeWidgetState.y) }}</strong>
               </div>
               <input
                 type="range"
                 class="nh-range"
                 :min="activeWidgetMeta.yMin"
                 :max="activeWidgetMeta.yMax"
-                step="2"
+                step="1"
                 :value="activeWidgetState.y"
                 @input="onWidgetAxisInput('y', $event)"
                 @change="onWidgetSliderCommit"
@@ -442,105 +447,111 @@ const props = defineProps({
 
 const emit = defineEmits(["toast", "patch-nohesi"])
 
-const HUD_LAYOUT_STORAGE_KEY = "nohesi_hud_layout_v1"
+const HUD_LAYOUT_STORAGE_KEY = "nohesi_hud_layout_v2"
 const HUD_SCALE_STORAGE_KEY = "nohesi_hud_scale"
 const MIRROR_SYNC_THROTTLE_MS = 40
-const PREVIEW_SCALE_RATIO = 0.16
 
 const ALL_ELEMENTS = [
   {
     id: "score",
     label: "Score & Combo",
     kind: "hud",
-    xMin: -420,
-    xMax: 420,
-    yMin: -40,
-    yMax: 320,
-    scaleMin: 0.75,
-    scaleMax: 1.5,
-    baseLeftPct: 50,
-    baseTopPct: 30,
+    xMin: 2,
+    xMax: 98,
+    yMin: 2,
+    yMax: 98,
+    scaleMin: 0.5,
+    scaleMax: 2.0,
+    defX: 50,
+    defY: 14,
+    defScale: 1.0,
   },
   {
     id: "speedo",
     label: "Velocímetro",
     kind: "hud",
-    xMin: -520,
-    xMax: 80,
-    yMin: -320,
-    yMax: 40,
-    scaleMin: 0.75,
-    scaleMax: 1.5,
-    baseLeftPct: 82,
-    baseTopPct: 81,
+    xMin: 2,
+    xMax: 98,
+    yMin: 2,
+    yMax: 98,
+    scaleMin: 0.5,
+    scaleMax: 2.0,
+    defX: 88,
+    defY: 87,
+    defScale: 1.0,
   },
   {
     id: "telemetry",
     label: "Telemetria",
     kind: "hud",
-    xMin: -520,
-    xMax: 80,
-    yMin: -20,
-    yMax: 320,
-    scaleMin: 0.75,
-    scaleMax: 1.5,
-    baseLeftPct: 86,
-    baseTopPct: 12,
+    xMin: 2,
+    xMax: 98,
+    yMin: 2,
+    yMax: 98,
+    scaleMin: 0.5,
+    scaleMax: 2.0,
+    defX: 80,
+    defY: 4,
+    defScale: 1.0,
   },
   {
     id: "minimap",
     label: "Minimapa",
     kind: "hud",
-    xMin: -40,
-    xMax: 520,
-    yMin: -320,
-    yMax: 40,
-    scaleMin: 0.75,
-    scaleMax: 1.5,
-    baseLeftPct: 13,
-    baseTopPct: 80,
+    xMin: 2,
+    xMax: 98,
+    yMin: 2,
+    yMax: 98,
+    scaleMin: 0.5,
+    scaleMax: 2.0,
+    defX: 8,
+    defY: 86,
+    defScale: 1.0,
   },
   {
     id: "mirror_left",
     label: "Espelho Esq.",
     kind: "mirror",
     mirrorSlot: "left",
-    xMin: -20,
-    xMax: 420,
-    yMin: -20,
-    yMax: 320,
-    scaleMin: 0.75,
-    scaleMax: 1.4,
-    baseLeftPct: 12,
-    baseTopPct: 13,
+    xMin: 2,
+    xMax: 48,
+    yMin: 2,
+    yMax: 96,
+    scaleMin: 0.5,
+    scaleMax: 2.0,
+    defX: 6,
+    defY: 6,
+    defScale: 1.0,
   },
   {
     id: "mirror_center",
     label: "Espelho Central",
     kind: "mirror",
     mirrorSlot: "center",
-    xMin: -420,
-    xMax: 420,
-    yMin: -20,
-    yMax: 260,
-    scaleMin: 0.75,
-    scaleMax: 1.4,
-    baseLeftPct: 50,
-    baseTopPct: 11,
+    xMin: 2,
+    xMax: 98,
+    yMin: 2,
+    yMax: 96,
+    scaleMin: 0.5,
+    scaleMax: 2.0,
+    defX: 50,
+    defY: 5,
+    defScale: 1.0,
   },
   {
     id: "mirror_right",
     label: "Espelho Dir.",
     kind: "mirror",
     mirrorSlot: "right",
-    xMin: -420,
-    xMax: 20,
-    yMin: -40,
-    yMax: 320,
-    scaleMin: 0.75,
-    scaleMax: 1.4,
-    baseLeftPct: 87,
-    baseTopPct: 26,
+    xMin: 52,
+    xMax: 98,
+    yMin: 2,
+    yMax: 96,
+    scaleMin: 0.5,
+    scaleMax: 2.0,
+    defX: 94,
+    defY: 6,
+    defScale: 1.0,
   },
 ]
 
@@ -590,15 +601,15 @@ function loadInitialLayoutState() {
   let fallbackScale = 1.0
   try {
     const s = Number(window.localStorage?.getItem(HUD_SCALE_STORAGE_KEY))
-    if (Number.isFinite(s) && s > 0) fallbackScale = roundScale(s, 0.75, 1.5)
+    if (Number.isFinite(s) && s > 0) fallbackScale = roundScale(s, 0.5, 2.0)
   } catch (_) {}
 
   const state = {}
   for (const meta of ALL_ELEMENTS) {
     state[meta.id] = {
-      scale: meta.kind === "hud" ? fallbackScale : 1.0,
-      x: 0,
-      y: 0,
+      scale: meta.kind === "hud" ? fallbackScale : meta.defScale,
+      x: meta.defX,
+      y: meta.defY,
     }
   }
 
@@ -612,8 +623,8 @@ function loadInitialLayoutState() {
           if (w && typeof w === "object") {
             state[meta.id] = {
               scale: roundScale(w.scale ?? fallbackScale, meta.scaleMin, meta.scaleMax),
-              x: clamp(Math.round(Number(w.x) || 0), meta.xMin, meta.xMax),
-              y: clamp(Math.round(Number(w.y) || 0), meta.yMin, meta.yMax),
+              x: clamp(Math.round(Number(w.x ?? meta.defX)), meta.xMin, meta.xMax),
+              y: clamp(Math.round(Number(w.y ?? meta.defY)), meta.yMin, meta.yMax),
             }
           }
         }
@@ -703,29 +714,24 @@ function persistAndBroadcastHudLayout() {
 function getPreviewWidgetStyle(id) {
   const meta = getWidgetMeta(id)
   const w = layoutState[id]
-  const dx = Math.round((w?.x || 0) * PREVIEW_SCALE_RATIO)
-  const dy = Math.round((w?.y || 0) * PREVIEW_SCALE_RATIO)
-  const sc = clamp(w?.scale || 1.0, meta.scaleMin, meta.scaleMax)
+  const x = clamp(Number(w?.x ?? meta.defX), meta.xMin, meta.xMax)
+  const y = clamp(Number(w?.y ?? meta.defY), meta.yMin, meta.yMax)
+  const rawSc = clamp(Number(w?.scale ?? 1.0), meta.scaleMin, meta.scaleMax)
+  const pvSc = rawSc <= 1.0 ? rawSc : 1.0 + (rawSc - 1.0) * 0.45
   return {
-    transform: `translate3d(${dx}px, ${dy}px, 0) scale(${sc})`,
+    left: `${x}%`,
+    top: `${y}%`,
+    transform: `translate3d(-50%, -50%, 0) scale(${pvSc.toFixed(3)})`,
   }
 }
 
 const activeSafeBoxStyle = computed(() => {
   const m = activeWidgetMeta.value
-  const leftPx = m.xMin * PREVIEW_SCALE_RATIO
-  const rightPx = m.xMax * PREVIEW_SCALE_RATIO
-  const topPx = m.yMin * PREVIEW_SCALE_RATIO
-  const bottomPx = m.yMax * PREVIEW_SCALE_RATIO
-  const boxW = Math.max(46, rightPx - leftPx + 54)
-  const boxH = Math.max(24, bottomPx - topPx + 24)
-  const centerShiftX = (leftPx + rightPx) * 0.5
-  const centerShiftY = (topPx + bottomPx) * 0.5
   return {
-    left: `calc(${m.baseLeftPct}% + ${Math.round(centerShiftX)}px)`,
-    top: `calc(${m.baseTopPct}% + ${Math.round(centerShiftY)}px)`,
-    width: `${Math.round(boxW)}px`,
-    height: `${Math.round(boxH)}px`,
+    left: `${m.xMin}%`,
+    top: `${m.yMin}%`,
+    width: `${m.xMax - m.xMin}%`,
+    height: `${m.yMax - m.yMin}%`,
   }
 })
 
@@ -744,12 +750,14 @@ function onWidgetPointerDown(id, ev) {
 
 function onPreviewPointerMove(ev) {
   if (!draggingWidget.value || ev.pointerId !== dragPointerId) return
+  const rect = previewRef.value?.getBoundingClientRect?.()
+  if (!rect || rect.width <= 0 || rect.height <= 0) return
   const id = draggingWidget.value
   const meta = getWidgetMeta(id)
-  const dxScreen = (ev.clientX - dragStartClientX) / PREVIEW_SCALE_RATIO
-  const dyScreen = (ev.clientY - dragStartClientY) / PREVIEW_SCALE_RATIO
-  layoutState[id].x = clamp(Math.round(dragStartX + dxScreen), meta.xMin, meta.xMax)
-  layoutState[id].y = clamp(Math.round(dragStartY + dyScreen), meta.yMin, meta.yMax)
+  const dxPct = ((ev.clientX - dragStartClientX) / rect.width) * 100
+  const dyPct = ((ev.clientY - dragStartClientY) / rect.height) * 100
+  layoutState[id].x = clamp(Math.round(dragStartX + dxPct), meta.xMin, meta.xMax)
+  layoutState[id].y = clamp(Math.round(dragStartY + dyPct), meta.yMin, meta.yMax)
 
   if (meta.kind === "hud") {
     persistAndBroadcastHudLayout()
@@ -805,9 +813,9 @@ function onWidgetSliderCommit() {
 
 function resetSelectedElement() {
   const meta = activeWidgetMeta.value
-  layoutState[meta.id].scale = 1.0
-  layoutState[meta.id].x = 0
-  layoutState[meta.id].y = 0
+  layoutState[meta.id].scale = meta.defScale
+  layoutState[meta.id].x = meta.defX
+  layoutState[meta.id].y = meta.defY
   if (meta.kind === "hud") {
     persistAndBroadcastHudLayout()
   } else {
@@ -819,9 +827,9 @@ function resetSelectedElement() {
 async function resetAllLayouts() {
   clearAllMirrorTimers()
   for (const meta of ALL_ELEMENTS) {
-    layoutState[meta.id].scale = 1.0
-    layoutState[meta.id].x = 0
-    layoutState[meta.id].y = 0
+    layoutState[meta.id].scale = meta.defScale
+    layoutState[meta.id].x = meta.defX
+    layoutState[meta.id].y = meta.defY
   }
   persistAndBroadcastHudLayout()
   try {
@@ -832,9 +840,9 @@ async function resetAllLayouts() {
   emit("toast", { text: "HUD e espelhos repostos para o padrão.", kind: "info" })
 }
 
-function formatSignedPx(v) {
+function formatPct(v) {
   const n = Math.round(Number(v) || 0)
-  return n > 0 ? `+${n} px` : `${n} px`
+  return `${n}%`
 }
 
 // ==================== Mirrors State & Controls ====================
@@ -854,9 +862,9 @@ function applyMirrorLayoutFromState(layout) {
     if (draggingWidget.value === meta.id) continue
     const slotData = layout[meta.mirrorSlot]
     if (slotData && typeof slotData === "object") {
-      layoutState[meta.id].x = clamp(Math.round(Number(slotData.x) || 0), meta.xMin, meta.xMax)
-      layoutState[meta.id].y = clamp(Math.round(Number(slotData.y) || 0), meta.yMin, meta.yMax)
-      layoutState[meta.id].scale = roundScale(slotData.scale ?? 1.0, meta.scaleMin, meta.scaleMax)
+      layoutState[meta.id].x = clamp(Math.round(Number(slotData.x ?? meta.defX)), meta.xMin, meta.xMax)
+      layoutState[meta.id].y = clamp(Math.round(Number(slotData.y ?? meta.defY)), meta.yMin, meta.yMax)
+      layoutState[meta.id].scale = roundScale(slotData.scale ?? meta.defScale, meta.scaleMin, meta.scaleMax)
     }
   }
 }
@@ -1156,12 +1164,21 @@ onUnmounted(() => {
 
 .nh-safe-box {
   position: absolute;
-  transform: translate(-50%, -50%);
   border: 1px dashed rgba(225, 29, 72, 0.65);
   background: rgba(225, 29, 72, 0.05);
   border-radius: 6px;
   pointer-events: none;
   transition: left 0.18s cubic-bezier(0.22, 1, 0.36, 1), top 0.18s cubic-bezier(0.22, 1, 0.36, 1), width 0.18s ease, height 0.18s ease;
+}
+
+.nh-half-divider {
+  position: absolute;
+  top: 2%;
+  bottom: 4%;
+  left: 50%;
+  width: 1px;
+  background: rgba(225, 29, 72, 0.45);
+  pointer-events: none;
 }
 
 .nh-pv-widget {
@@ -1211,27 +1228,23 @@ onUnmounted(() => {
   color: #cbd5e1;
 }
 
-.nh-pv-widget.is-mirror-center { top: 11%; left: 50%; margin-left: -38px; margin-top: -9px; width: 76px; height: 18px; }
-.nh-pv-widget.is-mirror-center.sz-compact { margin-left: -32px; margin-top: -8px; width: 64px; height: 16px; }
-.nh-pv-widget.is-mirror-center.sz-large { margin-left: -44px; margin-top: -10px; width: 88px; height: 20px; }
+.nh-pv-widget.is-mirror-center { width: 76px; height: 18px; }
+.nh-pv-widget.is-mirror-center.sz-compact { width: 64px; height: 16px; }
+.nh-pv-widget.is-mirror-center.sz-large { width: 88px; height: 20px; }
 
-.nh-pv-widget.is-mirror-left { top: 13%; left: 12%; margin-left: -22px; margin-top: -10px; width: 44px; height: 20px; }
-.nh-pv-widget.is-mirror-right { top: 26%; left: 87%; margin-left: -22px; margin-top: -10px; width: 44px; height: 20px; }
+.nh-pv-widget.is-mirror-left { width: 44px; height: 20px; }
+.nh-pv-widget.is-mirror-right { width: 44px; height: 20px; }
 .nh-pv-widget.is-mirror-left.sz-compact,
-.nh-pv-widget.is-mirror-right.sz-compact { margin-left: -18px; margin-top: -8px; width: 36px; height: 16px; }
+.nh-pv-widget.is-mirror-right.sz-compact { width: 36px; height: 16px; }
 .nh-pv-widget.is-mirror-left.sz-large,
-.nh-pv-widget.is-mirror-right.sz-large { margin-left: -25px; margin-top: -11px; width: 50px; height: 22px; }
+.nh-pv-widget.is-mirror-right.sz-large { width: 50px; height: 22px; }
 
 /* Draggable HUD Widgets */
-.nh-pv-widget.is-score { top: 30%; left: 50%; margin-left: -50px; margin-top: -15px; width: 100px; }
-.nh-pv-widget.is-telemetry { top: 12%; left: 86%; margin-left: -33px; margin-top: -11px; flex-direction: row; gap: 5px; width: 66px; }
-.nh-pv-widget.is-speedo { top: 81%; left: 82%; margin-left: -45px; margin-top: -17px; width: 90px; padding: 5px 8px; }
+.nh-pv-widget.is-score { width: 100px; }
+.nh-pv-widget.is-telemetry { flex-direction: row; gap: 5px; width: 66px; }
+.nh-pv-widget.is-speedo { width: 90px; padding: 5px 8px; }
 
 .nh-pv-widget.is-minimap {
-  top: 80%;
-  left: 13%;
-  margin-left: -23px;
-  margin-top: -23px;
   width: 46px;
   height: 46px;
   border-radius: 999px;
