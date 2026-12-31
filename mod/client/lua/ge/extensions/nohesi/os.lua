@@ -3132,6 +3132,273 @@ function M.setFfbConfig(devname, patch)
   }
 end
 
+local CURATED_CONTROL_ACTIONS = {
+  steering = true,
+  accelerate = true,
+  brake = true,
+  clutch = true,
+  parkingbrake = true,
+  shiftUp = true,
+  shiftDown = true,
+  toggleShifterMode = true,
+  switch_camera_next = true,
+  toggleHeadlights = true,
+  toggle_left_signal = true,
+  toggle_right_signal = true,
+  toggle_hazard_signal = true,
+  horn = true,
+  recover_vehicle = true,
+  reset_physics = true,
+  pause = true,
+  toggleBigMap = true,
+}
+
+function M.setRawInputForwarding(enabled)
+  local flag = enabled == true
+  if type(WinInput) == "table" and type(WinInput.setForwardRawEvents) == "function" then
+    pcall(WinInput.setForwardRawEvents, flag)
+    return { ok = true, enabled = flag }
+  end
+  if type(Input) == "table" and type(Input.setForwardRawEvents) == "function" then
+    pcall(Input.setForwardRawEvents, flag)
+    return { ok = true, enabled = flag }
+  end
+  return { ok = false, error = "API Input.setForwardRawEvents indisponível." }
+end
+
+function M.getControlsSnapshot()
+  local cib = (type(extensions) == "table" and extensions.core_input_bindings) or _G.core_input_bindings
+  if type(cib) ~= "table" or type(cib.bindings) ~= "table" then
+    return { available = false, devices = {}, bindings = {} }
+  end
+
+  local devices = {}
+  local bindingsOut = {}
+
+  for _, dev in ipairs(cib.bindings) do
+    local contents = type(dev) == "table" and dev.contents or nil
+    local devname = type(dev) == "table" and tostring(dev.devname or "") or ""
+    if type(contents) == "table" and devname ~= "" then
+      local devtype = tostring(contents.devicetype or "")
+      local label = trim(tostring(contents.name or ""))
+      if label == "" then label = devname end
+      table.insert(devices, {
+        devname = devname,
+        name = label,
+        devicetype = devtype,
+        vidpid = tostring(contents.vidpid or ""),
+      })
+      if type(contents.bindings) == "table" then
+        for _, b in ipairs(contents.bindings) do
+          if type(b) == "table" and b.unused ~= true and CURATED_CONTROL_ACTIONS[tostring(b.action or "")] then
+            table.insert(bindingsOut, {
+              devname = devname,
+              deviceName = label,
+              devicetype = devtype,
+              action = tostring(b.action),
+              control = tostring(b.control or ""),
+              isInverted = b.isInverted == true,
+              deadzoneResting = clampFfbNumber(b.deadzoneResting, 0.0, 0.0, 0.45),
+              deadzoneEnd = clampFfbNumber(b.deadzoneEnd, 0.0, 0.0, 0.45),
+              linearity = clampFfbNumber(b.linearity, 1.0, 0.5, 3.0),
+              filterType = math.floor(clampFfbNumber(b.filterType, -1, -1, 3) + 0.5),
+              angle = math.floor(clampFfbNumber(b.angle, 0, 0, 2520) + 0.5),
+              isForceEnabled = b.isForceEnabled == true,
+            })
+          end
+        end
+      end
+    end
+  end
+
+  return {
+    available = true,
+    devices = devices,
+    bindings = bindingsOut,
+  }
+end
+
+function M.setAxisCalibration(devname, actionName, controlName, patch)
+  local targetDev = trim(stripControlChars(tostring(devname or "")))
+  local targetAct = trim(stripControlChars(tostring(actionName or "")))
+  local targetCtrl = trim(stripControlChars(tostring(controlName or "")))
+  if targetDev == "" or targetAct == "" or type(patch) ~= "table" then
+    return { ok = false, error = "Parâmetros de calibração inválidos." }
+  end
+
+  local cib = (type(extensions) == "table" and extensions.core_input_bindings) or _G.core_input_bindings
+  if type(cib) ~= "table" or type(cib.bindings) ~= "table" or type(cib.saveBindingsToDisk) ~= "function" then
+    return { ok = false, error = "API core_input_bindings indisponível." }
+  end
+
+  local matchedDev = nil
+  for _, dev in ipairs(cib.bindings) do
+    if type(dev) == "table" and tostring(dev.devname or "") == targetDev then
+      matchedDev = dev
+      break
+    end
+  end
+  if not matchedDev or type(matchedDev.contents) ~= "table" or type(matchedDev.contents.bindings) ~= "table" then
+    return { ok = false, error = "Dispositivo não encontrado." }
+  end
+
+  local cloned = deepcopy(matchedDev.contents)
+  local targetB = nil
+  for _, b in ipairs(cloned.bindings) do
+    if type(b) == "table" and b.unused ~= true and tostring(b.action or "") == targetAct then
+      if targetCtrl == "" or tostring(b.control or "") == targetCtrl then
+        targetB = b
+        break
+      end
+    end
+  end
+  if not targetB then
+    return { ok = false, error = "Ligação de eixo não encontrada neste dispositivo." }
+  end
+
+  if patch.isInverted ~= nil then
+    targetB.isInverted = patch.isInverted == true
+  end
+  if patch.deadzoneResting ~= nil then
+    targetB.deadzoneResting = clampFfbNumber(patch.deadzoneResting, 0.0, 0.0, 0.40)
+  end
+  if patch.deadzoneEnd ~= nil then
+    targetB.deadzoneEnd = clampFfbNumber(patch.deadzoneEnd, 0.0, 0.0, 0.40)
+  end
+  if patch.linearity ~= nil then
+    targetB.linearity = clampFfbNumber(patch.linearity, 1.0, 0.5, 3.0)
+  end
+  if patch.filterType ~= nil then
+    targetB.filterType = math.floor(clampFfbNumber(patch.filterType, -1, -1, 3) + 0.5)
+  end
+  if patch.angle ~= nil then
+    targetB.angle = math.floor(clampFfbNumber(patch.angle, 900, 0, 2520) + 0.5)
+  end
+
+  local okSave, errSave = pcall(cib.saveBindingsToDisk, cloned)
+  if not okSave then
+    return { ok = false, error = "Falha ao guardar calibração: " .. tostring(errSave) }
+  end
+  return { ok = true, controls = M.getControlsSnapshot(), ffb = M.getFfbSnapshot() }
+end
+
+function M.bindControlAction(devname, actionName, controlName, replaceExisting)
+  local targetDev = trim(stripControlChars(tostring(devname or "")))
+  local targetAct = trim(stripControlChars(tostring(actionName or "")))
+  local targetCtrl = trim(stripControlChars(tostring(controlName or "")))
+  if targetDev == "" or targetAct == "" or targetCtrl == "" then
+    return { ok = false, error = "Dispositivo, ação ou controlo inválido." }
+  end
+
+  local cib = (type(extensions) == "table" and extensions.core_input_bindings) or _G.core_input_bindings
+  if type(cib) ~= "table" or type(cib.bindings) ~= "table" or type(cib.saveBindingsToDisk) ~= "function" then
+    return { ok = false, error = "API core_input_bindings indisponível." }
+  end
+
+  local matchedDev = nil
+  for _, dev in ipairs(cib.bindings) do
+    if type(dev) == "table" and tostring(dev.devname or "") == targetDev then
+      matchedDev = dev
+      break
+    end
+  end
+  if not matchedDev or type(matchedDev.contents) ~= "table" or type(matchedDev.contents.bindings) ~= "table" then
+    return { ok = false, error = "Dispositivo não encontrado: " .. targetDev }
+  end
+
+  local cloned = deepcopy(matchedDev.contents)
+  local preserved = nil
+  local newList = {}
+  for _, b in ipairs(cloned.bindings) do
+    if type(b) == "table" then
+      local sameAct = (tostring(b.action or "") == targetAct)
+      local sameCtrl = (tostring(b.control or "") == targetCtrl)
+      if sameAct and (replaceExisting ~= false or sameCtrl) then
+        if not preserved then preserved = deepcopy(b) end
+      else
+        table.insert(newList, b)
+      end
+    end
+  end
+
+  local entry = preserved or {}
+  entry.action = targetAct
+  entry.control = targetCtrl
+  entry.unused = nil
+  table.insert(newList, entry)
+  cloned.bindings = newList
+
+  local okSave, errSave = pcall(cib.saveBindingsToDisk, cloned)
+  if not okSave then
+    return { ok = false, error = "Falha ao guardar atalho: " .. tostring(errSave) }
+  end
+  return { ok = true, controls = M.getControlsSnapshot(), ffb = M.getFfbSnapshot() }
+end
+
+function M.unbindControlAction(devname, actionName, controlName)
+  local targetDev = trim(stripControlChars(tostring(devname or "")))
+  local targetAct = trim(stripControlChars(tostring(actionName or "")))
+  local targetCtrl = trim(stripControlChars(tostring(controlName or "")))
+  if targetDev == "" or targetAct == "" or targetCtrl == "" then
+    return { ok = false, error = "Parâmetros inválidos para remover ligação." }
+  end
+
+  local cib = (type(extensions) == "table" and extensions.core_input_bindings) or _G.core_input_bindings
+  if type(cib) ~= "table" or type(cib.bindings) ~= "table" or type(cib.saveBindingsToDisk) ~= "function" then
+    return { ok = false, error = "API core_input_bindings indisponível." }
+  end
+
+  local matchedDev = nil
+  for _, dev in ipairs(cib.bindings) do
+    if type(dev) == "table" and tostring(dev.devname or "") == targetDev then
+      matchedDev = dev
+      break
+    end
+  end
+  if not matchedDev or type(matchedDev.contents) ~= "table" or type(matchedDev.contents.bindings) ~= "table" then
+    return { ok = false, error = "Dispositivo não encontrado." }
+  end
+
+  local cloned = deepcopy(matchedDev.contents)
+  local newList = {}
+  local removedAny = false
+  for _, b in ipairs(cloned.bindings) do
+    if type(b) == "table" and tostring(b.action or "") == targetAct and tostring(b.control or "") == targetCtrl then
+      removedAny = true
+    else
+      table.insert(newList, b)
+    end
+  end
+  if not removedAny then
+    return { ok = false, error = "Ligação não encontrada." }
+  end
+  cloned.bindings = newList
+
+  local okSave, errSave = pcall(cib.saveBindingsToDisk, cloned)
+  if not okSave then
+    return { ok = false, error = "Falha ao remover ligação: " .. tostring(errSave) }
+  end
+  return { ok = true, controls = M.getControlsSnapshot(), ffb = M.getFfbSnapshot() }
+end
+
+function M.resetDeviceControls(devname)
+  local cib = (type(extensions) == "table" and extensions.core_input_bindings) or _G.core_input_bindings
+  if type(cib) ~= "table" or type(cib.resetBindings) ~= "function" then
+    return { ok = false, error = "API resetBindings indisponível." }
+  end
+  local target = trim(stripControlChars(tostring(devname or "")))
+  local okReset, errReset
+  if target ~= "" then
+    okReset, errReset = pcall(cib.resetBindings, target)
+  else
+    okReset, errReset = pcall(cib.resetBindings)
+  end
+  if not okReset then
+    return { ok = false, error = "Falha ao repor controlos: " .. tostring(errReset) }
+  end
+  return { ok = true, controls = M.getControlsSnapshot(), ffb = M.getFfbSnapshot() }
+end
+
 function M.getOptionsSnapshot()
   local displays = extractGraphicModes("GraphicDisplayDriver")
   local resolutions = extractGraphicModes("GraphicDisplayResolutions")

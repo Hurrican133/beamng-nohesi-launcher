@@ -1,0 +1,1543 @@
+<template>
+  <div class="nhc-wrap">
+    <!-- Top Hardware Strip & 3 Sub-Tabs -->
+    <div class="nhc-top-card">
+      <div class="nhc-top-head">
+        <div>
+          <span class="nhc-kicker">HARDWARE, CALIBRAÇÃO &amp; FORCE FEEDBACK</span>
+          <h3>Controlos &amp; Volante</h3>
+        </div>
+
+        <div class="nhc-top-actions">
+          <button type="button" class="nhc-ghost-btn" :disabled="refreshing" @click="refreshAll">
+            {{ refreshing ? "A detetar..." : "Detetar Hardware" }}
+          </button>
+          <button type="button" class="nhc-ghost-btn" @click="$emit('open-vanilla')">
+            Painel Clássico →
+          </button>
+        </div>
+      </div>
+
+      <!-- Connected Devices Pills -->
+      <div v-if="devices.length > 0" class="nhc-dev-strip">
+        <span
+          v-for="dev in devices"
+          :key="dev.devname"
+          class="nhc-dev-pill"
+          :class="{ 'is-wheel': isWheelDevice(dev) }"
+        >
+          <span class="nhc-dot" :class="{ 'is-live': isWheelDevice(dev) }" aria-hidden="true" />
+          <span>{{ dev.name }}</span>
+          <em class="nhc-dev-id">{{ dev.devname }}</em>
+        </span>
+      </div>
+
+      <!-- 3 Clean Sub-Tabs with GPU Sliding Pill -->
+      <div class="nhc-subtabs" role="tablist" aria-label="Secções de Controlos">
+        <span
+          class="nhc-sub-pill"
+          :style="{ transform: `translate3d(${activeSubTabIndex * 100}%, 0, 0)` }"
+          aria-hidden="true"
+        />
+        <button
+          v-for="tab in SUB_TABS"
+          :key="tab.id"
+          type="button"
+          role="tab"
+          :aria-selected="activeSubTab === tab.id"
+          class="nhc-sub-btn"
+          :class="{ 'is-active': activeSubTab === tab.id }"
+          @click="selectSubTab(tab.id)"
+        >
+          {{ tab.label }}
+        </button>
+      </div>
+    </div>
+
+    <!-- Live Input Capture Banner -->
+    <Transition name="nhc-fade">
+      <div v-if="capturingAction" class="nhc-capture-banner" role="alert">
+        <div class="nhc-capture-left">
+          <span class="nhc-pulse-dot" aria-hidden="true" />
+          <div>
+            <strong>A escutar entrada para "{{ capturingAction.label }}"...</strong>
+            <span>Prime a tecla, botão do volante ou move o pedal/eixo (ESC cancela).</span>
+          </div>
+        </div>
+        <button type="button" class="nhc-danger-btn" @click="cancelCapture">Cancelar</button>
+      </div>
+    </Transition>
+
+    <!-- ==================== SUB-TAB 1: MAPEAMENTO ==================== -->
+    <div v-if="activeSubTab === 'bindings'" class="nhc-section">
+      <div class="nhc-cat-bar">
+        <div class="nhc-cat-pills">
+          <button
+            v-for="cat in BINDING_CATEGORIES"
+            :key="cat.id"
+            type="button"
+            class="nhc-cat-btn"
+            :class="{ 'is-active': activeCategory === cat.id }"
+            @click="activeCategory = cat.id"
+          >
+            {{ cat.label }}
+          </button>
+        </div>
+
+        <button
+          type="button"
+          class="nhc-danger-btn"
+          :disabled="resetting"
+          @click="confirmResetControls"
+        >
+          {{ resetConfirm ? "Confirmar Repor Padrão?" : "Repor Padrão" }}
+        </button>
+      </div>
+
+      <div class="nhc-bind-list">
+        <div
+          v-for="act in visibleActions"
+          :key="act.id"
+          class="nhc-bind-row"
+          :class="{ 'is-capturing': capturingAction && capturingAction.id === act.id }"
+        >
+          <div class="nhc-bind-copy">
+            <strong>{{ act.label }}</strong>
+            <span>{{ act.desc }}</span>
+          </div>
+
+          <div class="nhc-bind-right">
+            <div class="nhc-chips">
+              <span v-if="getBindingsForAction(act.id).length === 0" class="nhc-chip is-empty">
+                Não atribuído
+              </span>
+              <span
+                v-for="b in getBindingsForAction(act.id)"
+                :key="`${b.devname}:${b.control}`"
+                class="nhc-chip"
+                :class="{ 'is-wheel': isWheelName(b.devname, b.devicetype) }"
+              >
+                <span class="nhc-chip-dev">{{ shortDevLabel(b.devname) }}</span>
+                <strong class="nhc-num">{{ formatControlLabel(b.control) }}</strong>
+                <button
+                  type="button"
+                  class="nhc-chip-x"
+                  title="Remover ligação"
+                  @click="unbindAction(b)"
+                >
+                  ✕
+                </button>
+              </span>
+            </div>
+
+            <button
+              type="button"
+              class="nhc-bind-btn"
+              :class="{ 'is-active': capturingAction && capturingAction.id === act.id }"
+              @click="startCapture(act)"
+            >
+              {{ capturingAction && capturingAction.id === act.id ? "A escutar..." : "Alterar" }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== SUB-TAB 2: CALIBRAÇÃO & EIXOS ==================== -->
+    <div v-else-if="activeSubTab === 'calibration'" class="nhc-cal-grid">
+      <!-- Left: Live Real-Time Axis Monitor -->
+      <div class="nhc-card">
+        <div class="nhc-card-head">
+          <div>
+            <span class="nhc-kicker">VERIFICAÇÃO EM TEMPO REAL</span>
+            <h4>Monitor de Volante &amp; Pedais</h4>
+          </div>
+          <span class="nhc-live-badge">
+            <span class="nhc-dot is-live" aria-hidden="true" />
+            <span>AO VIVO</span>
+          </span>
+        </div>
+
+        <p class="nhc-muted-hint">
+          Roda o volante ou carrega nos pedais para verificar a resposta e detetar desvios ou eixos invertidos.
+        </p>
+
+        <div class="nhc-meter-list">
+          <button
+            v-for="axis in PRIMARY_AXES"
+            :key="axis.id"
+            type="button"
+            class="nhc-meter-card"
+            :class="{ 'is-selected': selectedAxisId === axis.id }"
+            @click="selectedAxisId = axis.id"
+          >
+            <div class="nhc-meter-top">
+              <div class="nhc-meter-title">
+                <strong>{{ axis.label }}</strong>
+                <span v-if="getPrimaryAxisBinding(axis.id)" class="nhc-meter-src">
+                  {{ shortDevLabel(getPrimaryAxisBinding(axis.id).devname) }} · {{ formatControlLabel(getPrimaryAxisBinding(axis.id).control) }}
+                </span>
+                <span v-else class="nhc-meter-src is-missing">Sem eixo atribuído</span>
+              </div>
+              <strong class="nhc-num nhc-meter-val">{{ formatAxisPct(axis.id) }}</strong>
+            </div>
+
+            <!-- Centered bar for steering, 0..100 bar for pedals -->
+            <div v-if="axis.centered" class="nhc-bar-track is-centered">
+              <span class="nhc-bar-center-mark" aria-hidden="true" />
+              <span class="nhc-bar-fill is-steer" :style="getSteerBarStyle()" />
+            </div>
+            <div v-else class="nhc-bar-track">
+              <span
+                class="nhc-bar-fill"
+                :class="'is-' + axis.id"
+                :style="{ width: `${Math.round(clamp(liveAxisValues[axis.id] || 0, 0, 1) * 100)}%` }"
+              />
+            </div>
+          </button>
+        </div>
+
+        <div v-if="lastRawSignal" class="nhc-raw-foot nhc-num">
+          Último sinal: <strong>{{ lastRawSignal.devName }}</strong> · <code>{{ lastRawSignal.control }}</code> = {{ lastRawSignal.value.toFixed(2) }}
+        </div>
+      </div>
+
+      <!-- Right: Per-Axis Calibration Controls -->
+      <div class="nhc-card">
+        <div class="nhc-card-head">
+          <div>
+            <span class="nhc-kicker">AJUSTE FINO DO EIXO</span>
+            <h4>Calibrar: {{ selectedAxisMeta.label }}</h4>
+          </div>
+        </div>
+
+        <div v-if="!selectedAxisBinding" class="nhc-empty-box">
+          <strong>Nenhum eixo atribuído a "{{ selectedAxisMeta.label }}".</strong>
+          <span>Vai ao separador Mapeamento e clica em Alterar para atribuir o volante ou pedal.</span>
+          <button type="button" class="nhc-primary-btn" @click="goBindSelectedAxis">
+            Atribuir {{ selectedAxisMeta.label }} agora
+          </button>
+        </div>
+
+        <div v-else class="nhc-cal-controls">
+          <!-- Invert Axis Toggle -->
+          <button
+            type="button"
+            role="switch"
+            :aria-checked="selectedAxisBinding.isInverted"
+            class="nhc-toggle-row"
+            :class="{ 'is-on': selectedAxisBinding.isInverted }"
+            @click="toggleAxisInverted"
+          >
+            <div>
+              <strong>Inverter Eixo</strong>
+              <span>Corrige pedais ou direção que funcionam ao contrário (ex: Logitech/Thrustmaster).</span>
+            </div>
+            <span class="nhc-sw" :class="{ 'is-on': selectedAxisBinding.isInverted }"><span class="nhc-sw-thumb" /></span>
+          </button>
+
+          <!-- Deadzone Resting -->
+          <div class="nhc-slider-block">
+            <div class="nhc-slider-head">
+              <span class="nhc-label">ZONA MORTA INICIAL (REPOUSO)</span>
+              <strong class="nhc-num">{{ Math.round((selectedAxisBinding.deadzoneResting || 0) * 100) }}%</strong>
+            </div>
+            <input
+              type="range"
+              class="nhc-range"
+              min="0"
+              max="0.35"
+              step="0.01"
+              :value="selectedAxisBinding.deadzoneResting || 0"
+              @input="onAxisSliderInput('deadzoneResting', $event)"
+              @change="onAxisSliderCommit('deadzoneResting', $event, 'Zona morta inicial')"
+            />
+          </div>
+
+          <!-- Deadzone End -->
+          <div class="nhc-slider-block">
+            <div class="nhc-slider-head">
+              <span class="nhc-label">ZONA MORTA FINAL (FIM DE CURSO)</span>
+              <strong class="nhc-num">{{ Math.round((selectedAxisBinding.deadzoneEnd || 0) * 100) }}%</strong>
+            </div>
+            <input
+              type="range"
+              class="nhc-range"
+              min="0"
+              max="0.35"
+              step="0.01"
+              :value="selectedAxisBinding.deadzoneEnd || 0"
+              @input="onAxisSliderInput('deadzoneEnd', $event)"
+              @change="onAxisSliderCommit('deadzoneEnd', $event, 'Zona morta final')"
+            />
+          </div>
+
+          <!-- Linearity -->
+          <div class="nhc-slider-block">
+            <div class="nhc-slider-head">
+              <span class="nhc-label">LINEARIDADE (SENSIBILIDADE)</span>
+              <strong class="nhc-num">{{ Number(selectedAxisBinding.linearity || 1).toFixed(2) }}</strong>
+            </div>
+            <input
+              type="range"
+              class="nhc-range"
+              min="0.5"
+              max="3.0"
+              step="0.05"
+              :value="selectedAxisBinding.linearity || 1.0"
+              @input="onAxisSliderInput('linearity', $event)"
+              @change="onAxisSliderCommit('linearity', $event, 'Linearidade')"
+            />
+          </div>
+
+          <!-- Filter Type -->
+          <div class="nhc-slider-block">
+            <span class="nhc-label">FILTRO DE ENTRADA</span>
+            <div class="nhc-seg4">
+              <button
+                v-for="flt in FILTER_TYPES"
+                :key="flt.val"
+                type="button"
+                class="nhc-seg-btn"
+                :class="{ 'is-active': Number(selectedAxisBinding.filterType) === flt.val }"
+                @click="commitAxisPatch({ filterType: flt.val }, `Filtro: ${flt.label}`)"
+              >
+                {{ flt.label }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== SUB-TAB 3: FORCE FEEDBACK ==================== -->
+    <div v-else class="nhc-section">
+      <div class="nhc-card">
+        <div class="nhc-card-head">
+          <div>
+            <span class="nhc-kicker">RETORNO DE FORÇA · VOLANTE</span>
+            <h4>Force Feedback (FFB)</h4>
+          </div>
+          <span v-if="activeFfbDevice" class="nhc-live-badge" :class="{ 'is-off': !activeFfbDevice.isForceEnabled }">
+            <span class="nhc-dot" :class="{ 'is-live': activeFfbDevice.isForceEnabled }" aria-hidden="true" />
+            <span>{{ activeFfbDevice.name }}</span>
+          </span>
+        </div>
+
+        <div v-if="ffbDevices.length === 0" class="nhc-empty-box">
+          <strong>Nenhum volante com Force Feedback detetado.</strong>
+          <span>Liga o teu volante USB (Logitech, Thrustmaster, Fanatec, Moza) e clica em Detetar Hardware.</span>
+        </div>
+
+        <div v-else-if="activeFfbDevice" class="nhc-cal-controls">
+          <div v-if="ffbDevices.length > 1" class="nhc-cat-pills">
+            <button
+              v-for="dev in ffbDevices"
+              :key="dev.devname"
+              type="button"
+              class="nhc-cat-btn"
+              :class="{ 'is-active': selectedFfbDevname === dev.devname }"
+              @click="selectedFfbDevname = dev.devname"
+            >
+              {{ dev.name }}
+            </button>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            :aria-checked="activeFfbDevice.isForceEnabled"
+            class="nhc-toggle-row"
+            :class="{ 'is-on': activeFfbDevice.isForceEnabled }"
+            @click="toggleFfbField('isForceEnabled', 'Force Feedback')"
+          >
+            <div>
+              <strong>Ativar Force Feedback</strong>
+              <span>Liga ou desliga o retorno de força no volante em tempo real.</span>
+            </div>
+            <span class="nhc-sw" :class="{ 'is-on': activeFfbDevice.isForceEnabled }"><span class="nhc-sw-thumb" /></span>
+          </button>
+
+          <div class="nhc-xy-grid">
+            <div class="nhc-slider-block">
+              <div class="nhc-slider-head">
+                <span class="nhc-label">FORÇA (STRENGTH)</span>
+                <strong class="nhc-num">{{ activeFfbDevice.forceCoef }}</strong>
+              </div>
+              <input
+                type="range"
+                class="nhc-range"
+                min="0"
+                max="600"
+                step="5"
+                :value="activeFfbDevice.forceCoef"
+                @input="onFfbSliderInput('forceCoef', $event, true)"
+                @change="onFfbSliderCommit('forceCoef', $event, true, 'Força FFB')"
+              />
+            </div>
+
+            <div class="nhc-slider-block">
+              <div class="nhc-slider-head">
+                <span class="nhc-label">SUAVIZAÇÃO (SMOOTHING)</span>
+                <strong class="nhc-num">{{ activeFfbDevice.smoothing }}</strong>
+              </div>
+              <input
+                type="range"
+                class="nhc-range"
+                min="0"
+                max="500"
+                step="10"
+                :value="activeFfbDevice.smoothing"
+                @input="onFfbSliderInput('smoothing', $event, true)"
+                @change="onFfbSliderCommit('smoothing', $event, true, 'Suavização FFB')"
+              />
+            </div>
+          </div>
+
+          <div class="nhc-xy-grid">
+            <button
+              type="button"
+              role="switch"
+              :aria-checked="activeFfbDevice.isForceInverted"
+              class="nhc-toggle-row"
+              :class="{ 'is-on': activeFfbDevice.isForceInverted }"
+              @click="toggleFfbField('isForceInverted', 'Inverter FFB')"
+            >
+              <div>
+                <strong>Inverter FFB</strong>
+                <span>Se o volante puxar ao contrário.</span>
+              </div>
+              <span class="nhc-sw" :class="{ 'is-on': activeFfbDevice.isForceInverted }"><span class="nhc-sw-thumb" /></span>
+            </button>
+
+            <button
+              type="button"
+              role="switch"
+              :aria-checked="activeFfbDevice.lowspeedCoef"
+              class="nhc-toggle-row"
+              :class="{ 'is-on': activeFfbDevice.lowspeedCoef }"
+              @click="toggleFfbField('lowspeedCoef', 'Redução FFB a baixa velocidade')"
+            >
+              <div>
+                <strong>Reduzir a Baixa Vel.</strong>
+                <span>Evita vibração parado em PA.</span>
+              </div>
+              <span class="nhc-sw" :class="{ 'is-on': activeFfbDevice.lowspeedCoef }"><span class="nhc-sw-thumb" /></span>
+            </button>
+          </div>
+
+          <!-- Collapsible Advanced FFB -->
+          <div class="nhc-adv">
+            <button type="button" class="nhc-adv-btn" @click="advFfbOpen = !advFfbOpen">
+              <span>Ajustes Avançados de FFB (G-Force, Soft Lock, Ângulo, Hz)</span>
+              <span>{{ advFfbOpen ? "Ocultar ▴" : "Mostrar ▾" }}</span>
+            </button>
+
+            <div v-if="advFfbOpen" class="nhc-adv-body">
+              <div class="nhc-xy-grid">
+                <div class="nhc-slider-block">
+                  <div class="nhc-slider-head">
+                    <span class="nhc-label">FORÇA LATERAL (G-FORCE)</span>
+                    <strong class="nhc-num">{{ Math.round((activeFfbDevice.gforceCoef || 0) * 100) }}%</strong>
+                  </div>
+                  <input
+                    type="range"
+                    class="nhc-range"
+                    min="0"
+                    max="0.20"
+                    step="0.01"
+                    :value="activeFfbDevice.gforceCoef"
+                    @input="onFfbSliderInput('gforceCoef', $event, false)"
+                    @change="onFfbSliderCommit('gforceCoef', $event, false, 'Força Lateral FFB')"
+                  />
+                </div>
+
+                <div class="nhc-slider-block">
+                  <div class="nhc-slider-head">
+                    <span class="nhc-label">BATENTE (SOFT LOCK)</span>
+                    <strong class="nhc-num">{{ Math.round((activeFfbDevice.softlockForce || 0) * 100) }}%</strong>
+                  </div>
+                  <input
+                    type="range"
+                    class="nhc-range"
+                    min="0"
+                    max="1"
+                    step="0.05"
+                    :value="activeFfbDevice.softlockForce"
+                    @input="onFfbSliderInput('softlockForce', $event, false)"
+                    @change="onFfbSliderCommit('softlockForce', $event, false, 'Soft Lock')"
+                  />
+                </div>
+              </div>
+
+              <div class="nhc-xy-grid">
+                <div class="nhc-slider-block">
+                  <span class="nhc-label">ÂNGULO DE DIREÇÃO (°)</span>
+                  <div class="nhc-seg4">
+                    <button
+                      v-for="deg in FFB_ANGLE_OPTS"
+                      :key="deg"
+                      type="button"
+                      class="nhc-seg-btn nhc-num"
+                      :class="{ 'is-active': Number(activeFfbDevice.angle) === deg }"
+                      @click="patchFfb({ angle: deg }, `Ângulo: ${deg}°`)"
+                    >
+                      {{ deg }}°
+                    </button>
+                  </div>
+                </div>
+
+                <div class="nhc-slider-block">
+                  <span class="nhc-label">TAXA DE ATUALIZAÇÃO (Hz)</span>
+                  <div class="nhc-seg5">
+                    <button
+                      v-for="hz in FFB_FREQ_OPTS"
+                      :key="hz.value"
+                      type="button"
+                      class="nhc-seg-btn nhc-num"
+                      :class="{ 'is-active': Number(activeFfbDevice.frequency) === hz.value }"
+                      @click="patchFfb({ frequency: hz.value }, `Taxa FFB: ${hz.label}`)"
+                    >
+                      {{ hz.label }}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { computed, onMounted, onUnmounted, reactive, ref } from "vue"
+import { useBridge } from "@/bridge"
+import { nohesiOs, toLuaArray } from "../shared/nohesiBridge.js"
+
+const emit = defineEmits(["status", "open-vanilla"])
+
+const bridge = useBridge()
+const events = bridge?.events
+
+const SUB_TABS = [
+  { id: "bindings", label: "Mapeamento" },
+  { id: "calibration", label: "Calibração & Eixos" },
+  { id: "ffb", label: "Force Feedback" },
+]
+
+const BINDING_CATEGORIES = [
+  { id: "driving", label: "Condução" },
+  { id: "gearbox", label: "Caixa" },
+  { id: "camera", label: "Câmara & Luzes" },
+  { id: "system", label: "Recuperação" },
+]
+
+const CURATED_ACTIONS = [
+  { id: "steering", cat: "driving", label: "Direção (Eixo Volante)", desc: "Eixo principal do volante ou analógico esquerdo." },
+  { id: "accelerate", cat: "driving", label: "Acelerador", desc: "Pedal de acelerador, gatilho ou tecla." },
+  { id: "brake", cat: "driving", label: "Travão", desc: "Pedal de travão, gatilho ou tecla." },
+  { id: "parkingbrake", cat: "driving", label: "Travão de Mão", desc: "Travão de mão ou drift." },
+  { id: "clutch", cat: "gearbox", label: "Embraiagem", desc: "Pedal de embraiagem (caixa manual realista)." },
+  { id: "shiftUp", cat: "gearbox", label: "Subir Mudança", desc: "Patilha direita ou botão para subir mudança." },
+  { id: "shiftDown", cat: "gearbox", label: "Descer Mudança", desc: "Patilha esquerda ou botão para reduzir." },
+  { id: "toggleShifterMode", cat: "gearbox", label: "Modo de Caixa (Auto/Manual)", desc: "Alterna entre caixa Arcade e Realista." },
+  { id: "switch_camera_next", cat: "camera", label: "Trocar Câmara", desc: "Alterna entre cockpit, exterior e capô." },
+  { id: "toggleHeadlights", cat: "camera", label: "Faróis (Off / Médios / Máximos)", desc: "Controla os faróis do veículo." },
+  { id: "toggle_left_signal", cat: "camera", label: "Pisca Esquerdo", desc: "Sinaliza mudança de faixa à esquerda." },
+  { id: "toggle_right_signal", cat: "camera", label: "Pisca Direito", desc: "Sinaliza mudança de faixa à direita." },
+  { id: "toggle_hazard_signal", cat: "camera", label: "4 Piscas (Emergência)", desc: "Ativa ou desativa os 4 piscas." },
+  { id: "horn", cat: "camera", label: "Buzina", desc: "Buzina do veículo." },
+  { id: "recover_vehicle", cat: "system", label: "Recuperar para Estrada", desc: "Repõe o veículo na faixa de rodagem." },
+  { id: "reset_physics", cat: "system", label: "Reparar no Local", desc: "Repara danos sem mover o veículo." },
+  { id: "toggleBigMap", cat: "system", label: "Mapa Interativo NoHesi", desc: "Abre ou fecha o mapa vetorial (M)." },
+]
+
+const PRIMARY_AXES = [
+  { id: "steering", label: "Direção", centered: true },
+  { id: "accelerate", label: "Acelerador", centered: false },
+  { id: "brake", label: "Travão", centered: false },
+  { id: "clutch", label: "Embraiagem", centered: false },
+  { id: "parkingbrake", label: "Travão de Mão", centered: false },
+]
+
+const FILTER_TYPES = [
+  { val: -1, label: "Auto" },
+  { val: 2, label: "Volante" },
+  { val: 1, label: "Comando" },
+  { val: 0, label: "Teclado" },
+]
+
+const FFB_ANGLE_OPTS = [540, 720, 900, 1080]
+const FFB_FREQ_OPTS = [
+  { value: 0, label: "Auto" },
+  { value: 200, label: "200" },
+  { value: 333, label: "333" },
+  { value: 500, label: "500" },
+  { value: 1000, label: "1k" },
+]
+
+const activeSubTab = ref("bindings")
+const activeCategory = ref("driving")
+const selectedAxisId = ref("steering")
+const advFfbOpen = ref(false)
+const refreshing = ref(false)
+const resetting = ref(false)
+const resetConfirm = ref(false)
+let resetTimer = null
+
+const devices = ref([])
+const bindings = ref([])
+const ffbDevices = ref([])
+const selectedFfbDevname = ref("")
+
+const capturingAction = ref(null)
+const captureBaselines = new Map()
+const lastRawSignal = ref(null)
+
+const liveAxisValues = reactive({
+  steering: 0,
+  accelerate: 0,
+  brake: 0,
+  clutch: 0,
+  parkingbrake: 0,
+})
+
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v
+}
+
+const activeSubTabIndex = computed(() => Math.max(0, SUB_TABS.findIndex(t => t.id === activeSubTab.value)))
+const visibleActions = computed(() => CURATED_ACTIONS.filter(a => a.cat === activeCategory.value))
+const selectedAxisMeta = computed(() => PRIMARY_AXES.find(a => a.id === selectedAxisId.value) || PRIMARY_AXES[0])
+const activeFfbDevice = computed(() => {
+  if (!ffbDevices.value.length) return null
+  return ffbDevices.value.find(d => d.devname === selectedFfbDevname.value) || ffbDevices.value[0]
+})
+
+function isWheelName(devname, devtype) {
+  const dn = String(devname || "").toLowerCase()
+  const dt = String(devtype || "").toLowerCase()
+  return dt === "wheel" || dn.includes("wheel") || dt === "joystick"
+}
+
+function isWheelDevice(dev) {
+  return isWheelName(dev?.devname, dev?.devicetype)
+}
+
+function shortDevLabel(devname) {
+  const d = String(devname || "").toLowerCase()
+  if (d.startsWith("wheel")) return "Volante"
+  if (d.startsWith("keyboard")) return "Teclado"
+  if (d.startsWith("xinput") || d.startsWith("gamepad")) return "Comando"
+  if (d.startsWith("mouse")) return "Rato"
+  return devname || "Disp."
+}
+
+function formatControlLabel(ctrl) {
+  const s = String(ctrl || "")
+  if (!s) return "--"
+  return s.replace(/^button/i, "BTN ").replace(/^axis/i, "AXIS ").toUpperCase()
+}
+
+function getBindingsForAction(actionId) {
+  return bindings.value.filter(b => b.action === actionId)
+}
+
+function getPrimaryAxisBinding(actionId) {
+  const list = getBindingsForAction(actionId)
+  if (!list.length) return null
+  return list.find(b => isWheelName(b.devname, b.devicetype)) || list[0]
+}
+
+const selectedAxisBinding = computed(() => getPrimaryAxisBinding(selectedAxisId.value))
+
+function selectSubTab(id) {
+  cancelCapture()
+  activeSubTab.value = id
+}
+
+function applyControlsSnapshot(snap) {
+  if (!snap || typeof snap !== "object") return
+  devices.value = toLuaArray(snap.devices)
+  bindings.value = toLuaArray(snap.bindings)
+}
+
+function applyFfbSnapshot(snap) {
+  const list = snap && typeof snap === "object" ? toLuaArray(snap.devices) : []
+  ffbDevices.value = list
+  if (!list.length) {
+    selectedFfbDevname.value = ""
+    return
+  }
+  if (!list.some(d => d.devname === selectedFfbDevname.value)) {
+    selectedFfbDevname.value = list[0].devname
+  }
+}
+
+async function refreshAll() {
+  if (refreshing.value) return
+  refreshing.value = true
+  try {
+    const [cSnap, fSnap] = await Promise.all([
+      nohesiOs.getControlsSnapshot(),
+      nohesiOs.getFfbSnapshot(),
+    ])
+    applyControlsSnapshot(cSnap)
+    applyFfbSnapshot(fSnap)
+    emit("status", { msg: `Hardware detetado: ${devices.value.length} dispositivo(s)`, kind: "info" })
+  } catch (err) {
+    emit("status", { msg: "Erro ao ler dispositivos de controlo.", kind: "error" })
+  } finally {
+    refreshing.value = false
+  }
+}
+
+// ==================== Interactive Rebinding ====================
+function startCapture(act) {
+  captureBaselines.clear()
+  capturingAction.value = act
+  emit("status", { msg: `Prime a tecla/botão ou move o eixo para "${act.label}"...`, kind: "info" })
+}
+
+function cancelCapture() {
+  capturingAction.value = null
+  captureBaselines.clear()
+}
+
+async function commitCapture(devName, control) {
+  const act = capturingAction.value
+  cancelCapture()
+  if (!act) return
+  try {
+    const res = await nohesiOs.bindControlAction(devName, act.id, control, true)
+    if (res && res.ok !== false) {
+      if (res.controls) applyControlsSnapshot(res.controls)
+      if (res.ffb) applyFfbSnapshot(res.ffb)
+      emit("status", { msg: `"${act.label}" atribuído a ${shortDevLabel(devName)} · ${formatControlLabel(control)}`, kind: "info" })
+    } else {
+      emit("status", { msg: res?.error || "Não foi possível atribuir o controlo.", kind: "error" })
+    }
+  } catch (err) {
+    emit("status", { msg: "Falha ao guardar atalho.", kind: "error" })
+  }
+}
+
+async function unbindAction(b) {
+  try {
+    const res = await nohesiOs.unbindControlAction(b.devname, b.action, b.control)
+    if (res && res.ok !== false) {
+      if (res.controls) applyControlsSnapshot(res.controls)
+      if (res.ffb) applyFfbSnapshot(res.ffb)
+      emit("status", { msg: "Ligação removida.", kind: "info" })
+    } else {
+      emit("status", { msg: res?.error || "Não foi possível remover ligação.", kind: "error" })
+    }
+  } catch (err) {
+    emit("status", { msg: "Falha ao remover ligação.", kind: "error" })
+  }
+}
+
+async function confirmResetControls() {
+  if (!resetConfirm.value) {
+    resetConfirm.value = true
+    if (resetTimer) clearTimeout(resetTimer)
+    resetTimer = setTimeout(() => { resetConfirm.value = false }, 3500)
+    return
+  }
+  resetConfirm.value = false
+  if (resetTimer) clearTimeout(resetTimer)
+  resetting.value = true
+  try {
+    const res = await nohesiOs.resetDeviceControls("")
+    if (res && res.ok !== false) {
+      if (res.controls) applyControlsSnapshot(res.controls)
+      if (res.ffb) applyFfbSnapshot(res.ffb)
+      emit("status", { msg: "Controlos repostos para os valores padrão.", kind: "info" })
+    } else {
+      emit("status", { msg: res?.error || "Falha ao repor controlos.", kind: "error" })
+    }
+  } catch (err) {
+    emit("status", { msg: "Falha ao repor controlos.", kind: "error" })
+  } finally {
+    resetting.value = false
+  }
+}
+
+function goBindSelectedAxis() {
+  const act = CURATED_ACTIONS.find(a => a.id === selectedAxisId.value)
+  if (!act) return
+  activeCategory.value = act.cat
+  activeSubTab.value = "bindings"
+  startCapture(act)
+}
+
+// ==================== Live Raw Input Listener ====================
+function onRawInputChanged(data) {
+  if (!data || !data.devName || !data.control) return
+  const devName = String(data.devName)
+  const control = String(data.control)
+  const val = Number(data.value)
+  if (!Number.isFinite(val)) return
+
+  // Ignore mouse pointer movement noise
+  if (devName.toLowerCase().startsWith("mouse") && control.toLowerCase().includes("axis")) return
+
+  lastRawSignal.value = { devName, control, value: val }
+
+  // 1. Update live axis bars
+  for (const axis of PRIMARY_AXES) {
+    const b = getPrimaryAxisBinding(axis.id)
+    if (b && b.devname === devName && b.control === control) {
+      let norm = val
+      if (axis.centered) {
+        // Steering raw axis can be [0..1] or [-1..1] depending on driver
+        if (norm >= 0 && norm <= 1 && (control.toLowerCase().includes("axis") || devName.toLowerCase().startsWith("wheel"))) {
+          norm = (norm - 0.5) * 2.0
+        }
+        if (b.isInverted) norm = -norm
+        liveAxisValues.steering = clamp(norm, -1, 1)
+      } else {
+        if (b.isInverted) norm = 1.0 - norm
+        liveAxisValues[axis.id] = clamp(norm, 0, 1)
+      }
+    }
+  }
+
+  // 2. Capture mode for 1-click rebinding
+  if (capturingAction.value) {
+    if (control.toLowerCase() === "escape" && val > 0.5) {
+      cancelCapture()
+      return
+    }
+    const isAxis = String(data.controlType || "").toLowerCase() === "axis" || control.toLowerCase().includes("axis")
+    if (isAxis) {
+      const key = `${devName}:${control}`
+      if (!captureBaselines.has(key)) {
+        captureBaselines.set(key, val)
+        return
+      }
+      if (Math.abs(val - captureBaselines.get(key)) >= 0.25) {
+        commitCapture(devName, control)
+      }
+    } else if (val > 0.5) {
+      commitCapture(devName, control)
+    }
+  }
+}
+
+function formatAxisPct(axisId) {
+  if (axisId === "steering") {
+    const v = Math.round((liveAxisValues.steering || 0) * 100)
+    return v > 0 ? `+${v}%` : `${v}%`
+  }
+  return `${Math.round(clamp(liveAxisValues[axisId] || 0, 0, 1) * 100)}%`
+}
+
+function getSteerBarStyle() {
+  const v = clamp(liveAxisValues.steering || 0, -1, 1)
+  const w = Math.abs(v) * 50
+  const left = v >= 0 ? 50 : 50 - w
+  return { left: `${left}%`, width: `${w}%` }
+}
+
+// ==================== Axis Calibration ====================
+function onAxisSliderInput(field, ev) {
+  const b = selectedAxisBinding.value
+  if (!b) return
+  const val = parseFloat(ev?.target?.value)
+  if (Number.isFinite(val)) b[field] = val
+}
+
+async function onAxisSliderCommit(field, ev, label) {
+  const val = parseFloat(ev?.target?.value)
+  if (!Number.isFinite(val)) return
+  const display = field === "linearity" ? val.toFixed(2) : `${Math.round(val * 100)}%`
+  await commitAxisPatch({ [field]: val }, `${label}: ${display}`)
+}
+
+async function toggleAxisInverted() {
+  const b = selectedAxisBinding.value
+  if (!b) return
+  const next = !b.isInverted
+  b.isInverted = next
+  await commitAxisPatch({ isInverted: next }, `Inverter eixo: ${next ? "Ligado" : "Desligado"}`)
+}
+
+async function commitAxisPatch(patch, label) {
+  const b = selectedAxisBinding.value
+  if (!b) return
+  try {
+    const res = await nohesiOs.setAxisCalibration(b.devname, b.action, b.control, patch)
+    if (res && res.ok !== false) {
+      if (res.controls) applyControlsSnapshot(res.controls)
+      if (res.ffb) applyFfbSnapshot(res.ffb)
+      emit("status", { msg: label || "Calibração guardada.", kind: "info" })
+    } else {
+      emit("status", { msg: res?.error || "Falha ao guardar calibração.", kind: "error" })
+    }
+  } catch (err) {
+    emit("status", { msg: "Falha ao guardar calibração.", kind: "error" })
+  }
+}
+
+// ==================== Force Feedback ====================
+async function patchFfb(patch, label) {
+  const dev = activeFfbDevice.value
+  if (!dev) return
+  try {
+    const res = await nohesiOs.setFfbConfig(dev.devname, { ...patch, control: dev.control })
+    if (res && res.ok !== false) {
+      if (res.ffb) applyFfbSnapshot(res.ffb)
+      emit("status", { msg: label || "Force Feedback atualizado.", kind: "info" })
+    } else {
+      emit("status", { msg: res?.error || "Não foi possível guardar o Force Feedback.", kind: "error" })
+    }
+  } catch (err) {
+    emit("status", { msg: "Falha ao aplicar Force Feedback.", kind: "error" })
+  }
+}
+
+async function toggleFfbField(field, label) {
+  const dev = activeFfbDevice.value
+  if (!dev) return
+  const next = !dev[field]
+  dev[field] = next
+  await patchFfb({ [field]: next }, `${label}: ${next ? "Ligado" : "Desligado"}`)
+}
+
+function onFfbSliderInput(field, ev, isInt) {
+  const dev = activeFfbDevice.value
+  if (!dev) return
+  const raw = parseFloat(ev?.target?.value)
+  if (!Number.isFinite(raw)) return
+  dev[field] = isInt ? Math.round(raw) : raw
+}
+
+async function onFfbSliderCommit(field, ev, isInt, label) {
+  const raw = parseFloat(ev?.target?.value)
+  if (!Number.isFinite(raw)) return
+  const val = isInt ? Math.round(raw) : raw
+  const suffix = field === "gforceCoef" || field === "softlockForce" ? `${Math.round(val * 100)}%` : String(val)
+  await patchFfb({ [field]: val }, `${label}: ${suffix}`)
+}
+
+onMounted(() => {
+  refreshAll()
+  nohesiOs.setRawInputForwarding(true).catch(() => {})
+  events?.on?.("RawInputChanged", onRawInputChanged)
+})
+
+onUnmounted(() => {
+  cancelCapture()
+  if (resetTimer) clearTimeout(resetTimer)
+  events?.off?.("RawInputChanged", onRawInputChanged)
+  nohesiOs.setRawInputForwarding(false).catch(() => {})
+})
+</script>
+
+<style scoped>
+@keyframes nhcIn {
+  from { opacity: 0; transform: translate3d(0, 7px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes nhcPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(1.3); }
+}
+
+.nhc-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  animation: nhcIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.nhc-top-card,
+.nhc-card {
+  background: #10141c;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.nhc-top-head,
+.nhc-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.nhc-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nhc-kicker {
+  display: block;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.13em;
+  color: #64748b;
+  text-transform: uppercase;
+}
+
+.nhc-top-head h3,
+.nhc-card-head h4 {
+  margin: 1px 0 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: #f4f6f8;
+}
+
+.nhc-num { font-variant-numeric: tabular-nums; }
+
+.nhc-dev-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.nhc-dev-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: #151b26;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 11px;
+  color: #cbd5e1;
+}
+
+.nhc-dev-pill.is-wheel {
+  border-color: rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.08);
+  color: #f4f6f8;
+}
+
+.nhc-dev-id {
+  font-style: normal;
+  font-size: 10px;
+  color: #64748b;
+}
+
+.nhc-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #64748b;
+}
+
+.nhc-dot.is-live { background: #10b981; }
+
+/* Sub-tabs with sliding pill */
+.nhc-subtabs {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  background: #0b0e14;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  padding: 3px;
+}
+
+.nhc-sub-pill {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc((100% - 6px) / 3);
+  border-radius: 6px;
+  background: #ffffff;
+  pointer-events: none;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nhc-sub-btn {
+  position: relative;
+  z-index: 1;
+  height: 30px;
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: color 0.16s ease;
+}
+
+.nhc-sub-btn:hover { color: #ffffff; }
+.nhc-sub-btn.is-active { color: #07090d; }
+
+/* Capture Banner */
+.nhc-capture-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 9px;
+  background: rgba(225, 29, 72, 0.14);
+  border: 1px solid rgba(225, 29, 72, 0.55);
+}
+
+.nhc-capture-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.nhc-capture-left strong { display: block; font-size: 12.5px; color: #ffffff; }
+.nhc-capture-left span { display: block; font-size: 11px; color: #fda4af; }
+
+.nhc-pulse-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: #e11d48;
+  animation: nhcPulse 1s ease-in-out infinite;
+  flex-shrink: 0;
+}
+
+/* Buttons */
+.nhc-ghost-btn,
+.nhc-danger-btn,
+.nhc-primary-btn,
+.nhc-bind-btn {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+}
+
+.nhc-ghost-btn {
+  background: #151b26;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  color: #cbd5e1;
+}
+
+.nhc-ghost-btn:hover { background: #1e2636; color: #ffffff; }
+
+.nhc-danger-btn {
+  background: rgba(225, 29, 72, 0.12);
+  border: 1px solid rgba(225, 29, 72, 0.45);
+  color: #fda4af;
+}
+
+.nhc-danger-btn:hover { background: rgba(225, 29, 72, 0.24); color: #ffffff; }
+
+.nhc-primary-btn {
+  background: #ffffff;
+  border: 1px solid #ffffff;
+  color: #07090d;
+}
+
+.nhc-bind-btn {
+  background: #161d2a;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #e2e8f0;
+  flex-shrink: 0;
+}
+
+.nhc-bind-btn:hover,
+.nhc-bind-btn.is-active {
+  background: #ffffff;
+  color: #07090d;
+  border-color: #ffffff;
+}
+
+/* Bindings */
+.nhc-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nhc-cat-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.nhc-cat-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.nhc-cat-btn {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 7px;
+  background: #10141c;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #94a3b8;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.nhc-cat-btn.is-active {
+  background: #ffffff;
+  color: #07090d;
+  border-color: #ffffff;
+  font-weight: 700;
+}
+
+.nhc-bind-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nhc-bind-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 13px;
+  border-radius: 8px;
+  background: #10141c;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.nhc-bind-row:hover { background: #141a25; border-color: rgba(255, 255, 255, 0.16); }
+.nhc-bind-row.is-capturing { border-color: #e11d48; background: rgba(225, 29, 72, 0.1); }
+
+.nhc-bind-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.nhc-bind-copy strong { font-size: 12.5px; color: #f4f6f8; }
+.nhc-bind-copy span { font-size: 11px; color: #8292a8; }
+
+.nhc-bind-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.nhc-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 5px;
+}
+
+.nhc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: #161d2a;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 11px;
+  color: #e2e8f0;
+}
+
+.nhc-chip.is-wheel { border-color: rgba(16, 185, 129, 0.4); }
+.nhc-chip.is-empty { color: #64748b; background: transparent; border-style: dashed; }
+.nhc-chip-dev { font-size: 10px; color: #8292a8; }
+.nhc-chip-x {
+  background: transparent;
+  border: none;
+  color: #64748b;
+  font-size: 10px;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.nhc-chip-x:hover { color: #fb7185; }
+
+/* Calibration Grid */
+.nhc-cal-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.nhc-live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  color: #34d399;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.nhc-live-badge.is-off {
+  background: #161c28;
+  border-color: rgba(255, 255, 255, 0.1);
+  color: #94a3b8;
+}
+
+.nhc-muted-hint {
+  margin: 0;
+  font-size: 11.5px;
+  color: #8292a8;
+}
+
+.nhc-meter-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.nhc-meter-card {
+  width: 100%;
+  text-align: left;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: #141923;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  color: #f4f6f8;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.nhc-meter-card:hover { border-color: rgba(255, 255, 255, 0.22); }
+.nhc-meter-card.is-selected { border-color: #e11d48; background: rgba(225, 29, 72, 0.1); }
+
+.nhc-meter-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nhc-meter-title { display: flex; align-items: baseline; gap: 7px; }
+.nhc-meter-title strong { font-size: 12.5px; }
+.nhc-meter-src { font-size: 10.5px; color: #8292a8; }
+.nhc-meter-src.is-missing { color: #fb7185; }
+.nhc-meter-val { font-size: 12px; color: #ffffff; }
+
+.nhc-bar-track {
+  position: relative;
+  height: 7px;
+  border-radius: 999px;
+  background: #0a0d13;
+  overflow: hidden;
+}
+
+.nhc-bar-center-mark {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.25);
+}
+
+.nhc-bar-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 999px;
+  background: #38bdf8;
+}
+
+.nhc-bar-fill.is-steer { background: #ffffff; }
+.nhc-bar-fill.is-accelerate { background: #10b981; }
+.nhc-bar-fill.is-brake { background: #e11d48; }
+.nhc-bar-fill.is-clutch { background: #f59e0b; }
+.nhc-bar-fill.is-parkingbrake { background: #a855f7; }
+
+.nhc-raw-foot {
+  font-size: 10.5px;
+  color: #64748b;
+  padding-top: 2px;
+}
+
+.nhc-raw-foot strong { color: #cbd5e1; }
+
+.nhc-empty-box {
+  padding: 18px 14px;
+  border-radius: 8px;
+  background: #141923;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.nhc-empty-box strong { font-size: 12.5px; color: #f4f6f8; }
+.nhc-empty-box span { font-size: 11.5px; color: #8292a8; }
+
+.nhc-cal-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nhc-xy-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.nhc-toggle-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: #141923;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  color: #f4f6f8;
+  text-align: left;
+  cursor: pointer;
+}
+
+.nhc-toggle-row.is-on { border-color: rgba(16, 185, 129, 0.38); }
+.nhc-toggle-row strong { display: block; font-size: 12px; }
+.nhc-toggle-row span { display: block; font-size: 10.5px; color: #8292a8; }
+
+.nhc-sw {
+  width: 32px;
+  height: 17px;
+  border-radius: 999px;
+  background: #283244;
+  position: relative;
+  flex-shrink: 0;
+  transition: background-color 0.16s ease;
+}
+
+.nhc-sw.is-on { background: #10b981; }
+
+.nhc-sw-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 999px;
+  background: #ffffff;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nhc-sw.is-on .nhc-sw-thumb { transform: translate3d(15px, 0, 0); }
+
+.nhc-slider-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: #141923;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.nhc-slider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nhc-label {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  color: #8292a8;
+  text-transform: uppercase;
+}
+
+.nhc-slider-head strong { font-size: 11.5px; color: #ffffff; }
+
+.nhc-range {
+  width: 100%;
+  accent-color: #e11d48;
+  cursor: pointer;
+  margin: 0;
+}
+
+.nhc-seg4,
+.nhc-seg5 {
+  display: grid;
+  gap: 4px;
+  background: #0b0e14;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 7px;
+  padding: 3px;
+}
+
+.nhc-seg4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.nhc-seg5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+
+.nhc-seg-btn {
+  height: 26px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.nhc-seg-btn.is-active {
+  background: #ffffff;
+  color: #07090d;
+  font-weight: 700;
+}
+
+.nhc-adv {
+  border-radius: 8px;
+  background: #0d1118;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+}
+
+.nhc-adv-btn {
+  width: 100%;
+  padding: 9px 12px;
+  background: transparent;
+  border: none;
+  color: #cbd5e1;
+  font-size: 11.5px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+}
+
+.nhc-adv-body {
+  padding: 0 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nhc-fade-enter-active,
+.nhc-fade-leave-active {
+  transition: opacity 0.16s ease;
+}
+
+.nhc-fade-enter-from,
+.nhc-fade-leave-to {
+  opacity: 0;
+}
+</style>

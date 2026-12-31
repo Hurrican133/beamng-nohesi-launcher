@@ -159,6 +159,31 @@ export const nohesiOs = {
   getFfbSnapshot: () => callNoHesiOs("getFfbSnapshot"),
   setFfbConfig: (devname, patch) =>
     callLuaExtension("nohesi_os", "setFfbConfig", [String(devname || ""), patch || {}], HEAVY_TIMEOUT_MS),
+  getControlsSnapshot: () => callNoHesiOs("getControlsSnapshot"),
+  setRawInputForwarding: enabled => callNoHesiOs("setRawInputForwarding", Boolean(enabled)),
+  setAxisCalibration: (devname, action, control, patch) =>
+    callLuaExtension(
+      "nohesi_os",
+      "setAxisCalibration",
+      [String(devname || ""), String(action || ""), String(control || ""), patch || {}],
+      HEAVY_TIMEOUT_MS,
+    ),
+  bindControlAction: (devname, action, control, replaceExisting = true) =>
+    callLuaExtension(
+      "nohesi_os",
+      "bindControlAction",
+      [String(devname || ""), String(action || ""), String(control || ""), Boolean(replaceExisting)],
+      HEAVY_TIMEOUT_MS,
+    ),
+  unbindControlAction: (devname, action, control) =>
+    callLuaExtension(
+      "nohesi_os",
+      "unbindControlAction",
+      [String(devname || ""), String(action || ""), String(control || "")],
+      HEAVY_TIMEOUT_MS,
+    ),
+  resetDeviceControls: (devname = "") =>
+    callLuaExtension("nohesi_os", "resetDeviceControls", [String(devname || "")], HEAVY_TIMEOUT_MS),
   applyDisplaySettings: (mode, resolution, refreshRate, vsync, displayDriver = "") =>
     callLuaExtension(
       "nohesi_os",

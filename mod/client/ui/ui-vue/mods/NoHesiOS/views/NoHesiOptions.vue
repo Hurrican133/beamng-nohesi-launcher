@@ -957,6 +957,14 @@
               <span>Controlos</span>
             </div>
 
+            <ControlsPanel
+              v-if="!isSearching"
+              @status="p => flashStatus(p?.msg, p?.kind)"
+              @open-vanilla="openVanillaOptions"
+            />
+
+            <!-- Search-only FFB & Keybinds Results -->
+            <template v-if="isSearching">
             <!-- Essential Controls: Force Feedback (Volante) -->
             <div v-if="showGroup('controls', 'ffb')" class="nho-group">
               <div class="nho-group-head">
@@ -1313,6 +1321,7 @@
                 </div>
               </div>
             </div>
+            </template>
           </section>
 
           <!-- ==================== TAB 5: BEAMMP ==================== -->
@@ -1415,6 +1424,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref } from "vue"
 import { nohesiMain, nohesiOs, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
+import ControlsPanel from "../components/ControlsPanel.vue"
 
 const BG_MAIN_URL = "/ui/ui-vue/mods/NoHesiOS/assets/bg-main.jpg"
 
@@ -2252,6 +2262,25 @@ onUnmounted(() => {
 
 .nho-root.is-menu-bg {
   background: #090b0e;
+}
+
+.nho-root :deep(*::-webkit-scrollbar) {
+  width: 5px;
+  height: 5px;
+}
+
+.nho-root :deep(*::-webkit-scrollbar-track) {
+  background: rgba(255, 255, 255, 0.03);
+  border-radius: 999px;
+}
+
+.nho-root :deep(*::-webkit-scrollbar-thumb) {
+  background: rgba(148, 163, 184, 0.28);
+  border-radius: 999px;
+}
+
+.nho-root :deep(*::-webkit-scrollbar-thumb:hover) {
+  background: rgba(225, 29, 72, 0.65);
 }
 
 .nho-bg-layer {
