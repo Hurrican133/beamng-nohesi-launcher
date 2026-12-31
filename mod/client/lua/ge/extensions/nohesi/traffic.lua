@@ -1481,8 +1481,16 @@ local function isPosBlockedByLoop(pos, dir, loopSouthGuard, blockedPts)
         if dz < C.C1_LOOP_BARRIER_Z_TOL_M then
           local dx = x - bp.x
           local dy = y - bp.y
-          local r = tonumber(bp.radius) or C.C1_LOOP_BARRIER_RADIUS_M
-          if (dx * dx + dy * dy) <= (r * r) then
+          local inBox = false
+          if type(bp.hx) == "number" and type(bp.hy) == "number" and type(bp.width) == "number" and bp.width > 0 then
+            local fwd = dx * bp.hx + dy * bp.hy
+            local lat = dx * bp.hy - dy * bp.hx
+            inBox = (math.abs(fwd) <= 20.0) and (math.abs(lat) <= (bp.width * 0.5) + 0.65)
+          else
+            local r = tonumber(bp.radius) or C.C1_LOOP_BARRIER_RADIUS_M
+            inBox = (dx * dx + dy * dy) <= (r * r)
+          end
+          if inBox then
             local sameDir = true
             if hasDir and type(bp.hx) == "number" and type(bp.hy) == "number" then
               sameDir = (vx * bp.hx + vy * bp.hy) > C.C1_LOOP_BARRIER_HEADING_DOT
@@ -2717,8 +2725,16 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
             if dz < C.C1_LOOP_BARRIER_Z_TOL_M then
               local dx = snap.px - bp.x
               local dy = snap.py - bp.y
-              local r = tonumber(bp.radius) or C.C1_LOOP_BARRIER_RADIUS_M
-              if (dx * dx + dy * dy) <= (r * r) then
+              local inBox = false
+              if type(bp.hx) == "number" and type(bp.hy) == "number" and type(bp.width) == "number" and bp.width > 0 then
+                local fwd = dx * bp.hx + dy * bp.hy
+                local lat = dx * bp.hy - dy * bp.hx
+                inBox = (math.abs(fwd) <= 20.0) and (math.abs(lat) <= (bp.width * 0.5) + 0.65)
+              else
+                local r = tonumber(bp.radius) or C.C1_LOOP_BARRIER_RADIUS_M
+                inBox = (dx * dx + dy * dy) <= (r * r)
+              end
+              if inBox then
                 local sameDir = true
                 if type(bp.hx) == "number" and type(bp.hy) == "number" then
                   sameDir = (hvX * bp.hx + hvY * bp.hy) > C.C1_LOOP_BARRIER_HEADING_DOT

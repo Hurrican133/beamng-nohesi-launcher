@@ -49,9 +49,11 @@ local C = {
   C1_LOOP_PLAYER_REF_Y = 3020.0,
   BLOCKED_Z_TOL_M = 5.5,
   BLOCKED_DEFAULT_RADIUS_M = 28.0,
+  BLOCKED_OBB_HALF_LONG_M = 16.0,
+  BLOCKED_OBB_LAT_MARGIN_M = 0.65,
   BLOCKED_HEADING_DOT = 0.25,
-  BLOCKED_LOOKAHEAD_HOPS = 3,
-  BLOCKED_LOOKAHEAD_DIST_M = 120.0,
+  BLOCKED_LOOKAHEAD_HOPS = 10,
+  BLOCKED_LOOKAHEAD_DIST_M = 450.0,
 
   -- Speed tier bounds (km/h -> m/s)
   MIN_CRUISE_KMH = 65.0,
@@ -650,8 +652,17 @@ local function isPointBlocked(x, y, z, dir2dX, dir2dY, blockedPoints, loopActive
       if dz <= C.BLOCKED_Z_TOL_M then
         local dx = x - bp.x
         local dy = y - bp.y
-        local r = tonumber(bp.radius) or C.BLOCKED_DEFAULT_RADIUS_M
-        if (dx * dx + dy * dy) <= (r * r) then
+        local inBox = false
+        if type(bp.hx) == "number" and type(bp.hy) == "number" and type(bp.width) == "number" and bp.width > 0 then
+          local fwd = dx * bp.hx + dy * bp.hy
+          local lat = dx * bp.hy - dy * bp.hx
+          local halfW = (bp.width * 0.5) + C.BLOCKED_OBB_LAT_MARGIN_M
+          inBox = (math.abs(fwd) <= C.BLOCKED_OBB_HALF_LONG_M) and (math.abs(lat) <= halfW)
+        else
+          local r = tonumber(bp.radius) or C.BLOCKED_DEFAULT_RADIUS_M
+          inBox = (dx * dx + dy * dy) <= (r * r)
+        end
+        if inBox then
           local sameDir = true
           if hasDir and type(bp.hx) == "number" and type(bp.hy) == "number" then
             sameDir = (dir2dX * bp.hx + dir2dY * bp.hy) > C.BLOCKED_HEADING_DOT
@@ -1594,29 +1605,33 @@ local function advanceSlotOnGraph(slot, vx, vy, vz, vfx, vfy, dt, blockedPoints,
       local bestScore = 1e18
       local bestT = 0.0
 
+      local hasGuard = (loopActive == true) or (type(blockedPoints) == "table" and #blockedPoints > 0)
       for i = 1, #outs do
         local cand = st.edges[outs[i]]
         if cand and cand.n2 ~= e.n1 then
-          local dot = cand.dir2dX * vfx + cand.dir2dY * vfy
-          local ct = clamp(((vx - cand.x1) * cand.dx + (vy - cand.y1) * cand.dy) / cand.len2dSq, 0.0, 1.0)
-          local cx = cand.x1 + cand.dx * ct
-          local cy = cand.y1 + cand.dy * ct
-          local cz = cand.z1 + cand.dz * ct
-          local dz = math.abs(vz - cz)
-          local d2 = math.sqrt((vx - cx) * (vx - cx) + (vy - cy) * (vy - cy))
+          local blocked = hasGuard and branchLeadsToBlock(cand, blockedPoints, loopActive, playerRefY)
+          if not blocked then
+            local dot = cand.dir2dX * vfx + cand.dir2dY * vfy
+            local ct = clamp(((vx - cand.x1) * cand.dx + (vy - cand.y1) * cand.dy) / cand.len2dSq, 0.0, 1.0)
+            local cx = cand.x1 + cand.dx * ct
+            local cy = cand.y1 + cand.dy * ct
+            local cz = cand.z1 + cand.dz * ct
+            local dz = math.abs(vz - cz)
+            local d2 = math.sqrt((vx - cx) * (vx - cx) + (vy - cy) * (vy - cy))
 
-          if slot.committedNextEdgeIdx and cand.idx == slot.committedNextEdgeIdx and dz <= C.RELOCK_MAX_DZ then
-            committedCand = cand
-            committedDist = d2
-            committedT = ct
-          end
+            if slot.committedNextEdgeIdx and cand.idx == slot.committedNextEdgeIdx and dz <= C.RELOCK_MAX_DZ then
+              committedCand = cand
+              committedDist = d2
+              committedT = ct
+            end
 
-          if dot >= 0.15 and dz <= 4.5 then
-            local score = d2 + dz * 2.5 + (1.0 - dot) * 4.0
-            if score < bestScore then
-              bestScore = score
-              bestNext = cand
-              bestT = ct
+            if dot >= 0.15 and dz <= 4.5 then
+              local score = d2 + dz * 2.5 + (1.0 - dot) * 4.0
+              if score < bestScore then
+                bestScore = score
+                bestNext = cand
+                bestT = ct
+              end
             end
           end
         end

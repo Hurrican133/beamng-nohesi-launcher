@@ -28,25 +28,25 @@ local C = {
   BLOCKED_POINT_RADIUS_M = 28.0,
 }
 
--- 3 Official C1 + Rainbow Bridge + Tatsumi Southbound Exit Roadblocks (exact fork-mouth, >= +0.80m clearance)
+-- 3 Official C1 + Rainbow Bridge + Tatsumi Southbound Exit Roadblocks (exact concrete gore nose, >= +0.81m clearance)
 local OFFICIAL_BARRIERS = {
   {
     id = "c1_daiba_sb",
     label = "Daiba / Wangan Sul (Rampa Ponte)",
-    x = 3312.61,
-    y = 3516.66,
-    z = 876.07,
+    x = 3306.00,
+    y = 3524.10,
+    z = 876.46,
     width = 4.0,
-    hx = 0.644,
-    hy = -0.765,
+    hx = 0.606,
+    hy = -0.796,
     arrowSide = "L",
   },
   {
     id = "c1_shibaura_sb",
     label = "Shibaura / Route 1 Sul (Yokohane)",
-    x = 1112.27,
-    y = 5140.42,
-    z = 859.99,
+    x = 1113.94,
+    y = 5145.23,
+    z = 859.91,
     width = 7.0,
     hx = -0.384,
     hy = -0.923,
@@ -54,13 +54,13 @@ local OFFICIAL_BARRIERS = {
   },
   {
     id = "c1_wangan_wb",
-    label = "Wangan Oeste (Pós-Rampa Rainbow)",
-    x = 3944.60,
-    y = 3554.36,
-    z = 856.43,
-    width = 10.0,
-    hx = -0.834,
-    hy = -0.552,
+    label = "Wangan Oeste (Bifurcação Rainbow Bridge)",
+    x = 3996.65,
+    y = 3589.49,
+    z = 855.18,
+    width = 9.6,
+    hx = -0.832,
+    hy = -0.555,
     arrowSide = "L",
   },
 }
@@ -530,6 +530,7 @@ local function rebuildBarriers(forceRebuild)
       z = b.z,
       hx = bhx,
       hy = bhy,
+      width = tonumber(b.width) or C.CUSTOM_DEFAULT_WIDTH_M,
       radius = C.BLOCKED_POINT_RADIUS_M,
     }
   end
