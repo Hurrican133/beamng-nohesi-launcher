@@ -1,4 +1,4 @@
--- NoHesi v4.3.0 - Realistic Highway Traffic AI & Rules Engine (BeamNG.drive v0.41 Client GE Lua)
+-- NoHesi v4.3.1 - Realistic Highway Traffic AI & Rules Engine (BeamNG.drive v0.41 Client GE Lua)
 -- Features:
 --   * Curated modern highway fleet (Simple Traffic & Full-Detail) + optional modern Police patrols
 --   * Non-police post-crash road-rage neutralization (no random ramming/chasing)
@@ -47,8 +47,9 @@ local C = {
   LANE_HYSTERESIS = 0.05,
 
   C1_LOOP_MIN_Y = 3220.0,
-  C1_LOOP_BARRIER_RADIUS_M = 45.0,
-  C1_LOOP_BARRIER_Z_TOL_M = 18.0,
+  C1_LOOP_BARRIER_RADIUS_M = 28.0,
+  C1_LOOP_BARRIER_Z_TOL_M = 5.0,
+  C1_LOOP_BARRIER_HEADING_DOT = 0.35,
   C1_LOOP_GUARD_TICKS = 3, -- 3 * 0.25s = 0.75s (~1.33 Hz)
 }
 
@@ -926,7 +927,7 @@ end
 -- Rolling-Speed Ahead Respawn Recycling
 -- ============================================================================
 
-local function isPosBlockedByLoop(pos, loopSouthGuard, blockedPts)
+local function isPosBlockedByLoop(pos, dir, loopSouthGuard, blockedPts)
   if not pos then
     return false
   end
@@ -935,6 +936,17 @@ local function isPosBlockedByLoop(pos, loopSouthGuard, blockedPts)
     return true
   end
   if type(blockedPts) == "table" then
+    local hasDir = false
+    local vx, vy = 0, 0
+    if dir then
+      local dx0 = tonumber(dir.x) or 0
+      local dy0 = tonumber(dir.y) or 0
+      local dLen = math.sqrt(dx0 * dx0 + dy0 * dy0)
+      if dLen > 0.0001 then
+        vx, vy = dx0 / dLen, dy0 / dLen
+        hasDir = true
+      end
+    end
     for bIdx = 1, #blockedPts do
       local bp = blockedPts[bIdx]
       if type(bp) == "table" and type(bp.x) == "number" and type(bp.y) == "number" then
@@ -944,7 +956,13 @@ local function isPosBlockedByLoop(pos, loopSouthGuard, blockedPts)
           local dy = y - bp.y
           local r = tonumber(bp.radius) or C.C1_LOOP_BARRIER_RADIUS_M
           if (dx * dx + dy * dy) <= (r * r) then
-            return true
+            local sameDir = true
+            if hasDir and type(bp.hx) == "number" and type(bp.hy) == "number" then
+              sameDir = (vx * bp.hx + vy * bp.hy) > C.C1_LOOP_BARRIER_HEADING_DOT
+            end
+            if sameDir then
+              return true
+            end
           end
         end
       end
@@ -1066,7 +1084,7 @@ local function recycleVehicleAhead(vehId, tv, baseMps, playerPos, playerVelDir, 
         )
 
         if okFin and newPos and newDir then
-          if hasLoopFilter and isPosBlockedByLoop(newPos, loopSouthGuard, blockedPts) then
+          if hasLoopFilter and isPosBlockedByLoop(newPos, newDir, loopSouthGuard, blockedPts) then
             rejectedByLoop = true
           else
             local normal = vec3(0, 0, 1)
@@ -1371,7 +1389,7 @@ function M.spawnTraffic(cfg)
 
   local style = getStyleProfile(cfg)
   logInfo(string.format(
-    "Spawned NoHesi v4.3.0 traffic: active=%d, pool=%d (req=%d), style=%s, modern=%s, police=%s, simple=%s",
+    "Spawned NoHesi v4.3.1 traffic: active=%d, pool=%d (req=%d), style=%s, modern=%s, police=%s, simple=%s",
     effectiveCount,
     poolCount,
     requestedCount,
@@ -1713,6 +1731,13 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
     if loopGuardActive then
       local outOfLoop = loopSouthGuardActive and (snap.py < C.C1_LOOP_MIN_Y) or false
       if not outOfLoop and loopBlockedPts then
+        local hvX, hvY = snap.dirX, snap.dirY
+        local hSpdSq = snap.vx * snap.vx + snap.vy * snap.vy
+        if hSpdSq > 2.25 then
+          local invHSpd = 1.0 / math.sqrt(hSpdSq)
+          hvX = snap.vx * invHSpd
+          hvY = snap.vy * invHSpd
+        end
         for bIdx = 1, #loopBlockedPts do
           local bp = loopBlockedPts[bIdx]
           if type(bp) == "table" and type(bp.x) == "number" and type(bp.y) == "number" then
@@ -1722,8 +1747,14 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
               local dy = snap.py - bp.y
               local r = tonumber(bp.radius) or C.C1_LOOP_BARRIER_RADIUS_M
               if (dx * dx + dy * dy) <= (r * r) then
-                outOfLoop = true
-                break
+                local sameDir = true
+                if type(bp.hx) == "number" and type(bp.hy) == "number" then
+                  sameDir = (hvX * bp.hx + hvY * bp.hy) > C.C1_LOOP_BARRIER_HEADING_DOT
+                end
+                if sameDir then
+                  outOfLoop = true
+                  break
+                end
               end
             end
           end
@@ -2034,7 +2065,7 @@ end
 
 function M.onExtensionLoaded()
   resetTracking()
-  logInfo("NoHesi v4.3.0 realistic highway traffic AI extension loaded.")
+  logInfo("NoHesi v4.3.1 realistic highway traffic AI extension loaded.")
 end
 
 function M.onWorldReadyState(readyState)
