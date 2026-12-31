@@ -393,14 +393,19 @@ const radarRightRef = ref(null)
 const SFX_STORAGE_KEY = "nohesi_hud_sfx"
 const HUD_SCALE_STORAGE_KEY = "nohesi_hud_scale"
 const HUD_LAYOUT_STORAGE_KEY = "nohesi_hud_layout_v1"
-const HUD_SCALE_MIN = 0.85
-const HUD_SCALE_MAX = 1.25
-const HUD_SAFE_X_MIN = -140
-const HUD_SAFE_X_MAX = 140
-const HUD_SAFE_Y_MIN = -24
-const HUD_SAFE_Y_MAX = 96
+const HUD_SCALE_MIN = 0.75
+const HUD_SCALE_MAX = 1.50
+const HUD_SAFE_X_MIN = -420
+const HUD_SAFE_X_MAX = 420
+const HUD_SAFE_Y_MIN = -40
+const HUD_SAFE_Y_MAX = 320
+const MINIMAP_SAFE_X_MIN = -40
+const MINIMAP_SAFE_X_MAX = 520
+const MINIMAP_SAFE_Y_MIN = -320
+const MINIMAP_SAFE_Y_MAX = 40
 const SFX_MASTER_GAIN = 0.22
 let audioCtx = null
+let minimapRetryTimer = null
 
 function parseHudScale(raw) {
   const v = (raw && typeof raw === "object") ? raw.scale : raw
@@ -436,7 +441,68 @@ function readHudLayout() {
 
 const hudLayout = ref(readHudLayout())
 
+function normalizeMinimapLayout(raw) {
+  if (!raw || typeof raw !== "object") {
+    return { scale: 1.0, x: 0, y: 0 }
+  }
+  return {
+    scale: parseHudScale(raw.scale),
+    x: clamp(Math.round(Number(raw.x) || 0), MINIMAP_SAFE_X_MIN, MINIMAP_SAFE_X_MAX),
+    y: clamp(Math.round(Number(raw.y) || 0), MINIMAP_SAFE_Y_MIN, MINIMAP_SAFE_Y_MAX),
+  }
+}
+
+function readMinimapLayout() {
+  try {
+    const raw = window.localStorage?.getItem(HUD_LAYOUT_STORAGE_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      const m = parsed && typeof parsed === "object" ? parsed.minimap : null
+      if (m && typeof m === "object") {
+        return normalizeMinimapLayout(m)
+      }
+    }
+  } catch (_) {
+    // ignore storage errors
+  }
+  return { scale: 1.0, x: 0, y: 0 }
+}
+
+function clearMinimapRetry() {
+  if (minimapRetryTimer) {
+    clearTimeout(minimapRetryTimer)
+    minimapRetryTimer = null
+  }
+}
+
+function applyMinimapLayout(overrideLayout = null) {
+  if (typeof document === "undefined") return false
+  const el = document.querySelector('[bng-app="navigation"], .bng-app-navigation, #navigation')
+  if (!el) return false
+  const layout = overrideLayout || readMinimapLayout()
+  el.style.transformOrigin = "bottom left"
+  el.style.transform = `translate3d(${layout.x}px, ${layout.y}px, 0) scale(${layout.scale})`
+  return true
+}
+
+function scheduleMinimapApply(overrideLayout = null) {
+  clearMinimapRetry()
+  if (applyMinimapLayout(overrideLayout)) return
+  let tries = 0
+  const retry = () => {
+    minimapRetryTimer = null
+    tries += 1
+    if (applyMinimapLayout(overrideLayout)) return
+    if (tries < 6) {
+      minimapRetryTimer = setTimeout(retry, 1000)
+    }
+  }
+  minimapRetryTimer = setTimeout(retry, 1000)
+}
+
 function onHudLayoutEvent(ev) {
+  const m = ev?.detail?.minimap
+  scheduleMinimapApply(m && typeof m === "object" ? normalizeMinimapLayout(m) : null)
   const w = ev?.detail?.score
   if (w && typeof w === "object") {
     hudLayout.value = {
@@ -456,6 +522,7 @@ function onHudScaleEvent(ev) {
 function onHudScaleStorage(ev) {
   if (ev && ev.key && ev.key !== HUD_SCALE_STORAGE_KEY && ev.key !== HUD_LAYOUT_STORAGE_KEY) return
   hudLayout.value = readHudLayout()
+  scheduleMinimapApply()
 }
 
 function loadSfxPref() {
@@ -1409,6 +1476,7 @@ function onNoHesiUpdate(data) {
 
 onMounted(() => {
   hudLayout.value = readHudLayout()
+  scheduleMinimapApply()
   events.on("NoHesiUpdate", onNoHesiUpdate)
   window.addEventListener("click", onOutsideClick)
   window.addEventListener("nohesi-hud-layout", onHudLayoutEvent)
@@ -1443,6 +1511,7 @@ onUnmounted(() => {
     runSummaryTimer = null
   }
   if (initTimer) clearTimeout(initTimer)
+  clearMinimapRetry()
   if (audioCtx) {
     try { audioCtx.close() } catch (_) {}
     audioCtx = null

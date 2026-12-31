@@ -33,32 +33,6 @@
         </div>
 
         <div class="nh-header-right">
-          <button
-            type="button"
-            class="nh-map-btn"
-            title="Abrir Mapa Interativo NoHesi OS (240 FPS)"
-            @click="openInteractiveMap"
-          >
-            <svg
-              class="nh-map-icon"
-              viewBox="0 0 20 20"
-              width="14"
-              height="14"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.75"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <polygon points="2.5 5 7.5 3 12.5 5 17.5 3 17.5 15 12.5 17 7.5 15 2.5 17" />
-              <line x1="7.5" y1="3" x2="7.5" y2="15" />
-              <line x1="12.5" y1="5" x2="12.5" y2="17" />
-            </svg>
-            <span>Mapa</span>
-            <kbd>M</kbd>
-          </button>
-
           <button type="button" class="nh-resume-btn" @click="closeHub">
             <span>Retomar</span>
             <kbd>ESC</kbd>
@@ -69,8 +43,14 @@
       <!-- Main Body Stage (only active tab mounted via v-if) -->
       <main class="nh-stage">
         <Transition name="nh-tab-fade" mode="out-in">
+          <NoHesiMap
+            v-if="activeTab === 'map'"
+            key="map"
+            :embedded="true"
+            @close="closeHub"
+          />
           <GarageTab
-            v-if="activeTab === 'garage'"
+            v-else-if="activeTab === 'garage'"
             key="garage"
             ref="garageTabRef"
             @toast="onTabToast"
@@ -95,6 +75,20 @@
             @toast="onTabToast"
             @patch-nohesi="patchNoHesi"
           />
+          <VideoTab
+            v-else-if="activeTab === 'video'"
+            key="video"
+            :nohesi="nohesi"
+            @toast="onTabToast"
+            @patch-nohesi="patchNoHesi"
+            @lock-field="setFieldLock"
+          />
+          <div v-else-if="activeTab === 'controls'" key="controls" class="nh-scroll-wrap">
+            <ControlsPanel
+              @status="p => onTabToast({ text: p?.msg, kind: p?.kind })"
+              @open-vanilla="openVanillaOptions"
+            />
+          </div>
           <RaceToolsTab
             v-else-if="activeTab === 'race'"
             key="race"
@@ -150,23 +144,31 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref } from "vue"
 import { useBridge } from "@/bridge"
-import { nohesiMap, nohesiOs, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
+import { nohesiOs, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
+import NoHesiMap from "./NoHesiMap.vue"
 import GarageTab from "../tabs/GarageTab.vue"
 import WorldTab from "../tabs/WorldTab.vue"
 import HudMirrorsTab from "../tabs/HudMirrorsTab.vue"
+import VideoTab from "../tabs/VideoTab.vue"
 import RaceToolsTab from "../tabs/RaceToolsTab.vue"
+import ControlsPanel from "../components/ControlsPanel.vue"
 
 const { events } = useBridge()
 
 const NOHESI_UPDATE_THROTTLE_MS = 400
-const STATIC_TABS = new Set(["garage"])
+const STATIC_TABS = new Set(["map", "garage", "video", "controls"])
 
 const TABS = [
+  { id: "map", label: "Mapa" },
   { id: "garage", label: "Garagem" },
   { id: "world", label: "Mundo" },
   { id: "hud", label: "HUD & Espelhos" },
-  { id: "race", label: "Corrida & Ferramentas" },
+  { id: "video", label: "Vídeo" },
+  { id: "controls", label: "Controlos" },
+  { id: "race", label: "Corrida" },
 ]
+
+const VALID_TAB_IDS = new Set(TABS.map(t => t.id))
 
 const PRESET_LABELS = {
   chill_cruise: "Chill Cruise",
@@ -175,7 +177,7 @@ const PRESET_LABELS = {
   wrong_way_chaos: "Wrong-Way Chaos",
 }
 
-const activeTab = ref("garage")
+const activeTab = ref("map")
 const garageTabRef = ref(null)
 const tabsNavRef = ref(null)
 const tabBtnRefs = new Map()
@@ -479,8 +481,12 @@ function onNoHesiUpdate(data) {
 }
 
 function selectTab(tabId) {
+  if (!VALID_TAB_IDS.has(tabId)) return
   setCEFTyping(false)
   activeTab.value = tabId
+  if (typeof nohesiOs.setActiveHubTab === "function") {
+    nohesiOs.setActiveHubTab(tabId).catch(() => {})
+  }
   nextTick(() => updateTabIndicator(true))
   if (!STATIC_TABS.has(tabId) && latestRawPayload) {
     lastNoHesiUpdateAt = Date.now()
@@ -488,12 +494,28 @@ function selectTab(tabId) {
   }
 }
 
-async function openInteractiveMap() {
-  setCEFTyping(false)
+function onSetTab(data) {
+  const tabId = typeof data === "string" ? data : data?.tab
+  if (tabId && VALID_TAB_IDS.has(tabId)) {
+    selectTab(tabId)
+  }
+}
+
+async function syncInitialHubTab() {
   try {
-    await nohesiMap.open()
+    if (typeof nohesiOs.consumePendingHubTab === "function") {
+      const pending = await nohesiOs.consumePendingHubTab()
+      const pendingId = typeof pending === "string" ? pending : pending?.tab
+      if (pendingId && VALID_TAB_IDS.has(pendingId)) {
+        selectTab(pendingId)
+        return
+      }
+    }
   } catch (err) {
-    showToast("Não foi possível abrir o Mapa Interativo.", "error")
+    // ignore
+  }
+  if (typeof nohesiOs.setActiveHubTab === "function") {
+    nohesiOs.setActiveHubTab(activeTab.value).catch(() => {})
   }
 }
 
@@ -534,6 +556,15 @@ async function openBeamngOptions() {
     await nohesiOs.openBeamngOptions()
   } catch (err) {
     // ignore
+  }
+}
+
+async function openVanillaOptions() {
+  setCEFTyping(false)
+  try {
+    await nohesiOs.openVanillaOptions()
+  } catch (err) {
+    showToast("Não foi possível abrir o painel clássico.", "error")
   }
 }
 
@@ -580,17 +611,20 @@ function onKeyDown(event) {
 
 onMounted(() => {
   events.on("NoHesiUpdate", onNoHesiUpdate)
+  events.on("NoHesiSetTab", onSetTab)
   window.addEventListener("keydown", onKeyDown)
   window.addEventListener("resize", onWindowResize)
   nextTick(() => {
     updateTabIndicator(false)
     scheduleTabIndicator(false)
   })
+  syncInitialHubTab()
   loadSnapshot()
 })
 
 onUnmounted(() => {
   events.off("NoHesiUpdate", onNoHesiUpdate)
+  events.off("NoHesiSetTab", onSetTab)
   window.removeEventListener("keydown", onKeyDown)
   window.removeEventListener("resize", onWindowResize)
   if (tabIndicatorRaf !== null) {
@@ -752,10 +786,11 @@ onUnmounted(() => {
   font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.01em;
-  padding: 0 14px;
+  padding: 0 12px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
+  white-space: nowrap;
   transition: color 140ms ease, transform 110ms ease;
 }
 
@@ -797,49 +832,6 @@ onUnmounted(() => {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
-}
-
-.nh-map-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 7px 12px;
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: #141922;
-  color: #f4f6f8;
-  font-family: inherit;
-  font-size: 12.5px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 110ms ease;
-}
-
-.nh-map-btn:hover {
-  background: #1a212e;
-  border-color: rgba(225, 29, 72, 0.65);
-  color: #ffffff;
-}
-
-.nh-map-btn:active {
-  transform: scale(0.97);
-}
-
-.nh-map-icon {
-  color: #e11d48;
-  flex-shrink: 0;
-}
-
-.nh-map-btn kbd {
-  font-family: inherit;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.09);
-  color: #cbd5e1;
 }
 
 .nh-resume-btn {
@@ -885,6 +877,13 @@ onUnmounted(() => {
   flex-direction: column;
   overflow: hidden;
   padding: 16px 20px 14px;
+}
+
+.nh-scroll-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
 }
 
 /* Tab Stage Cross-Glide Transition (144 FPS GPU-composited) */

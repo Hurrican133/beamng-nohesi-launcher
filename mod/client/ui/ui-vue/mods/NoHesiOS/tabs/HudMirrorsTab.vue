@@ -1,16 +1,21 @@
 <template>
   <section class="nh-panel">
     <div class="nh-hud-grid">
-      <!-- LEFT COLUMN: INTERACTIVE SAFE-ZONE HUD EDITOR -->
+      <!-- LEFT COLUMN: FULL 7-ELEMENT INTERACTIVE HUD & MIRRORS EDITOR -->
       <div class="nh-card nh-editor-card nh-stagger-1">
         <div class="nh-card-head">
           <div class="nh-head-title">
-            <span class="nh-kicker">EDITOR VISUAL · ÁREA DE SEGURANÇA</span>
-            <h3>Posição &amp; Escala da HUD</h3>
+            <span class="nh-kicker">EDITOR VISUAL · 7 ELEMENTOS INTERATIVOS</span>
+            <h3>Posição &amp; Escala da HUD e Espelhos</h3>
           </div>
           <div class="nh-head-right">
-            <button type="button" class="nh-mini-btn" title="Repor posições e escalas padrão" @click="resetHudLayout">
-              Repor Padrão
+            <button
+              type="button"
+              class="nh-mini-btn"
+              title="Repor posições e escalas de toda a HUD e dos 3 espelhos"
+              @click="resetAllLayouts"
+            >
+              Repor Tudo
             </button>
             <button type="button" class="nh-mini-btn is-strong" @click="applyNoHesiLayout">
               Reativar HUD
@@ -27,23 +32,69 @@
           @pointercancel="onPreviewPointerUp"
         >
           <div class="nh-preview-grid" aria-hidden="true" />
-          <span class="nh-preview-tag">ARRASTA OS ELEMENTOS DENTRO DA ZONA SEGURA</span>
+          <span class="nh-preview-tag">ARRASTA QUALQUER ELEMENTO DA HUD OU ESPELHO</span>
 
-          <!-- Live Mirror Silhouettes (reflect mirror.mode & mirror.size) -->
-          <div v-if="mirror.mode !== 'off'" class="nh-pv-mirror is-center" :class="'sz-' + mirror.size" aria-hidden="true">
-            <span>CENTRAL</span>
-          </div>
-          <div v-if="mirror.mode === 'triple'" class="nh-pv-mirror is-left" :class="'sz-' + mirror.size" aria-hidden="true">
-            <span>ESQ</span>
-          </div>
-          <div v-if="mirror.mode === 'triple'" class="nh-pv-mirror is-right" :class="'sz-' + mirror.size" aria-hidden="true">
-            <span>DIR</span>
-          </div>
-
-          <!-- Safe-Zone Dashed Box for Currently Selected Widget -->
+          <!-- Safe-Zone Dashed Box for Currently Selected Element -->
           <div class="nh-safe-box" :style="activeSafeBoxStyle" aria-hidden="true" />
 
-          <!-- Draggable Widget 1: Score / Combo -->
+          <!-- Draggable Mirror 1: Left -->
+          <button
+            type="button"
+            class="nh-pv-widget is-mirror is-mirror-left"
+            :class="[
+              'sz-' + mirror.size,
+              {
+                'is-selected': selectedWidget === 'mirror_left',
+                'is-dragging': draggingWidget === 'mirror_left',
+                'is-mirror-off': mirror.mode !== 'triple',
+              },
+            ]"
+            :style="getPreviewWidgetStyle('mirror_left')"
+            @pointerdown.prevent="onWidgetPointerDown('mirror_left', $event)"
+            @click="selectedWidget = 'mirror_left'"
+          >
+            <span class="nh-pv-mirror-label">ESQ</span>
+          </button>
+
+          <!-- Draggable Mirror 2: Center -->
+          <button
+            type="button"
+            class="nh-pv-widget is-mirror is-mirror-center"
+            :class="[
+              'sz-' + mirror.size,
+              {
+                'is-selected': selectedWidget === 'mirror_center',
+                'is-dragging': draggingWidget === 'mirror_center',
+                'is-mirror-off': mirror.mode === 'off',
+              },
+            ]"
+            :style="getPreviewWidgetStyle('mirror_center')"
+            @pointerdown.prevent="onWidgetPointerDown('mirror_center', $event)"
+            @click="selectedWidget = 'mirror_center'"
+          >
+            <span class="nh-pv-mirror-label">CENTRAL</span>
+          </button>
+
+          <!-- Draggable Mirror 3: Right -->
+          <button
+            type="button"
+            class="nh-pv-widget is-mirror is-mirror-right"
+            :class="[
+              'sz-' + mirror.size,
+              {
+                'is-selected': selectedWidget === 'mirror_right',
+                'is-dragging': draggingWidget === 'mirror_right',
+                'is-mirror-off': mirror.mode !== 'triple',
+              },
+            ]"
+            :style="getPreviewWidgetStyle('mirror_right')"
+            @pointerdown.prevent="onWidgetPointerDown('mirror_right', $event)"
+            @click="selectedWidget = 'mirror_right'"
+          >
+            <span class="nh-pv-mirror-label">DIR</span>
+          </button>
+
+          <!-- Draggable HUD 1: Score / Combo -->
           <button
             type="button"
             class="nh-pv-widget is-score"
@@ -56,7 +107,7 @@
             <strong class="nh-num">12 450 · x3.2</strong>
           </button>
 
-          <!-- Draggable Widget 2: Telemetry (FPS / Ping) -->
+          <!-- Draggable HUD 2: Telemetry (FPS / Ping) -->
           <button
             type="button"
             class="nh-pv-widget is-telemetry"
@@ -66,10 +117,10 @@
             @click="selectedWidget = 'telemetry'"
           >
             <span class="nh-pv-dot" aria-hidden="true" />
-            <strong class="nh-num">{{ nohesi.perf.fps || 97 }} FPS</strong>
+            <strong class="nh-num">{{ nohesi?.perf?.fps || 97 }} FPS</strong>
           </button>
 
-          <!-- Draggable Widget 3: Speedo / RPM -->
+          <!-- Draggable HUD 3: Speedo / RPM -->
           <button
             type="button"
             class="nh-pv-widget is-speedo"
@@ -86,48 +137,96 @@
             </div>
           </button>
 
-          <!-- Minimap Reference Silhouette -->
-          <div class="nh-pv-minimap" aria-hidden="true">
-            <span>MAPA</span>
-          </div>
-        </div>
-
-        <!-- Widget Selector Tabs (Sliding Indicator) -->
-        <div class="nh-seg3 nh-seg-sliding" role="tablist" aria-label="Elemento da HUD">
-          <span
-            class="nh-seg-pill"
-            :style="{ transform: `translate3d(${selectedWidgetIndex * 100}%, 0, 0)` }"
-            aria-hidden="true"
-          />
+          <!-- Draggable HUD 4: Minimap -->
           <button
-            v-for="w in HUD_WIDGETS"
-            :key="w.id"
             type="button"
-            role="tab"
-            :aria-selected="selectedWidget === w.id"
-            class="nh-seg-btn"
-            :class="{ 'is-active': selectedWidget === w.id }"
-            @click="selectedWidget = w.id"
+            class="nh-pv-widget is-minimap"
+            :class="{ 'is-selected': selectedWidget === 'minimap', 'is-dragging': draggingWidget === 'minimap' }"
+            :style="getPreviewWidgetStyle('minimap')"
+            @pointerdown.prevent="onWidgetPointerDown('minimap', $event)"
+            @click="selectedWidget = 'minimap'"
           >
-            {{ w.label }}
+            <span class="nh-pv-map-ring" aria-hidden="true" />
+            <span class="nh-pv-map-label">MAPA</span>
           </button>
         </div>
 
-        <!-- Per-Widget Fine Sliders (Scale + Safe X + Safe Y) -->
+        <!-- 7-Element Selector: Row 1 (4 HUD) + Row 2 (3 Mirrors) with GPU Sliding Pills -->
+        <div class="nh-selector-stack">
+          <div class="nh-seg4 nh-seg-sliding" role="tablist" aria-label="Elementos da HUD">
+            <span
+              v-if="selectedHudIndex >= 0"
+              class="nh-seg-pill nh-seg-pill-4"
+              :style="{ transform: `translate3d(${selectedHudIndex * 100}%, 0, 0)` }"
+              aria-hidden="true"
+            />
+            <button
+              v-for="w in HUD_ELEMENTS"
+              :key="w.id"
+              type="button"
+              role="tab"
+              :aria-selected="selectedWidget === w.id"
+              class="nh-seg-btn"
+              :class="{ 'is-active': selectedWidget === w.id }"
+              @click="selectedWidget = w.id"
+            >
+              {{ w.label }}
+            </button>
+          </div>
+
+          <div class="nh-seg3 nh-seg-sliding" role="tablist" aria-label="Espelhos Virtuais 3D">
+            <span
+              v-if="selectedMirrorIndex >= 0"
+              class="nh-seg-pill is-accent"
+              :style="{ transform: `translate3d(${selectedMirrorIndex * 100}%, 0, 0)` }"
+              aria-hidden="true"
+            />
+            <button
+              v-for="w in MIRROR_ELEMENTS"
+              :key="w.id"
+              type="button"
+              role="tab"
+              :aria-selected="selectedWidget === w.id"
+              class="nh-seg-btn"
+              :class="{ 'is-active': selectedWidget === w.id, 'is-accent-text': selectedWidget === w.id }"
+              @click="selectedWidget = w.id"
+            >
+              {{ w.label }}
+            </button>
+          </div>
+        </div>
+
+        <!-- Per-Element Fine Sliders (Scale + Safe X + Safe Y) -->
         <div class="nh-sliders-box">
           <div class="nh-slider-row">
             <div class="nh-slider-head">
-              <span class="nh-label">ESCALA · {{ activeWidgetMeta.label }}</span>
-              <strong class="nh-num nh-val">{{ Math.round(activeWidgetState.scale * 100) }}%</strong>
+              <span class="nh-label">
+                ESCALA · {{ activeWidgetMeta.label }}
+                <span class="nh-kind-badge" :class="activeWidgetMeta.kind === 'mirror' ? 'is-mirror' : 'is-hud'">
+                  {{ activeWidgetMeta.kind === "mirror" ? "ESPELHO 3D" : "HUD" }}
+                </span>
+              </span>
+              <div class="nh-slider-head-right">
+                <strong class="nh-num nh-val">{{ Math.round(activeWidgetState.scale * 100) }}%</strong>
+                <button
+                  type="button"
+                  class="nh-inline-reset"
+                  title="Repor apenas este elemento"
+                  @click="resetSelectedElement"
+                >
+                  Repor
+                </button>
+              </div>
             </div>
             <input
               type="range"
               class="nh-range"
-              min="0.85"
-              max="1.25"
+              :min="activeWidgetMeta.scaleMin"
+              :max="activeWidgetMeta.scaleMax"
               step="0.05"
               :value="activeWidgetState.scale"
               @input="onWidgetScaleInput($event)"
+              @change="onWidgetSliderCommit"
             />
           </div>
 
@@ -145,6 +244,7 @@
                 step="2"
                 :value="activeWidgetState.x"
                 @input="onWidgetAxisInput('x', $event)"
+                @change="onWidgetSliderCommit"
               />
             </div>
 
@@ -161,15 +261,16 @@
                 step="2"
                 :value="activeWidgetState.y"
                 @input="onWidgetAxisInput('y', $event)"
+                @change="onWidgetSliderCommit"
               />
             </div>
           </div>
         </div>
       </div>
 
-      <!-- RIGHT COLUMN: RETROVISORES VIRTUAIS 3D + PERFORMANCE RÁPIDA -->
+      <!-- RIGHT COLUMN: 3D VIRTUAL MIRRORS QUICK CONTROLS -->
       <div class="nh-col">
-        <div class="nh-card nh-stagger-2">
+        <div class="nh-card nh-mirrors-card nh-stagger-2">
           <div class="nh-card-head">
             <div class="nh-head-title">
               <span class="nh-kicker">VISÃO TRASEIRA · GPU RENDER</span>
@@ -216,7 +317,10 @@
           </div>
 
           <div class="nh-field" :class="{ 'is-dim': mirror.mode === 'off' }">
-            <span class="nh-label">TAMANHO DOS RETROVISORES</span>
+            <div class="nh-field-head">
+              <span class="nh-label">TAMANHO BASE</span>
+              <span class="nh-hint">Combina com a escala individual</span>
+            </div>
             <div class="nh-seg3 nh-seg-sliding" role="radiogroup" aria-label="Tamanho dos Retrovisores">
               <span
                 class="nh-seg-pill"
@@ -239,8 +343,11 @@
           </div>
 
           <div class="nh-field" :class="{ 'is-dim': mirror.mode === 'off' }">
-            <span class="nh-label">QUALIDADE DE RENDER</span>
-            <div class="nh-seg3 nh-seg-sliding">
+            <div class="nh-field-head">
+              <span class="nh-label">QUALIDADE DE RENDER</span>
+              <span class="nh-hint">Resolução interna GPU dos espelhos</span>
+            </div>
+            <div class="nh-seg3 nh-seg-sliding" role="radiogroup" aria-label="Qualidade de Render">
               <span
                 class="nh-seg-pill"
                 :style="{ transform: `translate3d(${mirrorQualityIndex * 100}%, 0, 0)` }"
@@ -250,6 +357,8 @@
                 v-for="q in MIRROR_QUALITIES"
                 :key="q.id"
                 type="button"
+                role="radio"
+                :aria-checked="mirror.quality === q.id"
                 class="nh-seg-btn"
                 :class="{ 'is-active': mirror.quality === q.id }"
                 @click="setMirrorQuality(q.id, q.label)"
@@ -259,84 +368,64 @@
             </div>
           </div>
 
-          <div class="nh-split" :class="{ 'is-single': mirror.mode !== 'center', 'is-dim': mirror.mode === 'off' }">
-            <div class="nh-field">
+          <div class="nh-field" :class="{ 'is-dim': mirror.mode === 'off' }">
+            <div class="nh-field-head">
               <span class="nh-label">CAMPO DE VISÃO (FOV)</span>
-              <div class="nh-seg3 nh-seg-sliding">
-                <span
-                  class="nh-seg-pill"
-                  :style="{ transform: `translate3d(${mirrorFovIndex * 100}%, 0, 0)` }"
-                  aria-hidden="true"
-                />
-                <button
-                  v-for="fov in MIRROR_FOVS"
-                  :key="fov"
-                  type="button"
-                  class="nh-seg-btn nh-num"
-                  :class="{ 'is-active': mirror.fov === fov }"
-                  @click="setMirrorFov(fov)"
-                >
-                  {{ fov }}°
-                </button>
-              </div>
+              <span class="nh-hint">Abertura da câmara traseira</span>
             </div>
-
-            <div v-if="mirror.mode === 'center'" class="nh-field">
-              <span class="nh-label">POSIÇÃO (CENTRAL)</span>
-              <div class="nh-seg3 nh-seg-sliding">
-                <span
-                  class="nh-seg-pill"
-                  :style="{ transform: `translate3d(${mirrorPositionIndex * 100}%, 0, 0)` }"
-                  aria-hidden="true"
-                />
-                <button
-                  v-for="pos in MIRROR_POSITIONS"
-                  :key="pos.id"
-                  type="button"
-                  class="nh-seg-btn"
-                  :class="{ 'is-active': mirror.position === pos.id }"
-                  @click="setMirrorPosition(pos.id, pos.label)"
-                >
-                  {{ pos.label }}
-                </button>
-              </div>
+            <div class="nh-seg3 nh-seg-sliding" role="radiogroup" aria-label="Campo de Visão">
+              <span
+                class="nh-seg-pill"
+                :style="{ transform: `translate3d(${mirrorFovIndex * 100}%, 0, 0)` }"
+                aria-hidden="true"
+              />
+              <button
+                v-for="fov in MIRROR_FOVS"
+                :key="fov"
+                type="button"
+                role="radio"
+                :aria-checked="mirror.fov === fov"
+                class="nh-seg-btn nh-num"
+                :class="{ 'is-active': mirror.fov === fov }"
+                @click="setMirrorFov(fov)"
+              >
+                {{ fov }}°
+              </button>
             </div>
           </div>
-        </div>
 
-        <div class="nh-card nh-stagger-3">
-          <div class="nh-card-head">
-            <div class="nh-head-title">
-              <span class="nh-kicker">RESUMO DE HARDWARE</span>
-              <h3>Performance Rápida</h3>
+          <div v-if="mirror.mode === 'center'" class="nh-field">
+            <div class="nh-field-head">
+              <span class="nh-label">POSIÇÃO ÂNCORA (CENTRAL)</span>
+              <span class="nh-hint">Ponto base do espelho central</span>
             </div>
-            <strong class="nh-fps nh-num" :class="fpsColorClass">{{ nohesi.perf.fps || "--" }} FPS</strong>
+            <div class="nh-seg3 nh-seg-sliding" role="radiogroup" aria-label="Posição do Espelho Central">
+              <span
+                class="nh-seg-pill"
+                :style="{ transform: `translate3d(${mirrorPositionIndex * 100}%, 0, 0)` }"
+                aria-hidden="true"
+              />
+              <button
+                v-for="pos in MIRROR_POSITIONS"
+                :key="pos.id"
+                type="button"
+                role="radio"
+                :aria-checked="mirror.position === pos.id"
+                class="nh-seg-btn"
+                :class="{ 'is-active': mirror.position === pos.id }"
+                @click="setMirrorPosition(pos.id, pos.label)"
+              >
+                {{ pos.label }}
+              </button>
+            </div>
           </div>
 
-          <div class="nh-hw-bar nh-num">
-            <span>{{ hardwareTelemetryLine }}</span>
-            <span v-if="vramFreeLabel" class="nh-vram">VRAM livre: {{ vramFreeLabel }}</span>
+          <div class="nh-mirror-tip">
+            <span class="nh-tip-dot" aria-hidden="true" />
+            <span>
+              Podes arrastar os <strong>3 espelhos 3D</strong> e os <strong>4 módulos da HUD</strong> diretamente no ecrã ao lado e afinar a escala individual em tempo real.
+            </span>
           </div>
-
-          <button
-            type="button"
-            role="switch"
-            :aria-checked="nohesi.perf.adaptiveFpsEnabled"
-            class="nh-toggle-row"
-            :class="{ 'is-on': nohesi.perf.adaptiveFpsEnabled }"
-            @click="toggleAdaptiveFps"
-          >
-            <div class="nh-toggle-copy">
-              <strong>Auto-FPS Adaptativo</strong>
-              <span>Alvo: {{ nohesi.perf.targetFps }} FPS · Escalamento sem stutter</span>
-            </div>
-            <span class="nh-sw" :class="{ 'is-on': nohesi.perf.adaptiveFpsEnabled }"><span class="nh-sw-thumb" /></span>
-          </button>
-
-          <button type="button" class="nh-btn-ghost" @click="openGraphicsOptions">
-            <span>Configurar Gráficos &amp; FFB em Opções</span>
-            <span class="nh-arrow" aria-hidden="true">→</span>
-          </button>
         </div>
       </div>
     </div>
@@ -345,7 +434,7 @@
 
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue"
-import { nohesiMain, nohesiMirror, nohesiOs } from "../shared/nohesiBridge.js"
+import { nohesiMirror, nohesiOs } from "../shared/nohesiBridge.js"
 
 const props = defineProps({
   nohesi: { type: Object, required: true },
@@ -355,12 +444,108 @@ const emit = defineEmits(["toast", "patch-nohesi"])
 
 const HUD_LAYOUT_STORAGE_KEY = "nohesi_hud_layout_v1"
 const HUD_SCALE_STORAGE_KEY = "nohesi_hud_scale"
+const MIRROR_SYNC_THROTTLE_MS = 40
+const PREVIEW_SCALE_RATIO = 0.16
 
-const HUD_WIDGETS = [
-  { id: "score", label: "Score & Combo", xMin: -140, xMax: 140, yMin: -24, yMax: 96, baseLeftPct: 50, baseTopPct: 24 },
-  { id: "speedo", label: "Velocímetro", xMin: -120, xMax: 40, yMin: -90, yMax: 24, baseLeftPct: 80, baseTopPct: 80 },
-  { id: "telemetry", label: "Telemetria", xMin: -120, xMax: 30, yMin: -10, yMax: 80, baseLeftPct: 86, baseTopPct: 12 },
+const ALL_ELEMENTS = [
+  {
+    id: "score",
+    label: "Score & Combo",
+    kind: "hud",
+    xMin: -420,
+    xMax: 420,
+    yMin: -40,
+    yMax: 320,
+    scaleMin: 0.75,
+    scaleMax: 1.5,
+    baseLeftPct: 50,
+    baseTopPct: 30,
+  },
+  {
+    id: "speedo",
+    label: "Velocímetro",
+    kind: "hud",
+    xMin: -520,
+    xMax: 80,
+    yMin: -320,
+    yMax: 40,
+    scaleMin: 0.75,
+    scaleMax: 1.5,
+    baseLeftPct: 82,
+    baseTopPct: 81,
+  },
+  {
+    id: "telemetry",
+    label: "Telemetria",
+    kind: "hud",
+    xMin: -520,
+    xMax: 80,
+    yMin: -20,
+    yMax: 320,
+    scaleMin: 0.75,
+    scaleMax: 1.5,
+    baseLeftPct: 86,
+    baseTopPct: 12,
+  },
+  {
+    id: "minimap",
+    label: "Minimapa",
+    kind: "hud",
+    xMin: -40,
+    xMax: 520,
+    yMin: -320,
+    yMax: 40,
+    scaleMin: 0.75,
+    scaleMax: 1.5,
+    baseLeftPct: 13,
+    baseTopPct: 80,
+  },
+  {
+    id: "mirror_left",
+    label: "Espelho Esq.",
+    kind: "mirror",
+    mirrorSlot: "left",
+    xMin: -20,
+    xMax: 420,
+    yMin: -20,
+    yMax: 320,
+    scaleMin: 0.75,
+    scaleMax: 1.4,
+    baseLeftPct: 12,
+    baseTopPct: 13,
+  },
+  {
+    id: "mirror_center",
+    label: "Espelho Central",
+    kind: "mirror",
+    mirrorSlot: "center",
+    xMin: -420,
+    xMax: 420,
+    yMin: -20,
+    yMax: 260,
+    scaleMin: 0.75,
+    scaleMax: 1.4,
+    baseLeftPct: 50,
+    baseTopPct: 11,
+  },
+  {
+    id: "mirror_right",
+    label: "Espelho Dir.",
+    kind: "mirror",
+    mirrorSlot: "right",
+    xMin: -420,
+    xMax: 20,
+    yMin: -40,
+    yMax: 320,
+    scaleMin: 0.75,
+    scaleMax: 1.4,
+    baseLeftPct: 87,
+    baseTopPct: 26,
+  },
 ]
+
+const HUD_ELEMENTS = ALL_ELEMENTS.filter(el => el.kind === "hud")
+const MIRROR_ELEMENTS = ALL_ELEMENTS.filter(el => el.kind === "mirror")
 
 const MIRROR_MODES = [
   { id: "triple", label: "3 Espelhos" },
@@ -393,63 +578,119 @@ function clamp(v, lo, hi) {
 }
 
 function getWidgetMeta(id) {
-  return HUD_WIDGETS.find(w => w.id === id) || HUD_WIDGETS[0]
+  return ALL_ELEMENTS.find(w => w.id === id) || ALL_ELEMENTS[0]
 }
 
-function loadStoredHudLayout() {
+function roundScale(v, lo, hi) {
+  const clamped = clamp(Number(v) || 1.0, lo, hi)
+  return Math.round(clamped * 20) / 20
+}
+
+function loadInitialLayoutState() {
   let fallbackScale = 1.0
   try {
     const s = Number(window.localStorage?.getItem(HUD_SCALE_STORAGE_KEY))
-    if (Number.isFinite(s) && s > 0) fallbackScale = clamp(s, 0.85, 1.25)
+    if (Number.isFinite(s) && s > 0) fallbackScale = roundScale(s, 0.75, 1.5)
   } catch (_) {}
 
-  const defaults = {
-    score: { scale: fallbackScale, x: 0, y: 0 },
-    speedo: { scale: fallbackScale, x: 0, y: 0 },
-    telemetry: { scale: fallbackScale, x: 0, y: 0 },
+  const state = {}
+  for (const meta of ALL_ELEMENTS) {
+    state[meta.id] = {
+      scale: meta.kind === "hud" ? fallbackScale : 1.0,
+      x: 0,
+      y: 0,
+    }
   }
+
   try {
     const raw = window.localStorage?.getItem(HUD_LAYOUT_STORAGE_KEY)
-    if (!raw) return defaults
-    const parsed = JSON.parse(raw)
-    if (!parsed || typeof parsed !== "object") return defaults
-    for (const meta of HUD_WIDGETS) {
-      const w = parsed[meta.id]
-      if (w && typeof w === "object") {
-        defaults[meta.id] = {
-          scale: clamp(Number(w.scale) || fallbackScale, 0.85, 1.25),
-          x: clamp(Math.round(Number(w.x) || 0), meta.xMin, meta.xMax),
-          y: clamp(Math.round(Number(w.y) || 0), meta.yMin, meta.yMax),
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (parsed && typeof parsed === "object") {
+        for (const meta of HUD_ELEMENTS) {
+          const w = parsed[meta.id]
+          if (w && typeof w === "object") {
+            state[meta.id] = {
+              scale: roundScale(w.scale ?? fallbackScale, meta.scaleMin, meta.scaleMax),
+              x: clamp(Math.round(Number(w.x) || 0), meta.xMin, meta.xMax),
+              y: clamp(Math.round(Number(w.y) || 0), meta.yMin, meta.yMax),
+            }
+          }
         }
       }
     }
   } catch (_) {}
-  return defaults
+
+  return state
 }
 
-const hudLayout = reactive(loadStoredHudLayout())
+const layoutState = reactive(loadInitialLayoutState())
 const selectedWidget = ref("score")
 const previewRef = ref(null)
 const draggingWidget = ref("")
+
 let dragPointerId = null
 let dragStartClientX = 0
 let dragStartClientY = 0
 let dragStartX = 0
 let dragStartY = 0
 
-const selectedWidgetIndex = computed(() =>
-  Math.max(0, HUD_WIDGETS.findIndex(w => w.id === selectedWidget.value)),
-)
-const activeWidgetMeta = computed(() => getWidgetMeta(selectedWidget.value))
-const activeWidgetState = computed(() => hudLayout[selectedWidget.value] || hudLayout.score)
+// Mirror Lua sync throttle (~40ms during drag + immediate flush on pointerup/slider change)
+const mirrorSyncTimestamps = { left: 0, center: 0, right: 0 }
+const mirrorSyncTimers = { left: null, center: null, right: null }
 
-const PREVIEW_SCALE_RATIO = 0.24 // 100px in-game ~= 24px on mini-stage
+function sendMirrorLayoutNow(id) {
+  const meta = getWidgetMeta(id)
+  if (meta.kind !== "mirror" || !meta.mirrorSlot) return
+  const slot = meta.mirrorSlot
+  if (mirrorSyncTimers[slot]) {
+    clearTimeout(mirrorSyncTimers[slot])
+    mirrorSyncTimers[slot] = null
+  }
+  mirrorSyncTimestamps[slot] = Date.now()
+  const st = layoutState[id]
+  if (!st || typeof nohesiMirror?.setMirrorLayout !== "function") return
+  nohesiMirror.setMirrorLayout(slot, st.x, st.y, st.scale).catch(() => {})
+}
+
+function scheduleMirrorLayoutSync(id) {
+  const meta = getWidgetMeta(id)
+  if (meta.kind !== "mirror" || !meta.mirrorSlot) return
+  const slot = meta.mirrorSlot
+  const now = Date.now()
+  const elapsed = now - (mirrorSyncTimestamps[slot] || 0)
+  if (elapsed >= MIRROR_SYNC_THROTTLE_MS) {
+    sendMirrorLayoutNow(id)
+    return
+  }
+  if (!mirrorSyncTimers[slot]) {
+    mirrorSyncTimers[slot] = setTimeout(() => {
+      mirrorSyncTimers[slot] = null
+      sendMirrorLayoutNow(id)
+    }, MIRROR_SYNC_THROTTLE_MS - elapsed)
+  }
+}
+
+function clearAllMirrorTimers() {
+  for (const slot of ["left", "center", "right"]) {
+    if (mirrorSyncTimers[slot]) {
+      clearTimeout(mirrorSyncTimers[slot])
+      mirrorSyncTimers[slot] = null
+    }
+  }
+}
+
+const selectedHudIndex = computed(() => HUD_ELEMENTS.findIndex(w => w.id === selectedWidget.value))
+const selectedMirrorIndex = computed(() => MIRROR_ELEMENTS.findIndex(w => w.id === selectedWidget.value))
+const activeWidgetMeta = computed(() => getWidgetMeta(selectedWidget.value))
+const activeWidgetState = computed(() => layoutState[selectedWidget.value] || layoutState.score)
 
 function persistAndBroadcastHudLayout() {
   const payload = {
-    score: { ...hudLayout.score },
-    speedo: { ...hudLayout.speedo },
-    telemetry: { ...hudLayout.telemetry },
+    score: { ...layoutState.score },
+    speedo: { ...layoutState.speedo },
+    telemetry: { ...layoutState.telemetry },
+    minimap: { ...layoutState.minimap },
   }
   try {
     window.localStorage?.setItem(HUD_LAYOUT_STORAGE_KEY, JSON.stringify(payload))
@@ -460,10 +701,11 @@ function persistAndBroadcastHudLayout() {
 }
 
 function getPreviewWidgetStyle(id) {
-  const w = hudLayout[id]
+  const meta = getWidgetMeta(id)
+  const w = layoutState[id]
   const dx = Math.round((w?.x || 0) * PREVIEW_SCALE_RATIO)
   const dy = Math.round((w?.y || 0) * PREVIEW_SCALE_RATIO)
-  const sc = clamp(w?.scale || 1.0, 0.85, 1.25)
+  const sc = clamp(w?.scale || 1.0, meta.scaleMin, meta.scaleMax)
   return {
     transform: `translate3d(${dx}px, ${dy}px, 0) scale(${sc})`,
   }
@@ -475,8 +717,8 @@ const activeSafeBoxStyle = computed(() => {
   const rightPx = m.xMax * PREVIEW_SCALE_RATIO
   const topPx = m.yMin * PREVIEW_SCALE_RATIO
   const bottomPx = m.yMax * PREVIEW_SCALE_RATIO
-  const boxW = Math.max(48, rightPx - leftPx + 74)
-  const boxH = Math.max(28, bottomPx - topPx + 30)
+  const boxW = Math.max(46, rightPx - leftPx + 54)
+  const boxH = Math.max(24, bottomPx - topPx + 24)
   const centerShiftX = (leftPx + rightPx) * 0.5
   const centerShiftY = (topPx + bottomPx) * 0.5
   return {
@@ -493,8 +735,8 @@ function onWidgetPointerDown(id, ev) {
   dragPointerId = ev.pointerId
   dragStartClientX = ev.clientX
   dragStartClientY = ev.clientY
-  dragStartX = hudLayout[id].x
-  dragStartY = hudLayout[id].y
+  dragStartX = layoutState[id].x
+  dragStartY = layoutState[id].y
   try {
     previewRef.value?.setPointerCapture?.(ev.pointerId)
   } catch (_) {}
@@ -506,42 +748,88 @@ function onPreviewPointerMove(ev) {
   const meta = getWidgetMeta(id)
   const dxScreen = (ev.clientX - dragStartClientX) / PREVIEW_SCALE_RATIO
   const dyScreen = (ev.clientY - dragStartClientY) / PREVIEW_SCALE_RATIO
-  hudLayout[id].x = clamp(Math.round(dragStartX + dxScreen), meta.xMin, meta.xMax)
-  hudLayout[id].y = clamp(Math.round(dragStartY + dyScreen), meta.yMin, meta.yMax)
-  persistAndBroadcastHudLayout()
+  layoutState[id].x = clamp(Math.round(dragStartX + dxScreen), meta.xMin, meta.xMax)
+  layoutState[id].y = clamp(Math.round(dragStartY + dyScreen), meta.yMin, meta.yMax)
+
+  if (meta.kind === "hud") {
+    persistAndBroadcastHudLayout()
+  } else {
+    scheduleMirrorLayoutSync(id)
+  }
 }
 
 function onPreviewPointerUp(ev) {
   if (!draggingWidget.value || ev.pointerId !== dragPointerId) return
+  const id = draggingWidget.value
+  const meta = getWidgetMeta(id)
   draggingWidget.value = ""
   dragPointerId = null
   try {
     previewRef.value?.releasePointerCapture?.(ev.pointerId)
   } catch (_) {}
+
+  if (meta.kind === "mirror") {
+    sendMirrorLayoutNow(id)
+  }
 }
 
 function onWidgetScaleInput(ev) {
-  const val = clamp(Number(ev?.target?.value) || 1.0, 0.85, 1.25)
-  hudLayout[selectedWidget.value].scale = Math.round(val * 20) / 20
-  persistAndBroadcastHudLayout()
+  const meta = activeWidgetMeta.value
+  const val = roundScale(ev?.target?.value, meta.scaleMin, meta.scaleMax)
+  layoutState[meta.id].scale = val
+  if (meta.kind === "hud") {
+    persistAndBroadcastHudLayout()
+  } else {
+    scheduleMirrorLayoutSync(meta.id)
+  }
 }
 
 function onWidgetAxisInput(axis, ev) {
   const meta = activeWidgetMeta.value
   const raw = Math.round(Number(ev?.target?.value) || 0)
-  hudLayout[selectedWidget.value][axis] =
+  layoutState[meta.id][axis] =
     axis === "x" ? clamp(raw, meta.xMin, meta.xMax) : clamp(raw, meta.yMin, meta.yMax)
-  persistAndBroadcastHudLayout()
+  if (meta.kind === "hud") {
+    persistAndBroadcastHudLayout()
+  } else {
+    scheduleMirrorLayoutSync(meta.id)
+  }
 }
 
-function resetHudLayout() {
-  for (const meta of HUD_WIDGETS) {
-    hudLayout[meta.id].scale = 1.0
-    hudLayout[meta.id].x = 0
-    hudLayout[meta.id].y = 0
+function onWidgetSliderCommit() {
+  const meta = activeWidgetMeta.value
+  if (meta.kind === "mirror") {
+    sendMirrorLayoutNow(meta.id)
+  }
+}
+
+function resetSelectedElement() {
+  const meta = activeWidgetMeta.value
+  layoutState[meta.id].scale = 1.0
+  layoutState[meta.id].x = 0
+  layoutState[meta.id].y = 0
+  if (meta.kind === "hud") {
+    persistAndBroadcastHudLayout()
+  } else {
+    sendMirrorLayoutNow(meta.id)
+  }
+  emit("toast", { text: `${meta.label} reposto para o padrão.`, kind: "info" })
+}
+
+async function resetAllLayouts() {
+  clearAllMirrorTimers()
+  for (const meta of ALL_ELEMENTS) {
+    layoutState[meta.id].scale = 1.0
+    layoutState[meta.id].x = 0
+    layoutState[meta.id].y = 0
   }
   persistAndBroadcastHudLayout()
-  emit("toast", { text: "Posições e escalas da HUD repostas para o padrão.", kind: "info" })
+  try {
+    if (typeof nohesiMirror?.resetMirrorLayout === "function") {
+      await nohesiMirror.resetMirrorLayout()
+    }
+  } catch (_) {}
+  emit("toast", { text: "HUD e espelhos repostos para o padrão.", kind: "info" })
 }
 
 function formatSignedPx(v) {
@@ -549,7 +837,7 @@ function formatSignedPx(v) {
   return n > 0 ? `+${n} px` : `${n} px`
 }
 
-// ==================== Mirrors & Performance ====================
+// ==================== Mirrors State & Controls ====================
 const updatingMirrorMode = ref(false)
 const mirror = ref({
   enabled: true,
@@ -559,6 +847,19 @@ const mirror = ref({
   fov: 80,
   position: "top_center",
 })
+
+function applyMirrorLayoutFromState(layout) {
+  if (!layout || typeof layout !== "object") return
+  for (const meta of MIRROR_ELEMENTS) {
+    if (draggingWidget.value === meta.id) continue
+    const slotData = layout[meta.mirrorSlot]
+    if (slotData && typeof slotData === "object") {
+      layoutState[meta.id].x = clamp(Math.round(Number(slotData.x) || 0), meta.xMin, meta.xMax)
+      layoutState[meta.id].y = clamp(Math.round(Number(slotData.y) || 0), meta.yMin, meta.yMax)
+      layoutState[meta.id].scale = roundScale(slotData.scale ?? 1.0, meta.scaleMin, meta.scaleMax)
+    }
+  }
+}
 
 function applyMirrorState(state) {
   if (!state || typeof state !== "object") return
@@ -573,6 +874,9 @@ function applyMirrorState(state) {
     size,
     fov: Number(state.fov) || 80,
     position: state.position || "top_center",
+  }
+  if (state.layout && typeof state.layout === "object") {
+    applyMirrorLayoutFromState(state.layout)
   }
 }
 
@@ -594,30 +898,6 @@ const mirrorModeHint = computed(() => {
   if (mirror.value.mode === "triple") return "Central + Laterais + LEDs Ângulo Morto"
   if (mirror.value.mode === "center") return "Apenas retrovisor central"
   return "Desligados (0% GPU)"
-})
-
-const fpsColorClass = computed(() => {
-  const fps = Number(props.nohesi?.perf?.fps) || 0
-  if (fps <= 0) return ""
-  const target = Number(props.nohesi?.perf?.targetFps) || 70
-  if (fps >= target) return "is-good"
-  if (fps >= target - 12) return "is-warn"
-  return "is-low"
-})
-
-const hardwareTelemetryLine = computed(() => {
-  const hw = props.nohesi?.perf?.hardware || {}
-  const parts = []
-  if (hw.gpuName) parts.push(hw.gpuName)
-  if (hw.gpuMemoryMB > 0) parts.push(`${Math.round(hw.gpuMemoryMB / 1024)} GB VRAM`)
-  if (hw.adapterType) parts.push(hw.adapterType)
-  return parts.length > 0 ? parts.join(" · ") : "Hardware detetado automaticamente"
-})
-
-const vramFreeLabel = computed(() => {
-  const mb = Number(props.nohesi?.perf?.hardware?.vramAvailableMB) || 0
-  if (mb <= 0) return ""
-  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`
 })
 
 async function setMirrorMode(m) {
@@ -712,34 +992,12 @@ async function applyNoHesiLayout() {
   }
 }
 
-async function toggleAdaptiveFps() {
-  const prev = props.nohesi.perf.adaptiveFpsEnabled
-  emit("patch-nohesi", { perf: { adaptiveFpsEnabled: !prev } })
-  try {
-    const res = await nohesiMain.toggleAdaptiveFps()
-    if (res === false || res?.ok === false) {
-      emit("patch-nohesi", { perf: { adaptiveFpsEnabled: prev } })
-      return
-    }
-    emit("toast", { text: !prev ? "Auto-FPS Adaptativo ativado." : "Auto-FPS Adaptativo desligado.", kind: "info" })
-  } catch (err) {
-    emit("patch-nohesi", { perf: { adaptiveFpsEnabled: prev } })
-  }
-}
-
-async function openGraphicsOptions() {
-  try {
-    await nohesiOs.openBeamngOptions()
-  } catch (err) {
-    emit("toast", { text: "Não foi possível abrir Opções.", kind: "error" })
-  }
-}
-
 onMounted(() => {
   nohesiMirror.getState().then(applyMirrorState).catch(() => {})
 })
 
 onUnmounted(() => {
+  clearAllMirrorTimers()
   draggingWidget.value = ""
   dragPointerId = null
 })
@@ -767,7 +1025,7 @@ onUnmounted(() => {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.95fr);
+  grid-template-columns: minmax(0, 1.18fr) minmax(0, 0.9fr);
   gap: 14px;
 }
 
@@ -785,15 +1043,15 @@ onUnmounted(() => {
   padding: 14px 15px;
   display: flex;
   flex-direction: column;
-  gap: 11px;
+  gap: 10px;
   animation: nhCardIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .nh-stagger-1 { animation-delay: 0ms; }
 .nh-stagger-2 { animation-delay: 45ms; }
-.nh-stagger-3 { animation-delay: 90ms; }
 
-.nh-editor-card {
+.nh-editor-card,
+.nh-mirrors-card {
   height: 100%;
   box-sizing: border-box;
 }
@@ -860,11 +1118,11 @@ onUnmounted(() => {
 
 .nh-mini-btn.is-strong:hover { background: #e2e8f0; color: #07090d; }
 
-/* Interactive Mini-Screen Preview */
+/* Interactive 16:9 Mini-Screen Preview */
 .nh-preview-stage {
   position: relative;
   flex: 1;
-  min-height: 196px;
+  min-height: 204px;
   border-radius: 9px;
   background: linear-gradient(180deg, #0b1019 0%, #07090d 62%, #0d121c 100%);
   border: 1px solid rgba(255, 255, 255, 0.1);
@@ -886,7 +1144,7 @@ onUnmounted(() => {
 .nh-preview-tag {
   position: absolute;
   left: 50%;
-  top: 52%;
+  top: 54%;
   transform: translate(-50%, -50%);
   font-size: 9px;
   font-weight: 700;
@@ -896,54 +1154,11 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 
-.nh-pv-mirror {
-  position: absolute;
-  background: rgba(19, 25, 35, 0.9);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 4px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 7.5px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  color: #64748b;
-  pointer-events: none;
-  transition: width 0.18s cubic-bezier(0.22, 1, 0.36, 1), height 0.18s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.nh-pv-mirror.is-center { top: 6px; left: 50%; transform: translateX(-50%); width: 76px; height: 18px; }
-.nh-pv-mirror.is-center.sz-compact { width: 64px; height: 15px; }
-.nh-pv-mirror.is-center.sz-large { width: 88px; height: 21px; }
-
-.nh-pv-mirror.is-left { top: 6px; left: 8px; width: 42px; height: 20px; }
-.nh-pv-mirror.is-right { top: 28px; right: 8px; width: 42px; height: 20px; }
-.nh-pv-mirror.is-left.sz-compact, .nh-pv-mirror.is-right.sz-compact { width: 34px; height: 16px; }
-.nh-pv-mirror.is-left.sz-large, .nh-pv-mirror.is-right.sz-large { width: 48px; height: 23px; }
-
-.nh-pv-minimap {
-  position: absolute;
-  left: 10px;
-  bottom: 10px;
-  width: 46px;
-  height: 46px;
-  border-radius: 999px;
-  background: rgba(15, 20, 30, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 8px;
-  font-weight: 700;
-  color: #475569;
-  pointer-events: none;
-}
-
 .nh-safe-box {
   position: absolute;
   transform: translate(-50%, -50%);
   border: 1px dashed rgba(225, 29, 72, 0.65);
-  background: rgba(225, 29, 72, 0.06);
+  background: rgba(225, 29, 72, 0.05);
   border-radius: 6px;
   pointer-events: none;
   transition: left 0.18s cubic-bezier(0.22, 1, 0.36, 1), top 0.18s cubic-bezier(0.22, 1, 0.36, 1), width 0.18s ease, height 0.18s ease;
@@ -952,7 +1167,7 @@ onUnmounted(() => {
 .nh-pv-widget {
   position: absolute;
   border-radius: 6px;
-  background: rgba(13, 17, 23, 0.92);
+  background: rgba(13, 17, 23, 0.94);
   border: 1px solid rgba(255, 255, 255, 0.22);
   color: #f4f6f8;
   cursor: grab;
@@ -962,16 +1177,82 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   gap: 1px;
-  transition: border-color 0.14s ease, background-color 0.14s ease;
+  transition: border-color 0.14s ease, background-color 0.14s ease, opacity 0.16s ease;
 }
 
-.nh-pv-widget:hover { border-color: rgba(255, 255, 255, 0.55); }
-.nh-pv-widget.is-selected { border-color: #e11d48; background: rgba(225, 29, 72, 0.16); }
-.nh-pv-widget.is-dragging { cursor: grabbing; border-color: #ffffff; }
+.nh-pv-widget:hover { border-color: rgba(255, 255, 255, 0.58); }
+.nh-pv-widget.is-selected { border-color: #e11d48; background: rgba(225, 29, 72, 0.2); z-index: 3; }
+.nh-pv-widget.is-dragging { cursor: grabbing; border-color: #ffffff; z-index: 4; }
 
-.nh-pv-widget.is-score { top: 24%; left: 50%; margin-left: -52px; margin-top: -15px; width: 104px; }
-.nh-pv-widget.is-telemetry { top: 12%; left: 86%; margin-left: -34px; margin-top: -11px; flex-direction: row; gap: 5px; width: 68px; }
-.nh-pv-widget.is-speedo { top: 80%; left: 80%; margin-left: -46px; margin-top: -17px; width: 92px; padding: 5px 8px; }
+/* Draggable Mirrors */
+.nh-pv-widget.is-mirror {
+  background: rgba(18, 25, 38, 0.94);
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  border-radius: 5px;
+  padding: 0;
+}
+
+.nh-pv-widget.is-mirror.is-mirror-off {
+  opacity: 0.38;
+  border-style: dashed;
+}
+
+.nh-pv-widget.is-mirror.is-selected {
+  opacity: 1;
+  border-style: solid;
+  border-color: #e11d48;
+  background: rgba(225, 29, 72, 0.22);
+}
+
+.nh-pv-mirror-label {
+  font-size: 7.5px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: #cbd5e1;
+}
+
+.nh-pv-widget.is-mirror-center { top: 11%; left: 50%; margin-left: -38px; margin-top: -9px; width: 76px; height: 18px; }
+.nh-pv-widget.is-mirror-center.sz-compact { margin-left: -32px; margin-top: -8px; width: 64px; height: 16px; }
+.nh-pv-widget.is-mirror-center.sz-large { margin-left: -44px; margin-top: -10px; width: 88px; height: 20px; }
+
+.nh-pv-widget.is-mirror-left { top: 13%; left: 12%; margin-left: -22px; margin-top: -10px; width: 44px; height: 20px; }
+.nh-pv-widget.is-mirror-right { top: 26%; left: 87%; margin-left: -22px; margin-top: -10px; width: 44px; height: 20px; }
+.nh-pv-widget.is-mirror-left.sz-compact,
+.nh-pv-widget.is-mirror-right.sz-compact { margin-left: -18px; margin-top: -8px; width: 36px; height: 16px; }
+.nh-pv-widget.is-mirror-left.sz-large,
+.nh-pv-widget.is-mirror-right.sz-large { margin-left: -25px; margin-top: -11px; width: 50px; height: 22px; }
+
+/* Draggable HUD Widgets */
+.nh-pv-widget.is-score { top: 30%; left: 50%; margin-left: -50px; margin-top: -15px; width: 100px; }
+.nh-pv-widget.is-telemetry { top: 12%; left: 86%; margin-left: -33px; margin-top: -11px; flex-direction: row; gap: 5px; width: 66px; }
+.nh-pv-widget.is-speedo { top: 81%; left: 82%; margin-left: -45px; margin-top: -17px; width: 90px; padding: 5px 8px; }
+
+.nh-pv-widget.is-minimap {
+  top: 80%;
+  left: 13%;
+  margin-left: -23px;
+  margin-top: -23px;
+  width: 46px;
+  height: 46px;
+  border-radius: 999px;
+  padding: 0;
+  background: rgba(15, 21, 32, 0.92);
+}
+
+.nh-pv-map-ring {
+  position: absolute;
+  inset: 4px;
+  border-radius: 999px;
+  border: 1px dashed rgba(148, 163, 184, 0.3);
+  pointer-events: none;
+}
+
+.nh-pv-map-label {
+  font-size: 7.5px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #cbd5e1;
+}
 
 .nh-pv-w-kicker { font-size: 7px; font-weight: 700; letter-spacing: 0.12em; color: #94a3b8; }
 .nh-pv-widget strong { font-size: 10px; font-weight: 700; }
@@ -980,6 +1261,13 @@ onUnmounted(() => {
 .nh-pv-speedo-row { display: flex; align-items: baseline; gap: 4px; }
 .nh-pv-gear { font-size: 9px; font-weight: 800; color: #e11d48; }
 .nh-pv-unit { font-size: 7px; color: #8292a8; }
+
+/* 7-Element Selector Rows */
+.nh-selector-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
 
 /* Sliders */
 .nh-sliders-box {
@@ -1009,6 +1297,52 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+}
+
+.nh-slider-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nh-kind-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  vertical-align: middle;
+}
+
+.nh-kind-badge.is-hud {
+  background: rgba(255, 255, 255, 0.1);
+  color: #e2e8f0;
+}
+
+.nh-kind-badge.is-mirror {
+  background: rgba(225, 29, 72, 0.2);
+  color: #fda4af;
+}
+
+.nh-inline-reset {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 4px;
+  background: #1c2433;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #cbd5e1;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.nh-inline-reset:hover {
+  background: #253044;
+  border-color: rgba(255, 255, 255, 0.26);
+  color: #ffffff;
 }
 
 .nh-val {
@@ -1090,7 +1424,7 @@ onUnmounted(() => {
   transition: opacity 0.16s ease;
 }
 
-.nh-field.is-dim, .nh-split.is-dim { opacity: 0.42; }
+.nh-field.is-dim { opacity: 0.42; }
 
 .nh-field-head {
   display: flex;
@@ -1109,15 +1443,18 @@ onUnmounted(() => {
 
 .nh-hint { font-size: 10.5px; color: #64748b; }
 
-.nh-seg3 {
+.nh-seg3,
+.nh-seg4 {
   position: relative;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
   background: #0b0e14;
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 8px;
   padding: 3px;
 }
+
+.nh-seg3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.nh-seg4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 
 .nh-seg-pill {
   position: absolute;
@@ -1131,18 +1468,29 @@ onUnmounted(() => {
   transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.16s ease;
 }
 
-.nh-seg-pill.is-danger { background: #e11d48; }
+.nh-seg-pill-4 {
+  width: calc((100% - 6px) / 4);
+}
+
+.nh-seg-pill.is-danger,
+.nh-seg-pill.is-accent {
+  background: #e11d48;
+}
 
 .nh-seg-btn {
   position: relative;
   z-index: 1;
   height: 28px;
+  padding: 0 4px;
   border: none;
   border-radius: 6px;
   background: transparent;
   color: #94a3b8;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   cursor: pointer;
   transition: color 0.16s ease, transform 0.1s ease;
 }
@@ -1150,115 +1498,34 @@ onUnmounted(() => {
 .nh-seg-btn:hover { color: #ffffff; }
 .nh-seg-btn:active { transform: scale(0.97); }
 .nh-seg-btn.is-active { color: #07090d; font-weight: 700; }
-.nh-seg-btn.is-active.is-danger { color: #ffffff; }
+.nh-seg-btn.is-active.is-danger,
+.nh-seg-btn.is-active.is-accent-text { color: #ffffff; }
 
-.nh-split {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.nh-split.is-single { grid-template-columns: 1fr; }
-
-/* Hardware / Perf */
-.nh-fps { font-size: 16px; font-weight: 700; color: #f4f6f8; }
-.nh-fps.is-good { color: #34d399; }
-.nh-fps.is-warn { color: #fbbf24; }
-.nh-fps.is-low { color: #fb7185; }
-
-.nh-hw-bar {
+.nh-mirror-tip {
+  margin-top: auto;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  align-items: flex-start;
   gap: 8px;
-  padding: 8px 10px;
-  border-radius: 7px;
+  padding: 10px 11px;
+  border-radius: 8px;
   background: #141923;
   border: 1px solid rgba(255, 255, 255, 0.06);
   font-size: 11px;
-  color: #cbd5e1;
+  line-height: 1.45;
+  color: #94a3b8;
 }
 
-.nh-vram { color: #34d399; font-weight: 600; flex-shrink: 0; }
-
-.nh-toggle-row {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 9px 11px;
-  border-radius: 8px;
-  background: #141923;
-  border: 1px solid rgba(255, 255, 255, 0.07);
-  color: #f4f6f8;
-  text-align: left;
-  cursor: pointer;
-  transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.12s ease;
-}
-
-.nh-toggle-row:hover { background: #19202e; transform: translate3d(0, -1px, 0); }
-.nh-toggle-row:active { transform: scale(0.99); }
-.nh-toggle-row.is-on { border-color: rgba(16, 185, 129, 0.35); }
-
-.nh-toggle-copy { display: flex; flex-direction: column; gap: 2px; }
-.nh-toggle-copy strong { font-size: 12px; font-weight: 700; }
-.nh-toggle-copy span { font-size: 10.5px; color: #8292a8; }
-
-.nh-sw {
-  width: 34px;
-  height: 18px;
-  border-radius: 999px;
-  background: #283244;
-  position: relative;
-  flex-shrink: 0;
-  transition: background-color 0.18s ease;
-}
-
-.nh-sw.is-on { background: #10b981; }
-
-.nh-sw-thumb {
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 14px;
-  height: 14px;
-  border-radius: 999px;
-  background: #ffffff;
-  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.nh-sw.is-on .nh-sw-thumb { transform: translate3d(16px, 0, 0); }
-
-.nh-btn-ghost {
-  width: 100%;
-  height: 34px;
-  padding: 0 13px;
-  border-radius: 7px;
-  background: #151a24;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+.nh-mirror-tip strong {
   color: #e2e8f0;
-  font-size: 12px;
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  cursor: pointer;
-  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.14s ease;
+  font-weight: 600;
 }
 
-.nh-btn-ghost:hover {
-  background: #1d2534;
-  border-color: rgba(255, 255, 255, 0.26);
-  transform: translate3d(0, -1px, 0);
+.nh-tip-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #e11d48;
+  margin-top: 5px;
+  flex-shrink: 0;
 }
-
-.nh-btn-ghost:active { transform: scale(0.985); }
-
-.nh-arrow {
-  display: inline-block;
-  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.nh-btn-ghost:hover .nh-arrow { transform: translate3d(3px, 0, 0); }
 </style>

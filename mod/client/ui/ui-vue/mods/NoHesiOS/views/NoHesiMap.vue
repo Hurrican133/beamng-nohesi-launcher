@@ -1,5 +1,10 @@
 <template>
-  <div class="nh-map-root" role="dialog" aria-label="NoHesi Mapa Interativo">
+  <div
+    class="nh-map-root"
+    :class="{ 'is-embedded': embedded }"
+    :role="embedded ? 'region' : 'dialog'"
+    aria-label="NoHesi Mapa Interativo"
+  >
     <!-- Fullscreen 240 FPS Vector Canvas Stage -->
     <div ref="stageRef" class="nh-map-stage">
       <canvas
@@ -17,8 +22,8 @@
       ></canvas>
     </div>
 
-    <!-- Top Floating Header Bar -->
-    <header class="nh-map-header">
+    <!-- Top Floating Header Bar (Standalone Fullscreen Mode) -->
+    <header v-if="!embedded" class="nh-map-header">
       <div class="nh-map-header-left">
         <div class="nh-map-brand">
           <span class="nh-brand-bar" aria-hidden="true" />
@@ -114,6 +119,82 @@
         </button>
       </div>
     </header>
+
+    <!-- Compact Floating Top Bar (Embedded Mode inside NoHesi OS Shell) -->
+    <div v-else class="nh-map-embedded-bar">
+      <div class="nh-embedded-left">
+        <span v-if="isC1 && loopEnabled" class="nh-loop-pill">
+          <span class="nh-pulse-dot nh-dot-emerald" aria-hidden="true" />
+          <span>LOOP C1</span>
+        </span>
+
+        <nav class="nh-layer-pills" aria-label="Camadas do mapa">
+          <button
+            type="button"
+            class="nh-pill"
+            :class="{ 'is-on': layers.spawns }"
+            @click="toggleLayer('spawns')"
+          >
+            <span class="nh-pill-dot nh-dot-white" aria-hidden="true" />
+            <span>Spawns</span>
+            <span class="nh-pill-count nh-num">{{ spawns.length }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="nh-pill"
+            :class="{ 'is-on': layers.friends, 'is-accent-emerald': isMultiplayer && friends.length > 0 }"
+            @click="toggleLayer('friends')"
+          >
+            <span class="nh-pill-dot nh-dot-emerald" aria-hidden="true" />
+            <span>Amigos</span>
+            <span class="nh-pill-count nh-num">{{ friends.length }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="nh-pill"
+            :class="{ 'is-on': layers.traffic }"
+            @click="toggleLayer('traffic')"
+          >
+            <span class="nh-pill-dot nh-dot-sky" aria-hidden="true" />
+            <span>Tráfego</span>
+            <span class="nh-pill-count nh-num">{{ trafficCount }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="nh-pill"
+            :class="{ 'is-on': layers.speedTraps }"
+            @click="toggleLayer('speedTraps')"
+          >
+            <span class="nh-pill-dot nh-dot-amber" aria-hidden="true" />
+            <span>Radares</span>
+            <span class="nh-pill-count nh-num">{{ speedTraps.length }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="nh-pill"
+            :class="{ 'is-on': layers.barriers }"
+            @click="toggleLayer('barriers')"
+          >
+            <span class="nh-pill-dot nh-dot-crimson" aria-hidden="true" />
+            <span>Barreiras</span>
+            <span class="nh-pill-count nh-num">{{ barriers.length }}</span>
+          </button>
+        </nav>
+      </div>
+
+      <button
+        type="button"
+        class="nh-classic-btn nh-classic-compact"
+        title="Abrir o mapa 3D clássico do BeamNG"
+        @click="openVanillaBigMap"
+      >
+        Mapa 3D Clássico
+      </button>
+    </div>
 
     <!-- Subtle Geometry Loading Pill -->
     <Transition name="nh-fade">
@@ -534,6 +615,12 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from "vue"
 import { useBridge } from "@/bridge"
 import { nohesiMain, nohesiMap, nohesiOs, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
+
+const props = defineProps({
+  embedded: { type: Boolean, default: false },
+})
+
+const emit = defineEmits(["close"])
 
 const { events } = useBridge()
 
@@ -1944,6 +2031,10 @@ async function closeMap() {
   closingMap = true
   setCEFTyping(false)
   try {
+    if (props.embedded) {
+      emit("close")
+      return
+    }
     await nohesiMap.close()
   } catch (err) {
     // ignore
@@ -2793,8 +2884,8 @@ function drawCanvasTelemetryHud(c) {
   }
 
   // Subtle North indicator top-right below header
-  const nx = viewW - 30
-  const ny = 82
+  const nx = viewW - 28
+  const ny = props.embedded ? 70 : 82
   c.beginPath()
   c.arc(nx, ny, 14, 0, Math.PI * 2)
   c.fillStyle = "rgba(11, 14, 19, 0.9)"
@@ -2937,6 +3028,7 @@ function renderFrame(now) {
 // Keyboard Handling (Escape ONLY — NEVER capture M, handled by NormalActionMap!)
 // ============================================================================
 function onKeyDown(event) {
+  if (props.embedded) return
   const target = event.target
   const tag = String(target?.tagName || "").toUpperCase()
   const isTyping =
@@ -3013,7 +3105,9 @@ onMounted(() => {
     resizeObserver.observe(stageRef.value)
   }
   window.addEventListener("resize", syncCanvasSize)
-  window.addEventListener("keydown", onKeyDown)
+  if (!props.embedded) {
+    window.addEventListener("keydown", onKeyDown)
+  }
 
   events?.on?.("NoHesiMapEntities", onMapEntities)
   events?.on?.("NavigationGroundMarkersUpdate", onGroundMarkersUpdate)
@@ -3076,6 +3170,18 @@ onUnmounted(() => {
   pointer-events: all;
   box-sizing: border-box;
   animation: nh-map-enter 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.nh-map-root.is-embedded {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  flex: 1;
+  min-height: 0;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  inset: auto;
+  z-index: auto;
 }
 
 .nh-map-root * {
@@ -3305,6 +3411,66 @@ onUnmounted(() => {
 
 .nh-pill.is-on .nh-pill-count {
   color: #94a3b8;
+}
+
+/* Compact Floating Top Bar (Embedded Mode) */
+.nh-map-embedded-bar {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  right: 12px;
+  height: 40px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: rgba(11, 14, 19, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  z-index: 10;
+}
+
+.nh-embedded-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.nh-classic-compact {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.nh-map-root.is-embedded .nh-pill {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.nh-map-root.is-embedded .nh-loading-pill,
+.nh-map-root.is-embedded .nh-toast {
+  top: 58px;
+}
+
+.nh-map-root.is-embedded .nh-sidebar-wrap {
+  top: 58px;
+  left: 12px;
+  bottom: 12px;
+}
+
+.nh-map-root.is-embedded .nh-action-card {
+  bottom: 14px;
+  max-width: calc(100% - 310px);
+}
+
+.nh-map-root.is-embedded .nh-map-controls {
+  right: 12px;
+  bottom: 14px;
 }
 
 /* Header Right Actions */

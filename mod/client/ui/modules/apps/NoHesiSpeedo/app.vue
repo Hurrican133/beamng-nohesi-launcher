@@ -141,12 +141,12 @@ const HIGHSPEED_IMPERIAL = 124
 // Minimal reactive state — ONLY updates on car swap or unit switch (structural DOM changes)
 const HUD_SCALE_STORAGE_KEY = "nohesi_hud_scale"
 const HUD_LAYOUT_STORAGE_KEY = "nohesi_hud_layout_v1"
-const HUD_SCALE_MIN = 0.85
-const HUD_SCALE_MAX = 1.25
-const HUD_SAFE_X_MIN = -120
-const HUD_SAFE_X_MAX = 40
-const HUD_SAFE_Y_MIN = -90
-const HUD_SAFE_Y_MAX = 24
+const HUD_SCALE_MIN = 0.75
+const HUD_SCALE_MAX = 1.50
+const HUD_SAFE_X_MIN = -520
+const HUD_SAFE_X_MAX = 80
+const HUD_SAFE_Y_MIN = -320
+const HUD_SAFE_Y_MAX = 40
 
 function parseHudScale(raw) {
   const v = (raw && typeof raw === "object") ? raw.scale : raw

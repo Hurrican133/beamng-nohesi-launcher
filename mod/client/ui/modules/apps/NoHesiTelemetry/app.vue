@@ -41,12 +41,12 @@ const pingValEl = ref(null)
 
 const HUD_SCALE_STORAGE_KEY = "nohesi_hud_scale"
 const HUD_LAYOUT_STORAGE_KEY = "nohesi_hud_layout_v1"
-const HUD_SCALE_MIN = 0.85
-const HUD_SCALE_MAX = 1.25
-const HUD_SAFE_X_MIN = -120
-const HUD_SAFE_X_MAX = 30
-const HUD_SAFE_Y_MIN = -10
-const HUD_SAFE_Y_MAX = 80
+const HUD_SCALE_MIN = 0.75
+const HUD_SCALE_MAX = 1.50
+const HUD_SAFE_X_MIN = -520
+const HUD_SAFE_X_MAX = 80
+const HUD_SAFE_Y_MIN = -20
+const HUD_SAFE_Y_MAX = 320
 
 const isOnline = ref(false)
 

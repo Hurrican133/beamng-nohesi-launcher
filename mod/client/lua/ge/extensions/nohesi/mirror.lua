@@ -85,6 +85,12 @@ local SIDE_YAW_SIN = math.sin(SIDE_YAW_RAD)
 local BSM_MAX_DIST = 12.0
 local BSM_DANGER_DIST = 4.5
 
+local LAYOUT_BOUNDS = {
+  left = { minX = -20, maxX = 420, minY = -20, maxY = 320, minScale = 0.75, maxScale = 1.40 },
+  center = { minX = -420, maxX = 420, minY = -20, maxY = 260, minScale = 0.75, maxScale = 1.40 },
+  right = { minX = -420, maxX = 20, minY = -40, maxY = 320, minScale = 0.75, maxScale = 1.40 },
+}
+
 local DEFAULT_CFG = {
   mode = "triple",
   lastActiveMode = "triple",
@@ -93,6 +99,11 @@ local DEFAULT_CFG = {
   size = "normal",
   fov = 80,
   position = "top_center",
+  layout = {
+    left = { x = 0, y = 0, scale = 1.0 },
+    center = { x = 0, y = 0, scale = 1.0 },
+    right = { x = 0, y = 0, scale = 1.0 },
+  },
 }
 
 local cfg = {
@@ -103,6 +114,11 @@ local cfg = {
   size = DEFAULT_CFG.size,
   fov = DEFAULT_CFG.fov,
   position = DEFAULT_CFG.position,
+  layout = {
+    left = { x = 0, y = 0, scale = 1.0 },
+    center = { x = 0, y = 0, scale = 1.0 },
+    right = { x = 0, y = 0, scale = 1.0 },
+  },
 }
 
 local views = {
@@ -157,6 +173,42 @@ local function clamp(val, minVal, maxVal)
   if val < minVal then return minVal end
   if val > maxVal then return maxVal end
   return val
+end
+
+local function makeDefaultLayout()
+  return {
+    left = { x = 0, y = 0, scale = 1.0 },
+    center = { x = 0, y = 0, scale = 1.0 },
+    right = { x = 0, y = 0, scale = 1.0 },
+  }
+end
+
+local function sanitizeSlotLayout(slotName, raw, fallback)
+  local bounds = LAYOUT_BOUNDS[slotName]
+  local base = fallback or { x = 0, y = 0, scale = 1.0 }
+  if not bounds then
+    return { x = 0, y = 0, scale = 1.0 }
+  end
+  local rx = (type(raw) == "table" and tonumber(raw.x)) or base.x or 0
+  local ry = (type(raw) == "table" and tonumber(raw.y)) or base.y or 0
+  local rs = (type(raw) == "table" and tonumber(raw.scale)) or base.scale or 1.0
+  local x = math.floor(clamp(rx, bounds.minX, bounds.maxX) + 0.5)
+  local y = math.floor(clamp(ry, bounds.minY, bounds.maxY) + 0.5)
+  local s = math.floor(clamp(rs, bounds.minScale, bounds.maxScale) * 100 + 0.5) / 100
+  return { x = x, y = y, scale = s }
+end
+
+local function sanitizeLayout(raw)
+  local src = type(raw) == "table" and raw or {}
+  return {
+    left = sanitizeSlotLayout("left", src.left),
+    center = sanitizeSlotLayout("center", src.center),
+    right = sanitizeSlotLayout("right", src.right),
+  }
+end
+
+local function cloneLayout(layout)
+  return sanitizeLayout(layout)
 end
 
 local function getImUtils()
@@ -289,6 +341,7 @@ local function persistSettings()
     size = SIZE_MULTIPLIERS[cfg.size] and cfg.size or DEFAULT_CFG.size,
     fov = math.floor(clamp(tonumber(cfg.fov) or DEFAULT_CFG.fov, FOV_MIN, FOV_MAX) + 0.5),
     position = VALID_POSITIONS[cfg.position] and cfg.position or DEFAULT_CFG.position,
+    layout = cloneLayout(cfg.layout),
   }
   local ok, err = pcall(jsonWriteFile, SETTINGS_PATH, payload, true)
   if not ok then
@@ -306,6 +359,7 @@ local function loadSettings()
   cfg.size = DEFAULT_CFG.size
   cfg.fov = DEFAULT_CFG.fov
   cfg.position = DEFAULT_CFG.position
+  cfg.layout = makeDefaultLayout()
 
   if type(jsonReadFile) ~= "function" then
     return
@@ -353,6 +407,9 @@ local function loadSettings()
       if VALID_POSITIONS[p] then
         cfg.position = p
       end
+    end
+    if type(loaded.layout) == "table" then
+      cfg.layout = sanitizeLayout(loaded.layout)
     end
   end
 end
@@ -826,10 +883,16 @@ local function drawMirrorOverlays(includeSides)
   local cefScale = (uiMaxH > 0 and vpH > uiMaxH) and (vpH / uiMaxH) or 1.0
   local rightY = vpY + math.max(50, math.ceil(44 * cefScale) + 6)
 
-  -- Center Mirror: cap dispH <= 90px at posY = vpY + 8 so bottom <= vpY + 104px (above NoHesiHUD at 108px)
-  local dispH = math.min(90, math.floor(90 * scale * sizeMult + 0.5))
-  local dispW = math.min(450, math.floor(90 * scale * sizeMult * 4.35 + 0.5))
+  local layout = cfg.layout or makeDefaultLayout()
+  local centerLayout = layout.center or { x = 0, y = 0, scale = 1.0 }
+
+  -- Center Mirror: cap base dispH <= 90px at posY = vpY + 8 so bottom <= vpY + 104px (above NoHesiHUD at 108px)
+  local baseDispH = math.min(90, math.floor(90 * scale * sizeMult + 0.5))
+  local baseDispW = math.min(450, math.floor(90 * scale * sizeMult * 4.35 + 0.5))
+  local dispH = math.max(40, math.floor(baseDispH * (tonumber(centerLayout.scale) or 1.0) + 0.5))
+  local dispW = math.max(160, math.floor(baseDispW * (tonumber(centerLayout.scale) or 1.0) + 0.5))
   local centerWinW = dispW + pad * 2
+  local centerWinH = dispH + pad * 2
 
   local centerX, centerY
   if includeSides then
@@ -847,6 +910,17 @@ local function drawMirrorOverlays(includeSides)
     centerY = vpY + 8
   end
 
+  centerX = clamp(
+    centerX + math.floor((tonumber(centerLayout.x) or 0) + 0.5),
+    vpX + 4,
+    math.max(vpX + 4, vpX + vpW - centerWinW - 4)
+  )
+  centerY = clamp(
+    centerY + math.floor((tonumber(centerLayout.y) or 0) + 0.5),
+    vpY + 4,
+    math.max(vpY + 4, vpY + vpH - centerWinH - 4)
+  )
+
   drawMirrorWindow(im, utils, flags, views.center, centerX, centerY, dispW, dispH, pad, nil, nil)
 
   -- Left & Right Wing Mirrors with Blind-Spot Warning LEDs (triple mode only)
@@ -855,18 +929,43 @@ local function drawMirrorOverlays(includeSides)
     local leftDist = bs and tonumber(bs.leftDist) or -1
     local rightDist = bs and tonumber(bs.rightDist) or -1
 
-    local sideH = math.min(120, math.floor(104 * scale * sizeMult + 0.5))
-    local sideW = math.floor(sideH * 2.0 + 0.5)
-    local sideWinW = sideW + pad * 2
+    local baseSideH = math.min(120, math.floor(104 * scale * sizeMult + 0.5))
     local marginX = math.floor(18 * scale + 0.5)
 
-    local leftX = vpX + marginX
-    local leftY = vpY + math.floor(14 * scale + 0.5)
-    drawMirrorWindow(im, utils, flags, views.left, leftX, leftY, sideW, sideH, pad, "left", leftDist)
+    local leftLayout = layout.left or { x = 0, y = 0, scale = 1.0 }
+    local leftH = math.max(40, math.floor(baseSideH * (tonumber(leftLayout.scale) or 1.0) + 0.5))
+    local leftW = math.floor(leftH * 2.0 + 0.5)
+    local leftWinW = leftW + pad * 2
+    local leftWinH = leftH + pad * 2
+    local leftX = clamp(
+      vpX + marginX + math.floor((tonumber(leftLayout.x) or 0) + 0.5),
+      vpX + 4,
+      math.max(vpX + 4, vpX + vpW - leftWinW - 4)
+    )
+    local leftY = clamp(
+      vpY + math.floor(14 * scale + 0.5) + math.floor((tonumber(leftLayout.y) or 0) + 0.5),
+      vpY + 4,
+      math.max(vpY + 4, vpY + vpH - leftWinH - 4)
+    )
+    drawMirrorWindow(im, utils, flags, views.left, leftX, leftY, leftW, leftH, pad, "left", leftDist)
 
     -- Right Wing positioned cleanly below NoHesiTelemetry regardless of uiUpscaling
-    local rightX = vpX + vpW - sideWinW - marginX
-    drawMirrorWindow(im, utils, flags, views.right, rightX, rightY, sideW, sideH, pad, "right", rightDist)
+    local rightLayout = layout.right or { x = 0, y = 0, scale = 1.0 }
+    local rightH = math.max(40, math.floor(baseSideH * (tonumber(rightLayout.scale) or 1.0) + 0.5))
+    local rightW = math.floor(rightH * 2.0 + 0.5)
+    local rightWinW = rightW + pad * 2
+    local rightWinH = rightH + pad * 2
+    local rightX = clamp(
+      vpX + vpW - rightWinW - marginX + math.floor((tonumber(rightLayout.x) or 0) + 0.5),
+      vpX + 4,
+      math.max(vpX + 4, vpX + vpW - rightWinW - 4)
+    )
+    local rightPosY = clamp(
+      rightY + math.floor((tonumber(rightLayout.y) or 0) + 0.5),
+      vpY + 4,
+      math.max(vpY + 4, vpY + vpH - rightWinH - 4)
+    )
+    drawMirrorWindow(im, utils, flags, views.right, rightX, rightPosY, rightW, rightH, pad, "right", rightDist)
   end
 end
 
@@ -883,6 +982,7 @@ function M.getState()
     size = cfg.size,
     fov = cfg.fov,
     position = cfg.position,
+    layout = cloneLayout(cfg.layout),
     width = preset.w,
     height = preset.h,
     active = isAnyViewActive(),
@@ -979,6 +1079,31 @@ function M.setPosition(p)
   return cfg.position
 end
 
+function M.setMirrorLayout(slot, x, y, scale)
+  local clean = tostring(slot or ""):lower()
+  if not LAYOUT_BOUNDS[clean] then
+    logWarn("Invalid mirror layout slot: " .. tostring(slot))
+    return { ok = false, error = "invalid_slot", layout = cloneLayout(cfg.layout) }
+  end
+  if type(cfg.layout) ~= "table" then
+    cfg.layout = makeDefaultLayout()
+  end
+  local cur = cfg.layout[clean] or { x = 0, y = 0, scale = 1.0 }
+  cfg.layout[clean] = sanitizeSlotLayout(clean, {
+    x = (x ~= nil) and x or cur.x,
+    y = (y ~= nil) and y or cur.y,
+    scale = (scale ~= nil) and scale or cur.scale,
+  }, cur)
+  persistSettings()
+  return { ok = true, layout = cloneLayout(cfg.layout) }
+end
+
+function M.resetMirrorLayout()
+  cfg.layout = makeDefaultLayout()
+  persistSettings()
+  return { ok = true, layout = cloneLayout(cfg.layout) }
+end
+
 function M.toggle()
   return M.setEnabled(not cfg.enabled)
 end
@@ -1062,6 +1187,7 @@ function M.onSerialize()
     size = cfg.size,
     fov = cfg.fov,
     position = cfg.position,
+    layout = cloneLayout(cfg.layout),
   }
 end
 

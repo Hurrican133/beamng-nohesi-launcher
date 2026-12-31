@@ -451,6 +451,7 @@ local C = {
     ["beammp-login"] = "menu.beammp.login",
     ["beammp-direct"] = "menu.beammp.direct",
   },
+  HUB_ROUTE = "nohesiOS",
   MAP_ROUTE = "nohesiBigMap",
   MAP_GRID_CELL_M = 100.0,
   MAP_ENTITIES_INTERVAL = 0.25,
@@ -473,6 +474,8 @@ local S = {
   allowVanillaOptions = false,
   allowVanillaBigMap = false,
   wrappedBigMap = nil,
+  pendingHubTab = nil,
+  activeHubTab = "map",
   mapGeometryCache = nil,
   mapEdgeGrid = nil,
   mapEntitiesAccum = 0,
@@ -1230,6 +1233,17 @@ function M.closeHub()
   S.useVanillaMenu = true
   S.pendingRedirectToMain = false
   return (navigateRoute("menu", {}))
+end
+
+function M.consumePendingHubTab()
+  local tab = S.pendingHubTab
+  S.pendingHubTab = nil
+  return tab
+end
+
+function M.setActiveHubTab(tab)
+  S.activeHubTab = tostring(tab or "")
+  return { ok = true }
 end
 
 function M.shouldAutoOpenNoHesiMain()
@@ -3840,7 +3854,7 @@ function MapSys.wrapBigMapMode()
 
     if S.vueRoutesReady and isInMission() then
       local route = getCurrentRouteName()
-      if route == "play" or route == "nohesiOS" or route == "pause" or route == C.MAP_ROUTE then
+      if route == "play" or route == C.HUB_ROUTE or route == "pause" or route == C.MAP_ROUTE then
         return M.toggleMap()
       end
     end
@@ -4493,7 +4507,15 @@ function M.openMap()
   S.allowVanillaOptions = false
   clearPendingPlayNav()
   S.mapEntitiesAccum = 0
-  return (navigateRoute(C.MAP_ROUTE, {}))
+  S.pendingHubTab = "map"
+  S.activeHubTab = "map"
+  if getCurrentRouteName() == C.HUB_ROUTE then
+    if type(guihooks) == "table" and type(guihooks.trigger) == "function" then
+      pcall(guihooks.trigger, "NoHesiSetTab", { tab = "map" })
+    end
+    return true
+  end
+  return (navigateRoute(C.HUB_ROUTE, {}))
 end
 
 function M.closeMap()
@@ -4501,8 +4523,12 @@ function M.closeMap()
     return false
   end
   S.mapEntitiesAccum = 0
-  if getCurrentRouteName() == C.MAP_ROUTE then
+  local curRoute = getCurrentRouteName()
+  if curRoute == C.MAP_ROUTE then
     return (navigateRoute("play", {}))
+  end
+  if curRoute == C.HUB_ROUTE and S.activeHubTab == "map" then
+    return M.closeHub()
   end
   return true
 end
@@ -4511,8 +4537,12 @@ function M.toggleMap()
   if not isInMission() then
     return false
   end
-  if getCurrentRouteName() == C.MAP_ROUTE then
+  local curRoute = getCurrentRouteName()
+  if curRoute == C.MAP_ROUTE then
     return M.closeMap()
+  end
+  if curRoute == C.HUB_ROUTE and S.activeHubTab == "map" then
+    return M.closeHub()
   end
   return M.openMap()
 end
@@ -5176,8 +5206,9 @@ function M.onUpdate(dtReal)
     MapSys.wrapBigMapMode()
   end
 
-  -- 0c. 4 Hz Interactive Vector Map live entities push (STRICTLY gated on nohesiBigMap route: zero overhead while driving!)
-  if S.vueRoutesReady and isInMission() and getCurrentRouteName() == C.MAP_ROUTE then
+  -- 0c. 4 Hz Interactive Vector Map live entities push (STRICTLY gated on map route or Hub map tab: zero overhead while driving!)
+  local curRoute = (S.vueRoutesReady and isInMission()) and getCurrentRouteName() or ""
+  if (curRoute == C.MAP_ROUTE) or (curRoute == C.HUB_ROUTE and S.activeHubTab == "map") then
     S.mapEntitiesAccum = S.mapEntitiesAccum + dt
     if S.mapEntitiesAccum >= C.MAP_ENTITIES_INTERVAL then
       S.mapEntitiesAccum = 0

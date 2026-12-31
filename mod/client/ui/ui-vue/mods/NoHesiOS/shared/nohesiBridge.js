@@ -149,6 +149,8 @@ export const nohesiOs = {
   openVanillaPause: () => callNoHesiOs("openVanillaPause"),
   openHub: () => callNoHesiOs("openHub"),
   closeHub: () => callNoHesiOs("closeHub"),
+  consumePendingHubTab: () => callNoHesiOs("consumePendingHubTab"),
+  setActiveHubTab: tab => callNoHesiOs("setActiveHubTab", String(tab || "")),
   openOptions: () => callNoHesiOs("openOptions"),
   closeOptions: () => callNoHesiOs("closeOptions"),
   openVanillaOptions: () => callNoHesiOs("openVanillaOptions"),
@@ -259,6 +261,9 @@ export const nohesiMirror = {
   setSize: size => callNoHesiMirror("setSize", String(size || "normal")),
   setFov: fov => callNoHesiMirror("setFov", Number(fov) || 80),
   setPosition: position => callNoHesiMirror("setPosition", String(position || "top_center")),
+  setMirrorLayout: (slot, x, y, scale) =>
+    callNoHesiMirror("setMirrorLayout", String(slot || "center"), Number(x) || 0, Number(y) || 0, Number(scale) || 1),
+  resetMirrorLayout: () => callNoHesiMirror("resetMirrorLayout"),
   toggle: () => callNoHesiMirror("toggle"),
 }
 
