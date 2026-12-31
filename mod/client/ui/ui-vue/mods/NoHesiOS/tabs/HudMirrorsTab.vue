@@ -440,6 +440,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue"
 import { nohesiMirror, nohesiOs } from "../shared/nohesiBridge.js"
+import { registerTabNavHandler } from "../shared/useGamepadNav.js"
 
 const props = defineProps({
   nohesi: { type: Object, required: true },
@@ -1000,11 +1001,31 @@ async function applyNoHesiLayout() {
   }
 }
 
+let unregisterHudNav = null
+
+function handleHudGamepadNav(evt) {
+  if (!evt) return false
+  if (evt.action === "action_x") {
+    resetSelectedElement()
+    return true
+  }
+  if (evt.action === "action_y") {
+    applyNoHesiLayout()
+    return true
+  }
+  return false
+}
+
 onMounted(() => {
   nohesiMirror.getState().then(applyMirrorState).catch(() => {})
+  unregisterHudNav = registerTabNavHandler("hud", handleHudGamepadNav)
 })
 
 onUnmounted(() => {
+  if (typeof unregisterHudNav === "function") {
+    unregisterHudNav()
+    unregisterHudNav = null
+  }
   clearAllMirrorTimers()
   draggingWidget.value = ""
   dragPointerId = null

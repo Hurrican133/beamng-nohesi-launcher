@@ -544,6 +544,24 @@
       </section>
     </Transition>
 
+    <!-- Subtle Gamepad / Wheel Hint Pill -->
+    <Transition name="nh-fade">
+      <div
+        v-if="inputMode !== 'keyboard'"
+        class="nh-gp-hint-pill"
+        :class="{ 'is-pan-mode': mapPanMode }"
+        role="status"
+      >
+        <span class="nh-gp-hint-dot" aria-hidden="true" />
+        <template v-if="mapPanMode">
+          <span>MODO MAPA · D-Pad Mover · ✕ Teleportar · △ Centrar · □ Lista · L2/R2 Zoom</span>
+        </template>
+        <template v-else>
+          <span>△ Centrar · □ Modo Mapa · L2/R2 Zoom</span>
+        </template>
+      </div>
+    </Transition>
+
     <!-- Bottom-Right Navigation Controls -->
     <div class="nh-map-controls">
       <Transition name="nh-fade">
@@ -615,6 +633,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from "vue"
 import { useBridge } from "@/bridge"
 import { nohesiMain, nohesiMap, nohesiOs, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
+import { inputMode, registerTabNavHandler } from "../shared/useGamepadNav.js"
 
 const props = defineProps({
   embedded: { type: Boolean, default: false },
@@ -640,6 +659,7 @@ const searchQuery = ref("")
 const actionBusy = ref(false)
 const isDragging = ref(false)
 const isHoveringMarker = ref(false)
+const mapPanMode = ref(false)
 
 const layers = reactive({
   spawns: true,
@@ -781,6 +801,8 @@ let pointerWorldX = 0
 let pointerWorldY = 0
 let hoveredKey = "" // e.g. "spawn:tatsumi"
 let selectedKey = "" // mirror of selectedItem for zero-overhead canvas lookup
+let liveMapPanMode = false
+let unregisterMapNav = null
 
 // Label collision scratch buffer (flat [x0, y0, x1, y1, ...])
 const placedBoxes = []
@@ -1312,6 +1334,114 @@ function focusWorldPoint(wx, wy, desiredZoom = null) {
 function stepZoom(factor) {
   userInteracted = true
   targetZoom = clamp(targetZoom * factor, minZoom, maxZoom)
+}
+
+function setMapPanMode(enabled) {
+  const next = Boolean(enabled)
+  mapPanMode.value = next
+  liveMapPanMode = next
+}
+
+function findNearestSpawnToCenter(maxScreenRadiusPx = 75) {
+  if (!liveSpawns.length) return null
+  const cx = viewW * 0.5
+  const cy = viewH * 0.5
+  let best = null
+  let bestDistSq = maxScreenRadiusPx * maxScreenRadiusPx
+  for (let i = 0; i < liveSpawns.length; i++) {
+    const sp = liveSpawns[i]
+    const dx = worldToScreenX(sp.x) - cx
+    const dy = worldToScreenY(sp.y) - cy
+    const dSq = dx * dx + dy * dy
+    if (dSq <= bestDistSq) {
+      bestDistSq = dSq
+      best = sp
+    }
+  }
+  return best
+}
+
+function handleMapGamepadNav(evt) {
+  if (!evt || isUnmounted) return false
+  const action = evt.action
+  const alt = evt.alt
+
+  // L2/R2 or dedicated zoom actions work in both sidebar mode and map pan mode
+  if (action === "zoom_in" || alt === "zoom_in") {
+    stepZoom(evt.repeatCount > 0 ? 1.18 : 1.28)
+    return true
+  }
+  if (action === "zoom_out" || alt === "zoom_out") {
+    stepZoom(1 / (evt.repeatCount > 0 ? 1.18 : 1.28))
+    return true
+  }
+
+  // △ -> Center map on player
+  if (action === "action_y") {
+    centerOnPlayer(false)
+    return true
+  }
+
+  // □ -> Toggle between sidebar focus mode and map pan mode
+  if (action === "action_x") {
+    setMapPanMode(!mapPanMode.value)
+    showToast(
+      mapPanMode.value
+        ? "Modo Mapa: D-Pad move, ✕ teleporta"
+        : "Modo Lista: navegação por botões",
+      "info",
+    )
+    return true
+  }
+
+  // In map pan mode, D-Pad smoothly pans the canvas and ✕ teleports to nearest spawn / selected point
+  if (mapPanMode.value) {
+    if (action === "up" || action === "down" || action === "left" || action === "right") {
+      userInteracted = true
+      const panPx = evt.repeatCount > 0 ? 96 : 128
+      const panWorld = panPx / Math.max(0.015, camZoom)
+      if (action === "up") targetY += panWorld
+      else if (action === "down") targetY -= panWorld
+      else if (action === "left") targetX -= panWorld
+      else if (action === "right") targetX += panWorld
+      return true
+    }
+
+    if (action === "confirm") {
+      const sel = selectedDetails.value
+      if (sel) {
+        if (sel.type === "spawn") {
+          executeTeleportToSpawn(sel.raw)
+        } else if (sel.type === "friend") {
+          executeTeleportToFriend(sel.raw)
+        } else {
+          executeTeleportToWorldPos(sel.x, sel.y, sel.z, sel.title)
+        }
+        return true
+      }
+
+      const nearSpawn = findNearestSpawnToCenter(75)
+      if (nearSpawn) {
+        executeTeleportToSpawn(nearSpawn)
+        return true
+      }
+
+      executeTeleportToWorldPos(
+        camX,
+        camY,
+        livePlayer.valid ? livePlayer.z : null,
+        "Ponto do Mapa",
+      )
+      return true
+    }
+
+    if (action === "back") {
+      setMapPanMode(false)
+      return true
+    }
+  }
+
+  return false
 }
 
 // ============================================================================
@@ -2907,6 +3037,30 @@ function drawCanvasTelemetryHud(c) {
   c.textAlign = "center"
   c.textBaseline = "middle"
   c.fillText("N", nx, ny + 4.5)
+  // Subtle center crosshair reticle when in Gamepad/Wheel Map Pan Mode
+  if (liveMapPanMode) {
+    const cx = viewW * 0.5
+    const cy = viewH * 0.5
+    c.beginPath()
+    c.arc(cx, cy, 11, 0, Math.PI * 2)
+    c.strokeStyle = "rgba(225, 29, 72, 0.85)"
+    c.lineWidth = 1.6
+    c.stroke()
+
+    c.beginPath()
+    c.moveTo(cx - 17, cy)
+    c.lineTo(cx - 6, cy)
+    c.moveTo(cx + 6, cy)
+    c.lineTo(cx + 17, cy)
+    c.moveTo(cx, cy - 17)
+    c.lineTo(cx, cy - 6)
+    c.moveTo(cx, cy + 6)
+    c.lineTo(cx, cy + 17)
+    c.strokeStyle = "#FFFFFF"
+    c.lineWidth = 1.4
+    c.stroke()
+  }
+
   c.restore()
 }
 
@@ -3111,6 +3265,7 @@ onMounted(() => {
 
   events?.on?.("NoHesiMapEntities", onMapEntities)
   events?.on?.("NavigationGroundMarkersUpdate", onGroundMarkersUpdate)
+  unregisterMapNav = registerTabNavHandler("map", handleMapGamepadNav)
 
   lastFrameTs = 0
   rafId = requestAnimationFrame(renderFrame)
@@ -3121,6 +3276,11 @@ onMounted(() => {
 onUnmounted(() => {
   isUnmounted = true
   setCEFTyping(false)
+  setMapPanMode(false)
+  if (typeof unregisterMapNav === "function") {
+    unregisterMapNav()
+    unregisterMapNav = null
+  }
 
   if (rafId) {
     cancelAnimationFrame(rafId)
@@ -4074,6 +4234,42 @@ onUnmounted(() => {
   color: #ffffff;
   border-color: rgba(255, 255, 255, 0.28);
   background: rgba(255, 255, 255, 0.06);
+}
+
+/* Subtle Gamepad / Wheel Hint Pill */
+.nh-gp-hint-pill {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  transform: translate3d(-50%, 0, 0);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(11, 14, 19, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 8;
+}
+
+.nh-gp-hint-pill.is-pan-mode {
+  border-color: rgba(225, 29, 72, 0.72);
+  background: rgba(24, 11, 16, 0.95);
+  color: #f8fafc;
+}
+
+.nh-gp-hint-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #e11d48;
+  flex-shrink: 0;
 }
 
 /* Bottom-Right Map Controls */

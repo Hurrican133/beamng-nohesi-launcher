@@ -515,6 +515,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from "vue"
 import { useBridge } from "@/bridge"
 import { nohesiOs, toLuaArray } from "../shared/nohesiBridge.js"
+import { setGamepadRebinding } from "../shared/useGamepadNav.js"
 
 const emit = defineEmits(["status", "open-vanilla"])
 
@@ -698,12 +699,14 @@ async function refreshAll() {
 function startCapture(act) {
   captureBaselines.clear()
   capturingAction.value = act
+  setGamepadRebinding(true)
   emit("status", { msg: `Prime a tecla/botão ou move o eixo para "${act.label}"...`, kind: "info" })
 }
 
 function cancelCapture() {
   capturingAction.value = null
   captureBaselines.clear()
+  setGamepadRebinding(false)
 }
 
 async function commitCapture(devName, control) {
@@ -931,6 +934,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   cancelCapture()
+  setGamepadRebinding(false)
   if (resetTimer) clearTimeout(resetTimer)
   events?.off?.("RawInputChanged", onRawInputChanged)
   nohesiOs.setRawInputForwarding(false).catch(() => {})

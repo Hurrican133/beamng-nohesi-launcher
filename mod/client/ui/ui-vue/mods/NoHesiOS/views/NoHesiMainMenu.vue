@@ -1,5 +1,5 @@
 <template>
-  <div class="nh-main-root" @click="closeSpawnMenu">
+  <div ref="rootRef" class="nh-main-root" @click="closeSpawnMenu">
     <!-- Static Full-Bleed Motorsport Backdrop -->
     <div class="nh-bg-layer" aria-hidden="true">
       <img
@@ -118,6 +118,12 @@
           </button>
 
           <p class="nh-rail-hint">ESC / F9 · NoHesi OS em jogo</p>
+
+          <div v-if="inputMode !== 'keyboard'" class="nh-gp-prompt-bar" aria-label="Atalhos de comando ou volante">
+            <span class="nh-gp-chip"><kbd>D-Pad</kbd> Navegar</span>
+            <span class="nh-gp-chip"><kbd>✕</kbd> Selecionar</span>
+            <span class="nh-gp-chip"><kbd>○</kbd> Voltar</span>
+          </div>
         </div>
       </aside>
 
@@ -538,6 +544,7 @@
 import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from "vue"
 import { useBridge } from "@/bridge"
 import { nohesiOs, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
+import { inputMode, useGamepadNav } from "../shared/useGamepadNav.js"
 
 const BG_MAIN_URL = "/ui/ui-vue/mods/NoHesiOS/assets/bg-main.jpg"
 const FALLBACK_IMG = "/ui/images/appDefault.png"
@@ -557,9 +564,33 @@ const STARTER_CARS = [
 const mainBg = inject("mainBackground", null)
 
 // Navigation & backdrop state
+const rootRef = ref(null)
+const isMainMenuOpen = ref(true)
 const bgImageVisible = ref(true)
 const activeSection = ref("solo")
 let userSwitchedSection = false
+
+useGamepadNav({
+  rootRef,
+  isOpenRef: isMainMenuOpen,
+  onBack: () => {
+    if (spawnMenuOpen.value) {
+      spawnMenuOpen.value = false
+      return
+    }
+    if (showAllMaps.value) {
+      closeMapPicker()
+      return
+    }
+    if (confirmQuit.value) {
+      confirmQuit.value = false
+      if (quitResetTimer) {
+        clearTimeout(quitResetTimer)
+        quitResetTimer = null
+      }
+    }
+  },
+})
 
 // Sliding crimson left indicator pill state
 const NAV_PILL_HEIGHT = 24
@@ -1837,6 +1868,43 @@ onUnmounted(() => {
   font-size: 11px;
   letter-spacing: 0.06em;
   color: #64748b;
+}
+
+.nh-gp-prompt-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  background-color: rgba(15, 19, 27, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.nh-gp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+
+.nh-gp-chip kbd {
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background-color: #19202e;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #f4f6f8;
+}
+
+.nh-main-root :deep(.nh-gp-focus) {
+  outline: 2px solid #e11d48;
+  outline-offset: 2px;
 }
 
 /* Right Focused Stage */

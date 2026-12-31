@@ -1219,6 +1219,14 @@ function M.toggleHub()
   end
 end
 
+function M.toggleNoHesiOSFromGamepad()
+  return M.toggleHub()
+end
+
+function M.openMapFromGamepad()
+  return M.openMap()
+end
+
 function M.openHub()
   if isInMission() then
     return (navigateRoute("nohesiOS", {}))
@@ -3169,6 +3177,15 @@ local CURATED_CONTROL_ACTIONS = {
 
 function M.setRawInputForwarding(enabled)
   local flag = enabled == true
+  if not flag and type(extensions) == "table" then
+    local gp = rawget(extensions, "nohesi_gamepad_nav")
+    if type(gp) == "table" and type(gp.shouldKeepRawInputForwarding) == "function" then
+      local okKeep, keep = pcall(gp.shouldKeepRawInputForwarding)
+      if okKeep and keep == true then
+        flag = true
+      end
+    end
+  end
   if type(WinInput) == "table" and type(WinInput.setForwardRawEvents) == "function" then
     pcall(WinInput.setForwardRawEvents, flag)
     return { ok = true, enabled = flag }
@@ -5062,6 +5079,12 @@ function M.onAfterRouteChange(entry)
     S.pendingRedirectToMain = false
     S.redirectRetries = 0
     S.redirectDelay = 0
+    if type(extensions) == "table" then
+      local gp = rawget(extensions, "nohesi_gamepad_nav")
+      if type(gp) == "table" and type(gp.setUiState) == "function" then
+        pcall(gp.setUiState, true, false)
+      end
+    end
     return
   end
 
@@ -5073,6 +5096,13 @@ function M.onAfterRouteChange(entry)
     end
     if toName ~= "pause" then
       clearPendingPlayNav()
+    end
+    if type(extensions) == "table" then
+      local gp = rawget(extensions, "nohesi_gamepad_nav")
+      if type(gp) == "table" and type(gp.setUiState) == "function" then
+        local uiOpen = (toName == "nohesiOS" or toName == C.MAP_ROUTE)
+        pcall(gp.setUiState, uiOpen, false)
+      end
     end
   end
 
@@ -5351,6 +5381,9 @@ function M.onExtensionLoaded()
     end
   end
   MapSys.wrapBigMapMode()
+  if type(extensions) == "table" and rawget(extensions, "nohesi_gamepad_nav") == nil and type(extensions.load) == "function" then
+    pcall(extensions.load, "nohesi_gamepad_nav")
+  end
   logInfo("NoHesi OS v4.3.0 GE Lua backend loaded.")
   if type(guihooks) == "table" and type(guihooks.trigger) == "function" then
     pcall(guihooks.trigger, "NoHesiOsReady", {

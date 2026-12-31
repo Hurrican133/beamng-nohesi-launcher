@@ -140,6 +140,10 @@ export function callNoHesiBarriers(method, ...args) {
   return callLuaExtension("nohesi_barriers", method, args, DEFAULT_TIMEOUT_MS)
 }
 
+export function callNoHesiGamepadNav(method, ...args) {
+  return callLuaExtension("nohesi_gamepad_nav", method, args, DEFAULT_TIMEOUT_MS)
+}
+
 export const nohesiOs = {
   onVueRoutesRegistered: () => callNoHesiOs("onVueRoutesRegistered"),
   onVueRoutesUnregistered: () => callNoHesiOs("onVueRoutesUnregistered"),
@@ -292,4 +296,9 @@ export const nohesiMap = {
   setGpsTarget: (x, y, hintZ) =>
     callNoHesiOs("setGpsTarget", Number(x), Number(y), hintZ != null ? Number(hintZ) : null),
   clearGpsTarget: () => callNoHesiOs("clearGpsTarget"),
+}
+
+export const nohesiGamepadNav = {
+  setUiState: (isOpen, isRebinding = false) =>
+    callNoHesiGamepadNav("setUiState", Boolean(isOpen), Boolean(isRebinding)),
 }

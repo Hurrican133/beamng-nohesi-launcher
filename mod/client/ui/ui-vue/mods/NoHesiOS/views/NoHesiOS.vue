@@ -1,6 +1,6 @@
 <template>
   <div class="nh-scrim" @click.self="closeHub">
-    <div class="nh-shell" role="dialog" aria-label="NoHesi OS">
+    <div ref="shellRef" class="nh-shell" role="dialog" aria-label="NoHesi OS">
       <!-- Minimalist Header (56px) -->
       <header class="nh-header">
         <div class="nh-header-left">
@@ -11,12 +11,18 @@
 
           <span class="nh-header-sep" aria-hidden="true" />
 
+          <span v-if="inputMode !== 'keyboard'" class="nh-gp-bumper" aria-hidden="true">
+            {{ inputMode === "g29" ? "L1/Patilha" : "L1" }}
+          </span>
+
           <nav ref="tabsNavRef" class="nh-tabs" aria-label="Navegação NoHesi OS">
             <button
               v-for="tab in TABS"
               :key="tab.id"
               :ref="el => setTabBtnRef(tab.id, el)"
               type="button"
+              role="tab"
+              :aria-selected="activeTab === tab.id"
               class="nh-tab-btn"
               :class="{ 'is-active': activeTab === tab.id }"
               @click="selectTab(tab.id)"
@@ -30,12 +36,16 @@
               aria-hidden="true"
             />
           </nav>
+
+          <span v-if="inputMode !== 'keyboard'" class="nh-gp-bumper" aria-hidden="true">
+            {{ inputMode === "g29" ? "R1/Patilha" : "R1" }}
+          </span>
         </div>
 
         <div class="nh-header-right">
           <button type="button" class="nh-resume-btn" @click="closeHub">
             <span>Retomar</span>
-            <kbd>ESC</kbd>
+            <kbd>{{ inputMode === "keyboard" ? "ESC" : "○" }}</kbd>
           </button>
         </div>
       </header>
@@ -131,6 +141,23 @@
         </div>
       </footer>
 
+      <!-- Auto-detected DualSense / G29 Prompt Bar -->
+      <div v-if="inputMode !== 'keyboard'" class="nh-gp-bar" aria-hidden="true">
+        <span class="nh-gp-device">
+          <span class="nh-gp-device-dot" />
+          {{ inputMode === "g29" ? "Logitech G29" : "DualSense" }}
+        </span>
+        <div class="nh-gp-hints">
+          <span><kbd>D-Pad</kbd> Navegar</span>
+          <span class="nh-dot-sep">·</span>
+          <span><kbd>✕</kbd> Confirmar</span>
+          <span class="nh-dot-sep">·</span>
+          <span><kbd>○</kbd> Voltar</span>
+          <span class="nh-dot-sep">·</span>
+          <span><kbd>{{ inputMode === "g29" ? "L1/R1 · Patilhas" : "L1/R1" }}</kbd> Abas</span>
+        </div>
+      </div>
+
       <!-- Subtle Action Toast -->
       <Transition name="nh-toast-pop">
         <div v-if="toast.visible" class="nh-toast" :class="'toast-' + toast.kind" role="status">
@@ -145,6 +172,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from "vue"
 import { useBridge } from "@/bridge"
 import { nohesiOs, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
+import { inputMode, useGamepadNav } from "../shared/useGamepadNav.js"
 import NoHesiMap from "./NoHesiMap.vue"
 import GarageTab from "../tabs/GarageTab.vue"
 import WorldTab from "../tabs/WorldTab.vue"
@@ -178,6 +206,8 @@ const PRESET_LABELS = {
 }
 
 const activeTab = ref("map")
+const shellRef = ref(null)
+const isHubOpen = ref(true)
 const garageTabRef = ref(null)
 const tabsNavRef = ref(null)
 const tabBtnRefs = new Map()
@@ -494,6 +524,33 @@ function selectTab(tabId) {
   }
 }
 
+function stepTab(delta) {
+  const idx = TABS.findIndex(t => t.id === activeTab.value)
+  const baseIdx = idx >= 0 ? idx : 0
+  const nextIdx = (baseIdx + delta + TABS.length) % TABS.length
+  selectTab(TABS[nextIdx].id)
+}
+
+function handleGamepadBack() {
+  if (activeTab.value === "garage" && garageTabRef.value?.handleBackspace?.()) {
+    return
+  }
+  closeHub()
+}
+
+function handleToggleMap() {
+  selectTab("map")
+}
+
+useGamepadNav({
+  rootRef: shellRef,
+  activeTabRef: activeTab,
+  isOpenRef: isHubOpen,
+  onTabStep: stepTab,
+  onBack: handleGamepadBack,
+  onToggleMap: handleToggleMap,
+})
+
 function onSetTab(data) {
   const tabId = typeof data === "string" ? data : data?.tab
   if (tabId && VALID_TAB_IDS.has(tabId)) {
@@ -522,6 +579,7 @@ async function syncInitialHubTab() {
 async function closeHub() {
   if (closingHub) return
   closingHub = true
+  isHubOpen.value = false
   setCEFTyping(false)
   try {
     await nohesiOs.closeHub()
@@ -1036,5 +1094,77 @@ onUnmounted(() => {
 
 .nh-toast.toast-error {
   border-left-color: #e11d48;
+}
+
+.nh-gp-bumper {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.08);
+  color: #e2e8f0;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nh-gp-bar {
+  height: 28px;
+  flex-shrink: 0;
+  background: #07090c;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  padding: 0 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.nh-gp-device {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  color: #f4f6f8;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+
+.nh-gp-device-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #e11d48;
+}
+
+.nh-gp-hints {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.nh-gp-hints kbd {
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.07);
+  color: #f4f6f8;
+  margin-right: 3px;
+}
+
+.nh-shell :deep(.nh-gp-focus) {
+  outline: 2px solid #e11d48;
+  outline-offset: 2px;
+  border-color: rgba(255, 255, 255, 0.72) !important;
 }
 </style>
