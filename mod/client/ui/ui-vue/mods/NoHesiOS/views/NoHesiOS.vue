@@ -630,6 +630,25 @@ onUnmounted(() => {
   box-sizing: border-box;
 }
 
+.nh-scrim :deep(*::-webkit-scrollbar) {
+  width: 5px;
+  height: 5px;
+}
+
+.nh-scrim :deep(*::-webkit-scrollbar-track) {
+  background: rgba(255, 255, 255, 0.03);
+  border-radius: 999px;
+}
+
+.nh-scrim :deep(*::-webkit-scrollbar-thumb) {
+  background: rgba(148, 163, 184, 0.28);
+  border-radius: 999px;
+}
+
+.nh-scrim :deep(*::-webkit-scrollbar-thumb:hover) {
+  background: rgba(225, 29, 72, 0.65);
+}
+
 .nh-shell {
   position: relative;
   width: min(1180px, 93vw);

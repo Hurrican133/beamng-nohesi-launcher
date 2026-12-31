@@ -2,7 +2,7 @@
   <div
     class="nhp-root"
     :class="{ 'is-paused': !state.active, 'has-drawer': !!ui.drawer }"
-    :style="{ '--nh-hud-scale': hudScale }"
+    :style="{ '--nh-hud-scale': hudLayout.scale, '--nh-hud-x': hudLayout.x + 'px', '--nh-hud-y': hudLayout.y + 'px' }"
   >
     <!-- Frameless Floating Assetto Corsa NoHesi Telemetry Stage -->
     <div class="nhp-stage">
@@ -392,36 +392,70 @@ const radarRightRef = ref(null)
 
 const SFX_STORAGE_KEY = "nohesi_hud_sfx"
 const HUD_SCALE_STORAGE_KEY = "nohesi_hud_scale"
+const HUD_LAYOUT_STORAGE_KEY = "nohesi_hud_layout_v1"
 const HUD_SCALE_MIN = 0.85
-const HUD_SCALE_MAX = 1.20
+const HUD_SCALE_MAX = 1.25
+const HUD_SAFE_X_MIN = -140
+const HUD_SAFE_X_MAX = 140
+const HUD_SAFE_Y_MIN = -24
+const HUD_SAFE_Y_MAX = 96
 const SFX_MASTER_GAIN = 0.22
 let audioCtx = null
 
 function parseHudScale(raw) {
-  const n = Number(raw)
+  const v = (raw && typeof raw === "object") ? raw.scale : raw
+  const n = Number(v)
   if (!Number.isFinite(n)) return 1.0
   return clamp(n, HUD_SCALE_MIN, HUD_SCALE_MAX)
 }
 
-function readHudScale() {
+function readHudLayout() {
+  let fallbackScale = 1.0
   try {
-    const saved = window.localStorage?.getItem(HUD_SCALE_STORAGE_KEY)
-    if (saved === null || saved === undefined || saved === "") return 1.0
-    return parseHudScale(saved)
+    const savedScale = window.localStorage?.getItem(HUD_SCALE_STORAGE_KEY)
+    if (savedScale !== null && savedScale !== undefined && savedScale !== "") {
+      fallbackScale = parseHudScale(savedScale)
+    }
+    const raw = window.localStorage?.getItem(HUD_LAYOUT_STORAGE_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      const w = parsed && typeof parsed === "object" ? parsed.score : null
+      if (w && typeof w === "object") {
+        return {
+          scale: parseHudScale(w.scale ?? fallbackScale),
+          x: clamp(Math.round(Number(w.x) || 0), HUD_SAFE_X_MIN, HUD_SAFE_X_MAX),
+          y: clamp(Math.round(Number(w.y) || 0), HUD_SAFE_Y_MIN, HUD_SAFE_Y_MAX),
+        }
+      }
+    }
   } catch (_) {
-    return 1.0
+    // ignore storage errors
   }
+  return { scale: fallbackScale, x: 0, y: 0 }
 }
 
-const hudScale = ref(readHudScale())
+const hudLayout = ref(readHudLayout())
+
+function onHudLayoutEvent(ev) {
+  const w = ev?.detail?.score
+  if (w && typeof w === "object") {
+    hudLayout.value = {
+      scale: parseHudScale(w.scale),
+      x: clamp(Math.round(Number(w.x) || 0), HUD_SAFE_X_MIN, HUD_SAFE_X_MAX),
+      y: clamp(Math.round(Number(w.y) || 0), HUD_SAFE_Y_MIN, HUD_SAFE_Y_MAX),
+    }
+    return
+  }
+  hudLayout.value = readHudLayout()
+}
 
 function onHudScaleEvent(ev) {
-  hudScale.value = parseHudScale(ev?.detail)
+  hudLayout.value = { ...hudLayout.value, scale: parseHudScale(ev?.detail) }
 }
 
 function onHudScaleStorage(ev) {
-  if (ev && ev.key && ev.key !== HUD_SCALE_STORAGE_KEY) return
-  hudScale.value = readHudScale()
+  if (ev && ev.key && ev.key !== HUD_SCALE_STORAGE_KEY && ev.key !== HUD_LAYOUT_STORAGE_KEY) return
+  hudLayout.value = readHudLayout()
 }
 
 function loadSfxPref() {
@@ -1374,9 +1408,10 @@ function onNoHesiUpdate(data) {
 }
 
 onMounted(() => {
-  hudScale.value = readHudScale()
+  hudLayout.value = readHudLayout()
   events.on("NoHesiUpdate", onNoHesiUpdate)
   window.addEventListener("click", onOutsideClick)
+  window.addEventListener("nohesi-hud-layout", onHudLayoutEvent)
   window.addEventListener("nohesi-hud-scale", onHudScaleEvent)
   window.addEventListener("storage", onHudScaleStorage)
   lastFrameTs = 0
@@ -1389,6 +1424,7 @@ onMounted(() => {
 onUnmounted(() => {
   events.off("NoHesiUpdate", onNoHesiUpdate)
   window.removeEventListener("click", onOutsideClick)
+  window.removeEventListener("nohesi-hud-layout", onHudLayoutEvent)
   window.removeEventListener("nohesi-hud-scale", onHudScaleEvent)
   window.removeEventListener("storage", onHudScaleStorage)
   hasInitializedMult = false
@@ -1429,7 +1465,7 @@ onUnmounted(() => {
   pointer-events: none;
   overflow: visible;
   transform-origin: top center;
-  transform: scale(var(--nh-hud-scale, 1));
+  transform: translate3d(var(--nh-hud-x, 0px), var(--nh-hud-y, 0px), 0) scale(var(--nh-hud-scale, 1));
 }
 
 /* Frameless Floating Assetto Corsa NoHesi Stage (ZERO dark box container) */

@@ -66,7 +66,12 @@
                 <em class="nh-hint nh-num">(Auto → {{ nohesi.perf.effectiveTrafficCap }})</em>
               </template>
             </span>
-            <div class="nh-seg4">
+            <div class="nh-seg4 nh-seg-sliding">
+              <span
+                class="nh-seg-pill is-4"
+                :style="{ transform: `translate3d(${trafficCapIndex * 100}%, 0, 0)` }"
+                aria-hidden="true"
+              />
               <button
                 v-for="cap in TRAFFIC_CAPS"
                 :key="cap.val"
@@ -455,6 +460,10 @@ const currentAiStyleLabel = computed(() => {
   const found = TRAFFIC_AI_STYLES.find(s => s.id === props.nohesi.trafficAiStyle)
   return found ? found.label : "Fluido C1"
 })
+
+const trafficCapIndex = computed(() =>
+  Math.max(0, TRAFFIC_CAPS.findIndex(c => c.val === props.nohesi.perf.localMaxTraffic)),
+)
 
 const effectiveRoomSync = computed(() => !!props.isMultiplayer && syncWithRoom.value)
 
@@ -908,6 +917,16 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+@keyframes nhCardIn {
+  from { opacity: 0; transform: translate3d(0, 8px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes nhDotPulse {
+  0% { transform: scale(1); opacity: 0.65; }
+  100% { transform: scale(2.4); opacity: 0; }
+}
+
 .nh-panel {
   flex: 1;
   min-height: 0;
@@ -928,8 +947,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  overflow-y: auto;
-  padding-right: 2px;
+  overflow: hidden;
 }
 
 .nh-card {
@@ -940,6 +958,12 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  animation: nhCardIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.nh-col > .nh-card:nth-child(2),
+.nh-col > .nh-adv-card {
+  animation: nhCardIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) 50ms both;
 }
 
 .nh-spawns-card {
@@ -1013,6 +1037,8 @@ onUnmounted(() => {
 }
 
 .nh-preset-btn {
+  position: relative;
+  overflow: hidden;
   text-align: left;
   padding: 9px 11px;
   border-radius: 8px;
@@ -1023,12 +1049,37 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 4px;
   cursor: pointer;
-  transition: border-color 0.14s ease, background-color 0.14s ease;
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.nh-preset-btn::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 2.5px;
+  border-radius: 0 2px 2px 0;
+  background: #e11d48;
+  transform: scaleY(0);
+  opacity: 0;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.15s ease;
 }
 
 .nh-preset-btn:hover {
   border-color: rgba(255, 255, 255, 0.25);
   background: #1a2130;
+  transform: translate3d(0, -1.5px, 0);
+}
+
+.nh-preset-btn:hover::before,
+.nh-preset-btn.is-active::before {
+  transform: scaleY(1);
+  opacity: 1;
+}
+
+.nh-preset-btn:active {
+  transform: scale(0.985);
 }
 
 .nh-preset-btn.is-active {
@@ -1145,6 +1196,7 @@ onUnmounted(() => {
 
 .nh-seg4,
 .nh-seg3 {
+  position: relative;
   display: grid;
   gap: 4px;
   background: #0b0e14;
@@ -1162,7 +1214,21 @@ onUnmounted(() => {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
+.nh-seg-pill.is-4 {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc((100% - 6px) / 4);
+  border-radius: 5px;
+  background: #ffffff;
+  pointer-events: none;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 .nh-seg-btn {
+  position: relative;
+  z-index: 1;
   height: 26px;
   border: none;
   border-radius: 5px;
@@ -1171,11 +1237,21 @@ onUnmounted(() => {
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
-  transition: background-color 0.14s ease, color 0.14s ease;
+  transition: color 0.14s ease, transform 0.1s ease;
 }
 
 .nh-seg-btn:hover {
   color: #ffffff;
+}
+
+.nh-seg-btn:active {
+  transform: scale(0.96);
+}
+
+.nh-seg-sliding .nh-seg-btn.is-active {
+  background: transparent;
+  color: #07090d;
+  font-weight: 700;
 }
 
 .nh-seg-btn.is-active {
@@ -1520,12 +1596,29 @@ onUnmounted(() => {
 .nh-spawn-list {
   flex: 1;
   min-height: 0;
-  max-height: 225px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 5px;
-  padding-right: 2px;
+  padding-right: 4px;
+}
+
+.nh-spawn-list::-webkit-scrollbar {
+  width: 5px;
+}
+
+.nh-spawn-list::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.03);
+  border-radius: 999px;
+}
+
+.nh-spawn-list::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.28);
+  border-radius: 999px;
+}
+
+.nh-spawn-list::-webkit-scrollbar-thumb:hover {
+  background: rgba(225, 29, 72, 0.65);
 }
 
 .nh-spawn-row {
@@ -1538,6 +1631,13 @@ onUnmounted(() => {
   background: #151a24;
   border: 1px solid rgba(255, 255, 255, 0.06);
   border-left: 2.5px solid transparent;
+  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.nh-spawn-row:hover {
+  background: #1a2130;
+  border-color: rgba(255, 255, 255, 0.14);
+  transform: translate3d(2px, 0, 0);
 }
 
 .nh-spawn-row.is-active {

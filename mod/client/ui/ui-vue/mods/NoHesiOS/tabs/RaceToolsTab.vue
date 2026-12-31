@@ -285,6 +285,11 @@ async function openMenu(item) {
 </script>
 
 <style scoped>
+@keyframes nhCardIn {
+  from { opacity: 0; transform: translate3d(0, 8px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
 .nh-panel {
   flex: 1;
   min-height: 0;
@@ -306,13 +311,14 @@ async function openMenu(item) {
   flex-direction: column;
   gap: 10px;
   overflow-y: auto;
-  padding-right: 2px;
+  padding-right: 4px;
 }
 
 .nh-stats-row {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
+  animation: nhCardIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .nh-stat-tile {
@@ -323,6 +329,12 @@ async function openMenu(item) {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s ease;
+}
+
+.nh-stat-tile:hover {
+  border-color: rgba(255, 255, 255, 0.2);
+  transform: translate3d(0, -1.5px, 0);
 }
 
 .nh-stat-tile span {
@@ -346,6 +358,7 @@ async function openMenu(item) {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  animation: nhCardIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) 40ms both;
 }
 
 .nh-card.is-duel-live {
