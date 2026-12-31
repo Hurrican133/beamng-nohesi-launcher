@@ -8,6 +8,7 @@
       </div>
 
       <button
+        v-if="props.isMultiplayer"
         type="button"
         role="switch"
         :aria-checked="syncWithRoom"
@@ -146,11 +147,16 @@ watch(
 watch(
   () => props.isMultiplayer,
   isMp => {
-    if (!userToggledSync.value) {
-      syncWithRoom.value = !!isMp
+    if (!isMp) {
+      syncWithRoom.value = false
+      userToggledSync.value = false
+    } else if (!userToggledSync.value) {
+      syncWithRoom.value = true
     }
   },
 )
+
+const effectiveRoomSync = computed(() => !!props.isMultiplayer && syncWithRoom.value)
 
 const formattedClock = computed(() => {
   const raw = Number(localHour24.value) || 0
@@ -161,6 +167,7 @@ const formattedClock = computed(() => {
 })
 
 function toggleRoomSync() {
+  if (!props.isMultiplayer) return
   userToggledSync.value = true
   syncWithRoom.value = !syncWithRoom.value
   emit("toast", {
@@ -188,7 +195,7 @@ async function refreshEnvironment() {
 }
 
 async function syncRoomEnvIfEnabled(payload) {
-  if (!syncWithRoom.value) return
+  if (!effectiveRoomSync.value) return
   if (typeof nohesiMain.syncRoomEnvironment !== "function") return
   try {
     await nohesiMain.syncRoomEnvironment(payload)
@@ -217,7 +224,7 @@ async function applyEnvPreset(preset) {
     await syncRoomEnvIfEnabled({ presetId: preset.id, hour24, play })
 
     emit("toast", {
-      text: syncWithRoom.value ? `Ambiente sincronizado: ${preset.title}` : `Ambiente: ${preset.title}`,
+      text: effectiveRoomSync.value ? `Ambiente sincronizado: ${preset.title}` : `Ambiente: ${preset.title}`,
       kind: "success",
     })
   } catch (err) {

@@ -1,4 +1,4 @@
--- NoHesi v4.0 - Real 3D GPU Virtual Rearview Mirror (BeamNG.drive v0.41 Client GE Lua)
+-- NoHesi v4.3.0 - Real 3D GPU Virtual Rearview Mirror (BeamNG.drive v0.41 Client GE Lua)
 -- Renders a backward-facing RenderView with synced main-view exposure
 -- directly into a frameless, non-interactive ImGui overlay with horizontal mirror flip.
 
@@ -28,6 +28,8 @@ local PAUSE_ROUTE_KEYWORDS = {
   "menu",
   "options",
   "radial",
+  "photomode",
+  "bigmap",
 }
 
 local FOV_MIN = 50
@@ -246,30 +248,59 @@ local function ensureRenderView()
   local preset = getPreset(cfg.quality)
   local fov = clamp(tonumber(cfg.fov) or DEFAULT_CFG.fov, FOV_MIN, FOV_MAX)
 
-  if not renderView then
-    local ok, rv = pcall(RenderViewManagerInstance.getOrCreateView, RenderViewManagerInstance, RENDER_VIEW_NAME)
-    if not ok or not rv then
+  local newlyCreated = false
+  local rv = renderView
+  if not rv then
+    local ok, created = pcall(RenderViewManagerInstance.getOrCreateView, RenderViewManagerInstance, RENDER_VIEW_NAME)
+    if not ok or not created then
       return false
     end
-    renderView = rv
-    renderView.luaOwned = true
-    renderView.renderCubemap = false
-    renderView.renderEditorIcons = false
-    renderView.namedTexTargetColor = RENDER_VIEW_NAME
+    rv = created
+    newlyCreated = true
+  end
+
+  if newlyCreated then
+    local okInit, errInit = pcall(function()
+      rv.luaOwned = true
+      rv.renderCubemap = false
+      rv.renderEditorIcons = false
+      rv.namedTexTargetColor = RENDER_VIEW_NAME
+    end)
+    if not okInit then
+      logWarn("RenderView init failed: " .. tostring(errInit))
+      if RenderViewManagerInstance and type(RenderViewManagerInstance.destroyView) == "function" then
+        pcall(RenderViewManagerInstance.destroyView, RenderViewManagerInstance, rv)
+      end
+      return false
+    end
     appliedQuality = nil
     appliedFov = nil
   end
 
   if appliedQuality ~= cfg.quality or appliedFov ~= fov then
     local w, h = preset.w, preset.h
-    renderView.resolution = Point2I(w, h)
-    renderView.viewPort = RectI(0, 0, w, h)
-    renderView.frustum = Frustum.construct(false, math.rad(fov), w / h, NEAR_CLIP, FAR_CLIP)
-    renderView.fov = fov
+    local okCfg, errCfg = pcall(function()
+      rv.resolution = Point2I(w, h)
+      rv.viewPort = RectI(0, 0, w, h)
+      rv.frustum = Frustum.construct(false, math.rad(fov), w / h, NEAR_CLIP, FAR_CLIP)
+      rv.fov = fov
+    end)
+    if not okCfg then
+      logWarn("RenderView configure failed: " .. tostring(errCfg))
+      if newlyCreated then
+        if RenderViewManagerInstance and type(RenderViewManagerInstance.destroyView) == "function" then
+          pcall(RenderViewManagerInstance.destroyView, RenderViewManagerInstance, rv)
+        end
+      else
+        destroyRenderView()
+      end
+      return false
+    end
     appliedQuality = cfg.quality
     appliedFov = fov
   end
 
+  renderView = rv
   return true
 end
 
@@ -307,20 +338,28 @@ local function updateCameraTransform(veh)
     return false
   end
 
-  local fwdLen = forward:length()
-  local upLen = up:length()
-  if fwdLen < 1e-4 or upLen < 1e-4 then
+  local okMat, resMat = pcall(function()
+    local fwdLen = forward:length()
+    local upLen = up:length()
+    if fwdLen < 1e-4 or upLen < 1e-4 then
+      return false
+    end
+
+    local fwdN = forward / fwdLen
+    local upN = up / upLen
+    local camPos = pos + upN * 1.55 - fwdN * 0.45
+    local rot = quatFromDir(-fwdN, upN)
+    local mat = QuatF(rot.x, rot.y, rot.z, rot.w):getMatrix()
+    mat:setPosition(camPos)
+    renderView.cameraMatrix = mat
+    return true
+  end)
+
+  if not okMat then
+    logWarn("updateCameraTransform failed: " .. tostring(resMat))
     return false
   end
-
-  local fwdN = forward / fwdLen
-  local upN = up / upLen
-  local camPos = pos + upN * 1.55 - fwdN * 0.45
-  local rot = quatFromDir(-fwdN, upN)
-  local mat = QuatF(rot.x, rot.y, rot.z, rot.w):getMatrix()
-  mat:setPosition(camPos)
-  renderView.cameraMatrix = mat
-  return true
+  return resMat == true
 end
 
 -- ============================================================================
@@ -338,13 +377,33 @@ local function drawMirrorOverlay()
     return
   end
 
-  local ok, t = pcall(utils.texObj, "#" .. RENDER_VIEW_NAME)
-  if not (ok and type(t) == "table" and t.tex) then
+  -- Resolve freshly per frame (BeamNG viewDemo.lua / camPathEditor.lua:2412 O(1) lookup)
+  -- so we never pin a NULL/stale FFI ImTextureHandler before allocation or after FSR3/DLSS switches.
+  local okT, t = pcall(utils.texObj, "#" .. RENDER_VIEW_NAME)
+  if not (okT and type(t) == "table" and t.tex) then
     return
   end
 
+  local texSize = t.size
+  if texSize == nil then
+    local okSz, sz = pcall(function()
+      return t.tex:getSize()
+    end)
+    if okSz then
+      texSize = sz
+    end
+  end
+  if texSize ~= nil then
+    local okDim, texW, texH = pcall(function()
+      return tonumber(texSize.x), tonumber(texSize.y)
+    end)
+    if okDim and texW ~= nil and texH ~= nil and (texW <= 0 or texH <= 0) then
+      return
+    end
+  end
+
   local okId, texId = pcall(t.tex.getID, t.tex)
-  if not okId or not texId then
+  if not okId or not texId or texId == nil then
     return
   end
 
@@ -365,9 +424,11 @@ local function drawMirrorOverlay()
     end
   end
 
-  local scale = clamp(vpH / 1080.0, 0.75, 1.6)
-  local dispW = math.floor(360 * scale + 0.5)
-  local dispH = math.floor(92 * scale + 0.5)
+  -- Cap dispH <= 92px and keep posY = vpY + 8 so posY + winH <= vpY + 104 (<= 106),
+  -- cleanly above NoHesiHUD (top: 112px) on 1080p, 1440p, and 4K.
+  local scale = clamp(vpH / 1080.0, 0.75, 1.0)
+  local dispH = math.min(92, math.floor(92 * scale + 0.5))
+  local dispW = math.floor(dispH * (360.0 / 92.0) + 0.5)
   local pad = 2
   local winW = dispW + pad * 2
   local winH = dispH + pad * 2
@@ -375,14 +436,14 @@ local function drawMirrorOverlay()
   local posX, posY
   if cfg.position == "top_left" then
     posX = vpX + math.floor(20 * scale + 0.5)
-    posY = vpY + math.floor(14 * scale + 0.5)
+    posY = vpY + 8
   elseif cfg.position == "top_right" then
     posX = vpX + vpW - winW - math.floor(20 * scale + 0.5)
-    posY = vpY + math.floor(14 * scale + 0.5)
+    posY = vpY + 8
   else
-    -- top_center: positioned at the very top center above NoHesiHUD (top: 112px)
+    -- top_center: positioned cleanly above NoHesiHUD (top: 112px)
     posX = vpX + math.floor((vpW - winW) * 0.5 + 0.5)
-    posY = vpY + math.floor(10 * scale + 0.5)
+    posY = vpY + 8
   end
 
   local flags = bit.bor(
@@ -410,14 +471,20 @@ local function drawMirrorOverlay()
   im.PushStyleColor2(im.Col_WindowBg, im.ImVec4(9 / 255, 11 / 255, 14 / 255, 0.96))
   im.PushStyleColor2(im.Col_Border, im.ImVec4(42 / 255, 49 / 255, 61 / 255, 0.95))
 
-  if im.Begin("##NoHesiRearMirror", nil, flags) then
-    -- Horizontally flipped UVs (1,0) -> (0,1) for authentic rearview mirror reflection
-    im.Image(texId, im.ImVec2(dispW, dispH), im.ImVec2(1, 0), im.ImVec2(0, 1))
+  local okBegin, opened = pcall(im.Begin, "##NoHesiRearMirror", nil, flags)
+  if okBegin then
+    if opened then
+      -- Horizontally flipped UVs (1,0) -> (0,1) for authentic rearview mirror reflection
+      local okImg, errImg = pcall(im.Image, texId, im.ImVec2(dispW, dispH), im.ImVec2(1, 0), im.ImVec2(0, 1))
+      if not okImg then
+        logWarn("im.Image failed: " .. tostring(errImg))
+      end
+    end
+    pcall(im.End)
   end
-  im.End()
 
-  im.PopStyleColor(2)
-  im.PopStyleVar(3)
+  pcall(im.PopStyleColor, 2)
+  pcall(im.PopStyleVar, 3)
 end
 
 -- ============================================================================
@@ -444,7 +511,7 @@ function M.setEnabled(v)
     destroyRenderView()
   end
   logInfo("Rearview mirror enabled=" .. tostring(cfg.enabled))
-  return cfg.enabled
+  return { ok = true, enabled = (cfg.enabled == true) }
 end
 
 function M.setQuality(q)
@@ -488,25 +555,20 @@ end
 -- ============================================================================
 
 function M.onUpdate(dtReal, dtSim, dtRaw)
-  if not cfg.enabled then
+  if not cfg.enabled or not isInMission() then
     if renderView then
       destroyRenderView()
     end
     return
   end
 
-  if not isInMission() or isMenuOrPauseRoute() or isFreeCameraActive() then
-    if renderView then
-      destroyRenderView()
-    end
+  -- Pause drawing cleanly on temporary pause/menu/photomode/bigmap/freecam routes without destroying the GPU RenderView
+  if isMenuOrPauseRoute() or isFreeCameraActive() then
     return
   end
 
   local veh = getActivePlayerVehicle()
   if not veh then
-    if renderView then
-      destroyRenderView()
-    end
     return
   end
 
@@ -536,7 +598,7 @@ end
 function M.onExtensionLoaded()
   loadSettings()
   logInfo(string.format(
-    "NoHesi v4.0 rearview mirror loaded (enabled=%s, quality=%s, fov=%d, position=%s).",
+    "NoHesi v4.3.0 rearview mirror loaded (enabled=%s, quality=%s, fov=%d, position=%s).",
     tostring(cfg.enabled),
     tostring(cfg.quality),
     cfg.fov,
@@ -546,7 +608,7 @@ end
 
 function M.onExtensionUnloaded()
   destroyRenderView()
-  logInfo("NoHesi v4.0 rearview mirror unloaded.")
+  logInfo("NoHesi v4.3.0 rearview mirror unloaded.")
 end
 
 return M

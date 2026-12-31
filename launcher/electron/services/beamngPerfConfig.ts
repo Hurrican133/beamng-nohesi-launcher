@@ -8,6 +8,8 @@ import type {
   PerfProfileId,
   RestoreGraphicsBackupResult,
 } from '../../src/types/ipc';
+import { isBeamNGRunning } from './detector';
+import { parseRelaxedInfoJson } from './mapManager';
 
 interface NoHesiGraphicsBackup {
   version: 1;
@@ -101,11 +103,13 @@ function getSettingsPaths(beamngUserDir: string): {
 function writeTextAtomic(filePath: string, content: string): void {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
-  const tmpPath = `${filePath}.nohesi.tmp`;
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random()
+    .toString(16)
+    .slice(2, 8)}.nohesi.tmp`;
   try {
     fs.writeFileSync(tmpPath, content, 'utf-8');
     fs.renameSync(tmpPath, filePath);
-  } catch {
+  } catch (err) {
     try {
       if (fs.existsSync(tmpPath)) {
         fs.unlinkSync(tmpPath);
@@ -113,28 +117,38 @@ function writeTextAtomic(filePath: string, content: string): void {
     } catch {
       // Ignore temp cleanup errors
     }
-    fs.writeFileSync(filePath, content, 'utf-8');
+    throw err;
   }
 }
 
-function readJsonObject(filePath: string): Record<string, unknown> {
+function readJsonObjectStrict(
+  filePath: string
+): { ok: true; data: Record<string, unknown> } | { ok: false; error: string } {
   if (!fs.existsSync(filePath)) {
-    return {};
+    return { ok: true, data: {} };
   }
   try {
     const raw = fs.readFileSync(filePath, 'utf-8');
     const cleaned = raw.replace(/^\uFEFF/, '').trim();
     if (!cleaned) {
-      return {};
+      return { ok: true, data: {} };
     }
-    const parsed: unknown = JSON.parse(cleaned);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return { ...(parsed as Record<string, unknown>) };
+    const parsed = parseRelaxedInfoJson(cleaned);
+    if (!parsed) {
+      return {
+        ok: false,
+        error: `Não foi possível interpretar ${path.basename(filePath)} (JSON inválido ou em gravação). Operação cancelada para proteger as tuas definições do BeamNG.`,
+      };
     }
-  } catch {
-    // Fall back to empty object if existing settings file is corrupted/unreadable
+    return { ok: true, data: { ...parsed } };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Erro ao ler ${path.basename(filePath)}: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    };
   }
-  return {};
 }
 
 function readBackupFile(backupPath: string): NoHesiGraphicsBackup | null {
@@ -220,6 +234,16 @@ export function applyPreLaunchPerfProfile(
     };
   }
 
+  if (isBeamNGRunning()) {
+    return {
+      ok: false,
+      applied: false,
+      resolvedProfile,
+      error:
+        'BeamNG.drive está aberto — fecha o jogo antes de alterar o perfil gráfico em settings.json.',
+    };
+  }
+
   const { localSettingsPath, cloudSettingsPath, backupPath } = getSettingsPaths(userDir);
 
   if (resolvedProfile === 'quality') {
@@ -293,9 +317,27 @@ export function applyPreLaunchPerfProfile(
     const graphicsPatch =
       resolvedProfile === 'ultra_fps' ? ULTRA_FPS_GRAPHICS_PATCH : BALANCED_70_GRAPHICS_PATCH;
     const preferredAaType = selectPreferredAntialiasType(hwInfo);
-    const currentLocal = readJsonObject(localSettingsPath);
+    const localRead = readJsonObjectStrict(localSettingsPath);
+    if (!localRead.ok) {
+      return {
+        ok: false,
+        applied: false,
+        resolvedProfile,
+        error: localRead.error,
+      };
+    }
+    const cloudRead = readJsonObjectStrict(cloudSettingsPath);
+    if (!cloudRead.ok) {
+      return {
+        ok: false,
+        applied: false,
+        resolvedProfile,
+        error: cloudRead.error,
+      };
+    }
+
     const mergedLocal: Record<string, unknown> = {
-      ...currentLocal,
+      ...localRead.data,
       ...graphicsPatch,
       GraphicAntialiasType: preferredAaType,
     };
@@ -305,9 +347,8 @@ export function applyPreLaunchPerfProfile(
     writeTextAtomic(localSettingsPath, JSON.stringify(mergedLocal, null, 2) + '\n');
 
     // Merge verified v0.41 cloud traffic keys into settings/cloud/settings.json
-    const currentCloud = readJsonObject(cloudSettingsPath);
     const mergedCloud: Record<string, unknown> = {
-      ...currentCloud,
+      ...cloudRead.data,
       ...CLOUD_TRAFFIC_PATCH,
     };
     writeTextAtomic(cloudSettingsPath, JSON.stringify(mergedCloud, null, 2) + '\n');
@@ -335,11 +376,47 @@ export function applyBeamngDisplayMonitor(
   beamngUserDir: string,
   displayMonitor: string | undefined,
   hwInfo?: HardwareInfo | null
-): { ok: boolean; applied: boolean; displayId?: string } {
+): { ok: boolean; applied: boolean; displayId?: string; error?: string } {
   const userDir = (beamngUserDir || '').trim();
-  const rawChoice = (displayMonitor || '').trim();
-  if (!userDir || !rawChoice) {
+  const rawChoice = typeof displayMonitor === 'string' ? displayMonitor.trim() : '';
+  if (!userDir) {
     return { ok: true, applied: false };
+  }
+
+  if (isBeamNGRunning()) {
+    return {
+      ok: false,
+      applied: false,
+      error: 'Fecha o BeamNG.drive antes de alterar o monitor em settings.json.',
+    };
+  }
+
+  const localSettingsPath = path.join(userDir, 'settings', 'settings.json');
+
+  // Empty choice (`''` = Automatic): clear any previously forced GraphicDisplayDriver key
+  if (!rawChoice) {
+    if (!fs.existsSync(localSettingsPath)) {
+      return { ok: true, applied: false };
+    }
+    try {
+      const localRead = readJsonObjectStrict(localSettingsPath);
+      if (!localRead.ok) {
+        return { ok: false, applied: false, error: localRead.error };
+      }
+      if (!('GraphicDisplayDriver' in localRead.data)) {
+        return { ok: true, applied: false };
+      }
+      const merged: Record<string, unknown> = { ...localRead.data };
+      delete merged.GraphicDisplayDriver;
+      writeTextAtomic(localSettingsPath, JSON.stringify(merged, null, 2) + '\n');
+      return { ok: true, applied: true, displayId: '' };
+    } catch (err) {
+      return {
+        ok: false,
+        applied: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
   }
 
   let resolvedDisplay = '';
@@ -355,19 +432,25 @@ export function applyBeamngDisplayMonitor(
   }
 
   try {
-    const localSettingsPath = path.join(userDir, 'settings', 'settings.json');
-    const currentLocal = readJsonObject(localSettingsPath);
-    if (String(currentLocal.GraphicDisplayDriver || '').toUpperCase() === resolvedDisplay) {
+    const localRead = readJsonObjectStrict(localSettingsPath);
+    if (!localRead.ok) {
+      return { ok: false, applied: false, error: localRead.error };
+    }
+    if (String(localRead.data.GraphicDisplayDriver || '').toUpperCase() === resolvedDisplay) {
       return { ok: true, applied: false, displayId: resolvedDisplay };
     }
     const merged: Record<string, unknown> = {
-      ...currentLocal,
+      ...localRead.data,
       GraphicDisplayDriver: resolvedDisplay,
     };
     writeTextAtomic(localSettingsPath, JSON.stringify(merged, null, 2) + '\n');
     return { ok: true, applied: true, displayId: resolvedDisplay };
-  } catch {
-    return { ok: false, applied: false };
+  } catch (err) {
+    return {
+      ok: false,
+      applied: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
   }
 }
 
@@ -378,6 +461,14 @@ export function restoreBeamngGraphicsBackup(beamngUserDir: string): RestoreGraph
       ok: false,
       restored: false,
       error: 'Pasta de utilizador do BeamNG não configurada.',
+    };
+  }
+
+  if (isBeamNGRunning()) {
+    return {
+      ok: false,
+      restored: false,
+      error: 'Fecha o BeamNG.drive antes de restaurar o backup de gráficos.',
     };
   }
 

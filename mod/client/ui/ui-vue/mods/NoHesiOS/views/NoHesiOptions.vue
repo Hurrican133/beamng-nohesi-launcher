@@ -194,26 +194,22 @@
                 <span class="nho-label">Upscaling / Anti-Aliasing</span>
                 <div class="nho-seg">
                   <button
+                    v-for="aa in aaOptions"
+                    :key="aa.key"
                     type="button"
                     class="nho-seg-btn"
-                    :class="{ 'is-active': form.GraphicAntialiasType === 'smaa' }"
-                    @click="updateOption('GraphicAntialiasType', 'smaa', 'SMAA ativado')"
+                    :class="{ 'is-active': form.GraphicAntialiasType === aa.key }"
+                    @click="updateOption('GraphicAntialiasType', aa.key, aa.toast)"
                   >
-                    SMAA Nativo
-                  </button>
-                  <button
-                    type="button"
-                    class="nho-seg-btn"
-                    :class="{ 'is-active': form.GraphicAntialiasType === 'fsr3' }"
-                    @click="updateOption('GraphicAntialiasType', 'fsr3', 'AMD FSR 3 ativado')"
-                  >
-                    AMD FSR 3
+                    {{ aa.label }}
                   </button>
                 </div>
               </div>
 
-              <div v-if="form.GraphicAntialiasType === 'fsr3'" class="nho-field">
-                <span class="nho-label">Qualidade AMD FSR 3</span>
+              <div v-if="form.GraphicAntialiasType === 'fsr3' || form.GraphicAntialiasType === 'dlss'" class="nho-field">
+                <span class="nho-label">
+                  {{ form.GraphicAntialiasType === 'dlss' ? 'Qualidade NVIDIA DLSS' : 'Qualidade AMD FSR 3' }}
+                </span>
                 <div class="nho-seg">
                   <button
                     v-for="q in FSR_QUALITIES"
@@ -221,11 +217,15 @@
                     type="button"
                     class="nho-seg-btn"
                     :class="{ 'is-active': isFsrQualityActive(q.key) }"
-                    @click="updateOption('GraphicUpscalingQuality', q.key, `FSR 3: ${q.label}`)"
+                    @click="updateOption('GraphicUpscalingQuality', q.key, `${form.GraphicAntialiasType === 'dlss' ? 'DLSS' : 'FSR 3'}: ${q.label}`)"
                   >
                     {{ q.label }}
                   </button>
                 </div>
+              </div>
+
+              <div v-if="isVulkanInMission" class="nho-vulkan-note">
+                Modo Vulkan ativo em jogo: alterações de AA/Upscaling, Sombras e Malhas requerem o Menu Principal (proteção anti-crash GPU).
               </div>
 
               <div class="nho-actions-inline">
@@ -692,7 +692,7 @@
       <!-- Footer -->
       <footer class="nho-footer">
         <div class="nho-footer-status">
-          <span v-if="statusMsg" class="nho-toast">{{ statusMsg }}</span>
+          <span v-if="statusMsg" class="nho-toast" :class="'is-' + statusKind" role="status">{{ statusMsg }}</span>
           <span v-else class="nho-hint">Todas as alterações são guardadas automaticamente no BeamNG.</span>
         </div>
 
@@ -766,6 +766,7 @@ const MESH_QUALITY_OPTS = [
 ]
 
 const QUALITY_3 = [
+  { key: "Lowest", label: "Mínimo" },
   { key: "Low", label: "Baixo" },
   { key: "Normal", label: "Normal" },
   { key: "High", label: "Alto" },
@@ -803,11 +804,37 @@ const inMission = ref(false)
 const resMenuOpen = ref(false)
 const applyingDisplay = ref(false)
 const statusMsg = ref("")
+const statusKind = ref("info")
 let statusTimer = null
 
 const displayList = ref([])
 const resolutionList = ref([])
 const refreshRateList = ref([])
+const hardwareGpuName = ref("")
+const adapterType = ref("")
+
+const isVulkanInMission = computed(() => {
+  if (!inMission.value) return false
+  const low = String(adapterType.value || "").trim().toLowerCase()
+  return low.includes("vulkan") || low === "vk"
+})
+
+const isDlssAvailable = computed(() => {
+  if (String(form.GraphicAntialiasType || "").toLowerCase() === "dlss") return true
+  return /\brtx\b/i.test(String(hardwareGpuName.value || ""))
+})
+
+const aaOptions = computed(() => {
+  const list = [
+    { key: "fxaa", label: "FXAA", toast: "FXAA ativado" },
+    { key: "smaa", label: "SMAA", toast: "SMAA ativado" },
+    { key: "fsr3", label: "FSR 3", toast: "AMD FSR 3 ativado" },
+  ]
+  if (isDlssAvailable.value) {
+    list.push({ key: "dlss", label: "DLSS", toast: "NVIDIA DLSS ativado" })
+  }
+  return list
+})
 
 const form = reactive({
   GraphicDisplayDriver: "",
@@ -858,15 +885,22 @@ const beammp = reactive({
   lastPort: 30814,
 })
 
-function flashStatus(msg) {
+function flashStatus(msg, kind = "info") {
   statusMsg.value = msg || ""
+  statusKind.value = kind || "info"
   if (statusTimer) clearTimeout(statusTimer)
   if (statusMsg.value) {
+    const duration = kind === "error" || kind === "warn" ? 5500 : 3200
     statusTimer = setTimeout(() => {
       statusMsg.value = ""
+      statusKind.value = "info"
       statusTimer = null
-    }, 3200)
+    }, duration)
   }
+}
+
+function normalizeDisplayCompareKey(raw) {
+  return String(raw || "").trim().replace(/\\/g, "/").toLowerCase()
 }
 
 function formatRes(raw) {
@@ -917,10 +951,24 @@ async function loadOptions() {
       displayList.value = toLuaArray(snap.displays)
       resolutionList.value = toLuaArray(snap.resolutions)
       refreshRateList.value = toLuaArray(snap.refreshRates)
+      if (displayList.value.length > 0 && form.GraphicDisplayDriver) {
+        const exactMatch = displayList.value.find(d => d.key === form.GraphicDisplayDriver)
+        if (!exactMatch) {
+          const normCur = normalizeDisplayCompareKey(form.GraphicDisplayDriver)
+          const fallbackMatch = displayList.value.find(d => normalizeDisplayCompareKey(d.key) === normCur)
+          if (fallbackMatch) {
+            form.GraphicDisplayDriver = fallbackMatch.key
+          }
+        }
+      }
       if (snap.perf && typeof snap.perf === "object") {
         const activeProfile = snap.perf.perfProfile || snap.perf.profile
         if (activeProfile) perf.profile = String(activeProfile)
         if (snap.perf.targetFps) perf.targetFps = Number(snap.perf.targetFps) || 70
+        if (snap.perf.hardware && typeof snap.perf.hardware === "object") {
+          hardwareGpuName.value = String(snap.perf.hardware.gpuName || "")
+          adapterType.value = String(snap.perf.hardware.adapterType || "")
+        }
       }
       if (snap.beammp && typeof snap.beammp === "object") {
         beammp.available = !!snap.beammp.available
@@ -931,7 +979,7 @@ async function loadOptions() {
       }
     }
   } catch (err) {
-    flashStatus("Erro ao ler definições do BeamNG.")
+    flashStatus("Erro ao ler definições do BeamNG.", "error")
   } finally {
     loading.value = false
   }
@@ -942,15 +990,15 @@ async function updateOption(key, value, label) {
   form[key] = value
   try {
     const res = await nohesiOs.setOptionValue(key, value)
-    if (res !== false && res?.ok !== false) {
-      flashStatus(label || "Definição guardada")
+    if (res != null && res !== false && res?.ok !== false) {
+      flashStatus(label || "Definição guardada", "info")
     } else {
       form[key] = prev
-      flashStatus(res?.error || "Não foi possível aplicar a definição.")
+      flashStatus(res?.error || "Não foi possível aplicar a definição.", "error")
     }
   } catch (err) {
     form[key] = prev
-    flashStatus("Falha ao aplicar definição.")
+    flashStatus(err?.message || "Falha ao aplicar definição.", "error")
   }
 }
 
@@ -973,14 +1021,14 @@ async function toggleFreeroamExtras() {
     if (r1 === false || r1?.ok === false || r2 === false || r2?.ok === false) {
       form.enableDriftInFreeroam = prevDrift
       form.enableDragRaceInFreeroam = prevDrag
-      flashStatus("Não foi possível atualizar os marcadores extras.")
+      flashStatus(r1?.error || r2?.error || "Não foi possível atualizar os marcadores extras.", "error")
       return
     }
     flashStatus(`Marcadores extras: ${next ? "Ligados" : "Ocultos"}`)
   } catch (err) {
     form.enableDriftInFreeroam = prevDrift
     form.enableDragRaceInFreeroam = prevDrag
-    flashStatus("Falha ao atualizar marcadores extras.")
+    flashStatus("Falha ao atualizar marcadores extras.", "error")
   }
 }
 
@@ -1010,13 +1058,13 @@ async function applyDisplay() {
       form.GraphicDisplayDriver || "",
     )
     if (res !== false && res?.ok !== false) {
-      flashStatus(`Monitor & ecrã aplicados (${formatRes(form.GraphicDisplayResolutions)})`)
+      flashStatus(`Monitor & ecrã aplicados (${formatRes(form.GraphicDisplayResolutions)})`, "info")
       await loadOptions()
     } else {
-      flashStatus(res?.error || "Não foi possível aplicar o ecrã.")
+      flashStatus(res?.error || "Não foi possível aplicar o ecrã.", "error")
     }
   } catch (err) {
-    flashStatus("Falha ao aplicar definições de ecrã.")
+    flashStatus("Falha ao aplicar definições de ecrã.", "error")
   } finally {
     applyingDisplay.value = false
   }
@@ -1029,13 +1077,13 @@ async function setPerfProfile(id) {
     const res = await nohesiMain.setPerfProfile(id)
     if (res === false || res?.ok === false) {
       perf.profile = prev
-      flashStatus(res?.error || "Não foi possível alterar o perfil de performance.")
+      flashStatus(res?.error || "Não foi possível alterar o perfil de performance.", "error")
       return
     }
     flashStatus(`Perfil NoHesi: ${PERF_PROFILES.find(p => p.id === id)?.label || id}`)
   } catch (err) {
     perf.profile = prev
-    flashStatus("Não foi possível alterar o perfil de performance.")
+    flashStatus("Não foi possível alterar o perfil de performance.", "error")
   }
 }
 
@@ -1046,13 +1094,13 @@ async function setTargetFps(fps) {
     const res = await nohesiMain.setTargetFps(fps)
     if (res === false || res?.ok === false) {
       perf.targetFps = prev
-      flashStatus(res?.error || "Não foi possível definir o alvo de FPS.")
+      flashStatus(res?.error || "Não foi possível definir o alvo de FPS.", "error")
       return
     }
     flashStatus(`Alvo de FPS definido para ${fps} FPS`)
   } catch (err) {
     perf.targetFps = prev
-    flashStatus("Não foi possível definir o alvo de FPS.")
+    flashStatus("Não foi possível definir o alvo de FPS.", "error")
   }
 }
 
@@ -1060,13 +1108,13 @@ async function restoreGraphics() {
   try {
     const res = await nohesiMain.restoreOriginalGraphics()
     if (res === false || res?.ok === false) {
-      flashStatus(res?.error || "Sem backup gráfico para restaurar.")
+      flashStatus(res?.error || "Sem backup gráfico para restaurar.", "error")
       return
     }
     flashStatus("Gráficos originais restaurados!")
     loadOptions()
   } catch (err) {
-    flashStatus("Não foi possível restaurar os gráficos originais.")
+    flashStatus("Não foi possível restaurar os gráficos originais.", "error")
   }
 }
 
@@ -1084,7 +1132,7 @@ async function openBeamMP(target) {
   try {
     await nohesiOs.openBeamMPMenu(target)
   } catch (err) {
-    flashStatus("Menu BeamMP indisponível.")
+    flashStatus("Menu BeamMP indisponível.", "error")
   }
 }
 
@@ -1168,7 +1216,6 @@ onUnmounted(() => {
   border-radius: 10px;
   border: 1px solid rgba(255, 255, 255, 0.1);
   background: #0c0f14;
-  box-shadow: 0 28px 64px rgba(0, 0, 0, 0.72);
   overflow: hidden;
 }
 
@@ -1465,7 +1512,6 @@ onUnmounted(() => {
   border-radius: 6px;
   border: 1px solid rgba(255, 255, 255, 0.16);
   background: #090b0e;
-  box-shadow: 0 16px 32px rgba(0, 0, 0, 0.78);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1726,10 +1772,37 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 
+.nho-vulkan-note {
+  padding: 8px 11px;
+  border-radius: 6px;
+  background: rgba(225, 29, 72, 0.1);
+  border: 1px solid rgba(225, 29, 72, 0.35);
+  border-left: 2px solid #e11d48;
+  font-size: 11px;
+  line-height: 1.45;
+  color: #fda4af;
+}
+
 .nho-toast {
   font-size: 12px;
   font-weight: 600;
   color: #ffffff;
+}
+
+.nho-toast.is-error {
+  color: #fda4af;
+  padding: 4px 10px;
+  border-radius: 5px;
+  background: rgba(225, 29, 72, 0.14);
+  border: 1px solid rgba(225, 29, 72, 0.45);
+}
+
+.nho-toast.is-warn {
+  color: #fcd34d;
+  padding: 4px 10px;
+  border-radius: 5px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.4);
 }
 
 .nho-hint {

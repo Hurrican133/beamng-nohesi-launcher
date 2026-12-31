@@ -770,9 +770,14 @@ function markPreviewFailed(url) {
 function pickBestDefaultSpawn(lvl) {
   const spawns = toLuaArray(lvl?.spawnPoints)
   if (spawns.length === 0) return ""
+  const tatsumi = spawns.find(sp => {
+    const label = `${sp.objectname || ""} ${sp.title || ""}`
+    return /tatsumi|spawn_parking/i.test(label)
+  })
+  if (tatsumi) return tatsumi.objectname || ""
   const preferred = spawns.find(sp => {
     const label = `${sp.objectname || ""} ${sp.title || ""}`.toLowerCase()
-    return /tatsumi|shibaura|daikoku|highway|autoestrada|autostrada|c1/.test(label)
+    return /shibaura|daikoku|highway|autoestrada|autostrada|c1/.test(label)
   })
   return (preferred || spawns[0]).objectname || ""
 }
@@ -1702,7 +1707,6 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 18px;
-  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.45);
 }
 
 .nh-panel::-webkit-scrollbar,
@@ -2187,7 +2191,6 @@ onUnmounted(() => {
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 6px;
   background-color: #0d1016;
-  box-shadow: 0 -14px 32px rgba(0, 0, 0, 0.72);
   display: flex;
   flex-direction: column;
   gap: 3px;

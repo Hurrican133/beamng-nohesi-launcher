@@ -1,5 +1,6 @@
 import { app } from 'electron';
 import fs from 'fs';
+import type http from 'http';
 import https from 'https';
 import path from 'path';
 import type { DownloadBeamMPServerResult, DownloadProgress } from '../../src/types/ipc';
@@ -11,6 +12,7 @@ const MAX_REDIRECTS = 10;
 const REQUEST_TIMEOUT_MS = 30_000;
 const MAX_JSON_RESPONSE_BYTES = 2 * 1024 * 1024; // 2 MB
 const MIN_VALID_EXE_BYTES = 50 * 1024;
+const MAX_SERVER_DOWNLOAD_BYTES = 256 * 1024 * 1024; // 256 MB hard cap
 
 const ALLOWED_GITHUB_HOSTS = new Set([
   'github.com',
@@ -185,6 +187,41 @@ function downloadFileWithRedirects(
       return;
     }
 
+    let settled = false;
+    let activeRes: http.IncomingMessage | null = null;
+    let fileStream: fs.WriteStream | null = null;
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      try {
+        activeRes?.destroy();
+      } catch {
+        // ignore
+      }
+      const stream = fileStream;
+      fileStream = null;
+      if (stream && !stream.closed) {
+        let rejected = false;
+        const done = () => {
+          if (rejected) return;
+          rejected = true;
+          clearTimeout(fallbackTimer);
+          reject(err);
+        };
+        const fallbackTimer = setTimeout(done, 1000);
+        fallbackTimer.unref();
+        stream.once('close', done);
+        try {
+          stream.destroy();
+        } catch {
+          done();
+        }
+      } else {
+        reject(err);
+      }
+    };
+
     const req = https.get(
       parsed,
       {
@@ -194,6 +231,7 @@ function downloadFileWithRedirects(
         timeout: REQUEST_TIMEOUT_MS,
       },
       (res) => {
+        activeRes = res;
         const status = res.statusCode ?? 0;
 
         if (status >= 300 && status < 400 && res.headers.location) {
@@ -202,7 +240,9 @@ function downloadFileWithRedirects(
           try {
             nextUrl = new URL(res.headers.location, parsed.toString()).toString();
           } catch {
-            reject(new Error('Cabeçalho de redirecionamento inválido recebido durante a transferência.'));
+            fail(
+              new Error('Cabeçalho de redirecionamento inválido recebido durante a transferência.')
+            );
             return;
           }
           downloadFileWithRedirects(
@@ -211,35 +251,56 @@ function downloadFileWithRedirects(
             fallbackTotalBytes,
             onChunk,
             redirectDepth + 1
-          ).then(resolve, reject);
+          ).then(
+            (result) => {
+              if (!settled) {
+                settled = true;
+                resolve(result);
+              }
+            },
+            (err) => {
+              fail(err instanceof Error ? err : new Error(String(err)));
+            }
+          );
           return;
         }
 
         if (status < 200 || status >= 300) {
           res.resume();
-          reject(new Error(`Falha ao transferir BeamMP-Server.exe (HTTP ${status}).`));
+          fail(new Error(`Falha ao transferir BeamMP-Server.exe (HTTP ${status}).`));
           return;
         }
 
         const headerLen = Number.parseInt(String(res.headers['content-length'] ?? '0'), 10);
+        if (Number.isFinite(headerLen) && headerLen > MAX_SERVER_DOWNLOAD_BYTES) {
+          res.resume();
+          fail(
+            new Error(
+              'O ficheiro BeamMP-Server.exe excede o limite máximo permitido de segurança (256 MB).'
+            )
+          );
+          return;
+        }
+
         const totalBytes =
           Number.isFinite(headerLen) && headerLen > 0 ? headerLen : fallbackTotalBytes;
 
         let downloadedBytes = 0;
-        let settled = false;
-        const fileStream = fs.createWriteStream(tmpDestPath);
-
-        const fail = (err: Error) => {
-          if (settled) return;
-          settled = true;
-          fileStream.destroy();
-          res.destroy();
-          reject(err);
-        };
+        const stream = fs.createWriteStream(tmpDestPath);
+        fileStream = stream;
 
         res.on('data', (chunk: Buffer) => {
           if (settled) return;
           downloadedBytes += chunk.length;
+          if (downloadedBytes > MAX_SERVER_DOWNLOAD_BYTES) {
+            req.destroy();
+            fail(
+              new Error(
+                'Transferência cancelada: o ficheiro excedeu o limite máximo permitido (256 MB).'
+              )
+            );
+            return;
+          }
           onChunk(downloadedBytes, totalBytes);
         });
 
@@ -248,14 +309,15 @@ function downloadFileWithRedirects(
         });
 
         res.on('error', (err) => fail(new Error(`Erro durante a transferência: ${err.message}`)));
-        fileStream.on('error', (err) =>
+        stream.on('error', (err) =>
           fail(new Error(`Erro ao gravar ficheiro em disco: ${err.message}`))
         );
 
-        fileStream.on('finish', () => {
+        stream.on('finish', () => {
           if (settled) return;
           settled = true;
-          fileStream.close(() => {
+          fileStream = null;
+          stream.close(() => {
             resolve({
               downloadedBytes,
               expectedBytes: Number.isFinite(headerLen) && headerLen > 0 ? headerLen : 0,
@@ -263,7 +325,7 @@ function downloadFileWithRedirects(
           });
         });
 
-        res.pipe(fileStream);
+        res.pipe(stream);
       }
     );
 
@@ -271,7 +333,7 @@ function downloadFileWithRedirects(
       req.destroy(new Error('Tempo limite excedido durante a transferência do servidor.'));
     });
     req.on('error', (err) => {
-      reject(new Error(`Falha de rede durante a transferência: ${err.message}`));
+      fail(new Error(`Falha de rede durante a transferência: ${err.message}`));
     });
   });
 }
@@ -307,7 +369,7 @@ export async function downloadBeamMPServer(
 
   const targetPath = getManagedBeamMPServerPath();
   const targetDir = path.dirname(targetPath);
-  const tmpPath = `${targetPath}.tmp`;
+  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
 
   try {
     emit({
@@ -327,11 +389,8 @@ export async function downloadBeamMPServer(
     const patternAsset = assets.find(
       (a) => typeof a.name === 'string' && /^BeamMP-Server.*\.exe$/i.test(a.name)
     );
-    const anyExeAsset = assets.find(
-      (a) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.exe')
-    );
 
-    const chosenAsset = exactAsset || patternAsset || anyExeAsset;
+    const chosenAsset = exactAsset || patternAsset;
     if (!chosenAsset?.browser_download_url) {
       throw new Error(
         'Não foi encontrado o executável Windows (BeamMP-Server.exe) na última release oficial do GitHub.'

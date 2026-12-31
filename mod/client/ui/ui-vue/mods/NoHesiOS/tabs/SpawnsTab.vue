@@ -143,7 +143,8 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from "vue"
+import { computed, onMounted, onUnmounted, ref } from "vue"
+import { useBridge } from "@/bridge"
 import { nohesiBarriers, nohesiMain, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
 
 const props = defineProps({
@@ -151,6 +152,9 @@ const props = defineProps({
 })
 
 const emit = defineEmits(["toast", "close"])
+
+const bridge = useBridge()
+const events = bridge?.events
 
 const newSpawnName = ref("")
 const teleportingFriendId = ref(null)
@@ -162,17 +166,43 @@ const barriers = ref({
   customCount: 0,
 })
 
+const BARRIER_ERROR_LABELS = {
+  max_barriers_reached: "Limite máximo de barreiras extras atingido.",
+  no_player_vehicle: "Entra num veículo para colocar uma barreira.",
+  invalid_vehicle_transform: "Não foi possível ler a posição do veículo.",
+  invalid_entry: "Posição de barreira inválida.",
+  not_c1_level: "As barreiras do Loop Infinito só funcionam em Shutoko C1.",
+  no_custom_barriers: "Não existem barreiras extras para remover.",
+}
+
+function formatBarrierError(errCode, fallback) {
+  if (!errCode) return fallback
+  const key = String(errCode).trim()
+  return BARRIER_ERROR_LABELS[key] || key || fallback
+}
+
+function applyBarriersState(state) {
+  if (!state || typeof state !== "object") return
+  barriers.value = {
+    isC1: Boolean(state.isC1),
+    loopEnabled: Boolean(state.loopEnabled),
+    officialCount: Math.max(0, Number(state.officialCount) || 0),
+    customCount: Math.max(0, Number(state.customCount) || 0),
+  }
+}
+
+function onBarriersUpdated(payload) {
+  if (payload && typeof payload === "object") {
+    applyBarriersState(payload)
+  } else {
+    refreshBarriersState()
+  }
+}
+
 async function refreshBarriersState() {
   try {
     const state = await nohesiBarriers.getState()
-    if (state && typeof state === "object") {
-      barriers.value = {
-        isC1: Boolean(state.isC1),
-        loopEnabled: Boolean(state.loopEnabled),
-        officialCount: Math.max(0, Number(state.officialCount) || 0),
-        customCount: Math.max(0, Number(state.customCount) || 0),
-      }
-    }
+    applyBarriersState(state)
   } catch (err) {
     // nohesi_barriers extension may not be loaded on non-C1 maps
   }
@@ -181,16 +211,22 @@ async function refreshBarriersState() {
 async function toggleLoopBarriers() {
   if (barrierBusy.value) return
   barrierBusy.value = true
-  const nextEnabled = !barriers.value.loopEnabled
+  const next = !barriers.value.loopEnabled
   try {
-    const res = await nohesiBarriers.setLoopEnabled(nextEnabled)
-    await refreshBarriersState()
-    if (res === false || res?.ok === false) {
-      emit("toast", { text: res?.error || "Não foi possível alterar o Loop Infinito C1.", kind: "error" })
+    const res = await nohesiBarriers.setLoopEnabled(next)
+    if (res == null || res?.ok === false) {
+      await refreshBarriersState()
+      emit("toast", {
+        text: formatBarrierError(res?.error, "Não foi possível alterar o Loop Infinito C1."),
+        kind: "error",
+      })
       return
     }
+    const applied = Boolean(res?.enabled ?? (typeof res === "boolean" ? res : next))
+    barriers.value.loopEnabled = applied
+    await refreshBarriersState()
     emit("toast", {
-      text: barriers.value.loopEnabled ? "Loop Infinito C1 + Tatsumi ativado." : "Loop Infinito C1 + Tatsumi desativado.",
+      text: applied ? "Loop Infinito C1 + Tatsumi ativado." : "Loop Infinito C1 + Tatsumi desativado.",
       kind: "success",
     })
   } catch (err) {
@@ -206,8 +242,11 @@ async function placeBarrierAtPlayer() {
   try {
     const res = await nohesiBarriers.addCustomBarrierAtPlayer()
     await refreshBarriersState()
-    if (res === false || res?.ok === false) {
-      emit("toast", { text: res?.error || "Não foi possível colocar a barreira.", kind: "error" })
+    if (res == null || res === false || res?.ok === false) {
+      emit("toast", {
+        text: formatBarrierError(res?.error, "Não foi possível colocar a barreira."),
+        kind: "error",
+      })
       return
     }
     emit("toast", { text: "Barreira colocada na rampa!", kind: "success" })
@@ -224,8 +263,11 @@ async function undoLastCustomBarrier() {
   try {
     const res = await nohesiBarriers.removeLastCustomBarrier()
     await refreshBarriersState()
-    if (res === false || res?.ok === false) {
-      emit("toast", { text: res?.error || "Não foi possível remover a última barreira.", kind: "error" })
+    if (res == null || res === false || res?.ok === false) {
+      emit("toast", {
+        text: formatBarrierError(res?.error, "Não foi possível remover a última barreira."),
+        kind: "error",
+      })
       return
     }
     emit("toast", { text: "Última barreira removida.", kind: "success" })
@@ -242,8 +284,11 @@ async function clearAllCustomBarriers() {
   try {
     const res = await nohesiBarriers.clearCustomBarriers()
     await refreshBarriersState()
-    if (res === false || res?.ok === false) {
-      emit("toast", { text: res?.error || "Não foi possível limpar barreiras extras.", kind: "error" })
+    if (res == null || res === false || res?.ok === false) {
+      emit("toast", {
+        text: formatBarrierError(res?.error, "Não foi possível limpar barreiras extras."),
+        kind: "error",
+      })
       return
     }
     emit("toast", { text: "Barreiras extras limpas.", kind: "success" })
@@ -255,7 +300,13 @@ async function clearAllCustomBarriers() {
 }
 
 onMounted(() => {
+  events?.on?.("NoHesiBarriersUpdated", onBarriersUpdated)
   refreshBarriersState()
+})
+
+onUnmounted(() => {
+  events?.off?.("NoHesiBarriersUpdated", onBarriersUpdated)
+  setCEFTyping(false)
 })
 
 const otherPlayers = computed(() => {

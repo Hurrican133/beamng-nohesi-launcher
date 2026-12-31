@@ -85,8 +85,9 @@ function callLuaExtension(extensionName, methodName, args = [], timeoutMs = DEFA
       `if type(_ext) ~= "table" then return { ok = false, error = ${missingExtErr} } end; ` +
       `local _fn = _ext[${methodLit}]; ` +
       `if type(_fn) ~= "function" then return { ok = false, error = ${missingMethodErr} } end; ` +
-      `local _ok, _val = pcall(_fn${pcallArgs}); ` +
+      `local _ok, _val, _err = pcall(_fn${pcallArgs}); ` +
       `if not _ok then return { ok = false, error = tostring(_val) } end; ` +
+      `if (_val == false or _val == nil) and _err ~= nil then return { ok = true, value = { ok = false, error = tostring(_err) } } end; ` +
       `return { ok = true, value = _val } ` +
       `end)()`
 

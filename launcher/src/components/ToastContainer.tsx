@@ -35,13 +35,18 @@ export const ToastContainer: React.FC = () => {
   if (toasts.length === 0) return null;
 
   return (
-    <div className="pointer-events-none fixed right-5 bottom-5 z-50 flex w-[348px] max-w-[calc(100vw-2.5rem)] flex-col gap-2">
+    <div
+      role="region"
+      aria-live="polite"
+      aria-label="Notificações"
+      className="pointer-events-none fixed right-5 bottom-5 z-50 flex w-[348px] max-w-[calc(100vw-2.5rem)] flex-col gap-2"
+    >
       {toasts.map((toast) => {
         const { accentBar, iconColor, Icon } = STYLE_MAP[toast.kind];
         return (
           <div
             key={toast.id}
-            className="animate-toast-in pointer-events-auto relative flex items-start gap-2.5 overflow-hidden rounded-lg border border-white/[0.10] bg-[#0F1218] py-3 pr-3 pl-3.5 shadow-[0_14px_32px_rgba(0,0,0,0.7)]"
+            className="animate-toast-in pointer-events-auto relative flex items-start gap-2.5 overflow-hidden rounded-lg border border-white/[0.10] bg-[#0D1117] py-3 pr-3 pl-3.5 shadow-[0_14px_32px_rgba(0,0,0,0.7)]"
           >
             <span className={`absolute top-0 bottom-0 left-0 w-[2px] ${accentBar}`} />
             <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${iconColor}`} />
@@ -57,7 +62,7 @@ export const ToastContainer: React.FC = () => {
               type="button"
               onClick={() => dismissToast(toast.id)}
               aria-label="Fechar notificação"
-              className="rounded p-0.5 text-[#64748B] transition-colors hover:bg-[#141821] hover:text-[#F4F6F8]"
+              className="rounded p-0.5 text-[#8292A8] transition-colors hover:bg-[#131923] hover:text-[#F4F6F8]"
             >
               <X className="h-3.5 w-3.5" />
             </button>

@@ -1,4 +1,4 @@
--- NoHesi v3.8.0 - Hardware-Aware 70+ FPS Performance Engine (BeamNG.drive v0.41 Client GE Lua)
+-- NoHesi v4.3.0 - Hardware-Aware 70+ FPS Performance Engine (BeamNG.drive v0.41 Client GE Lua)
 -- Per-player ONLY: never pushes graphics settings to other players or the server.
 -- Features:
 --   * Automatic hardware & live VRAM detection (core_hardwareinfo + Engine.Render.getMemoryInfo)
@@ -148,6 +148,7 @@ local rt = {
   vramPollTimer = 0,
   c1ForestTimer = 0,
   clusterGuardTimer = 0,
+  c1NightShadowSuppressed = false,
 }
 
 -- ============================================================================
@@ -252,17 +253,45 @@ local function safeGetSetting(key)
 end
 
 local function isVulkanAdapter()
-  if hw.adapterType and hw.adapterType ~= "" and hw.adapterType ~= "Unknown" then
-    return tostring(hw.adapterType) == "Vulkan"
-  end
-  if Engine and Engine.Render and type(Engine.Render.getAdapterType) == "function" then
-    local ok, adapter = pcall(Engine.Render.getAdapterType)
-    if ok and type(adapter) == "string" and adapter ~= "" then
-      hw.adapterType = adapter
-      return adapter == "Vulkan"
+  local adapter = hw.adapterType
+  if not adapter or adapter == "" or adapter == "Unknown" then
+    if Engine and Engine.Render and type(Engine.Render.getAdapterType) == "function" then
+      local ok, detected = pcall(Engine.Render.getAdapterType)
+      if ok and type(detected) == "string" and detected ~= "" then
+        hw.adapterType = detected
+        adapter = detected
+      end
     end
   end
-  return tostring(hw.adapterType or "") == "Vulkan"
+  if not adapter or adapter == "" or adapter == "Unknown" then
+    local cfgAdapter = safeGetSetting("GraphicAdapterType")
+    if type(cfgAdapter) == "string" and cfgAdapter ~= "" then
+      adapter = cfgAdapter
+    end
+  end
+  local low = tostring(adapter or ""):lower()
+  return (low:find("vulkan", 1, true) ~= nil) or (low == "vk")
+end
+
+local function isNightTime()
+  local env = getCoreEnvironment()
+  if env and type(env.getLightState) == "function" then
+    local ok, ls = pcall(env.getLightState)
+    if ok and type(ls) == "table" then
+      if ls.isNight == true or ls.nightLightsActive == true then
+        return true
+      end
+      return false
+    end
+  end
+  if env and type(env.getTimeOfDay) == "function" then
+    local ok, tod = pcall(env.getTimeOfDay)
+    if ok and type(tod) == "table" and tonumber(tod.time) then
+      local t = tonumber(tod.time) % 1.0
+      return (t >= 0.23 and t <= 0.77)
+    end
+  end
+  return false
 end
 
 local function safeSetSetting(key, val)
@@ -500,8 +529,8 @@ local function isNvidiaRtxGpu()
 end
 
 local function canUseTemporalUpscaling()
-  local adapter = hw.adapterType or ""
-  if adapter ~= "Vulkan" and adapter ~= "Direct3D12" then
+  local low = tostring(hw.adapterType or ""):lower()
+  if not (low:find("vulkan", 1, true) ~= nil or low == "vk" or low:find("direct3d12", 1, true) ~= nil or low:find("d3d12", 1, true) ~= nil) then
     return false
   end
   local lighting = safeGetSetting("GraphicLightingQuality")
@@ -898,34 +927,68 @@ local function applyClusterShadingOptimizations(levelTier)
   end)
 end
 
+local function applyC1NightShadowSuppression()
+  if ClusterShading == nil or not isInMission() or not isShutokoC1() then
+    return false
+  end
+  if isNightTime() then
+    backupSceneState()
+    pcall(function()
+      ClusterShading.shadowMaxCasters = 0
+    end)
+    rt.c1NightShadowSuppressed = true
+    return true
+  elseif rt.c1NightShadowSuppressed then
+    rt.c1NightShadowSuppressed = false
+    if type(sceneBackup.clusterShading) == "table" and sceneBackup.clusterShading.shadowMaxCasters ~= nil then
+      pcall(function()
+        ClusterShading.shadowMaxCasters = sceneBackup.clusterShading.shadowMaxCasters
+      end)
+    end
+  end
+  return false
+end
+
 local function applySceneOptimizations(levelTier)
   if not isInMission() then
     if levelTier <= 0 then
+      rt.c1NightShadowSuppressed = false
       restoreClusterShadingFromBackup()
     end
     return
   end
 
   if levelTier <= 0 then
-    if not sceneBackup.captured then
-      return
+    if sceneBackup.captured then
+      local levelInfo = findLevelInfo()
+      if levelInfo and sceneBackup.visibleDistance then
+        pcall(function() levelInfo.visibleDistance = sceneBackup.visibleDistance end)
+      end
+      local env = getCoreEnvironment()
+      if env and type(env.setFogDensity) == "function" and sceneBackup.fogDensity ~= nil then
+        local preserveLiveFog = false
+        if type(env.getFogDensity) == "function" then
+          local okF, liveFog = pcall(env.getFogDensity)
+          if okF and tonumber(liveFog) and tonumber(liveFog) > 0.0017 then
+            preserveLiveFog = true
+          end
+        end
+        if not preserveLiveFog then
+          pcall(env.setFogDensity, sceneBackup.fogDensity)
+        end
+      end
+      if isShutokoC1() then
+        setShutokoGodraysHidden(false)
+      end
+      restoreClusterShadingFromBackup()
     end
-    local levelInfo = findLevelInfo()
-    if levelInfo and sceneBackup.visibleDistance then
-      pcall(function() levelInfo.visibleDistance = sceneBackup.visibleDistance end)
-    end
-    local env = getCoreEnvironment()
-    if env and type(env.setFogDensity) == "function" and sceneBackup.fogDensity ~= nil then
-      pcall(env.setFogDensity, sceneBackup.fogDensity)
-    end
-    if isShutokoC1() then
-      setShutokoGodraysHidden(false)
-    end
-    restoreClusterShadingFromBackup()
+    rt.c1NightShadowSuppressed = false
+    applyC1NightShadowSuppression()
     return
   end
 
   backupSceneState()
+  rt.c1NightShadowSuppressed = false
 
   local visCap = 1300
   local fogMin = 0.0012
@@ -946,8 +1009,14 @@ local function applySceneOptimizations(levelTier)
 
   local env = getCoreEnvironment()
   if env and type(env.setFogDensity) == "function" then
-    local origFog = sceneBackup.fogDensity or 0.001
-    pcall(env.setFogDensity, math.max(origFog, fogMin))
+    local curFog = sceneBackup.fogDensity or 0.001
+    if type(env.getFogDensity) == "function" then
+      local okF, liveFog = pcall(env.getFogDensity)
+      if okF and tonumber(liveFog) then
+        curFog = tonumber(liveFog)
+      end
+    end
+    pcall(env.setFogDensity, math.max(curFog, fogMin))
   end
 
   -- Shutoko C1 specific godray suppression (Forest_1 / hide_forest)
@@ -1162,6 +1231,7 @@ function M.onMissionLoaded()
   rt.vramPollTimer = 0
   rt.c1ForestTimer = 0
   rt.clusterGuardTimer = 0
+  rt.c1NightShadowSuppressed = false
   resetSceneBackup()
 
   loadLocalPerf()
@@ -1172,6 +1242,7 @@ end
 
 function M.onMissionUnloaded()
   -- Restore engine-global ClusterShading BEFORE clearing sceneBackup so values never leak across maps
+  rt.c1NightShadowSuppressed = false
   restoreClusterShadingFromBackup()
   if rt.hasModifiedGraphics or rt.boostTier > 0 then
     restoreGraphicsKeysInternal()
@@ -1197,19 +1268,28 @@ function M.update(dtReal, dtSim)
   -- Periodic scene guards while in-mission:
   --   * Shutoko C1 Forest_1 godray guard (~3s) against mainlevel.lua night flip
   --   * All-map ClusterShading shadow guard (~5s) so C1 mainlevel.lua / engine never re-enables local shadows
-  if rt.inMission and rt.boostTier >= 1 then
-    if isShutokoC1() then
-      rt.c1ForestTimer = rt.c1ForestTimer + dtReal
-      if rt.c1ForestTimer >= C1_FOREST_GUARD_INTERVAL_SEC then
-        rt.c1ForestTimer = 0
-        setShutokoGodraysHidden(true)
+  --   * Shutoko C1 night shadow suppression even when resolved profile is "quality" (boostTier == 0)
+  if rt.inMission then
+    if rt.boostTier >= 1 then
+      if isShutokoC1() then
+        rt.c1ForestTimer = rt.c1ForestTimer + dtReal
+        if rt.c1ForestTimer >= C1_FOREST_GUARD_INTERVAL_SEC then
+          rt.c1ForestTimer = 0
+          setShutokoGodraysHidden(true)
+        end
       end
-    end
 
-    rt.clusterGuardTimer = rt.clusterGuardTimer + dtReal
-    if rt.clusterGuardTimer >= CLUSTER_GUARD_INTERVAL_SEC then
-      rt.clusterGuardTimer = 0
-      applyClusterShadingOptimizations(rt.boostTier)
+      rt.clusterGuardTimer = rt.clusterGuardTimer + dtReal
+      if rt.clusterGuardTimer >= CLUSTER_GUARD_INTERVAL_SEC then
+        rt.clusterGuardTimer = 0
+        applyClusterShadingOptimizations(rt.boostTier)
+      end
+    elseif isShutokoC1() then
+      rt.clusterGuardTimer = rt.clusterGuardTimer + dtReal
+      if rt.clusterGuardTimer >= CLUSTER_GUARD_INTERVAL_SEC then
+        rt.clusterGuardTimer = 0
+        applyC1NightShadowSuppression()
+      end
     end
   end
 
@@ -1483,9 +1563,13 @@ function M.reloadConfig()
   detectHardware(false)
 end
 
-function M.getState()
+function M.isVulkanAdapter()
+  return isVulkanAdapter()
+end
+
+function M.getState(includeHardware)
   local resolved = resolveProfile()
-  return {
+  local out = {
     fps = math.floor((rt.emaFps > 0 and rt.emaFps or 0) + 0.5),
     boostTier = rt.boostTier,
     perfProfile = perfCfg.perfProfile or "auto",
@@ -1498,7 +1582,9 @@ function M.getState()
     forceSimpleTraffic = M.shouldForceSimpleTraffic(),
     lightHudMode = M.isLightHudMode(),
     hasBackup = hasValidBackup(),
-    hardware = {
+  }
+  if includeHardware ~= false then
+    out.hardware = {
       gpuName = hw.gpuName or "",
       gpuMemoryMB = hw.gpuMemoryMB or 0,
       cpuName = hw.cpuName or "",
@@ -1510,8 +1596,9 @@ function M.getState()
       vramBudgetMB = hw.vramBudgetMB or 0,
       recommendedProfile = hw.recommendedProfile or "balanced_70",
       recommendedTrafficCap = hw.recommendedTrafficCap or 0,
-    },
-  }
+    }
+  end
+  return out
 end
 
 -- ============================================================================
@@ -1524,7 +1611,7 @@ function M.onExtensionLoaded()
   detectHardware(true)
   rt.warmupTimer = WARMUP_SEC
   logInfo(string.format(
-    "NoHesi v3.8.0 perf engine loaded (profile=%s -> %s, adaptive=%s, target=%d FPS).",
+    "NoHesi v4.3.0 perf engine loaded (profile=%s -> %s, adaptive=%s, target=%d FPS).",
     tostring(perfCfg.perfProfile),
     tostring(resolveProfile()),
     tostring(perfCfg.adaptiveFpsEnabled),
@@ -1536,6 +1623,7 @@ function M.onExtensionLoaded()
 end
 
 function M.onExtensionUnloaded()
+  rt.c1NightShadowSuppressed = false
   restoreClusterShadingFromBackup()
   if rt.hasModifiedGraphics or rt.boostTier > 0 then
     restoreGraphicsKeysInternal()
@@ -1543,7 +1631,7 @@ function M.onExtensionUnloaded()
   resetSceneBackup()
   rt.inMission = false
   rt.missionApplied = false
-  logInfo("NoHesi v3.8.0 perf engine unloaded (scene & graphics restored).")
+  logInfo("NoHesi v4.3.0 perf engine unloaded (scene & graphics restored).")
 end
 
 function M.onWorldReadyState(readyState)

@@ -33,8 +33,9 @@ import {
   removeCarPack,
   scanInstalledCarPacks,
 } from './services/carPackManager';
-import { autoDetectPaths, checkPaths } from './services/detector';
+import { autoDetectPaths, checkPaths, getSystemRoot, isPublicHttpsUrl } from './services/detector';
 import {
+  cleanupGameLauncher,
   getLanIp,
   launchBeamMP,
   launchSolo,
@@ -54,7 +55,7 @@ import {
 import { getModSyncStatus, syncModAll } from './services/modSync';
 import { NetworkHelper } from './services/networkHelper';
 import { ServerManager } from './services/serverManager';
-import { AppUpdater } from './services/updater';
+import { AppUpdater, normalizeGitHubRepo } from './services/updater';
 import { ConfigStore } from './store';
 
 let mainWindow: BrowserWindow | null = null;
@@ -78,6 +79,8 @@ let didInitialUpdateCheck = false;
 
 const STRICT_OWNER_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const UNC_OR_DEVICE_PATH_RE = /^(\\\\|\/\/)/;
+const MAX_CLIPBOARD_TEXT_CHARS = 64 * 1024; // 64 KB cap on clipboard read/write
+const QUIT_HARD_TIMEOUT_MS = 6000;
 const ALLOWED_INVITE_METHODS: ReadonlySet<InviteMethod> = new Set([
   'upnp-public',
   'radmin',
@@ -111,8 +114,72 @@ function resolveRealOrAbsolute(targetPath: string): string {
   }
 }
 
+function isDriveRootOrSystemDir(dirPath: string): boolean {
+  if (!dirPath) return true;
+  const resolved = resolveRealOrAbsolute(dirPath);
+  const parsed = path.parse(resolved);
+  // Reject drive roots (e.g. C:\, D:\)
+  if (path.dirname(resolved).toLowerCase() === resolved.toLowerCase() || parsed.root.toLowerCase() === resolved.toLowerCase()) {
+    return true;
+  }
+
+  const lowerResolved = resolved.toLowerCase();
+  const forbiddenExactDirs = [
+    getSystemRoot(),
+    path.join(getSystemRoot(), 'System32'),
+    process.env.ProgramFiles || 'C:\\Program Files',
+    process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)',
+  ]
+    .filter(Boolean)
+    .map((d) => resolveRealOrAbsolute(d).toLowerCase());
+
+  return forbiddenExactDirs.includes(lowerResolved);
+}
+
+function sanitizeValidatedAppPaths(raw: AppPaths, current: AppPaths): AppPaths {
+  const input = raw && typeof raw === 'object' ? raw : ({} as Partial<AppPaths>);
+
+  const sanitizeDir = (val: unknown): string => {
+    if (typeof val !== 'string') return '';
+    const trimmed = val.trim();
+    if (!trimmed || UNC_OR_DEVICE_PATH_RE.test(trimmed)) return '';
+    if (isDriveRootOrSystemDir(trimmed)) return '';
+    return trimmed;
+  };
+
+  const sanitizeExpectedExe = (val: unknown, expectedLowerBasename: string, fallback: string): string => {
+    if (typeof val !== 'string') return '';
+    const trimmed = val.trim();
+    if (!trimmed) return '';
+    if (UNC_OR_DEVICE_PATH_RE.test(trimmed)) return fallback;
+    const resolved = path.resolve(trimmed);
+    const parent = path.dirname(resolved);
+    if (isDriveRootOrSystemDir(parent)) return fallback;
+    if (path.basename(resolved).toLowerCase() !== expectedLowerBasename) {
+      return fallback;
+    }
+    return trimmed;
+  };
+
+  return {
+    beamngInstallDir: sanitizeDir(input.beamngInstallDir),
+    beamngUserDir: sanitizeDir(input.beamngUserDir),
+    beammpLauncherExe: sanitizeExpectedExe(
+      input.beammpLauncherExe,
+      'beammp-launcher.exe',
+      current.beammpLauncherExe
+    ),
+    beammpServerExe: sanitizeExpectedExe(
+      input.beammpServerExe,
+      'beammp-server.exe',
+      current.beammpServerExe
+    ),
+  };
+}
+
 function isPathInsideRoot(candidatePath: string, rootDir: string): boolean {
   if (!candidatePath || !rootDir) return false;
+  if (isDriveRootOrSystemDir(rootDir)) return false;
   const resolvedCandidate = resolveRealOrAbsolute(candidatePath);
   const resolvedRoot = resolveRealOrAbsolute(rootDir);
   const rel = path.relative(resolvedRoot.toLowerCase(), resolvedCandidate.toLowerCase());
@@ -252,6 +319,12 @@ function validateAllowedMapImportPath(
 }
 
 function configureDefaultSessionCsp(): void {
+  // Always deny browser permissions by default (notifications, clipboard, media, geolocation, USB/HID, etc.)
+  session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
+    callback(false);
+  });
+  session.defaultSession.setPermissionCheckHandler(() => false);
+
   const devUrl = getDevServerUrl();
   if (devUrl) {
     return;
@@ -348,7 +421,7 @@ function createWindow(): void {
     minWidth: 1024,
     minHeight: 680,
     frame: false,
-    backgroundColor: '#0B0D12',
+    backgroundColor: '#07090D',
     show: false,
     title: 'BeamNG NoHesi Launcher',
     ...(windowIcon ? { icon: windowIcon } : {}),
@@ -364,12 +437,13 @@ function createWindow(): void {
     mainWindow?.show();
     if (!didInitialUpdateCheck && appUpdater) {
       didInitialUpdateCheck = true;
-      setTimeout(() => {
+      const updateTimer = setTimeout(() => {
         const effectiveRepo = appUpdater.getState().repo;
         if (effectiveRepo) {
           void appUpdater.checkForUpdates(effectiveRepo);
         }
       }, 3000);
+      updateTimer.unref();
     }
   });
 
@@ -377,6 +451,10 @@ function createWindow(): void {
   const prodIndexFilePath = path.join(__dirname, '../../dist/index.html');
 
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+
+  mainWindow.webContents.on('will-attach-webview', (event) => {
+    event.preventDefault();
+  });
 
   mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
     if (!isAllowedMainWindowUrl(targetUrl, devUrl, prodIndexFilePath)) {
@@ -401,15 +479,28 @@ function createWindow(): void {
   });
 }
 
+function handleIpc<TArgs extends unknown[], TResult>(
+  channel: string,
+  handler: (event: Electron.IpcMainInvokeEvent, ...args: TArgs) => TResult | Promise<TResult>
+): void {
+  ipcMain.handle(channel, (event, ...args) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
+      throw new Error(`Unauthorized IPC sender for channel: ${channel}`);
+    }
+    return handler(event, ...(args as TArgs));
+  });
+}
+
 function registerIpcHandlers(): void {
   // Config
-  ipcMain.handle('config:get', () => store.get());
+  handleIpc('config:get', () => store.get());
 
-  ipcMain.handle('config:savePaths', (_event, paths: AppPaths) => {
-    return store.savePaths(paths);
+  handleIpc('config:savePaths', (_event, paths: AppPaths) => {
+    const safePaths = sanitizeValidatedAppPaths(paths, store.get().paths);
+    return store.savePaths(safePaths);
   });
 
-  ipcMain.handle('config:saveServerConfig', (_event, cfg: ServerConfig) => {
+  handleIpc('config:saveServerConfig', (_event, cfg: ServerConfig) => {
     const updated = store.saveServerConfig(cfg);
     if (serverManager.getState().status === 'stopped') {
       serverManager.setNetworkInfo(getLanIp(), updated.serverConfig.port);
@@ -418,34 +509,34 @@ function registerIpcHandlers(): void {
     return updated;
   });
 
-  ipcMain.handle('config:saveNoHesiSettings', (_event, settings: NoHesiSettings) => {
+  handleIpc('config:saveNoHesiSettings', (_event, settings: NoHesiSettings) => {
     return store.saveNoHesiSettings(settings);
   });
 
-  ipcMain.handle('config:saveLocalPerformance', async (_event, perf: LocalPerformanceSettings) => {
+  handleIpc('config:saveLocalPerformance', async (_event, perf: LocalPerformanceSettings) => {
     const updated = store.saveLocalPerformance(perf);
     if (updated.paths.beamngUserDir) {
       writeLocalPerfFile(updated.paths.beamngUserDir, updated.localPerformance);
-      if (updated.localPerformance.displayMonitor) {
-        const hwInfo = await detectHardware().catch(() => null);
-        applyBeamngDisplayMonitor(
-          updated.paths.beamngUserDir,
-          updated.localPerformance.displayMonitor,
-          hwInfo
-        );
-      }
+      const hwInfo = updated.localPerformance.displayMonitor
+        ? await detectHardware().catch(() => null)
+        : null;
+      applyBeamngDisplayMonitor(
+        updated.paths.beamngUserDir,
+        updated.localPerformance.displayMonitor ?? '',
+        hwInfo
+      );
     }
     return updated;
   });
 
-  ipcMain.handle('config:saveRecentServers', (_event, servers: RecentServer[]) => {
+  handleIpc('config:saveRecentServers', (_event, servers: RecentServer[]) => {
     return store.saveRecentServers(servers);
   });
 
   // Hardware Detection & Pre-Launch BeamNG Graphics Optimizer
-  ipcMain.handle('perf:detectHardware', () => detectHardware());
+  handleIpc('perf:detectHardware', () => detectHardware());
 
-  ipcMain.handle('perf:applyPreLaunchPerf', async () => {
+  handleIpc('perf:applyPreLaunchPerf', async () => {
     const cfg = store.get();
     const hwInfo = await detectHardware();
     if (cfg.paths.beamngUserDir) {
@@ -454,23 +545,23 @@ function registerIpcHandlers(): void {
     return applyPreLaunchPerfProfile(cfg.paths.beamngUserDir, cfg.localPerformance, hwInfo);
   });
 
-  ipcMain.handle('perf:restoreGraphicsBackup', () => {
+  handleIpc('perf:restoreGraphicsBackup', () => {
     const cfg = store.get();
     return restoreBeamngGraphicsBackup(cfg.paths.beamngUserDir);
   });
 
-  ipcMain.handle('perf:getPerfBackupStatus', () => {
+  handleIpc('perf:getPerfBackupStatus', () => {
     const cfg = store.get();
     return getPerfBackupStatus(cfg.paths.beamngUserDir);
   });
 
   // Custom & Shutoko Map Importer
-  ipcMain.handle('maps:listInstalled', () => {
+  handleIpc('maps:listInstalled', () => {
     const cfg = store.get();
     return scanInstalledMaps(cfg.paths);
   });
 
-  ipcMain.handle('maps:browseAndImportZip', async () => {
+  handleIpc('maps:browseAndImportZip', async () => {
     if (!mainWindow) {
       return {
         ok: false,
@@ -498,7 +589,7 @@ function registerIpcHandlers(): void {
     return importMapZip(result.filePaths[0], cfg.paths);
   });
 
-  ipcMain.handle('maps:importZipPath', (_event, zipPath: string) => {
+  handleIpc('maps:importZipPath', (_event, zipPath: string) => {
     const cfg = store.get();
     const checked = validateAllowedMapImportPath(zipPath, cfg);
     if (!checked.ok) {
@@ -512,7 +603,7 @@ function registerIpcHandlers(): void {
     return importMapZip(checked.resolved, cfg.paths);
   });
 
-  ipcMain.handle('maps:autoInstallShutoko', () => {
+  handleIpc('maps:autoInstallShutoko', () => {
     if (mapHubWindow.isOpen()) {
       mapHubWindow.focus();
       return {
@@ -540,11 +631,10 @@ function registerIpcHandlers(): void {
       effectiveRepo,
       handleShutokoInstalled,
       () => {
-        const latestCfg = store.get();
         mapHubWindow.open({
           parentWindow: mainWindow,
           initialUrl: SHUTOKO_OFFICIAL_URL,
-          paths: latestCfg.paths,
+          getPaths: () => store.get().paths,
           icon: resolveWindowIcon(),
           onStateChange: (patch) => {
             shutokoInstaller.setExternalState(patch);
@@ -555,22 +645,22 @@ function registerIpcHandlers(): void {
     );
   });
 
-  ipcMain.handle('maps:cancelAutoInstall', () => {
+  handleIpc('maps:cancelAutoInstall', () => {
     mapHubWindow.closeAndCancel();
     shutokoInstaller.cancel();
     return { ok: true };
   });
 
-  ipcMain.handle('maps:getInstallState', () => shutokoInstaller.getState());
+  handleIpc('maps:getInstallState', () => shutokoInstaller.getState());
 
-  ipcMain.handle('maps:setShutokoDownloadUrl', (_event, url: string) => {
+  handleIpc('maps:setShutokoDownloadUrl', (_event, url: string) => {
     const validated = validateDirectMapUrl(url);
     if (validated === null) {
       return {
         ok: false,
         url: store.get().shutokoDownloadUrl,
         error:
-          'Link inválido. Insere um link direto HTTPS válido (ex: https://.../shutoko.zip) ou deixa vazio para limpar.',
+          'Link inválido. Insere um link direto HTTPS público válido (ex: https://.../shutoko.zip) ou deixa vazio para limpar.',
       };
     }
     store.saveShutokoDownloadUrl(validated);
@@ -581,39 +671,31 @@ function registerIpcHandlers(): void {
   });
 
   // Car Packs Manager (Japan Car Pack / Community Vehicle Mods)
-  ipcMain.handle('carPacks:listInstalled', () => {
+  handleIpc('carPacks:listInstalled', () => {
     const cfg = store.get();
     return scanInstalledCarPacks(cfg.paths);
   });
 
-  ipcMain.handle('carPacks:getInstallState', () => ({ ...carPackInstallState }));
+  handleIpc('carPacks:getInstallState', () => ({ ...carPackInstallState }));
 
-  ipcMain.handle('carPacks:openHub', (_event, url?: string) => {
+  handleIpc('carPacks:openHub', (_event, url?: string) => {
     let initialUrl = JAPAN_CAR_PACK_URL;
     if (url !== undefined && url !== null) {
       if (typeof url !== 'string') {
         return {
           ok: false,
-          error: 'URL inválido. Apenas ligações HTTPS seguras são permitidas.',
+          error: 'URL inválido. Apenas ligações HTTPS públicas e seguras são permitidas.',
         };
       }
       const trimmed = url.trim();
       if (trimmed) {
-        try {
-          const parsed = new URL(trimmed);
-          if (parsed.protocol !== 'https:' || !parsed.hostname) {
-            return {
-              ok: false,
-              error: 'URL inválido. Apenas ligações HTTPS seguras são permitidas.',
-            };
-          }
-          initialUrl = parsed.toString();
-        } catch {
+        if (!isPublicHttpsUrl(trimmed)) {
           return {
             ok: false,
-            error: 'URL inválido. Apenas ligações HTTPS seguras são permitidas.',
+            error: 'URL inválido. Apenas ligações HTTPS públicas e seguras são permitidas.',
           };
         }
+        initialUrl = new URL(trimmed).toString();
       }
     }
 
@@ -622,11 +704,10 @@ function registerIpcHandlers(): void {
       return { ok: true };
     }
 
-    const cfg = store.get();
     carPackHubWindow.open({
       parentWindow: mainWindow,
       initialUrl,
-      paths: cfg.paths,
+      getPaths: () => store.get().paths,
       icon: resolveWindowIcon(),
       onStateChange: updateCarPackInstallState,
       onInstalled: () => {},
@@ -634,7 +715,7 @@ function registerIpcHandlers(): void {
     return { ok: true };
   });
 
-  ipcMain.handle('carPacks:browseAndImportZip', async () => {
+  handleIpc('carPacks:browseAndImportZip', async () => {
     if (!mainWindow) {
       return {
         ok: false,
@@ -664,7 +745,7 @@ function registerIpcHandlers(): void {
     return importCarPackZip(result.filePaths[0], cfg.paths);
   });
 
-  ipcMain.handle('carPacks:remove', (_event, zipName: string) => {
+  handleIpc('carPacks:remove', (_event, zipName: string) => {
     if (typeof zipName !== 'string' || !zipName.trim()) {
       return {
         ok: false,
@@ -677,25 +758,25 @@ function registerIpcHandlers(): void {
     return removeCarPack(zipName, cfg.paths);
   });
 
-  ipcMain.handle('carPacks:cancelInstall', () => {
+  handleIpc('carPacks:cancelInstall', () => {
     carPackHubWindow.closeAndCancel();
     updateCarPackInstallState({ ...DEFAULT_CAR_PACK_INSTALL_STATE });
     return { ok: true };
   });
 
   // Setup & Detection
-  ipcMain.handle('setup:autoDetect', () => {
+  handleIpc('setup:autoDetect', () => {
     const current = store.get();
     const detected = autoDetectPaths(current.paths);
     store.savePaths(detected.paths);
     return detected;
   });
 
-  ipcMain.handle('setup:checkPaths', (_event, paths: AppPaths) => {
+  handleIpc('setup:checkPaths', (_event, paths: AppPaths) => {
     return checkPaths(paths);
   });
 
-  ipcMain.handle('setup:browsePath', async (_event, kind: 'file' | 'folder', title?: string) => {
+  handleIpc('setup:browsePath', async (_event, kind: 'file' | 'folder', title?: string) => {
     if (!mainWindow) return null;
     const isFile = kind === 'file';
     const result = await dialog.showOpenDialog(mainWindow, {
@@ -714,7 +795,7 @@ function registerIpcHandlers(): void {
     return result.filePaths[0];
   });
 
-  ipcMain.handle('setup:downloadBeamMPServer', async () => {
+  handleIpc('setup:downloadBeamMPServer', async () => {
     const result = await downloadBeamMPServer((progress) => {
       sendToRenderer('setup:downloadProgress', progress);
     });
@@ -729,12 +810,12 @@ function registerIpcHandlers(): void {
   });
 
   // Mod Sync
-  ipcMain.handle('mod:getStatus', () => {
+  handleIpc('mod:getStatus', () => {
     const cfg = store.get();
     return getModSyncStatus(cfg.paths, cfg.lastModSyncAt);
   });
 
-  ipcMain.handle('mod:syncAll', () => {
+  handleIpc('mod:syncAll', () => {
     const cfg = store.get();
     const result = syncModAll(cfg.paths, cfg.nohesiSettings);
     if (cfg.paths.beamngUserDir) {
@@ -747,10 +828,10 @@ function registerIpcHandlers(): void {
   });
 
   // BeamMP Server Control
-  ipcMain.handle('server:getState', () => serverManager.getState());
-  ipcMain.handle('server:getLogs', () => serverManager.getLogs());
+  handleIpc('server:getState', () => serverManager.getState());
+  handleIpc('server:getLogs', () => serverManager.getLogs());
 
-  ipcMain.handle('server:start', async () => {
+  handleIpc('server:start', async () => {
     const cfg = store.get();
     const res = await serverManager.start(cfg, getLanIp());
     if (res.ok) {
@@ -760,12 +841,12 @@ function registerIpcHandlers(): void {
     return res;
   });
 
-  ipcMain.handle('server:stop', async () => {
+  handleIpc('server:stop', async () => {
     const [res] = await Promise.all([serverManager.stop(), networkHelper.teardownUpnp()]);
     return res;
   });
 
-  ipcMain.handle('server:restart', async () => {
+  handleIpc('server:restart', async () => {
     const cfg = store.get();
     const res = await serverManager.restart(cfg, getLanIp());
     if (res.ok) {
@@ -775,15 +856,15 @@ function registerIpcHandlers(): void {
     return res;
   });
 
-  ipcMain.handle('server:sendCommand', (_event, cmd: string) => serverManager.sendCommand(cmd));
+  handleIpc('server:sendCommand', (_event, cmd: string) => serverManager.sendCommand(cmd));
 
   // Game Launchers & Network
-  ipcMain.handle('game:launchBeamMP', async (_event, connectAddress?: string) => {
+  handleIpc('game:launchBeamMP', async (_event, connectAddress?: string) => {
     const cfg = store.get();
     return launchBeamMP(cfg, connectAddress);
   });
 
-  ipcMain.handle('game:launchSolo', async () => {
+  handleIpc('game:launchSolo', async () => {
     const cfg = store.get();
     const res = await launchSolo(cfg);
     if (res.ok) {
@@ -792,25 +873,25 @@ function registerIpcHandlers(): void {
     return res;
   });
 
-  ipcMain.handle('game:getLanIp', () => getLanIp());
+  handleIpc('game:getLanIp', () => getLanIp());
 
   // Multiplayer Network Helper (UPnP, VPN detection, Firewall, Friend Invite)
-  ipcMain.handle('network:getStatus', () => {
+  handleIpc('network:getStatus', () => {
     const cfg = store.get();
     return networkHelper.getStatus(cfg.serverConfig.port);
   });
 
-  ipcMain.handle('network:setupUpnp', () => {
+  handleIpc('network:setupUpnp', () => {
     const cfg = store.get();
     return networkHelper.setupUpnp(cfg.serverConfig.port);
   });
 
-  ipcMain.handle('network:openFirewall', () => {
+  handleIpc('network:openFirewall', () => {
     const cfg = store.get();
     return networkHelper.openFirewall(cfg.serverConfig.port, cfg.paths.beammpServerExe);
   });
 
-  ipcMain.handle('network:copyInvite', (_event, preferredMethod?: InviteMethod) => {
+  handleIpc('network:copyInvite', (_event, preferredMethod?: InviteMethod) => {
     const safeMethod: InviteMethod | undefined =
       typeof preferredMethod === 'string' &&
       ALLOWED_INVITE_METHODS.has(preferredMethod as InviteMethod)
@@ -832,7 +913,7 @@ function registerIpcHandlers(): void {
     }
   });
 
-  ipcMain.handle('network:diagnose', (_event, preferredMethod?: InviteMethod) => {
+  handleIpc('network:diagnose', (_event, preferredMethod?: InviteMethod) => {
     const safeMethod: InviteMethod | undefined =
       typeof preferredMethod === 'string' &&
       ALLOWED_INVITE_METHODS.has(preferredMethod as InviteMethod)
@@ -843,9 +924,9 @@ function registerIpcHandlers(): void {
   });
 
   // Auto-Updater (GitHub Releases)
-  ipcMain.handle('updater:getState', () => appUpdater.getState());
+  handleIpc('updater:getState', () => appUpdater.getState());
 
-  ipcMain.handle('updater:setRepo', async (_event, repo: string) => {
+  handleIpc('updater:setRepo', async (_event, repo: string) => {
     const raw = typeof repo === 'string' ? repo.trim() : '';
 
     // Empty string resets back to the official bundled repository
@@ -857,15 +938,18 @@ function registerIpcHandlers(): void {
       return res;
     }
 
-    if (!STRICT_OWNER_REPO_RE.test(raw)) {
+    // Normalize full GitHub URLs (https://github.com/owner/repo) BEFORE strict owner/repo check
+    const normalized = normalizeGitHubRepo(raw);
+    if (!normalized || !STRICT_OWNER_REPO_RE.test(normalized)) {
       return {
         ok: false,
         repo: appUpdater.getState().repo,
-        error: 'Formato inválido. Usa exatamente "utilizador/repositorio" (ex: Hurrican133/beamng-nohesi-launcher).',
+        error:
+          'Formato inválido. Usa "utilizador/repositorio" ou https://github.com/utilizador/repositorio.',
       };
     }
 
-    const [ownerSeg, repoSeg] = raw.split('/');
+    const [ownerSeg, repoSeg] = normalized.split('/');
     if (
       ownerSeg === '.' ||
       ownerSeg === '..' ||
@@ -882,8 +966,8 @@ function registerIpcHandlers(): void {
     const defaultRepo = appUpdater.getDefaultRepo();
     const currentRepo = appUpdater.getState().repo;
     const isOfficialRepo =
-      Boolean(defaultRepo) && raw.toLowerCase() === defaultRepo.toLowerCase();
-    const isAlreadyActive = raw.toLowerCase() === currentRepo.toLowerCase();
+      Boolean(defaultRepo) && normalized.toLowerCase() === defaultRepo.toLowerCase();
+    const isAlreadyActive = normalized.toLowerCase() === currentRepo.toLowerCase();
 
     if (defaultRepo && !isOfficialRepo && !isAlreadyActive) {
       const confirmOpts: Electron.MessageBoxOptions = {
@@ -893,15 +977,16 @@ function registerIpcHandlers(): void {
         cancelId: 1,
         noLink: true,
         title: 'Alterar Repositório de Atualizações',
-        message: `Tens a certeza que queres alterar o repositório de atualizações para "${raw}"?`,
+        message: `Tens a certeza que queres alterar o repositório de atualizações para "${normalized}"?`,
         detail:
           `O repositório oficial é "${defaultRepo}".\n` +
           'As atualizações automáticas descarregam e executam ficheiros .exe a partir do repositório configurado. Só continua se confiares totalmente nesta origem.',
       };
 
-      const confirm = mainWindow && !mainWindow.isDestroyed()
-        ? await dialog.showMessageBox(mainWindow, confirmOpts)
-        : await dialog.showMessageBox(confirmOpts);
+      const confirm =
+        mainWindow && !mainWindow.isDestroyed()
+          ? await dialog.showMessageBox(mainWindow, confirmOpts)
+          : await dialog.showMessageBox(confirmOpts);
 
       if (confirm.response !== 0) {
         return {
@@ -912,21 +997,21 @@ function registerIpcHandlers(): void {
       }
     }
 
-    const res = appUpdater.setRepo(raw);
+    const res = appUpdater.setRepo(normalized);
     if (res.ok) {
       store.saveUpdateRepo(res.repo);
     }
     return res;
   });
 
-  ipcMain.handle('updater:check', () => {
+  handleIpc('updater:check', () => {
     const cfg = store.get();
     return appUpdater.checkForUpdates(cfg.updateRepo);
   });
 
-  ipcMain.handle('updater:download', () => appUpdater.downloadUpdate());
+  handleIpc('updater:download', () => appUpdater.downloadUpdate());
 
-  ipcMain.handle('updater:installAndRestart', async () => {
+  handleIpc('updater:installAndRestart', async () => {
     mapHubWindow.closeAndCancel();
     carPackHubWindow.closeAndCancel();
     shutokoInstaller.cancel();
@@ -940,12 +1025,33 @@ function registerIpcHandlers(): void {
   });
 
   // Utilities
-  ipcMain.handle('util:copyText', (_event, text: string) => {
-    clipboard.writeText(String(text ?? ''));
+  handleIpc('util:copyText', (_event, text: string) => {
+    try {
+      const safeText = String(text ?? '').slice(0, MAX_CLIPBOARD_TEXT_CHARS);
+      clipboard.writeText(safeText);
+    } catch (err) {
+      console.warn(
+        '[main] clipboard.writeText failed:',
+        err instanceof Error ? err.message : String(err)
+      );
+    }
   });
 
-  ipcMain.handle('util:openExternal', (_event, url: string) => openExternalUrl(url));
-  ipcMain.handle('util:openPath', (_event, targetPath: string) => {
+  // Shared Contract E: Safe Electron clipboard read (capped at 64 KB, never throws on locked clipboard)
+  handleIpc('util:readClipboard', (): string => {
+    try {
+      return String(clipboard.readText() ?? '').slice(0, MAX_CLIPBOARD_TEXT_CHARS);
+    } catch (err) {
+      console.warn(
+        '[main] clipboard.readText failed:',
+        err instanceof Error ? err.message : String(err)
+      );
+      return '';
+    }
+  });
+
+  handleIpc('util:openExternal', (_event, url: string) => openExternalUrl(url));
+  handleIpc('util:openPath', (_event, targetPath: string) => {
     const checked = validateAllowedLocalOpenPath(targetPath, store.get());
     if (!checked.ok) {
       return { ok: false, error: checked.error };
@@ -954,11 +1060,11 @@ function registerIpcHandlers(): void {
   });
 
   // Frameless Window Controls
-  ipcMain.handle('window:minimize', () => {
+  handleIpc('window:minimize', () => {
     mainWindow?.minimize();
   });
 
-  ipcMain.handle('window:maximizeToggle', () => {
+  handleIpc('window:maximizeToggle', () => {
     if (!mainWindow) return;
     if (mainWindow.isMaximized()) {
       mainWindow.unmaximize();
@@ -967,36 +1073,36 @@ function registerIpcHandlers(): void {
     }
   });
 
-  ipcMain.handle('window:close', () => {
+  handleIpc('window:close', () => {
     mainWindow?.close();
   });
 }
-
-// Forward ServerManager events to Renderer
-serverManager.on('state', (state: ServerState) => {
-  sendToRenderer('server:stateChanged', state);
-});
-
-serverManager.on('log', (entry: LogEntry) => {
-  sendToRenderer('server:log', entry);
-});
-
-serverManager.on('nearMiss', (ev: NearMissEvent) => {
-  sendToRenderer('server:nearMiss', ev);
-});
-
-networkHelper.on('statusChanged', (status: NetworkStatus) => {
-  sendToRenderer('network:statusChanged', status);
-});
-
-shutokoInstaller.on('stateChanged', (state: MapInstallState) => {
-  sendToRenderer('maps:installStateChanged', state);
-});
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
+  // Forward module events to Renderer only in the primary instance
+  serverManager.on('state', (state: ServerState) => {
+    sendToRenderer('server:stateChanged', state);
+  });
+
+  serverManager.on('log', (entry: LogEntry) => {
+    sendToRenderer('server:log', entry);
+  });
+
+  serverManager.on('nearMiss', (ev: NearMissEvent) => {
+    sendToRenderer('server:nearMiss', ev);
+  });
+
+  networkHelper.on('statusChanged', (status: NetworkStatus) => {
+    sendToRenderer('network:statusChanged', status);
+  });
+
+  shutokoInstaller.on('stateChanged', (state: MapInstallState) => {
+    sendToRenderer('maps:installStateChanged', state);
+  });
+
   app.on('second-instance', () => {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
@@ -1004,43 +1110,53 @@ if (!gotLock) {
     }
   });
 
-  app.whenReady().then(() => {
-    store = new ConfigStore();
-    const cfg = store.get();
+  app
+    .whenReady()
+    .then(() => {
+      store = new ConfigStore();
+      const cfg = store.get();
 
-    appUpdater = new AppUpdater(cfg.updateRepo);
-    appUpdater.on('stateChanged', (state: UpdateState) => {
-      sendToRenderer('updater:stateChanged', state);
-    });
+      appUpdater = new AppUpdater(cfg.updateRepo);
+      appUpdater.on('stateChanged', (state: UpdateState) => {
+        sendToRenderer('updater:stateChanged', state);
+      });
 
-    // Auto-detect once on initial boot if no paths have been set yet
-    const allPathsEmpty =
-      !cfg.paths.beamngInstallDir &&
-      !cfg.paths.beamngUserDir &&
-      !cfg.paths.beammpLauncherExe &&
-      !cfg.paths.beammpServerExe;
+      // Auto-detect once on initial boot if no paths have been set yet
+      const allPathsEmpty =
+        !cfg.paths.beamngInstallDir &&
+        !cfg.paths.beamngUserDir &&
+        !cfg.paths.beammpLauncherExe &&
+        !cfg.paths.beammpServerExe;
 
-    if (allPathsEmpty) {
-      const detected = autoDetectPaths(cfg.paths);
-      store.savePaths(detected.paths);
-    }
-
-    const initialPort = store.get().serverConfig.port;
-    serverManager.setNetworkInfo(getLanIp(), initialPort);
-    networkHelper.setPort(initialPort);
-    configureDefaultSessionCsp();
-    registerIpcHandlers();
-    void detectHardware();
-    createWindow();
-
-    app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) {
-        createWindow();
+      if (allPathsEmpty) {
+        const detected = autoDetectPaths(cfg.paths);
+        store.savePaths(detected.paths);
       }
+
+      const initialPort = store.get().serverConfig.port;
+      serverManager.setNetworkInfo(getLanIp(), initialPort);
+      networkHelper.setPort(initialPort);
+      configureDefaultSessionCsp();
+      registerIpcHandlers();
+      void detectHardware();
+      createWindow();
+
+      app.on('activate', () => {
+        if (BrowserWindow.getAllWindows().length === 0) {
+          createWindow();
+        }
+      });
+    })
+    .catch((err) => {
+      console.error(
+        '[main] Fatal error during app.whenReady():',
+        err instanceof Error ? err.stack || err.message : String(err)
+      );
+      app.quit();
     });
-  });
 
   app.on('before-quit', (event) => {
+    cleanupGameLauncher();
     mapHubWindow.closeAndCancel();
     carPackHubWindow.closeAndCancel();
     shutokoInstaller.cancel();
@@ -1053,9 +1169,21 @@ if (!gotLock) {
       const tasks: Promise<unknown>[] = [];
       if (needsServerStop) tasks.push(serverManager.stop());
       if (needsUpnpTeardown) tasks.push(networkHelper.teardownUpnp());
-      void Promise.allSettled(tasks).finally(() => {
+
+      let finished = false;
+      const completeQuit = () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(hardTimeout);
         app.quit();
-      });
+      };
+      const hardTimeout = setTimeout(() => {
+        console.warn('[main] Shutdown cleanup timed out after 6s; forcing quit.');
+        completeQuit();
+      }, QUIT_HARD_TIMEOUT_MS);
+      hardTimeout.unref();
+
+      void Promise.allSettled(tasks).finally(completeQuit);
     }
   });
 

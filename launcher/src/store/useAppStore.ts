@@ -41,6 +41,7 @@ import {
 
 export type AppTab = 'home' | 'content' | 'console' | 'settings' | 'setup';
 export type NavTab = AppTab;
+export type SettingsSubTab = 'performance' | 'traffic' | 'server';
 
 export interface ToastItem {
   id: string;
@@ -48,8 +49,6 @@ export interface ToastItem {
   title: string;
   message?: string;
 }
-
-export const MAP_PRESETS = BUILTIN_MAPS;
 
 export function resolveMapDisplayName(
   settings: NoHesiSettings,
@@ -85,12 +84,13 @@ export function resolveMapJsonPath(settings: NoHesiSettings): string {
   return `/levels/${settings.mapId}/info.json`;
 }
 
-export function getInviteMethodTone(
-  method: InviteMethod
-): 'emerald' | 'cyan' | 'amber' {
-  if (method === 'upnp-public') return 'emerald';
-  if (method === 'radmin' || method === 'tailscale' || method === 'zerotier') return 'cyan';
-  return 'amber';
+function normalizeGitHubRepoInput(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^https?:\/\/(www\.)?github\.com\//i, '')
+    .replace(/\/(releases|issues|pulls|tree|blob)(\/.*)?$/i, '')
+    .replace(/\.git$/i, '')
+    .replace(/\/+$/, '');
 }
 
 function normalizeConfig(raw: PersistedAppConfig): PersistedAppConfig {
@@ -240,7 +240,7 @@ const PREVIEW_NETWORK_STATUS: NetworkStatus = {
 const DEFAULT_UPDATE_STATE: UpdateState = {
   status: 'not-configured',
   repo: '',
-  currentVersion: '2.0.0',
+  currentVersion: '4.3.0',
   downloadPercent: 0,
   downloadedBytes: 0,
   totalBytes: 0,
@@ -376,7 +376,7 @@ const PREVIEW_LOGS: LogEntry[] = [
     id: 1,
     ts: Date.now() - 60000,
     stream: 'system',
-    line: '[Launcher] Modo Preview v2.0 ativo (fora do Electron) — dados demonstrativos carregados.',
+    line: '[Launcher] Modo Preview v4.3.0 ativo (fora do Electron) — dados demonstrativos carregados.',
   },
   {
     id: 2,
@@ -388,7 +388,7 @@ const PREVIEW_LOGS: LogEntry[] = [
     id: 3,
     ts: Date.now() - 48000,
     stream: 'stdout',
-    line: '[NoHesi] Plugin v2.0 carregado: preset=nohesi_classic | mapa=/levels/west_coast_usa/info.json | tráfego=12 carros @ 110 km/h',
+    line: '[NoHesi] Plugin v4.3.0 carregado: preset=nohesi_classic | mapa=/levels/west_coast_usa/info.json | tráfego=12 carros @ 110 km/h',
   },
   {
     id: 4,
@@ -462,6 +462,8 @@ let unsubscribeIPC: (() => void) | null = null;
 let initPromise: Promise<void> | null = null;
 let mockLogId = 100;
 let previewInstallRunId = 0;
+let downloadingUpdateInFlight = false;
+let installingUpdateInFlight = false;
 
 export function cleanupIPC(): void {
   if (unsubscribeIPC) {
@@ -472,6 +474,7 @@ export function cleanupIPC(): void {
 
 interface AppStoreState {
   activeTab: NavTab;
+  settingsSubTab: SettingsSubTab;
   isInitialized: boolean;
   isPreviewMode: boolean;
   isBusy: {
@@ -506,9 +509,14 @@ interface AppStoreState {
   savingPerf: boolean;
 
   setActiveTab: (tab: NavTab) => void;
+  setSettingsSubTab: (tab: SettingsSubTab) => void;
+  openSettingsTab: (tab: SettingsSubTab) => void;
   addToast: (toast: Omit<ToastItem, 'id'>) => void;
   dismissToast: (id: string) => void;
   dismissUpdateBanner: () => void;
+  dismissMapInstallError: () => void;
+  dismissCarPackInstallError: () => void;
+  clearNetworkDiagnostic: () => void;
 
   setUpdateRepo: (repo: string) => Promise<SetUpdateRepoResult>;
   checkForUpdates: (silent?: boolean) => Promise<UpdateState>;
@@ -580,6 +588,7 @@ interface AppStoreState {
 
 export const useAppStore = create<AppStoreState>((set, get) => ({
   activeTab: 'home',
+  settingsSubTab: 'performance',
   isInitialized: false,
   isPreviewMode: typeof window === 'undefined' || !window.nohesi,
   isBusy: {
@@ -615,7 +624,27 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   setActiveTab: (tab) => set({ activeTab: tab }),
 
+  setSettingsSubTab: (tab) => set({ settingsSubTab: tab }),
+
+  openSettingsTab: (tab) => set({ activeTab: 'settings', settingsSubTab: tab }),
+
   dismissUpdateBanner: () => set({ updateBannerDismissed: true }),
+
+  dismissMapInstallError: () =>
+    set((state) =>
+      state.mapInstallState.status === 'error'
+        ? { mapInstallState: DEFAULT_MAP_INSTALL_STATE }
+        : state
+    ),
+
+  dismissCarPackInstallError: () =>
+    set((state) =>
+      state.carPackInstallState.status === 'error'
+        ? { carPackInstallState: DEFAULT_CAR_PACK_INSTALL_STATE }
+        : state
+    ),
+
+  clearNetworkDiagnostic: () => set({ networkDiagnostic: null }),
 
   addToast: (toast) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -659,7 +688,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     if (!unsubscribeIPC) {
       const unsubState = api.server.onStateChanged((serverState) => {
-        set({ serverState });
+        set((state) => {
+          const statusChanged = state.serverState.status !== serverState.status;
+          const portChanged = state.serverState.port !== serverState.port;
+          const shouldClearFeed =
+            serverState.status === 'stopped' || serverState.status === 'starting';
+          return {
+            serverState,
+            ...(shouldClearFeed ? { nearMissFeed: [] } : {}),
+            ...(statusChanged || portChanged ? { networkDiagnostic: null } : {}),
+          };
+        });
       });
 
       const unsubLog = api.server.onLog((entry) => {
@@ -690,7 +729,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       });
 
       const unsubNetwork = api.network.onStatusChanged((networkStatus) => {
-        set({ networkStatus });
+        set((state) => {
+          const changed =
+            state.networkStatus.port !== networkStatus.port ||
+            state.networkStatus.bestAddress !== networkStatus.bestAddress ||
+            state.networkStatus.upnpStatus !== networkStatus.upnpStatus ||
+            state.networkStatus.firewallRuleAdded !== networkStatus.firewallRuleAdded;
+          return {
+            networkStatus,
+            ...(changed ? { networkDiagnostic: null } : {}),
+          };
+        });
       });
 
       const unsubMapInstall = api.maps?.onInstallStateChanged
@@ -1069,7 +1118,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   saveAllSettings: async (serverConfig, nohesiSettings, syncAfter = false) => {
+    if (get().isBusy.saving) return false;
     const api = window.nohesi;
+    const prevPort = get().config.serverConfig.port;
     const normalizedSettings: NoHesiSettings = {
       ...nohesiSettings,
       presetId: detectActivePreset(nohesiSettings),
@@ -1078,6 +1129,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       ...serverConfig,
       map: resolveMapJsonPath(normalizedSettings),
     };
+    const portChanged = syncedServerConfig.port !== prevPort;
 
     set((s) => ({ isBusy: { ...s.isBusy, saving: true } }));
     try {
@@ -1097,6 +1149,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             port: syncedServerConfig.port,
             bestAddress: `${s.networkStatus.bestIp}:${syncedServerConfig.port}`,
           },
+          ...(portChanged ? { networkDiagnostic: null } : {}),
         }));
         if (syncAfter) {
           await get().syncMod();
@@ -1121,6 +1174,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           ...s.serverState,
           port: updated.serverConfig.port,
         },
+        ...(portChanged ? { networkDiagnostic: null } : {}),
       }));
 
       if (syncAfter) {
@@ -1147,6 +1201,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   applyGameplayPreset: async (presetId, syncAfter = false) => {
+    if (get().isBusy.saving) return false;
     const preset = getGameplayPreset(presetId);
     if (!preset) return false;
 
@@ -1205,6 +1260,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   selectMapPreset: async (mapId, customLevelPath) => {
+    if (get().isBusy.saving) return false;
     const current = get().config;
     const nextSettings: NoHesiSettings = {
       ...current.nohesiSettings,
@@ -1219,6 +1275,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     };
 
     const api = window.nohesi;
+    set((s) => ({ isBusy: { ...s.isBusy, saving: true } }));
     try {
       if (!api) {
         set((s) => ({
@@ -1236,7 +1293,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         return true;
       }
 
-      await api.config.saveServerConfig(nextServerConfig);
+      // store.saveNoHesiSettings atomically updates serverConfig.map on disk
       const updated = normalizeConfig(await api.config.saveNoHesiSettings(nextSettings));
       set({ config: updated });
       get().addToast({
@@ -1252,6 +1309,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         message: err instanceof Error ? err.message : String(err),
       });
       return false;
+    } finally {
+      set((s) => ({ isBusy: { ...s.isBusy, saving: false } }));
     }
   },
 
@@ -2097,6 +2156,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   syncMod: async () => {
+    if (get().isBusy.syncing) return null;
     const api = window.nohesi;
     set((s) => ({ isBusy: { ...s.isBusy, syncing: true } }));
     try {
@@ -2162,23 +2222,33 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   startServer: async (navigateToConsole = false) => {
+    if (get().isBusy.serverAction) return false;
     const api = window.nohesi;
     set((s) => ({ isBusy: { ...s.isBusy, serverAction: true } }));
     try {
       if (!api) {
+        const now = Date.now();
         const port = get().config.serverConfig.port;
         set((s) => ({
           serverState: {
             ...PREVIEW_SERVER_STATE,
             status: 'running',
-            startedAt: Date.now(),
+            startedAt: now,
             port,
           },
+          modStatus: {
+            ...PREVIEW_MOD_STATUS,
+            inSync: true,
+            lastSyncedAt: now,
+          },
+          config: { ...s.config, lastModSyncAt: now },
+          nearMissFeed: [],
+          networkDiagnostic: null,
           logs: [
             ...s.logs,
             {
               id: ++mockLogId,
-              ts: Date.now(),
+              ts: now,
               stream: 'system' as const,
               line: `[Preview] Servidor NoHesi iniciado na porta ${port}.`,
             },
@@ -2194,6 +2264,23 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
       const res = await api.server.start();
       if (res.ok) {
+        const [refreshedModStatus, refreshedConfig] = await Promise.all([
+          api.mod.getStatus().catch(() => null),
+          api.config.get().catch(() => null),
+        ]);
+        set((s) => ({
+          nearMissFeed: [],
+          networkDiagnostic: null,
+          ...(refreshedModStatus ? { modStatus: refreshedModStatus } : {}),
+          ...(refreshedConfig
+            ? {
+                config: {
+                  ...s.config,
+                  lastModSyncAt: refreshedConfig.lastModSyncAt ?? s.config.lastModSyncAt,
+                },
+              }
+            : {}),
+        }));
         if (navigateToConsole) set({ activeTab: 'console' });
         get().addToast({
           kind: 'success',
@@ -2221,6 +2308,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   stopServer: async () => {
+    if (get().isBusy.serverAction) return false;
     const api = window.nohesi;
     set((s) => ({ isBusy: { ...s.isBusy, serverAction: true } }));
     try {
@@ -2233,6 +2321,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             startedAt: undefined,
             players: [],
           },
+          nearMissFeed: [],
+          networkDiagnostic: null,
           logs: [
             ...s.logs,
             {
@@ -2249,6 +2339,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
       const res = await api.server.stop();
       if (res.ok) {
+        set({ nearMissFeed: [], networkDiagnostic: null });
         get().addToast({ kind: 'info', title: 'Servidor terminado' });
         return true;
       }
@@ -2264,22 +2355,32 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   restartServer: async () => {
+    if (get().isBusy.serverAction) return false;
     const api = window.nohesi;
     set((s) => ({ isBusy: { ...s.isBusy, serverAction: true } }));
     try {
       if (!api) {
+        const now = Date.now();
         set((s) => ({
           serverState: {
             ...PREVIEW_SERVER_STATE,
             status: 'running',
-            startedAt: Date.now(),
+            startedAt: now,
             port: s.config.serverConfig.port,
           },
+          modStatus: {
+            ...PREVIEW_MOD_STATUS,
+            inSync: true,
+            lastSyncedAt: now,
+          },
+          config: { ...s.config, lastModSyncAt: now },
+          nearMissFeed: [],
+          networkDiagnostic: null,
           logs: [
             ...s.logs,
             {
               id: ++mockLogId,
-              ts: Date.now(),
+              ts: now,
               stream: 'system' as const,
               line: '[Preview] Servidor reiniciado.',
             },
@@ -2291,6 +2392,23 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
       const res = await api.server.restart();
       if (res.ok) {
+        const [refreshedModStatus, refreshedConfig] = await Promise.all([
+          api.mod.getStatus().catch(() => null),
+          api.config.get().catch(() => null),
+        ]);
+        set((s) => ({
+          nearMissFeed: [],
+          networkDiagnostic: null,
+          ...(refreshedModStatus ? { modStatus: refreshedModStatus } : {}),
+          ...(refreshedConfig
+            ? {
+                config: {
+                  ...s.config,
+                  lastModSyncAt: refreshedConfig.lastModSyncAt ?? s.config.lastModSyncAt,
+                },
+              }
+            : {}),
+        }));
         get().addToast({ kind: 'success', title: 'Servidor a reiniciar...' });
         return true;
       }
@@ -2306,7 +2424,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   sendServerCommand: async (cmd) => {
-    const trimmed = cmd.trim();
+    const trimmed = cmd.replace(/[\r\n]+/g, ' ').trim();
     if (!trimmed) return false;
     const api = window.nohesi;
 
@@ -2350,13 +2468,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         port,
         bestAddress: `${current.bestIp}:${port}`,
       };
-      set({ networkStatus: updated });
+      set({ networkStatus: updated, networkDiagnostic: null });
       return updated;
     }
 
     try {
       const status = await api.network.getStatus();
-      set({ networkStatus: status });
+      set({ networkStatus: status, networkDiagnostic: null });
       return status;
     } catch {
       return get().networkStatus;
@@ -2475,7 +2593,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           bestMethod,
           bestMethodLabel,
         };
-        set({ networkStatus: next });
+        set({ networkStatus: next, networkDiagnostic: null });
         if (!silent) {
           get().addToast({
             kind: 'success',
@@ -2487,7 +2605,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }
 
       const status = await api.network.setupUpnp();
-      set({ networkStatus: status });
+      set({ networkStatus: status, networkDiagnostic: null });
       if (!silent) {
         if (status.upnpStatus === 'mapped') {
           get().addToast({
@@ -2531,6 +2649,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         await new Promise((r) => window.setTimeout(r, 250));
         set((s) => ({
           networkStatus: { ...s.networkStatus, firewallRuleAdded: true },
+          networkDiagnostic: null,
         }));
         get().addToast({
           kind: 'success',
@@ -2546,7 +2665,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           ...get().networkStatus,
           firewallRuleAdded: true,
         }));
-        set({ networkStatus: status });
+        set({ networkStatus: status, networkDiagnostic: null });
         get().addToast({
           kind: 'success',
           title: 'Firewall do Windows liberada!',
@@ -2646,6 +2765,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   launchBeamMP: async (connectAddress) => {
+    if (get().isBusy.launchingGame) return;
     const api = window.nohesi;
     set((s) => ({ isBusy: { ...s.isBusy, launchingGame: true } }));
     try {
@@ -2693,6 +2813,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   launchSolo: async () => {
+    if (get().isBusy.launchingGame) return;
     const api = window.nohesi;
     set((s) => ({ isBusy: { ...s.isBusy, launchingGame: true } }));
     try {
@@ -2814,7 +2935,24 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   openExternalUrl: async (url) => {
     const api = window.nohesi;
     if (!api) {
-      window.open(url, '_blank', 'noopener,noreferrer');
+      try {
+        const parsed = new URL(url);
+        if (parsed.protocol !== 'https:') {
+          get().addToast({
+            kind: 'error',
+            title: 'Ligação bloqueada',
+            message: 'Apenas ligações HTTPS seguras são permitidas.',
+          });
+          return;
+        }
+        window.open(parsed.toString(), '_blank', 'noopener,noreferrer');
+      } catch {
+        get().addToast({
+          kind: 'error',
+          title: 'Ligação inválida',
+          message: url,
+        });
+      }
       return;
     }
     const res = await api.util.openExternal(url);
@@ -2850,12 +2988,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   setUpdateRepo: async (repo) => {
     const api = window.nohesi;
+    const cleaned = normalizeGitHubRepoInput(repo);
     if (!api) {
-      const cleaned = repo
-        .trim()
-        .replace(/^https?:\/\/(www\.)?github\.com\//i, '')
-        .replace(/\.git$/i, '')
-        .replace(/\/+$/, '');
       if (cleaned && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(cleaned)) {
         const err = 'Formato inválido. Usa utilizador/repositorio ou o link completo do GitHub.';
         get().addToast({ kind: 'error', title: 'Repositório inválido', message: err });
@@ -2873,7 +3007,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       return { ok: true, repo: cleaned };
     }
 
-    const res = await api.updater.setRepo(repo);
+    const res = await api.updater.setRepo(cleaned);
     if (res.ok) {
       const [config, updateState] = await Promise.all([
         api.config.get(),
@@ -2971,69 +3105,84 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   downloadUpdate: async () => {
+    if (downloadingUpdateInFlight || get().updateState.status === 'downloading') {
+      return false;
+    }
+    downloadingUpdateInFlight = true;
     const api = window.nohesi;
     set({ updateBannerDismissed: false });
 
-    if (!api) {
-      const fakeTotal = 78 * 1024 * 1024;
-      for (const pct of [20, 55, 85, 100]) {
-        set((s) => ({
-          updateState: {
-            ...s.updateState,
-            status: pct === 100 ? 'ready' : 'downloading',
-            downloadPercent: pct,
-            downloadedBytes: Math.round((fakeTotal * pct) / 100),
-            totalBytes: fakeTotal,
-          },
-        }));
-        await new Promise((r) => window.setTimeout(r, 200));
+    try {
+      if (!api) {
+        const fakeTotal = 78 * 1024 * 1024;
+        for (const pct of [20, 55, 85, 100]) {
+          set((s) => ({
+            updateState: {
+              ...s.updateState,
+              status: pct === 100 ? 'ready' : 'downloading',
+              downloadPercent: pct,
+              downloadedBytes: Math.round((fakeTotal * pct) / 100),
+              totalBytes: fakeTotal,
+            },
+          }));
+          await new Promise((r) => window.setTimeout(r, 200));
+        }
+        get().addToast({
+          kind: 'success',
+          title: 'Atualização transferida (Preview)',
+          message: 'Pronta a instalar e reiniciar.',
+        });
+        return true;
       }
-      get().addToast({
-        kind: 'success',
-        title: 'Atualização transferida (Preview)',
-        message: 'Pronta a instalar e reiniciar.',
-      });
-      return true;
-    }
 
-    const res = await api.updater.download();
-    if (res.ok) {
-      get().addToast({
-        kind: 'success',
-        title: 'Atualização pronta!',
-        message: 'Clica em "Instalar & Reiniciar" para aplicar a nova versão.',
-      });
-      return true;
-    }
+      const res = await api.updater.download();
+      if (res.ok) {
+        get().addToast({
+          kind: 'success',
+          title: 'Atualização pronta!',
+          message: 'Clica em "Instalar & Reiniciar" para aplicar a nova versão.',
+        });
+        return true;
+      }
 
-    get().addToast({
-      kind: 'error',
-      title: 'Falha ao transferir atualização',
-      message: res.error,
-    });
-    return false;
-  },
-
-  installUpdateAndRestart: async () => {
-    const api = window.nohesi;
-    if (!api) {
-      get().addToast({
-        kind: 'info',
-        title: 'Instalar & Reiniciar (Preview)',
-        message: 'No Electron, o launcher fecharia e aplicaria a nova versão automaticamente.',
-      });
-      return true;
-    }
-
-    const res = await api.updater.installAndRestart();
-    if (!res.ok) {
       get().addToast({
         kind: 'error',
-        title: 'Não foi possível aplicar a atualização',
+        title: 'Falha ao transferir atualização',
         message: res.error,
       });
       return false;
+    } finally {
+      downloadingUpdateInFlight = false;
     }
-    return true;
+  },
+
+  installUpdateAndRestart: async () => {
+    if (installingUpdateInFlight) return false;
+    installingUpdateInFlight = true;
+    const api = window.nohesi;
+    try {
+      if (!api) {
+        get().addToast({
+          kind: 'info',
+          title: 'Instalar & Reiniciar (Preview)',
+          message:
+            'No Electron, o launcher fecharia e aplicaria a nova versão automaticamente.',
+        });
+        return true;
+      }
+
+      const res = await api.updater.installAndRestart();
+      if (!res.ok) {
+        get().addToast({
+          kind: 'error',
+          title: 'Não foi possível aplicar a atualização',
+          message: res.error,
+        });
+        return false;
+      }
+      return true;
+    } finally {
+      installingUpdateInFlight = false;
+    }
   },
 }));

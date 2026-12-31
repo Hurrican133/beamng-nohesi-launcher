@@ -40,8 +40,8 @@ const STATUS_META: Record<
 > = {
   stopped: {
     label: 'Offline',
-    dotClass: 'bg-[#64748B]',
-    badgeClass: 'border-white/[0.08] bg-[#141821] text-[#94A3B8]',
+    dotClass: 'bg-[#8292A8]',
+    badgeClass: 'border-white/[0.08] bg-[#131923] text-[#94A3B8]',
     pulse: false,
   },
   starting: {
@@ -70,7 +70,7 @@ const BONUS_STYLES: Record<
 > = {
   near_miss: {
     label: 'Near Miss',
-    badgeClass: 'border-white/[0.12] bg-[#141821] text-[#F4F6F8]',
+    badgeClass: 'border-white/[0.12] bg-[#131923] text-[#F4F6F8]',
     pointsClass: 'text-[#F4F6F8]',
   },
   close_call: {
@@ -85,13 +85,23 @@ const BONUS_STYLES: Record<
   },
   thread_needle: {
     label: 'Thread the Needle',
-    badgeClass: 'border-white/[0.16] bg-[#141821] text-[#CBD5E1]',
+    badgeClass: 'border-white/[0.16] bg-[#131923] text-[#CBD5E1]',
     pointsClass: 'text-[#F4F6F8]',
   },
   speed_demon: {
     label: 'Speed Demon',
     badgeClass: 'border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]',
     pointsClass: 'text-[#10B981]',
+  },
+  speed_trap: {
+    label: 'Speed Trap',
+    badgeClass: 'border-cyan-400/35 bg-cyan-500/10 text-cyan-300',
+    pointsClass: 'text-cyan-300',
+  },
+  tandem: {
+    label: 'Tandem',
+    badgeClass: 'border-violet-400/35 bg-violet-500/10 text-violet-300',
+    pointsClass: 'text-violet-300',
   },
 };
 
@@ -125,7 +135,10 @@ function renderBonusIcon(kind: BonusEventKind, className: string) {
     case 'thread_needle':
       return <Crosshair className={className} />;
     case 'speed_demon':
+    case 'speed_trap':
       return <Gauge className={className} />;
+    case 'tandem':
+      return <Users className={className} />;
     case 'near_miss':
     default:
       return <Zap className={className} />;
@@ -160,11 +173,25 @@ export const HostConsoleScreen: React.FC = () => {
   const [command, setCommand] = useState('');
   const [rightTab, setRightTab] = useState<RightPaneTab>('leaderboard');
   const [copiedIp, setCopiedIp] = useState(false);
+  const [copiedLogs, setCopiedLogs] = useState(false);
   const [nowTs, setNowTs] = useState<number>(() => Date.now());
 
-  const terminalEndRef = useRef<HTMLDivElement | null>(null);
+  const logBoxRef = useRef<HTMLDivElement | null>(null);
+  const copiedIpTimerRef = useRef<number | null>(null);
+  const copiedLogsTimerRef = useRef<number | null>(null);
 
   const isRunning = serverState.status === 'running' || serverState.status === 'starting';
+
+  useEffect(() => {
+    return () => {
+      if (copiedIpTimerRef.current !== null) {
+        window.clearTimeout(copiedIpTimerRef.current);
+      }
+      if (copiedLogsTimerRef.current !== null) {
+        window.clearTimeout(copiedLogsTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (serverState.status !== 'running' || !serverState.startedAt) return;
@@ -185,10 +212,24 @@ export const HostConsoleScreen: React.FC = () => {
   }, [serverState.leaderboard]);
 
   useEffect(() => {
-    if (autoScroll) {
-      terminalEndRef.current?.scrollIntoView({ behavior: 'auto' });
+    if (!autoScroll) return;
+    const el = logBoxRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
     }
   }, [filteredLogs, autoScroll]);
+
+  const handleLogScroll = () => {
+    const el = logBoxRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const isNearBottom = distanceFromBottom <= 28;
+    if (!isNearBottom && autoScroll) {
+      setAutoScroll(false);
+    } else if (isNearBottom && !autoScroll) {
+      setAutoScroll(true);
+    }
+  };
 
   const activePort = serverState.port || config.serverConfig.port;
   const bestEndpoint =
@@ -203,7 +244,29 @@ export const HostConsoleScreen: React.FC = () => {
   const handleCopyEndpoint = async () => {
     await copyToClipboard(bestEndpoint, 'Endereço da Sala');
     setCopiedIp(true);
-    window.setTimeout(() => setCopiedIp(false), 1800);
+    if (copiedIpTimerRef.current !== null) {
+      window.clearTimeout(copiedIpTimerRef.current);
+    }
+    copiedIpTimerRef.current = window.setTimeout(() => {
+      setCopiedIp(false);
+      copiedIpTimerRef.current = null;
+    }, 1800);
+  };
+
+  const handleCopyLogs = async () => {
+    if (filteredLogs.length === 0) return;
+    const formatted = filteredLogs
+      .map((entry) => `[${formatTime(entry.ts)}] [${entry.stream.toUpperCase()}] ${entry.line}`)
+      .join('\n');
+    await copyToClipboard(formatted, 'Logs da Consola');
+    setCopiedLogs(true);
+    if (copiedLogsTimerRef.current !== null) {
+      window.clearTimeout(copiedLogsTimerRef.current);
+    }
+    copiedLogsTimerRef.current = window.setTimeout(() => {
+      setCopiedLogs(false);
+      copiedLogsTimerRef.current = null;
+    }, 1800);
   };
 
   const handleSendCmd = async (e: React.FormEvent) => {
@@ -227,9 +290,9 @@ export const HostConsoleScreen: React.FC = () => {
   };
 
   return (
-    <div className="screen-enter flex h-full min-h-[560px] flex-1 flex-col gap-4">
+    <div className="screen-enter flex min-h-0 flex-1 flex-col gap-4 lg:overflow-hidden">
       {/* Compact Top Telemetry & Server Control Header */}
-      <header className="shrink-0 rounded-xl border border-white/[0.08] bg-[#0F1218] p-4">
+      <header className="shrink-0 rounded-xl border border-white/[0.08] bg-[#0D1117] p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           {/* Left: Status Dot + Room Name + IP Copy */}
           <div className="flex min-w-0 flex-wrap items-center gap-2.5">
@@ -249,7 +312,7 @@ export const HostConsoleScreen: React.FC = () => {
             </h1>
 
             {serverState.pid && (
-              <span className="telemetry-num rounded-md border border-white/[0.08] bg-[#090B0E] px-2 py-0.5 text-[11px] text-[#64748B]">
+              <span className="telemetry-num rounded-md border border-white/[0.08] bg-[#07090D] px-2 py-0.5 text-[11px] text-[#8292A8]">
                 PID {serverState.pid}
               </span>
             )}
@@ -258,13 +321,13 @@ export const HostConsoleScreen: React.FC = () => {
               type="button"
               onClick={handleCopyEndpoint}
               title="Copiar IP e porta da sala"
-              className="telemetry-num inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#090B0E] px-2.5 py-1 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.2]"
+              className="telemetry-num inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#07090D] px-2.5 py-1 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.2]"
             >
               <span>{bestEndpoint}</span>
               {copiedIp ? (
                 <Check className="h-3.5 w-3.5 text-[#10B981]" />
               ) : (
-                <Copy className="h-3.5 w-3.5 text-[#64748B]" />
+                <Copy className="h-3.5 w-3.5 text-[#8292A8]" />
               )}
             </button>
           </div>
@@ -275,7 +338,7 @@ export const HostConsoleScreen: React.FC = () => {
               type="button"
               disabled={isRunning || isBusy.serverAction}
               onClick={() => startServer(false)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-1.5 text-xs font-bold text-[#090B0E] transition-colors hover:bg-[#E2E8F0] disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-1.5 text-xs font-bold text-[#07090D] transition-colors hover:bg-[#E2E8F0] disabled:cursor-not-allowed disabled:opacity-40"
             >
               <Play className="h-3.5 w-3.5 fill-current" />
               <span>Iniciar Sala</span>
@@ -296,7 +359,7 @@ export const HostConsoleScreen: React.FC = () => {
               disabled={!isRunning || isBusy.serverAction}
               onClick={() => restartServer()}
               title="Reiniciar Servidor"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141821] px-2.5 py-1.5 text-xs font-semibold text-[#94A3B8] transition-colors hover:border-white/[0.18] hover:text-[#F4F6F8] disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#131923] px-2.5 py-1.5 text-xs font-semibold text-[#94A3B8] transition-colors hover:border-white/[0.18] hover:text-[#F4F6F8] disabled:cursor-not-allowed disabled:opacity-40"
             >
               <RotateCw className={`h-3.5 w-3.5 ${isBusy.serverAction ? 'animate-spin' : ''}`} />
               <span className="hidden xl:inline">Reiniciar</span>
@@ -308,7 +371,7 @@ export const HostConsoleScreen: React.FC = () => {
               type="button"
               disabled={isBusy.launchingGame}
               onClick={() => launchBeamMP(localEndpoint)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141821] px-3 py-1.5 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18] hover:bg-[#191E2A] disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#131923] px-3 py-1.5 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18] hover:bg-[#19212E] disabled:opacity-50"
             >
               <Gamepad2 className="h-3.5 w-3.5 text-[#94A3B8]" />
               <span>Entrar no Jogo</span>
@@ -316,8 +379,23 @@ export const HostConsoleScreen: React.FC = () => {
 
             <button
               type="button"
+              disabled={filteredLogs.length === 0}
+              onClick={() => void handleCopyLogs()}
+              title="Copiar logs filtrados para relatório de erro"
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                copiedLogs
+                  ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#10B981]'
+                  : 'border-white/[0.08] bg-[#131923] text-[#94A3B8] hover:border-white/[0.18] hover:text-[#F4F6F8]'
+              }`}
+            >
+              {copiedLogs ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+              <span>{copiedLogs ? 'Copiados' : 'Copiar Logs'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={clearLogs}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141821] px-3 py-1.5 text-xs font-semibold text-[#94A3B8] transition-colors hover:border-white/[0.18] hover:text-[#F4F6F8]"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#131923] px-3 py-1.5 text-xs font-semibold text-[#94A3B8] transition-colors hover:border-white/[0.18] hover:text-[#F4F6F8]"
             >
               <Eraser className="h-3.5 w-3.5" />
               <span>Limpar Logs</span>
@@ -333,7 +411,7 @@ export const HostConsoleScreen: React.FC = () => {
                 networkStatus.bestMethod === 'upnp-public'
                   ? 'border-[#10B981]/30 bg-[#10B981]/10 text-[#10B981]'
                   : networkStatus.bestMethod !== 'lan'
-                    ? 'border-white/[0.14] bg-[#141821] text-[#F4F6F8]'
+                    ? 'border-white/[0.14] bg-[#131923] text-[#F4F6F8]'
                     : 'border-[#F59E0B]/30 bg-[#F59E0B]/10 text-[#F59E0B]'
               }`}
             >
@@ -376,7 +454,7 @@ export const HostConsoleScreen: React.FC = () => {
             <button
               type="button"
               onClick={() => copyFriendInvite()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141821] px-2.5 py-1 text-[11px] font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18]"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#131923] px-2.5 py-1 text-[11px] font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18]"
             >
               <Share2 className="h-3 w-3 text-[#94A3B8]" />
               <span>Copiar Convite</span>
@@ -386,7 +464,7 @@ export const HostConsoleScreen: React.FC = () => {
               type="button"
               disabled={upnpBusy}
               onClick={() => setupUpnp(false)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141821] px-2.5 py-1 text-[11px] font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18] disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#131923] px-2.5 py-1 text-[11px] font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18] disabled:opacity-50"
             >
               {upnpBusy ? (
                 <Loader2 className="h-3 w-3 animate-spin" />
@@ -410,7 +488,7 @@ export const HostConsoleScreen: React.FC = () => {
               type="button"
               disabled={firewallBusy}
               onClick={() => openFirewall()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141821] px-2.5 py-1 text-[11px] font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18] disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#131923] px-2.5 py-1 text-[11px] font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18] disabled:opacity-50"
             >
               {firewallBusy ? (
                 <Loader2 className="h-3 w-3 animate-spin" />
@@ -434,17 +512,17 @@ export const HostConsoleScreen: React.FC = () => {
       </header>
 
       {/* Main 2-Column Telemetry & Terminal Grid */}
-      <section className="grid min-h-[420px] flex-1 grid-cols-1 gap-5 lg:grid-cols-12">
-        {/* Left 8 Cols: Crisp #0A0D12 Monospace Log Terminal */}
-        <div className="flex max-h-[calc(100vh-240px)] min-h-[420px] flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[#0A0D12] lg:col-span-8">
+      <section className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-12 lg:overflow-hidden">
+        {/* Left 8 Cols: Crisp #07090D Monospace Log Terminal */}
+        <div className="flex min-h-[360px] flex-1 flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[#07090D] lg:col-span-8 lg:min-h-0">
           {/* Terminal Toolbar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] bg-[#0F1218] px-4 py-2.5">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] bg-[#0D1117] px-4 py-2.5">
             <div className="flex items-center gap-2">
               <Terminal className="h-4 w-4 text-[#E11D48]" />
               <span className="text-xs font-bold tracking-wider text-[#F4F6F8] uppercase">
                 Consola BeamMP-Server
               </span>
-              <span className="telemetry-num rounded bg-[#141821] px-2 py-0.5 text-[10px] text-[#94A3B8]">
+              <span className="telemetry-num rounded bg-[#131923] px-2 py-0.5 text-[10px] text-[#94A3B8]">
                 {filteredLogs.length} linhas
               </span>
             </div>
@@ -457,8 +535,8 @@ export const HostConsoleScreen: React.FC = () => {
                   onClick={() => setStreamFilter(f)}
                   className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
                     streamFilter === f
-                      ? 'border-white/30 bg-[#141821] text-[#F4F6F8]'
-                      : 'border-white/[0.08] bg-[#090B0E] text-[#64748B] hover:text-[#F4F6F8]'
+                      ? 'border-white/30 bg-[#131923] text-[#F4F6F8]'
+                      : 'border-white/[0.08] bg-[#07090D] text-[#8292A8] hover:text-[#F4F6F8]'
                   }`}
                 >
                   {f === 'all' ? 'Todos' : f}
@@ -473,9 +551,13 @@ export const HostConsoleScreen: React.FC = () => {
                 className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
                   autoScroll
                     ? 'border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]'
-                    : 'border-white/[0.08] bg-[#090B0E] text-[#64748B] hover:text-[#F4F6F8]'
+                    : 'border-white/[0.08] bg-[#07090D] text-[#8292A8] hover:text-[#F4F6F8]'
                 }`}
-                title="Rolar automaticamente para a última linha"
+                title={
+                  autoScroll
+                    ? 'Auto-scroll ativo (sobe na lista para pausar)'
+                    : 'Auto-scroll pausado — clica para voltar ao fim'
+                }
               >
                 <ArrowDownToLine className="h-3 w-3" />
                 <span>Auto-scroll</span>
@@ -484,12 +566,16 @@ export const HostConsoleScreen: React.FC = () => {
           </div>
 
           {/* Monospace Log Stream */}
-          <div className="telemetry-num selectable min-h-0 flex-1 overflow-y-auto bg-[#0A0D12] p-3.5 text-[12px] leading-relaxed">
+          <div
+            ref={logBoxRef}
+            onScroll={handleLogScroll}
+            className="telemetry-num selectable min-h-0 flex-1 overflow-y-auto bg-[#07090D] p-3.5 text-[12px] leading-relaxed"
+          >
             {filteredLogs.length === 0 ? (
-              <div className="flex h-full flex-col items-center justify-center text-center text-[#64748B]">
+              <div className="flex h-full flex-col items-center justify-center text-center text-[#8292A8]">
                 <Terminal className="mb-2 h-6 w-6 opacity-40" />
                 <p className="text-xs text-[#94A3B8]">Sem registos na consola.</p>
-                <p className="mt-1 text-[11px] text-[#64748B]">
+                <p className="mt-1 text-[11px] text-[#8292A8]">
                   Clica em <span className="font-semibold text-[#F4F6F8]">Iniciar Sala</span> para
                   arrancar o BeamMP-Server.exe.
                 </p>
@@ -499,26 +585,27 @@ export const HostConsoleScreen: React.FC = () => {
                 {filteredLogs.map((entry) => (
                   <div
                     key={entry.id}
-                    className="flex gap-2.5 rounded px-1.5 py-0.5 hover:bg-[#141821]/60"
+                    className="flex gap-2.5 rounded px-1.5 py-0.5 hover:bg-[#131923]/60"
                   >
-                    <span className="shrink-0 text-[#64748B]">{formatTime(entry.ts)}</span>
+                    <span className="shrink-0 text-[#8292A8]">{formatTime(entry.ts)}</span>
                     <span
                       className={`w-12 shrink-0 text-[10px] leading-5 font-semibold uppercase ${
                         entry.stream === 'stderr'
                           ? 'text-[#E11D48]'
                           : entry.stream === 'system'
                             ? 'text-[#F4F6F8]'
-                            : 'text-[#64748B]'
+                            : 'text-[#8292A8]'
                       }`}
                     >
                       {entry.stream}
                     </span>
-                    <span className={`break-all whitespace-pre-wrap ${getLogLineClass(entry)}`}>
+                    <span
+                      className={`min-w-0 flex-1 break-words whitespace-pre-wrap ${getLogLineClass(entry)}`}
+                    >
                       {entry.line}
                     </span>
                   </div>
                 ))}
-                <div ref={terminalEndRef} />
               </div>
             )}
           </div>
@@ -526,7 +613,7 @@ export const HostConsoleScreen: React.FC = () => {
           {/* Stdin Command Input */}
           <form
             onSubmit={handleSendCmd}
-            className="flex items-center gap-2 border-t border-white/[0.08] bg-[#0F1218] px-3.5 py-2.5"
+            className="flex shrink-0 items-center gap-2 border-t border-white/[0.08] bg-[#0D1117] px-3.5 py-2.5"
           >
             <span className="telemetry-num pl-1 text-xs font-bold text-[#E11D48]">&gt;</span>
             <input
@@ -539,12 +626,12 @@ export const HostConsoleScreen: React.FC = () => {
                   : 'Inicia a sala para enviar comandos...'
               }
               disabled={!isRunning}
-              className="telemetry-num flex-1 bg-transparent text-xs text-[#F4F6F8] placeholder-[#64748B] outline-none disabled:cursor-not-allowed disabled:opacity-50"
+              className="telemetry-num flex-1 bg-transparent text-xs text-[#F4F6F8] placeholder-[#8292A8] outline-none disabled:cursor-not-allowed disabled:opacity-50"
             />
             <button
               type="submit"
               disabled={!isRunning || !command.trim()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141821] px-3 py-1.5 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18] disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#131923] px-3 py-1.5 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18] disabled:cursor-not-allowed disabled:opacity-40"
             >
               <Send className="h-3.5 w-3.5 text-[#94A3B8]" />
               <span>Enviar</span>
@@ -553,21 +640,21 @@ export const HostConsoleScreen: React.FC = () => {
         </div>
 
         {/* Right 4 Cols: Quick Room Stats + Live Top Players Leaderboard */}
-        <div className="flex max-h-[calc(100vh-240px)] min-h-[420px] flex-col gap-4 lg:col-span-4">
+        <div className="flex min-h-[340px] flex-1 flex-col gap-4 lg:col-span-4 lg:min-h-0 lg:overflow-hidden">
           {/* Quick Room Stats Card */}
-          <div className="shrink-0 rounded-xl border border-white/[0.08] bg-[#0F1218] p-4">
+          <div className="shrink-0 rounded-xl border border-white/[0.08] bg-[#0D1117] p-4">
             <div className="mb-3 flex items-center justify-between">
               <span className="text-[11px] font-bold tracking-wider text-[#94A3B8] uppercase">
                 Telemetria da Sala
               </span>
-              <span className="telemetry-num text-[11px] text-[#64748B]">
+              <span className="telemetry-num text-[11px] text-[#8292A8]">
                 Porta {activePort}
               </span>
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
-              <div className="rounded-lg border border-white/[0.06] bg-[#090B0E] p-2.5">
-                <div className="flex items-center gap-1.5 text-[10px] font-semibold tracking-wider text-[#64748B] uppercase">
+              <div className="rounded-lg border border-white/[0.06] bg-[#07090D] p-2.5">
+                <div className="flex items-center gap-1.5 text-[10px] font-semibold tracking-wider text-[#8292A8] uppercase">
                   <Clock className="h-3 w-3" />
                   <span>Uptime</span>
                 </div>
@@ -576,21 +663,21 @@ export const HostConsoleScreen: React.FC = () => {
                 </div>
               </div>
 
-              <div className="rounded-lg border border-white/[0.06] bg-[#090B0E] p-2.5">
-                <div className="flex items-center gap-1.5 text-[10px] font-semibold tracking-wider text-[#64748B] uppercase">
+              <div className="rounded-lg border border-white/[0.06] bg-[#07090D] p-2.5">
+                <div className="flex items-center gap-1.5 text-[10px] font-semibold tracking-wider text-[#8292A8] uppercase">
                   <Users className="h-3 w-3" />
                   <span>Jogadores</span>
                 </div>
                 <div className="telemetry-num mt-1 text-sm font-bold text-[#F4F6F8]">
                   {serverState.players.length}{' '}
-                  <span className="text-xs font-normal text-[#64748B]">
+                  <span className="text-xs font-normal text-[#8292A8]">
                     / {config.serverConfig.maxPlayers}
                   </span>
                 </div>
               </div>
 
-              <div className="rounded-lg border border-white/[0.06] bg-[#090B0E] p-2.5">
-                <div className="flex items-center gap-1.5 text-[10px] font-semibold tracking-wider text-[#64748B] uppercase">
+              <div className="rounded-lg border border-white/[0.06] bg-[#07090D] p-2.5">
+                <div className="flex items-center gap-1.5 text-[10px] font-semibold tracking-wider text-[#8292A8] uppercase">
                   <Map className="h-3 w-3" />
                   <span>Mapa Ativo</span>
                 </div>
@@ -599,8 +686,8 @@ export const HostConsoleScreen: React.FC = () => {
                 </div>
               </div>
 
-              <div className="rounded-lg border border-white/[0.06] bg-[#090B0E] p-2.5">
-                <div className="flex items-center gap-1.5 text-[10px] font-semibold tracking-wider text-[#64748B] uppercase">
+              <div className="rounded-lg border border-white/[0.06] bg-[#07090D] p-2.5">
+                <div className="flex items-center gap-1.5 text-[10px] font-semibold tracking-wider text-[#8292A8] uppercase">
                   <Sliders className="h-3 w-3" />
                   <span>Preset</span>
                 </div>
@@ -612,20 +699,20 @@ export const HostConsoleScreen: React.FC = () => {
           </div>
 
           {/* Live Top Players Leaderboard / Players / Feed */}
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[#0F1218]">
-            <div className="grid grid-cols-3 gap-1 border-b border-white/[0.08] bg-[#090B0E] p-1.5">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[#0D1117]">
+            <div className="grid shrink-0 grid-cols-3 gap-1 border-b border-white/[0.08] bg-[#07090D] p-1.5">
               <button
                 type="button"
                 onClick={() => setRightTab('leaderboard')}
-                className={`flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-[11px] font-semibold transition-colors ${
+                className={`flex items-center justify-center gap-1 rounded-lg px-1.5 py-1.5 text-[11px] font-semibold whitespace-nowrap transition-colors ${
                   rightTab === 'leaderboard'
-                    ? 'bg-[#141821] text-[#F4F6F8] ring-1 ring-white/[0.12]'
-                    : 'text-[#64748B] hover:text-[#F4F6F8]'
+                    ? 'bg-[#131923] text-[#F4F6F8] ring-1 ring-white/[0.12]'
+                    : 'text-[#8292A8] hover:text-[#F4F6F8]'
                 }`}
               >
                 <Trophy
-                  className={`h-3.5 w-3.5 ${
-                    rightTab === 'leaderboard' ? 'text-[#E11D48]' : 'text-[#64748B]'
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    rightTab === 'leaderboard' ? 'text-[#E11D48]' : 'text-[#8292A8]'
                   }`}
                 />
                 <span>Ranking</span>
@@ -634,31 +721,37 @@ export const HostConsoleScreen: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setRightTab('players')}
-                className={`flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-[11px] font-semibold transition-colors ${
+                className={`flex items-center justify-center gap-1 rounded-lg px-1.5 py-1.5 text-[11px] font-semibold whitespace-nowrap transition-colors ${
                   rightTab === 'players'
-                    ? 'bg-[#141821] text-[#F4F6F8] ring-1 ring-white/[0.12]'
-                    : 'text-[#64748B] hover:text-[#F4F6F8]'
+                    ? 'bg-[#131923] text-[#F4F6F8] ring-1 ring-white/[0.12]'
+                    : 'text-[#8292A8] hover:text-[#F4F6F8]'
                 }`}
               >
-                <Users className="h-3.5 w-3.5" />
-                <span>Pilotos ({serverState.players.length})</span>
+                <Users className="h-3.5 w-3.5 shrink-0" />
+                <span>Pilotos</span>
+                <span className="telemetry-num text-[10px] opacity-80">
+                  ({serverState.players.length})
+                </span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setRightTab('nearmiss')}
-                className={`flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-[11px] font-semibold transition-colors ${
+                className={`flex items-center justify-center gap-1 rounded-lg px-1.5 py-1.5 text-[11px] font-semibold whitespace-nowrap transition-colors ${
                   rightTab === 'nearmiss'
-                    ? 'bg-[#141821] text-[#F4F6F8] ring-1 ring-white/[0.12]'
-                    : 'text-[#64748B] hover:text-[#F4F6F8]'
+                    ? 'bg-[#131923] text-[#F4F6F8] ring-1 ring-white/[0.12]'
+                    : 'text-[#8292A8] hover:text-[#F4F6F8]'
                 }`}
               >
                 <Flame
-                  className={`h-3.5 w-3.5 ${
-                    rightTab === 'nearmiss' ? 'text-[#E11D48]' : 'text-[#64748B]'
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    rightTab === 'nearmiss' ? 'text-[#E11D48]' : 'text-[#8292A8]'
                   }`}
                 />
-                <span>Feed ({nearMissFeed.length})</span>
+                <span>Feed</span>
+                <span className="telemetry-num text-[10px] opacity-80">
+                  ({nearMissFeed.length})
+                </span>
               </button>
             </div>
 
@@ -666,12 +759,12 @@ export const HostConsoleScreen: React.FC = () => {
               {rightTab === 'leaderboard' && (
                 <div className="space-y-2">
                   {sortedLeaderboard.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center py-10 text-center text-[#64748B]">
+                    <div className="flex flex-col items-center justify-center py-10 text-center text-[#8292A8]">
                       <Trophy className="mb-2 h-6 w-6 opacity-35" />
                       <div className="text-xs font-medium text-[#94A3B8]">
                         Sem pontuações ainda
                       </div>
-                      <p className="mt-1 max-w-[220px] text-[11px] text-[#64748B]">
+                      <p className="mt-1 max-w-[220px] text-[11px] text-[#8292A8]">
                         Assim que os pilotos fizerem Near-Miss na autoestrada, o ranking aparece em
                         tempo real.
                       </p>
@@ -681,17 +774,17 @@ export const HostConsoleScreen: React.FC = () => {
                       const rank = index + 1;
                       const rankClass =
                         rank === 1
-                          ? 'border-white/30 bg-white text-[#090B0E]'
+                          ? 'border-white/30 bg-white text-[#07090D]'
                           : rank === 2
-                            ? 'border-white/[0.16] bg-[#141821] text-[#F4F6F8]'
+                            ? 'border-white/[0.16] bg-[#131923] text-[#F4F6F8]'
                             : rank === 3
                               ? 'border-[#F59E0B]/35 bg-[#F59E0B]/10 text-[#F59E0B]'
-                              : 'border-white/[0.08] bg-[#141821] text-[#64748B]';
+                              : 'border-white/[0.08] bg-[#131923] text-[#8292A8]';
 
                       return (
                         <div
                           key={entry.id}
-                          className="rounded-lg border border-white/[0.08] bg-[#090B0E] p-3 transition-colors hover:border-white/[0.16]"
+                          className="rounded-lg border border-white/[0.08] bg-[#07090D] p-3 transition-colors hover:border-white/[0.16]"
                         >
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex min-w-0 items-center gap-2.5">
@@ -704,7 +797,7 @@ export const HostConsoleScreen: React.FC = () => {
                                 <div className="truncate text-xs font-bold text-[#F4F6F8]">
                                   {entry.name}
                                 </div>
-                                <div className="telemetry-num text-[10px] text-[#64748B]">
+                                <div className="telemetry-num text-[10px] text-[#8292A8]">
                                   {entry.nearMisses} cortes · atual {formatScore(entry.score)}
                                 </div>
                               </div>
@@ -732,12 +825,12 @@ export const HostConsoleScreen: React.FC = () => {
               {rightTab === 'players' && (
                 <div className="space-y-2">
                   {serverState.players.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center py-10 text-center text-[#64748B]">
+                    <div className="flex flex-col items-center justify-center py-10 text-center text-[#8292A8]">
                       <Users className="mb-2 h-6 w-6 opacity-35" />
                       <div className="text-xs font-medium text-[#94A3B8]">
                         Nenhum piloto conectado
                       </div>
-                      <p className="mt-1 text-[11px] text-[#64748B]">
+                      <p className="mt-1 text-[11px] text-[#8292A8]">
                         Partilha o endereço <span className="telemetry-num">{bestEndpoint}</span>.
                       </p>
                     </div>
@@ -745,13 +838,13 @@ export const HostConsoleScreen: React.FC = () => {
                     serverState.players.map((p) => (
                       <div
                         key={p.id}
-                        className="flex items-center justify-between rounded-lg border border-white/[0.08] bg-[#090B0E] px-3 py-2.5"
+                        className="flex items-center justify-between rounded-lg border border-white/[0.08] bg-[#07090D] px-3 py-2.5"
                       >
                         <div className="flex items-center gap-2.5">
                           <span className="h-2 w-2 rounded-full bg-[#10B981]" />
                           <span className="text-xs font-semibold text-[#F4F6F8]">{p.name}</span>
                         </div>
-                        <span className="telemetry-num rounded border border-white/[0.08] bg-[#141821] px-2 py-0.5 text-[10px] text-[#94A3B8]">
+                        <span className="telemetry-num rounded border border-white/[0.08] bg-[#131923] px-2 py-0.5 text-[10px] text-[#94A3B8]">
                           ID #{p.id}
                         </span>
                       </div>
@@ -763,14 +856,14 @@ export const HostConsoleScreen: React.FC = () => {
               {rightTab === 'nearmiss' && (
                 <div className="space-y-2">
                   {nearMissFeed.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center py-10 text-center text-[#64748B]">
+                    <div className="flex flex-col items-center justify-center py-10 text-center text-[#8292A8]">
                       <Activity className="mb-2 h-6 w-6 opacity-35" />
                       <div className="text-xs font-medium text-[#94A3B8]">
                         Feed Near-Miss em espera
                       </div>
-                      <p className="mt-1 max-w-[220px] text-[11px] text-[#64748B]">
-                        Near Miss, Close Call, Wrong-Way, Thread the Needle e Speed Demon aparecem
-                        aqui ao vivo.
+                      <p className="mt-1 max-w-[220px] text-[11px] text-[#8292A8]">
+                        Near Miss, Close Call, Wrong-Way, Thread the Needle, Speed Demon, Speed Trap
+                        e Tandem aparecem aqui ao vivo.
                       </p>
                     </div>
                   ) : (
@@ -781,7 +874,7 @@ export const HostConsoleScreen: React.FC = () => {
                       return (
                         <div
                           key={ev.id}
-                          className="rounded-lg border border-white/[0.08] bg-[#090B0E] p-2.5"
+                          className="rounded-lg border border-white/[0.08] bg-[#07090D] p-2.5"
                         >
                           <div className="flex items-center justify-between gap-2">
                             <span
@@ -790,7 +883,7 @@ export const HostConsoleScreen: React.FC = () => {
                               {renderBonusIcon(kind, 'h-3 w-3')}
                               <span>{style.label}</span>
                             </span>
-                            <span className="telemetry-num text-[10px] text-[#64748B]">
+                            <span className="telemetry-num text-[10px] text-[#8292A8]">
                               {formatTime(ev.ts)}
                             </span>
                           </div>
@@ -804,7 +897,7 @@ export const HostConsoleScreen: React.FC = () => {
                               +{formatScore(ev.points)} pts
                             </span>
                           </div>
-                          <div className="telemetry-num mt-0.5 flex items-center justify-between text-[11px] text-[#64748B]">
+                          <div className="telemetry-num mt-0.5 flex items-center justify-between text-[11px] text-[#8292A8]">
                             <span>Combo x{ev.multiplier.toFixed(1)}</span>
                             <span>{Math.round(ev.speedKmh)} km/h</span>
                           </div>

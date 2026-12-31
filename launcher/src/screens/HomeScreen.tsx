@@ -65,16 +65,83 @@ const INVITE_VPN_PROVIDERS: ReadonlyArray<{
   { provider: 'zerotier', label: 'ZeroTier' },
 ];
 
-const IPV4_PORT_RE = /\b(?:\d{1,3}\.){3}\d{1,3}:\d{2,5}\b/;
-const HOST_PORT_RE = /\b(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}:\d{2,5}\b/;
+const IPV4_PORT_RE = /(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3}):(\d+)(?!\d)/g;
+const HOST_PORT_RE = /\b((?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}|localhost):(\d+)(?!\d)/g;
+const IPV4_ONLY_RE = /(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(?![\d.:])/g;
+const HOST_ONLY_RE = /^(?:(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}|localhost)$/;
+
+function isValidIpv4(ip: string): boolean {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return false;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return false;
+    const num = Number(part);
+    if (!Number.isInteger(num) || num < 0 || num > 255) return false;
+  }
+  return true;
+}
+
+function isValidPort(portStr: string): boolean {
+  if (!/^\d{1,5}$/.test(portStr)) return false;
+  const port = Number(portStr);
+  return Number.isInteger(port) && port >= 1 && port <= 65535;
+}
+
+function isValidHostname(host: string): boolean {
+  return host.length <= 253 && HOST_ONLY_RE.test(host);
+}
 
 function extractAddressFromText(raw: string): string | null {
-  const ipMatch = raw.match(IPV4_PORT_RE);
-  if (ipMatch) return ipMatch[0];
+  for (const match of raw.matchAll(IPV4_PORT_RE)) {
+    const [, ip, port] = match;
+    if (isValidIpv4(ip) && isValidPort(port)) {
+      return `${ip}:${port}`;
+    }
+  }
 
   const strippedUrls = raw.replace(/https?:\/\/\S+/gi, ' ');
-  const hostMatch = strippedUrls.match(HOST_PORT_RE);
-  if (hostMatch) return hostMatch[0];
+  for (const match of strippedUrls.matchAll(HOST_PORT_RE)) {
+    const [, host, port] = match;
+    if (isValidHostname(host) && isValidPort(port)) {
+      return `${host}:${port}`;
+    }
+  }
+
+  for (const match of strippedUrls.matchAll(IPV4_ONLY_RE)) {
+    const [, ip] = match;
+    if (isValidIpv4(ip)) {
+      return `${ip}:30814`;
+    }
+  }
+
+  return null;
+}
+
+function parseAndValidateTargetAddress(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const extracted = extractAddressFromText(trimmed);
+  if (extracted) return extracted;
+
+  // Reject multiline text, whitespace, or control chars
+  if (/[\s\r\n\x00-\x1f\x7f]/.test(trimmed)) {
+    return null;
+  }
+
+  const colonIdx = trimmed.lastIndexOf(':');
+  if (colonIdx > 0 && trimmed.indexOf(':') === colonIdx) {
+    const host = trimmed.slice(0, colonIdx);
+    const port = trimmed.slice(colonIdx + 1);
+    if ((isValidIpv4(host) || isValidHostname(host)) && isValidPort(port)) {
+      return `${host}:${port}`;
+    }
+    return null;
+  }
+
+  if (isValidIpv4(trimmed) || isValidHostname(trimmed)) {
+    return `${trimmed}:30814`;
+  }
 
   return null;
 }
@@ -113,6 +180,7 @@ export const HomeScreen: React.FC = () => {
   const serverState = useAppStore((s) => s.serverState);
   const networkStatus = useAppStore((s) => s.networkStatus);
   const networkDiagnostic = useAppStore((s) => s.networkDiagnostic);
+  const diagnosingNetwork = useAppStore((s) => s.diagnosingNetwork);
   const installedMaps = useAppStore((s) => s.installedMaps);
   const mapInstallState = useAppStore((s) => s.mapInstallState);
   const installedCarPacks = useAppStore((s) => s.installedCarPacks);
@@ -122,6 +190,7 @@ export const HomeScreen: React.FC = () => {
   const isBusy = useAppStore((s) => s.isBusy);
 
   const setActiveTab = useAppStore((s) => s.setActiveTab);
+  const openSettingsTab = useAppStore((s) => s.openSettingsTab);
   const startServer = useAppStore((s) => s.startServer);
   const stopServer = useAppStore((s) => s.stopServer);
   const launchBeamMP = useAppStore((s) => s.launchBeamMP);
@@ -136,6 +205,7 @@ export const HomeScreen: React.FC = () => {
   const toggleFavoriteServer = useAppStore((s) => s.toggleFavoriteServer);
   const refreshNetworkStatus = useAppStore((s) => s.refreshNetworkStatus);
   const diagnoseNetwork = useAppStore((s) => s.diagnoseNetwork);
+  const clearNetworkDiagnostic = useAppStore((s) => s.clearNetworkDiagnostic);
   const setupUpnp = useAppStore((s) => s.setupUpnp);
   const openFirewall = useAppStore((s) => s.openFirewall);
   const copyFriendInvite = useAppStore((s) => s.copyFriendInvite);
@@ -145,14 +215,22 @@ export const HomeScreen: React.FC = () => {
 
   const [dockMode, setDockMode] = useState<DockMode>('host');
   const [selectedInviteMethod, setSelectedInviteMethod] = useState<InviteMethod | null>(null);
-  const [diagnosingNetwork, setDiagnosingNetwork] = useState(false);
   const [friendAddress, setFriendAddress] = useState('');
   const [extractedNotice, setExtractedNotice] = useState<string | null>(null);
   const [showRecentList, setShowRecentList] = useState(false);
   const [ipCopied, setIpCopied] = useState(false);
 
+  const ipCopiedTimerRef = useRef<number | null>(null);
   const isServerRunning = serverState.status === 'running' || serverState.status === 'starting';
   const prevServerRunningRef = useRef(isServerRunning);
+
+  useEffect(() => {
+    return () => {
+      if (ipCopiedTimerRef.current !== null) {
+        window.clearTimeout(ipCopiedTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (isServerRunning && !prevServerRunningRef.current) {
@@ -168,9 +246,16 @@ export const HomeScreen: React.FC = () => {
   const localPerf = config.localPerformance;
 
   const shutokoInstalled = useMemo(
-    () => installedMaps.find((m) => m.isShutoko) || installedMaps[0] || null,
+    () => installedMaps.find((m) => m.isShutoko) || null,
     [installedMaps]
   );
+
+  const activeCustomMap = useMemo(() => {
+    if (config.nohesiSettings.mapId !== 'custom') return null;
+    const target = config.nohesiSettings.customMapPath.trim().toLowerCase();
+    if (!target) return null;
+    return installedMaps.find((m) => m.levelPath.toLowerCase() === target) || null;
+  }, [config.nohesiSettings.mapId, config.nohesiSettings.customMapPath, installedMaps]);
 
   const isShutokoActive =
     mapInstallState.status === 'scanning-downloads' ||
@@ -295,7 +380,9 @@ export const HomeScreen: React.FC = () => {
     detection.beammpLauncherExe.found &&
     !detection.beammpServerExe.found;
   const shutokoSelectedNotInstalled =
-    config.nohesiSettings.mapId === 'custom' && !shutokoInstalled;
+    config.nohesiSettings.mapId === 'custom' && !activeCustomMap && !shutokoInstalled;
+  const isReadyToLaunch =
+    pathsReady && hasAuthKey && modReady && !shutokoSelectedNotInstalled;
 
   const otherMissingLabels = useMemo(() => {
     const items: string[] = [];
@@ -361,11 +448,13 @@ export const HomeScreen: React.FC = () => {
 
   const handleDiagnoseNetwork = async () => {
     if (diagnosingNetwork) return;
-    setDiagnosingNetwork(true);
-    try {
-      await diagnoseNetwork(activeInviteMethod);
-    } finally {
-      setDiagnosingNetwork(false);
+    await diagnoseNetwork(activeInviteMethod);
+  };
+
+  const handleSelectInviteMethod = (method: InviteMethod) => {
+    if (selectedInviteMethod !== method) {
+      setSelectedInviteMethod(method);
+      clearNetworkDiagnostic();
     }
   };
 
@@ -373,20 +462,35 @@ export const HomeScreen: React.FC = () => {
     if (!activeInviteAddress) return;
     await copyToClipboard(activeInviteAddress, `IP da Sala (${activeInviteLabel})`);
     setIpCopied(true);
-    window.setTimeout(() => setIpCopied(false), 1800);
+    if (ipCopiedTimerRef.current !== null) {
+      window.clearTimeout(ipCopiedTimerRef.current);
+    }
+    ipCopiedTimerRef.current = window.setTimeout(() => {
+      setIpCopied(false);
+      ipCopiedTimerRef.current = null;
+    }, 1800);
   };
 
   const handleAddressPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
     const pasted = e.clipboardData.getData('text');
     if (!pasted) return;
     const extracted = extractAddressFromText(pasted);
-    if (extracted && pasted.trim() !== extracted) {
+    if (extracted) {
       e.preventDefault();
       setFriendAddress(extracted);
-      setExtractedNotice(`IP extraído: ${extracted}`);
-    } else {
-      setExtractedNotice(null);
+      setExtractedNotice(pasted.trim() !== extracted ? `IP extraído: ${extracted}` : null);
+      return;
     }
+    if (/[\r\n]/.test(pasted)) {
+      e.preventDefault();
+      addToast({
+        kind: 'warning',
+        title: 'Nenhum IP:Porta encontrado no texto colado',
+        message: 'Copia o IP (ex: 26.114.82.19:30814) ou a mensagem de convite completa.',
+      });
+      return;
+    }
+    setExtractedNotice(null);
   };
 
   const handleAddressChange = (val: string) => {
@@ -406,7 +510,9 @@ export const HomeScreen: React.FC = () => {
 
   const handlePasteFromClipboard = async () => {
     try {
-      const text = await navigator.clipboard.readText();
+      const text = window.nohesi?.util?.readClipboard
+        ? await window.nohesi.util.readClipboard()
+        : await navigator.clipboard.readText();
       if (!text || !text.trim()) {
         addToast({
           kind: 'warning',
@@ -415,13 +521,16 @@ export const HomeScreen: React.FC = () => {
         });
         return;
       }
-      const extracted = extractAddressFromText(text);
-      if (extracted) {
-        setFriendAddress(extracted);
-        setExtractedNotice(`IP extraído: ${extracted}`);
+      const validated = parseAndValidateTargetAddress(text);
+      if (validated) {
+        setFriendAddress(validated);
+        setExtractedNotice(text.trim() !== validated ? `IP extraído: ${validated}` : null);
       } else {
-        setFriendAddress(text.trim());
-        setExtractedNotice(null);
+        addToast({
+          kind: 'warning',
+          title: 'Nenhum IP:Porta válido na área de transferência',
+          message: 'Copia um endereço válido (ex: 26.114.82.19:30814) ou convite do amigo.',
+        });
       }
     } catch {
       addToast({
@@ -443,17 +552,25 @@ export const HomeScreen: React.FC = () => {
       });
       return;
     }
-    const extracted = extractAddressFromText(raw) || raw;
-    if (extracted !== raw) {
-      setFriendAddress(extracted);
-      setExtractedNotice(`IP extraído: ${extracted}`);
+    const normalized = parseAndValidateTargetAddress(raw);
+    if (!normalized) {
+      addToast({
+        kind: 'warning',
+        title: 'Endereço IP:Porta inválido',
+        message: 'Indica um IPv4 ou domínio válido (ex: 26.114.82.19:30814).',
+      });
+      return;
     }
-    const normalized = extracted.includes(':') ? extracted : `${extracted}:30814`;
+    if (normalized !== raw) {
+      setFriendAddress(normalized);
+      setExtractedNotice(`IP extraído: ${normalized}`);
+    }
     await addRecentServer(normalized, normalized);
     await launchBeamMP(normalized);
   };
 
   const handleQuickJoinRecent = async (address: string, name: string) => {
+    if (isBusy.launchingGame) return;
     setFriendAddress(address);
     setShowRecentList(false);
     await addRecentServer(name, address);
@@ -465,7 +582,7 @@ export const HomeScreen: React.FC = () => {
       {/* =====================================================================
           1. TOP HALF — Edge-to-Edge Full-Bleed Cinematic Hero Stage
          ===================================================================== */}
-      <section className="relative min-h-[260px] w-full overflow-hidden border-b border-white/[0.08] bg-[#07090D]">
+      <section className="relative min-h-[232px] w-full overflow-hidden border-b border-white/[0.08] bg-[#07090D]">
         {/* Full-bleed Map Artwork */}
         <img
           src={heroBannerSrc}
@@ -478,9 +595,9 @@ export const HomeScreen: React.FC = () => {
         <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#07090D]/90 via-[#07090D]/45 to-transparent" />
 
         {/* Hero Foreground Container aligned with Command Deck */}
-        <div className="relative z-10 mx-auto flex min-h-[260px] w-full max-w-[1320px] flex-col justify-between">
+        <div className="relative z-10 mx-auto flex min-h-[232px] w-full max-w-[1320px] flex-col justify-between">
           {/* Top Bar Inside Hero */}
-          <div className="flex flex-wrap items-center justify-between gap-4 px-8 pt-6">
+          <div className="flex flex-wrap items-center justify-between gap-4 px-8 pt-5">
             {/* Left: Eyebrow Label */}
             <div className="inline-flex items-center gap-2.5">
               <span className="h-2 w-2 shrink-0 rounded-full bg-[#E11D48]" />
@@ -495,12 +612,18 @@ export const HomeScreen: React.FC = () => {
                 title={
                   serverState.status === 'error'
                     ? serverState.errorMessage || 'Erro ao iniciar ou executar o servidor BeamMP.'
-                    : undefined
+                    : serverState.status === 'stopped' && !isReadyToLaunch
+                      ? `Pendente: ${[
+                          ...(!hasAuthKey ? ['AuthKey em falta'] : []),
+                          ...otherMissingLabels,
+                        ].join(' · ')}`
+                      : undefined
                 }
                 className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-semibold ${
                   serverState.status === 'error'
                     ? 'border-[#E11D48]/50 bg-[#0D1117] text-[#FDA4AF]'
-                    : serverState.status === 'starting'
+                    : serverState.status === 'starting' ||
+                        (serverState.status === 'stopped' && !isReadyToLaunch)
                       ? 'border-amber-500/40 bg-[#0D1117] text-amber-300'
                       : 'border-[#10B981]/35 bg-[#0D1117] text-[#10B981]'
                 }`}
@@ -513,7 +636,9 @@ export const HomeScreen: React.FC = () => {
                         ? 'animate-pulse bg-amber-400'
                         : serverState.status === 'error'
                           ? 'bg-[#E11D48]'
-                          : 'bg-[#10B981]'
+                          : isReadyToLaunch
+                            ? 'bg-[#10B981]'
+                            : 'bg-amber-400'
                   }`}
                 />
                 <span className="telemetry-num whitespace-nowrap">
@@ -523,7 +648,9 @@ export const HomeScreen: React.FC = () => {
                       ? 'A Iniciar Servidor...'
                       : serverState.status === 'error'
                         ? 'Erro no Servidor'
-                        : 'Pronto a Arrancar'}
+                        : isReadyToLaunch
+                          ? 'Pronto a Arrancar'
+                          : 'Configuração Pendente'}
                 </span>
               </div>
 
@@ -541,7 +668,7 @@ export const HomeScreen: React.FC = () => {
           </div>
 
           {/* Bottom Bar Inside Hero */}
-          <div className="flex flex-wrap items-end justify-between gap-8 px-8 pt-10 pb-7 lg:flex-nowrap">
+          <div className="flex flex-wrap items-end justify-between gap-8 px-8 pt-7 pb-6 lg:flex-nowrap">
             {/* Left: Huge Display Title + Readable Spec Chips */}
             <div className="min-w-0 flex-1 space-y-3.5">
               <h1 className="text-3xl font-black tracking-tight text-white sm:text-4xl">
@@ -630,7 +757,7 @@ export const HomeScreen: React.FC = () => {
                       <button
                         type="button"
                         disabled={isBusy.launchingGame}
-                        onClick={() => void launchBeamMP(`127.0.0.1:${activePort}`)}
+                        onClick={() => void launchBeamMP()}
                         className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#131923] px-3 py-2 text-[11px] font-semibold text-slate-300 transition-colors hover:border-white/20 hover:text-white disabled:opacity-50"
                       >
                         <Play className="h-3 w-3 fill-current" />
@@ -730,13 +857,14 @@ export const HomeScreen: React.FC = () => {
                             >
                               <button
                                 type="button"
+                                disabled={isBusy.launchingGame}
                                 onClick={() => void handleQuickJoinRecent(srv.address, srv.name)}
-                                className="min-w-0 flex-1 text-left"
+                                className="min-w-0 flex-1 text-left disabled:cursor-not-allowed disabled:opacity-50"
                               >
-                                <div className="text-[11px] font-semibold text-white">
+                                <div className="truncate text-[11px] font-semibold text-white">
                                   {srv.name}
                                 </div>
-                                <div className="telemetry-num text-[10px] text-slate-400">
+                                <div className="telemetry-num truncate text-[10px] text-slate-400">
                                   {srv.address}
                                 </div>
                               </button>
@@ -747,10 +875,15 @@ export const HomeScreen: React.FC = () => {
                                   title={
                                     srv.favorite ? 'Remover dos favoritos' : 'Marcar como favorito'
                                   }
+                                  aria-label={
+                                    srv.favorite
+                                      ? `Remover ${srv.name} dos favoritos`
+                                      : `Marcar ${srv.name} como favorito`
+                                  }
                                   className={`rounded p-1 transition-colors ${
                                     srv.favorite
                                       ? 'text-amber-400 hover:bg-[#131923]'
-                                      : 'text-slate-500 hover:bg-[#131923] hover:text-amber-300'
+                                      : 'text-[#8292A8] hover:bg-[#131923] hover:text-amber-300'
                                   }`}
                                 >
                                   <Star
@@ -761,7 +894,8 @@ export const HomeScreen: React.FC = () => {
                                   type="button"
                                   onClick={() => void removeRecentServer(srv.id)}
                                   title="Remover da lista"
-                                  className="rounded p-1 text-slate-500 transition-colors hover:bg-[#131923] hover:text-[#E11D48]"
+                                  aria-label={`Remover ${srv.name} da lista`}
+                                  className="rounded p-1 text-[#8292A8] transition-colors hover:bg-[#131923] hover:text-[#E11D48]"
                                 >
                                   <Trash2 className="h-3 w-3" />
                                 </button>
@@ -821,7 +955,7 @@ export const HomeScreen: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => setActiveTab('settings')}
+              onClick={() => openSettingsTab('server')}
               className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-bold text-[#07090D] transition-colors hover:bg-amber-300"
             >
               <span>Configurar AuthKey</span>
@@ -923,15 +1057,20 @@ export const HomeScreen: React.FC = () => {
             {BUILTIN_MAPS.map((map) => {
               const isSelected = config.nohesiSettings.mapId === map.id;
               const isShutokoCard = map.id === 'custom';
+              const displayCustomMap = isShutokoCard
+                ? isSelected && activeCustomMap && !activeCustomMap.isShutoko
+                  ? activeCustomMap
+                  : shutokoInstalled
+                : null;
               const cardTitle = isShutokoCard
-                ? shutokoInstalled
-                  ? shutokoInstalled.title
+                ? displayCustomMap
+                  ? displayCustomMap.title
                   : 'C1 Tokyo Expressway'
                 : map.label;
 
-              const isReady = !isShutokoCard || Boolean(shutokoInstalled);
+              const isReady = !isShutokoCard || Boolean(displayCustomMap);
               const statusText = isShutokoCard
-                ? shutokoInstalled
+                ? displayCustomMap
                   ? 'Pronto'
                   : isShutokoActive
                     ? 'A instalar...'
@@ -940,8 +1079,10 @@ export const HomeScreen: React.FC = () => {
 
               const handleMapClick = () => {
                 if (isShutokoCard) {
-                  if (shutokoInstalled) {
-                    void selectMapPreset('custom', shutokoInstalled.levelPath);
+                  if (displayCustomMap) {
+                    void selectMapPreset('custom', displayCustomMap.levelPath);
+                  } else if (activeCustomMap) {
+                    void selectMapPreset('custom', activeCustomMap.levelPath);
                   } else {
                     setActiveTab('content');
                   }
@@ -954,8 +1095,10 @@ export const HomeScreen: React.FC = () => {
                 <button
                   key={map.id}
                   type="button"
+                  disabled={isBusy.saving}
                   onClick={handleMapClick}
-                  className={`group relative h-[116px] w-full overflow-hidden rounded-xl border bg-[#0D1117] text-left transition-colors ${
+                  title={cardTitle}
+                  className={`group relative h-[116px] w-full overflow-hidden rounded-xl border bg-[#0D1117] text-left transition-colors disabled:cursor-not-allowed disabled:opacity-70 ${
                     isSelected
                       ? 'border-white ring-1 ring-white'
                       : 'border-white/[0.08] hover:border-white/30'
@@ -992,9 +1135,11 @@ export const HomeScreen: React.FC = () => {
                     </span>
                   </div>
 
-                  {/* Bottom Full Untruncated Map Name */}
+                  {/* Bottom Map Name clamped cleanly so it never overlaps top badge */}
                   <div className="absolute inset-x-0 bottom-0 p-3.5">
-                    <div className="text-sm font-bold leading-tight text-white">{cardTitle}</div>
+                    <div className="line-clamp-2 text-sm font-bold leading-tight text-white">
+                      {cardTitle}
+                    </div>
                   </div>
                 </button>
               );
@@ -1003,11 +1148,11 @@ export const HomeScreen: React.FC = () => {
         </section>
 
         {/* ===================================================================
-            ROW 2 — 3-Column Clean Studio Grid (5 + 3 + 4 = 12 cols)
+            ROW 2 — Responsive Studio Grid (stacked/2-col @ 1024px, 5+3+4 @ xl)
            =================================================================== */}
-        <div className="grid grid-cols-1 items-stretch gap-5 lg:grid-cols-12">
-          {/* COL 1 (col-span-5) — Modo de Tráfego */}
-          <section className="flex flex-col justify-between rounded-xl border border-white/[0.08] bg-[#0D1117] p-5 lg:col-span-5">
+        <div className="grid grid-cols-1 items-stretch gap-5 md:grid-cols-2 xl:grid-cols-12">
+          {/* COL 1 (xl:col-span-5) — Modo de Tráfego */}
+          <section className="flex flex-col justify-between rounded-xl border border-white/[0.08] bg-[#0D1117] p-5 md:col-span-2 xl:col-span-5">
             <div className="mb-3.5 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <h2 className="text-[11px] font-bold tracking-[0.16em] text-slate-400 uppercase">
@@ -1023,7 +1168,7 @@ export const HomeScreen: React.FC = () => {
 
               <button
                 type="button"
-                onClick={() => setActiveTab('settings')}
+                onClick={() => openSettingsTab('traffic')}
                 className="inline-flex items-center gap-1 text-xs font-semibold text-slate-400 transition-colors hover:text-white"
               >
                 <span>Personalizar</span>
@@ -1031,7 +1176,7 @@ export const HomeScreen: React.FC = () => {
               </button>
             </div>
 
-            <div className="grid flex-1 grid-cols-2 gap-2.5">
+            <div className="grid flex-1 grid-cols-2 gap-2.5 sm:grid-cols-4 xl:grid-cols-2">
               {GAMEPLAY_PRESETS.map((preset) => {
                 const isActive = activePresetId === preset.id;
                 return (
@@ -1076,8 +1221,8 @@ export const HomeScreen: React.FC = () => {
             </div>
           </section>
 
-          {/* COL 2 (col-span-3) — Sessão & Garagem */}
-          <section className="flex flex-col justify-between rounded-xl border border-white/[0.08] bg-[#0D1117] p-5 lg:col-span-3">
+          {/* COL 2 (xl:col-span-3) — Sessão & Garagem */}
+          <section className="flex flex-col justify-between rounded-xl border border-white/[0.08] bg-[#0D1117] p-5 xl:col-span-3">
             <h2 className="mb-3.5 text-[11px] font-bold tracking-[0.16em] text-slate-400 uppercase">
               SESSÃO &amp; GARAGEM
             </h2>
@@ -1123,19 +1268,19 @@ export const HomeScreen: React.FC = () => {
               {/* 2. Performance PC Quick Button */}
               <button
                 type="button"
-                onClick={() => setActiveTab('settings')}
+                onClick={() => openSettingsTab('performance')}
                 className="flex w-full items-center justify-between gap-2 rounded-lg border border-white/[0.08] bg-[#131923] px-3.5 py-2.5 text-left transition-colors hover:border-white/25"
               >
-                <div className="space-y-0.5">
+                <div className="min-w-0 space-y-0.5">
                   <div className="flex items-center gap-1.5 text-[10px] font-bold tracking-[0.12em] text-slate-400 uppercase">
-                    <Cpu className="h-3 w-3 text-slate-400" />
+                    <Cpu className="h-3 w-3 shrink-0 text-slate-400" />
                     <span>Performance PC</span>
                   </div>
-                  <div className="telemetry-num text-xs font-semibold text-white">
+                  <div className="telemetry-num truncate text-xs font-semibold text-white">
                     {perfReadableLabel}
                   </div>
                 </div>
-                <ChevronRight className="h-4 w-4 shrink-0 text-slate-500" />
+                <ChevronRight className="h-4 w-4 shrink-0 text-[#8292A8]" />
               </button>
 
               {/* 3. Car Packs Quick Button */}
@@ -1144,48 +1289,54 @@ export const HomeScreen: React.FC = () => {
                 onClick={() => setActiveTab('content')}
                 className="flex w-full items-center justify-between gap-2 rounded-lg border border-white/[0.08] bg-[#131923] px-3.5 py-2.5 text-left transition-colors hover:border-white/25"
               >
-                <div className="space-y-0.5">
+                <div className="min-w-0 space-y-0.5">
                   <div className="flex items-center gap-1.5 text-[10px] font-bold tracking-[0.12em] text-slate-400 uppercase">
                     {installedCarPacks.length > 0 ? (
-                      <span className="h-2 w-2 rounded-full bg-[#10B981]" />
+                      <span className="h-2 w-2 shrink-0 rounded-full bg-[#10B981]" />
                     ) : (
-                      <Package className="h-3 w-3 text-slate-400" />
+                      <Package className="h-3 w-3 shrink-0 text-slate-400" />
                     )}
                     <span>Car Packs</span>
                   </div>
-                  <div className="telemetry-num text-xs font-semibold text-white">
+                  <div className="telemetry-num truncate text-xs font-semibold text-white">
                     {carPacksReadableLabel}
                   </div>
                 </div>
-                <ChevronRight className="h-4 w-4 shrink-0 text-slate-500" />
+                <ChevronRight className="h-4 w-4 shrink-0 text-[#8292A8]" />
               </button>
             </div>
           </section>
 
-          {/* COL 3 (col-span-4) — Convidar Amigo & Rede */}
-          <section className="flex flex-col justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0D1117] p-5 lg:col-span-4">
-            <div className="space-y-3">
+          {/* COL 3 (xl:col-span-4) — Convidar Amigo & Rede */}
+          <section className="flex min-w-0 flex-col justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0D1117] p-5 xl:col-span-4">
+            <div className="min-w-0 space-y-3">
               {/* Header + Active Network Pill + Refresh */}
               <div className="flex items-center justify-between gap-2">
-                <h2 className="text-[11px] font-bold tracking-[0.16em] text-slate-400 uppercase">
+                <h2 className="shrink-0 text-[11px] font-bold tracking-[0.16em] text-slate-400 uppercase">
                   CONVIDAR AMIGO
                 </h2>
 
-                <div className="flex items-center gap-1.5">
-                  <span className="inline-flex items-center gap-1.5 rounded-md border border-white/[0.10] bg-[#131923] px-2.5 py-1 text-[11px] font-semibold text-slate-200">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span
+                    title={upnpBusy ? 'A abrir UPnP...' : activeInviteLabel}
+                    className="inline-flex min-w-0 items-center gap-1.5 rounded-md border border-white/[0.10] bg-[#131923] px-2.5 py-1 text-[11px] font-semibold text-slate-200"
+                  >
                     <span
                       className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                         activeInviteMethod === 'lan' ? 'bg-amber-400' : 'bg-[#10B981]'
                       }`}
                     />
-                    <span>{upnpBusy ? 'A abrir UPnP...' : activeInviteLabel}</span>
+                    <span className="min-w-0 truncate">
+                      {upnpBusy ? 'A abrir UPnP...' : activeInviteLabel}
+                    </span>
                   </span>
 
                   <button
                     type="button"
                     onClick={() => void refreshNetworkStatus()}
                     title="Atualizar deteção de rede (UPnP / VPN)"
-                    className="rounded-md border border-white/[0.08] bg-[#131923] p-1.5 text-slate-400 transition-colors hover:border-white/25 hover:text-white"
+                    aria-label="Atualizar deteção de rede"
+                    className="shrink-0 rounded-md border border-white/[0.08] bg-[#131923] p-1.5 text-slate-400 transition-colors hover:border-white/25 hover:text-white"
                   >
                     <RefreshCw className={`h-3.5 w-3.5 ${upnpBusy ? 'animate-spin' : ''}`} />
                   </button>
@@ -1208,8 +1359,8 @@ export const HomeScreen: React.FC = () => {
                         role="tab"
                         aria-selected={isSelected}
                         title={`${opt.label} · ${opt.address}`}
-                        onClick={() => setSelectedInviteMethod(opt.method)}
-                        className={`flex flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition-colors ${
+                        onClick={() => handleSelectInviteMethod(opt.method)}
+                        className={`flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition-colors ${
                           isSelected
                             ? 'bg-white font-bold text-[#07090D]'
                             : 'font-medium text-slate-400 hover:bg-[#131923] hover:text-white'
@@ -1220,7 +1371,7 @@ export const HomeScreen: React.FC = () => {
                             isSelected ? 'bg-[#10B981]' : 'bg-slate-600'
                           }`}
                         />
-                        <span>{opt.label}</span>
+                        <span className="truncate">{opt.label}</span>
                       </button>
                     );
                   })}
@@ -1228,8 +1379,11 @@ export const HomeScreen: React.FC = () => {
               )}
 
               {/* Copyable IP:PORT Bar */}
-              <div className="flex items-center justify-between gap-2.5 rounded-lg border border-white/[0.08] bg-[#07090D] px-3 py-2">
-                <span className="telemetry-num selectable min-w-0 flex-1 text-xs font-semibold text-white">
+              <div className="flex min-w-0 items-center justify-between gap-2.5 rounded-lg border border-white/[0.08] bg-[#07090D] px-3 py-2">
+                <span
+                  title={activeInviteAddress}
+                  className="telemetry-num selectable min-w-0 flex-1 truncate text-xs font-semibold text-white"
+                >
                   {activeInviteAddress}
                 </span>
                 <button
@@ -1333,7 +1487,7 @@ export const HomeScreen: React.FC = () => {
 
             {/* Discreet Footer Link: Liberar Firewall */}
             <div className="flex items-center justify-between border-t border-white/[0.08] pt-2.5 text-[11px]">
-              <span className="text-slate-500">Problemas de ligação?</span>
+              <span className="text-[#8292A8]">Problemas de ligação?</span>
               <button
                 type="button"
                 disabled={firewallBusy}

@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { app, BrowserWindow, dialog } from 'electron';
 import fs from 'fs';
 import os from 'os';
@@ -8,6 +9,11 @@ import type {
   InstalledCarPackInfo,
 } from '../../src/types/ipc';
 import { importCarPackZip } from './carPackManager';
+import {
+  guardWindowsReservedName,
+  isBeamNGRunning,
+  isPublicHttpsUrl,
+} from './detector';
 
 const CAR_PACK_HUB_PARTITION = 'persist:nohesi-carpack-hub';
 const DEFAULT_HUB_TITLE =
@@ -35,11 +41,25 @@ const BLOCKED_EXTENSIONS = new Set([
 const BEAMMP_ZIP_REGEX = /^beammp.*\.zip$/i;
 const ALLOWED_CARPACK_EXTENSIONS = new Set(['.zip', '.rar', '.7z']);
 
+const ALLOWED_CARPACK_POPUP_DOMAINS = [
+  'modland.net',
+  'sharemods.com',
+  'modsfire.com',
+  'mediafire.com',
+  'mega.nz',
+  'drive.google.com',
+  'googleusercontent.com',
+  'github.com',
+  'githubusercontent.com',
+  'beamng.com',
+];
+
 export interface OpenCarPackHubOptions {
   parentWindow?: BrowserWindow | null;
   initialUrl: string;
   title?: string;
-  paths: AppPaths;
+  paths?: AppPaths;
+  getPaths?: () => AppPaths;
   onStateChange: (patch: Partial<CarPackInstallState>) => void;
   onInstalled: (packs: InstalledCarPackInfo[]) => void;
   icon?: Electron.NativeImage | string;
@@ -51,14 +71,34 @@ type WillDownloadHandler = (
   webContents: Electron.WebContents
 ) => void;
 
-function isHttpsUrl(rawUrl: string): boolean {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+function extractHostname(rawUrl: string): string {
   try {
-    const parsed = new URL(rawUrl);
-    return parsed.protocol === 'https:' && Boolean(parsed.hostname);
+    return new URL(rawUrl).hostname.toLowerCase();
   } catch {
-    return false;
+    return '';
   }
+}
+
+function hostMatchesDomain(host: string, domain: string): boolean {
+  return host === domain || host.endsWith(`.${domain}`);
+}
+
+function isAllowedPopupTarget(targetUrl: string, currentUrl: string): boolean {
+  if (!isPublicHttpsUrl(targetUrl)) return false;
+  const targetHost = extractHostname(targetUrl);
+  if (!targetHost) return false;
+
+  const currentHost = extractHostname(currentUrl);
+  if (currentHost && targetHost === currentHost) {
+    return true;
+  }
+
+  return ALLOWED_CARPACK_POPUP_DOMAINS.some((domain) => hostMatchesDomain(targetHost, domain));
+}
+
+function formatHubTitle(baseTitle: string, currentUrl: string): string {
+  const host = extractHostname(currentUrl);
+  return host ? `[${host}] ${baseTitle}` : baseTitle;
 }
 
 function getCarPackDownloadStagingDir(): string {
@@ -82,14 +122,14 @@ function sanitizeDownloadFileName(rawName: string | undefined): string {
   if (!base || base === '.' || base === '..') {
     return 'car_pack.zip';
   }
-  return base;
+  return guardWindowsReservedName(base, 'car_pack.zip', 120);
 }
 
-function safeUnlink(filePath: string | null): void {
-  if (!filePath) return;
+function safeRemoveDir(dirPath: string | null): void {
+  if (!dirPath) return;
   try {
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
+    if (fs.existsSync(dirPath)) {
+      fs.rmSync(dirPath, { recursive: true, force: true });
     }
   } catch {
     // Ignore cleanup errors on locked/missing temp files
@@ -103,15 +143,16 @@ function formatMegabytes(bytes: number): string {
 
 /**
  * Manages the integrated Electron Car Pack Hub child window (Modland -> ShareMods/ModsFire)
- * with HTTPS-only enforcement, native user confirmation, and automatic `will-download`
- * installation into both BeamNG `mods/` and BeamMP Server `Resources/Client/`.
+ * with session permission denial, public-HTTPS enforcement, ad-popup blocking, native user
+ * confirmation before download, and automatic async installation into BeamNG & BeamMP Server.
  */
 export class CarPackHubWindowController {
   private win: BrowserWindow | null = null;
   private activeSession: Electron.Session | null = null;
   private activeDownloadHandler: WillDownloadHandler | null = null;
   private activeDownloadItem: Electron.DownloadItem | null = null;
-  private activeTmpPath: string | null = null;
+  private activeRunDir: string | null = null;
+  private isConfirmDialogOpen = false;
   private completedInstall = false;
   private closingByCancel = false;
 
@@ -145,9 +186,9 @@ export class CarPackHubWindowController {
 
   private cancelActiveDownload(): void {
     const item = this.activeDownloadItem;
-    const tmpPath = this.activeTmpPath;
+    const runDir = this.activeRunDir;
     this.activeDownloadItem = null;
-    this.activeTmpPath = null;
+    this.activeRunDir = null;
 
     if (item) {
       try {
@@ -159,11 +200,12 @@ export class CarPackHubWindowController {
       }
     }
 
-    safeUnlink(tmpPath);
+    safeRemoveDir(runDir);
   }
 
   public closeAndCancel(): void {
     this.closingByCancel = true;
+    this.isConfirmDialogOpen = false;
     this.detachDownloadListener();
     this.cancelActiveDownload();
 
@@ -188,14 +230,26 @@ export class CarPackHubWindowController {
     this.cancelActiveDownload();
     this.completedInstall = false;
     this.closingByCancel = false;
+    this.isConfirmDialogOpen = false;
 
-    const { parentWindow, initialUrl, title, paths, onStateChange, onInstalled, icon } = options;
+    const { parentWindow, initialUrl, title, onStateChange, onInstalled, icon } = options;
+    const resolvePaths = (): AppPaths =>
+      options.getPaths
+        ? options.getPaths()
+        : options.paths || {
+            beamngInstallDir: '',
+            beamngUserDir: '',
+            beammpLauncherExe: '',
+            beammpServerExe: '',
+          };
+
     const hubTitle = title?.trim() || DEFAULT_HUB_TITLE;
     const validParent =
       parentWindow && !parentWindow.isDestroyed() ? parentWindow : undefined;
 
-    if (!isHttpsUrl(initialUrl)) {
-      const errMsg = 'Apenas URLs HTTPS seguros são permitidos no Centro de Car Packs.';
+    if (!isPublicHttpsUrl(initialUrl)) {
+      const errMsg =
+        'Apenas URLs HTTPS públicos e seguros são permitidos no Centro de Car Packs.';
       onStateChange({
         status: 'error',
         percent: 0,
@@ -213,8 +267,8 @@ export class CarPackHubWindowController {
       minWidth: 900,
       minHeight: 600,
       parent: validParent,
-      backgroundColor: '#0B0D12',
-      title: hubTitle,
+      backgroundColor: '#07090D',
+      title: formatHubTitle(hubTitle, initialUrl),
       autoHideMenuBar: true,
       ...(icon ? { icon } : {}),
       webPreferences: {
@@ -227,27 +281,59 @@ export class CarPackHubWindowController {
 
     this.win = win;
 
-    // Preserve launcher status title instead of letting external sites overwrite it
+    const updateTitleForCurrentUrl = (label = hubTitle) => {
+      if (win.isDestroyed()) return;
+      try {
+        win.setTitle(formatHubTitle(label, win.webContents.getURL() || initialUrl));
+      } catch {
+        // Ignore title update errors
+      }
+    };
+
+    // Preserve launcher status title (showing live [hostname]) instead of letting external sites spoof it
     win.on('page-title-updated', (event) => {
       event.preventDefault();
     });
 
-    // Enforce HTTPS-only navigation inside the integrated Car Pack Hub window
+    win.webContents.on('did-navigate', (_ev, url) => {
+      if (!win.isDestroyed() && !this.activeDownloadItem) {
+        win.setTitle(formatHubTitle(hubTitle, url));
+      }
+    });
+
+    win.webContents.on('did-navigate-in-page', (_ev, url) => {
+      if (!win.isDestroyed() && !this.activeDownloadItem) {
+        win.setTitle(formatHubTitle(hubTitle, url));
+      }
+    });
+
+    // Defense-in-depth: block webview attachment
+    win.webContents.on('will-attach-webview', (event) => {
+      event.preventDefault();
+    });
+
+    // Enforce public HTTPS-only navigation inside the integrated Car Pack Hub window
     win.webContents.on('will-navigate', (event, url) => {
-      if (!isHttpsUrl(url)) {
+      if (!isPublicHttpsUrl(url)) {
         event.preventDefault();
       }
     });
 
     win.webContents.on('will-redirect', (event, url) => {
-      if (!isHttpsUrl(url)) {
+      if (!isPublicHttpsUrl(url)) {
         event.preventDefault();
       }
     });
 
-    // Keep Modland -> ShareMods/ModsFire popups inside the Launcher window (HTTPS only)
-    win.webContents.setWindowOpenHandler(({ url }) => {
-      if (isHttpsUrl(url) && !win.isDestroyed()) {
+    // Keep user-initiated Modland -> ShareMods/ModsFire popups inside the Launcher window;
+    // block background ad-network popups and unknown redirect origins.
+    win.webContents.setWindowOpenHandler(({ url, disposition }) => {
+      const userInitiated = disposition === 'foreground-tab' || disposition === 'new-window';
+      if (
+        userInitiated &&
+        !win.isDestroyed() &&
+        isAllowedPopupTarget(url, win.webContents.getURL() || initialUrl)
+      ) {
         void win.loadURL(url).catch(() => {
           // Ignore navigation errors when aborted or window closed
         });
@@ -256,8 +342,14 @@ export class CarPackHubWindowController {
     });
 
     const hubSession = win.webContents.session;
+    // Deny ALL browser web permissions (notifications, clipboard, media, geolocation, USB/HID, etc.)
+    hubSession.setPermissionRequestHandler((_wc, _permission, callback) => {
+      callback(false);
+    });
+    hubSession.setPermissionCheckHandler(() => false);
+
     const handleWillDownload: WillDownloadHandler = (_event, item) => {
-      if (!this.win || this.win !== win || win.isDestroyed()) {
+      if (!this.win || this.win !== win || win.isDestroyed() || this.closingByCancel) {
         try {
           item.cancel();
         } catch {
@@ -266,17 +358,27 @@ export class CarPackHubWindowController {
         return;
       }
 
-      // Enforce HTTPS on the entire download redirect chain
+      // Serialize downloads while a confirmation dialog is already open
+      if (this.isConfirmDialogOpen) {
+        try {
+          item.cancel();
+        } catch {
+          // Ignore
+        }
+        return;
+      }
+
+      // Enforce public HTTPS on the entire download redirect chain
       const urlChain = item.getURLChain();
       const urlsToCheck = urlChain.length > 0 ? urlChain : [item.getURL()];
-      if (urlsToCheck.length === 0 || !urlsToCheck.every((u) => isHttpsUrl(u))) {
+      if (urlsToCheck.length === 0 || !urlsToCheck.every((u) => isPublicHttpsUrl(u))) {
         try {
           item.cancel();
         } catch {
           // Ignore
         }
         const errMsg =
-          'Transferência bloqueada: apenas ligações HTTPS seguras são permitidas no Centro de Car Packs.';
+          'Transferência bloqueada: apenas ligações HTTPS públicas e seguras são permitidas no Centro de Car Packs.';
         onStateChange({
           status: 'error',
           percent: 0,
@@ -374,25 +476,23 @@ export class CarPackHubWindowController {
         this.cancelActiveDownload();
       }
 
-      let downloadHost = '';
+      const downloadHost = extractHostname(urlsToCheck[urlsToCheck.length - 1]);
+      const baseDlDir = getCarPackDownloadStagingDir();
+      const runDir = path.join(
+        baseDlDir,
+        `dl-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`
+      );
       try {
-        downloadHost = new URL(urlsToCheck[urlsToCheck.length - 1]).hostname;
-      } catch {
-        downloadHost = '';
-      }
-
-      const dlDir = getCarPackDownloadStagingDir();
-      try {
-        fs.mkdirSync(dlDir, { recursive: true });
+        fs.mkdirSync(runDir, { recursive: true });
       } catch {
         // Proceed; Electron reports interrupted if directory cannot be created
       }
 
-      const tmpPath = path.join(dlDir, `${finalZipName}.${Date.now()}.tmp`);
-      const finalPath = path.join(dlDir, finalZipName);
+      const tmpPath = path.join(runDir, `${finalZipName}.tmp`);
+      const finalPath = path.join(runDir, finalZipName);
 
       this.activeDownloadItem = item;
-      this.activeTmpPath = tmpPath;
+      this.activeRunDir = runDir;
       item.setSavePath(tmpPath);
       item.pause();
 
@@ -402,10 +502,9 @@ export class CarPackHubWindowController {
       let rejectedForSize = false;
       let lastEmitAt = 0;
 
-      const runInstallPipeline = (): void => {
+      const runInstallPipeline = async (): Promise<void> => {
         if (this.closingByCancel || rejectedByUser || rejectedForSize) {
-          safeUnlink(tmpPath);
-          safeUnlink(finalPath);
+          safeRemoveDir(runDir);
           return;
         }
 
@@ -417,9 +516,7 @@ export class CarPackHubWindowController {
           totalBytes,
           message: `A validar e instalar ${finalZipName} no BeamNG e no Servidor...`,
         });
-        if (!win.isDestroyed()) {
-          win.setTitle(`A instalar ${finalZipName}... — Centro de Car Packs NoHesi`);
-        }
+        updateTitleForCurrentUrl(`A instalar ${finalZipName}... — Centro de Car Packs NoHesi`);
 
         try {
           const diskStat = fs.statSync(tmpPath);
@@ -427,10 +524,10 @@ export class CarPackHubWindowController {
             throw new Error('O ficheiro transferido excede o limite máximo permitido de 3 GB.');
           }
 
-          safeUnlink(finalPath);
           fs.renameSync(tmpPath, finalPath);
 
-          const res = importCarPackZip(finalPath, paths);
+          const livePaths = resolvePaths();
+          const res = await importCarPackZip(finalPath, livePaths);
           if (this.closingByCancel) {
             return;
           }
@@ -473,9 +570,7 @@ export class CarPackHubWindowController {
               message: errMsg,
               error: errMsg,
             });
-            if (!win.isDestroyed()) {
-              win.setTitle(hubTitle);
-            }
+            updateTitleForCurrentUrl();
           }
         } catch (err) {
           if (this.closingByCancel) {
@@ -493,12 +588,12 @@ export class CarPackHubWindowController {
             message: errMsg,
             error: errMsg,
           });
-          if (!win.isDestroyed()) {
-            win.setTitle(hubTitle);
-          }
+          updateTitleForCurrentUrl();
         } finally {
-          safeUnlink(tmpPath);
-          safeUnlink(finalPath);
+          if (this.activeRunDir === runDir) {
+            this.activeRunDir = null;
+          }
+          safeRemoveDir(runDir);
         }
       };
 
@@ -525,9 +620,7 @@ export class CarPackHubWindowController {
             message: errMsg,
             error: errMsg,
           });
-          if (!win.isDestroyed()) {
-            win.setTitle(hubTitle);
-          }
+          updateTitleForCurrentUrl();
           return;
         }
 
@@ -553,9 +646,9 @@ export class CarPackHubWindowController {
           message: `A transferir ${finalZipName} — ${progressLabel}...`,
         });
 
-        if (!win.isDestroyed()) {
-          win.setTitle(`A transferir ${finalZipName} (${progressLabel}) — Centro de Car Packs NoHesi`);
-        }
+        updateTitleForCurrentUrl(
+          `A transferir ${finalZipName} (${progressLabel}) — Centro de Car Packs NoHesi`
+        );
       });
 
       item.once('done', (_ev, state) => {
@@ -563,32 +656,33 @@ export class CarPackHubWindowController {
         if (isCurrentDownload) {
           this.activeDownloadItem = null;
           if (confirmed || state !== 'completed') {
-            this.activeTmpPath = null;
+            if (this.activeRunDir === runDir) {
+              this.activeRunDir = null;
+            }
           }
         }
 
         if (rejectedForSize || rejectedByUser) {
-          safeUnlink(tmpPath);
+          safeRemoveDir(runDir);
           return;
         }
 
         if (state === 'completed') {
           if (this.closingByCancel || !isCurrentDownload) {
-            safeUnlink(tmpPath);
+            safeRemoveDir(runDir);
             return;
           }
 
           if (!confirmed) {
-            // Very small file finished before user dismissed the confirmation dialog
             doneStateBeforeConfirm = 'completed';
             return;
           }
 
-          runInstallPipeline();
+          void runInstallPipeline();
           return;
         }
 
-        safeUnlink(tmpPath);
+        safeRemoveDir(runDir);
 
         if (!isCurrentDownload || this.closingByCancel || this.completedInstall) {
           return;
@@ -601,9 +695,7 @@ export class CarPackHubWindowController {
 
         if (state === 'cancelled') {
           if (this.isOpen()) {
-            if (!win.isDestroyed()) {
-              win.setTitle(hubTitle);
-            }
+            updateTitleForCurrentUrl();
             onStateChange({
               status: 'browsing-hub',
               percent: 0,
@@ -634,172 +726,110 @@ export class CarPackHubWindowController {
           message: errMsg,
           error: errMsg,
         });
-        if (!win.isDestroyed()) {
-          win.setTitle(hubTitle);
-        }
+        updateTitleForCurrentUrl();
       });
 
       // Ask the user to confirm before resuming the download
+      this.isConfirmDialogOpen = true;
       void (async () => {
-        const sizeLabel =
-          initialTotal > 0 ? formatMegabytes(initialTotal) : 'Desconhecido (máx. 3.0 GB)';
-        const detailLines = [
-          `Ficheiro: ${finalZipName}`,
-          `Tamanho: ${sizeLabel}`,
-        ];
-        if (downloadHost) {
-          detailLines.push(`Origem HTTPS: ${downloadHost}`);
-        }
-
-        const dialogOwner = !win.isDestroyed()
-          ? win
-          : validParent && !validParent.isDestroyed()
-            ? validParent
-            : undefined;
-
-        const confirmOptions: Electron.MessageBoxOptions = {
-          type: 'question',
-          buttons: ['Transferir e Instalar', 'Cancelar'],
-          defaultId: 0,
-          cancelId: 1,
-          noLink: true,
-          title: 'Confirmar Transferência de Car Pack',
-          message: 'Queres transferir e instalar este Car Pack no BeamNG e no teu Servidor BeamMP?',
-          detail: detailLines.join('\n'),
-        };
-
-        let confirmResponse = 1;
         try {
-          const confirmResult = dialogOwner
-            ? await dialog.showMessageBox(dialogOwner, confirmOptions)
-            : await dialog.showMessageBox(confirmOptions);
-          confirmResponse = confirmResult.response;
-        } catch {
-          confirmResponse = 1;
-        }
+          const sizeLabel =
+            initialTotal > 0 ? formatMegabytes(initialTotal) : 'Desconhecido (máx. 3.0 GB)';
+          const detailLines = [
+            `Ficheiro: ${finalZipName}`,
+            `Tamanho: ${sizeLabel}`,
+          ];
+          if (downloadHost) {
+            detailLines.push(`Origem HTTPS: ${downloadHost}`);
+          }
+          if (isBeamNGRunning()) {
+            detailLines.push(
+              'AVISO: O BeamNG.drive está aberto — fecha o jogo antes de concluir a transferência para que o Car Pack possa ser instalado em mods/.'
+            );
+          }
 
-        if (this.closingByCancel) {
-          rejectedByUser = true;
-          safeUnlink(tmpPath);
-          return;
-        }
+          const dialogOwner = !win.isDestroyed()
+            ? win
+            : validParent && !validParent.isDestroyed()
+              ? validParent
+              : undefined;
 
-        if (confirmResponse !== 0) {
-          rejectedByUser = true;
-          if (this.activeDownloadItem === item) {
-            this.cancelActiveDownload();
-          } else {
-            try {
-              if (item.getState() === 'progressing' || item.getState() === 'interrupted') {
-                item.cancel();
+          const confirmOptions: Electron.MessageBoxOptions = {
+            type: 'question',
+            buttons: ['Transferir e Instalar', 'Cancelar'],
+            defaultId: 0,
+            cancelId: 1,
+            noLink: true,
+            title: 'Confirmar Transferência de Car Pack',
+            message:
+              'Queres transferir e instalar este Car Pack no BeamNG e no teu Servidor BeamMP?',
+            detail: detailLines.join('\n'),
+          };
+
+          let confirmResponse = 1;
+          try {
+            const confirmResult = dialogOwner
+              ? await dialog.showMessageBox(dialogOwner, confirmOptions)
+              : await dialog.showMessageBox(confirmOptions);
+            confirmResponse = confirmResult.response;
+          } catch {
+            confirmResponse = 1;
+          }
+
+          if (this.closingByCancel) {
+            rejectedByUser = true;
+            safeRemoveDir(runDir);
+            return;
+          }
+
+          if (confirmResponse !== 0) {
+            rejectedByUser = true;
+            if (this.activeDownloadItem === item) {
+              this.cancelActiveDownload();
+            } else {
+              try {
+                if (item.getState() === 'progressing' || item.getState() === 'interrupted') {
+                  item.cancel();
+                }
+              } catch {
+                // Ignore
               }
-            } catch {
-              // Ignore
+              safeRemoveDir(runDir);
             }
-            safeUnlink(tmpPath);
-          }
 
-          if (this.isOpen()) {
-            if (!win.isDestroyed()) {
-              win.setTitle(hubTitle);
+            if (this.isOpen()) {
+              updateTitleForCurrentUrl();
+              onStateChange({
+                status: 'browsing-hub',
+                percent: 0,
+                downloadedBytes: 0,
+                totalBytes: 0,
+                message: BROWSING_HUB_MESSAGE,
+              });
+            } else {
+              onStateChange({
+                status: 'idle',
+                percent: 0,
+                downloadedBytes: 0,
+                totalBytes: 0,
+                message: '',
+              });
             }
-            onStateChange({
-              status: 'browsing-hub',
-              percent: 0,
-              downloadedBytes: 0,
-              totalBytes: 0,
-              message: BROWSING_HUB_MESSAGE,
-            });
-          } else {
-            onStateChange({
-              status: 'idle',
-              percent: 0,
-              downloadedBytes: 0,
-              totalBytes: 0,
-              message: '',
-            });
+            return;
           }
-          return;
-        }
 
-        confirmed = true;
+          confirmed = true;
 
-        if (doneStateBeforeConfirm === 'completed') {
-          if (this.activeTmpPath === tmpPath) {
-            this.activeTmpPath = null;
-          }
-          runInstallPipeline();
-          return;
-        }
-
-        if (doneStateBeforeConfirm === 'interrupted') {
-          safeUnlink(tmpPath);
-          const errMsg =
-            'A ligação do download expirou antes da confirmação. Clica novamente no link de download.';
-          onStateChange({
-            status: 'error',
-            percent: 0,
-            downloadedBytes: 0,
-            totalBytes: 0,
-            message: errMsg,
-            error: errMsg,
-          });
-          if (!win.isDestroyed()) {
-            win.setTitle(hubTitle);
-          }
-          return;
-        }
-
-        if (doneStateBeforeConfirm === 'cancelled') {
-          safeUnlink(tmpPath);
-          if (this.isOpen()) {
-            if (!win.isDestroyed()) {
-              win.setTitle(hubTitle);
+          if (doneStateBeforeConfirm === 'completed') {
+            if (this.activeRunDir === runDir) {
+              this.activeRunDir = null;
             }
-            onStateChange({
-              status: 'browsing-hub',
-              percent: 0,
-              downloadedBytes: 0,
-              totalBytes: 0,
-              message: BROWSING_HUB_MESSAGE,
-            });
-          } else {
-            onStateChange({
-              status: 'idle',
-              percent: 0,
-              downloadedBytes: 0,
-              totalBytes: 0,
-              message: '',
-            });
+            void runInstallPipeline();
+            return;
           }
-          return;
-        }
 
-        if (this.activeDownloadItem !== item) {
-          safeUnlink(tmpPath);
-          return;
-        }
-
-        onStateChange({
-          status: 'downloading',
-          percent: 0,
-          downloadedBytes: item.getReceivedBytes(),
-          totalBytes: item.getTotalBytes(),
-          message: `A transferir ${finalZipName}...`,
-        });
-        if (!win.isDestroyed()) {
-          win.setTitle(`A transferir ${finalZipName} (0%) — Centro de Car Packs NoHesi`);
-        }
-
-        try {
-          if (item.getState() === 'progressing' && item.isPaused()) {
-            item.resume();
-          } else if (item.getState() === 'interrupted' && item.canResume()) {
-            item.resume();
-          } else if (item.getState() === 'interrupted') {
-            this.activeDownloadItem = null;
-            this.activeTmpPath = null;
-            safeUnlink(tmpPath);
+          if (doneStateBeforeConfirm === 'interrupted') {
+            safeRemoveDir(runDir);
             const errMsg =
               'A ligação do download expirou antes da confirmação. Clica novamente no link de download.';
             onStateChange({
@@ -810,12 +840,77 @@ export class CarPackHubWindowController {
               message: errMsg,
               error: errMsg,
             });
-            if (!win.isDestroyed()) {
-              win.setTitle(hubTitle);
-            }
+            updateTitleForCurrentUrl();
+            return;
           }
-        } catch {
-          // Ignore resume errors; Electron will emit interrupted/done if failed
+
+          if (doneStateBeforeConfirm === 'cancelled') {
+            safeRemoveDir(runDir);
+            if (this.isOpen()) {
+              updateTitleForCurrentUrl();
+              onStateChange({
+                status: 'browsing-hub',
+                percent: 0,
+                downloadedBytes: 0,
+                totalBytes: 0,
+                message: BROWSING_HUB_MESSAGE,
+              });
+            } else {
+              onStateChange({
+                status: 'idle',
+                percent: 0,
+                downloadedBytes: 0,
+                totalBytes: 0,
+                message: '',
+              });
+            }
+            return;
+          }
+
+          if (this.activeDownloadItem !== item) {
+            safeRemoveDir(runDir);
+            return;
+          }
+
+          onStateChange({
+            status: 'downloading',
+            percent: 0,
+            downloadedBytes: item.getReceivedBytes(),
+            totalBytes: item.getTotalBytes(),
+            message: `A transferir ${finalZipName}...`,
+          });
+          updateTitleForCurrentUrl(
+            `A transferir ${finalZipName} (0%) — Centro de Car Packs NoHesi`
+          );
+
+          try {
+            if (item.getState() === 'progressing' && item.isPaused()) {
+              item.resume();
+            } else if (item.getState() === 'interrupted' && item.canResume()) {
+              item.resume();
+            } else if (item.getState() === 'interrupted') {
+              this.activeDownloadItem = null;
+              if (this.activeRunDir === runDir) {
+                this.activeRunDir = null;
+              }
+              safeRemoveDir(runDir);
+              const errMsg =
+                'A ligação do download expirou antes da confirmação. Clica novamente no link de download.';
+              onStateChange({
+                status: 'error',
+                percent: 0,
+                downloadedBytes: 0,
+                totalBytes: 0,
+                message: errMsg,
+                error: errMsg,
+              });
+              updateTitleForCurrentUrl();
+            }
+          } catch {
+            // Ignore resume errors; Electron will emit interrupted/done if failed
+          }
+        } finally {
+          this.isConfirmDialogOpen = false;
         }
       })();
     };
@@ -833,13 +928,19 @@ export class CarPackHubWindowController {
     });
 
     win.on('closed', () => {
+      const wasAlreadyCancelling = this.closingByCancel;
+      // Mark closed windows as cancelled so in-flight dialogs/async installs never execute afterward
+      if (!this.completedInstall) {
+        this.closingByCancel = true;
+      }
+      this.isConfirmDialogOpen = false;
       if (this.win === win) {
         this.win = null;
       }
       this.detachDownloadListener();
       this.cancelActiveDownload();
 
-      if (!this.completedInstall && !this.closingByCancel) {
+      if (!this.completedInstall && !wasAlreadyCancelling) {
         onStateChange({
           status: 'idle',
           percent: 0,

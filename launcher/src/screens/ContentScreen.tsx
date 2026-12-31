@@ -65,17 +65,20 @@ export const ContentScreen: React.FC = () => {
   const autoInstallShutoko = useAppStore((s) => s.autoInstallShutoko);
   const importMapZip = useAppStore((s) => s.importMapZip);
   const cancelMapInstall = useAppStore((s) => s.cancelMapInstall);
+  const dismissMapInstallError = useAppStore((s) => s.dismissMapInstallError);
   const saveShutokoDownloadUrl = useAppStore((s) => s.saveShutokoDownloadUrl);
   const refreshInstalledMaps = useAppStore((s) => s.refreshInstalledMaps);
   const openCarPackHub = useAppStore((s) => s.openCarPackHub);
   const browseAndImportCarPack = useAppStore((s) => s.browseAndImportCarPack);
   const removeCarPack = useAppStore((s) => s.removeCarPack);
   const cancelCarPackInstall = useAppStore((s) => s.cancelCarPackInstall);
+  const dismissCarPackInstallError = useAppStore((s) => s.dismissCarPackInstallError);
   const refreshInstalledCarPacks = useAppStore((s) => s.refreshInstalledCarPacks);
 
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [importingCarPack, setImportingCarPack] = useState(false);
   const [removingCarPackZip, setRemovingCarPackZip] = useState<string | null>(null);
+  const [confirmRemoveZip, setConfirmRemoveZip] = useState<string | null>(null);
   const [showCustomUrl, setShowCustomUrl] = useState(false);
   const [shutokoUrlDraft, setShutokoUrlDraft] = useState<string>(config.shutokoDownloadUrl || '');
   const [customModelInput, setCustomModelInput] = useState<string>(
@@ -85,7 +88,16 @@ export const ContentScreen: React.FC = () => {
     config.nohesiSettings.starterVehicleConfig || ''
   );
 
+  const confirmRemoveTimerRef = useRef<number | null>(null);
   const lastSyncedUrlRef = useRef<string>(config.shutokoDownloadUrl || '');
+
+  useEffect(() => {
+    return () => {
+      if (confirmRemoveTimerRef.current !== null) {
+        window.clearTimeout(confirmRemoveTimerRef.current);
+      }
+    };
+  }, []);
   useEffect(() => {
     const nextUrl = config.shutokoDownloadUrl || '';
     if (nextUrl !== lastSyncedUrlRef.current) {
@@ -105,7 +117,7 @@ export const ContentScreen: React.FC = () => {
   const activeMapDisplay = resolveMapDisplayName(config.nohesiSettings, installedMaps);
 
   const shutokoMap = useMemo(
-    () => installedMaps.find((m) => m.isShutoko) || installedMaps[0] || null,
+    () => installedMaps.find((m) => m.isShutoko) || null,
     [installedMaps]
   );
 
@@ -198,7 +210,27 @@ export const ContentScreen: React.FC = () => {
     }
   };
 
+  const handleRequestRemoveCarPack = (zipName: string) => {
+    setConfirmRemoveZip(zipName);
+    if (confirmRemoveTimerRef.current !== null) {
+      window.clearTimeout(confirmRemoveTimerRef.current);
+    }
+    confirmRemoveTimerRef.current = window.setTimeout(() => {
+      setConfirmRemoveZip(null);
+      confirmRemoveTimerRef.current = null;
+    }, 4500);
+  };
+
+  const handleCancelRemoveConfirm = () => {
+    setConfirmRemoveZip(null);
+    if (confirmRemoveTimerRef.current !== null) {
+      window.clearTimeout(confirmRemoveTimerRef.current);
+      confirmRemoveTimerRef.current = null;
+    }
+  };
+
   const handleRemoveCarPack = async (zipName: string) => {
+    handleCancelRemoveConfirm();
     setRemovingCarPackZip(zipName);
     try {
       await removeCarPack(zipName);
@@ -239,7 +271,7 @@ export const ContentScreen: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="telemetry-num inline-flex items-center gap-2 rounded-lg border border-white/[0.08] bg-[#0F1218] px-3 py-1.5 text-[11px] font-medium text-[#CBD5E1]">
+          <div className="telemetry-num inline-flex items-center gap-2 rounded-lg border border-white/[0.08] bg-[#0D1117] px-3 py-1.5 text-[11px] font-medium text-[#CBD5E1]">
             <span className="text-[#94A3B8]">Mapa Ativo:</span>
             <span className="font-semibold text-[#F4F6F8]">{activeMapDisplay}</span>
           </div>
@@ -248,7 +280,7 @@ export const ContentScreen: React.FC = () => {
             type="button"
             disabled={refreshingAll}
             onClick={() => void handleRefreshAll()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141821] px-3 py-1.5 text-xs font-medium text-[#F4F6F8] transition-colors hover:border-white/[0.2] hover:bg-[#1A202C] disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#131923] px-3 py-1.5 text-xs font-medium text-[#F4F6F8] transition-colors hover:border-white/[0.2] hover:bg-[#1A202C] disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 text-[#94A3B8] ${refreshingAll ? 'animate-spin' : ''}`} />
             <span>Re-analisar</span>
@@ -259,14 +291,14 @@ export const ContentScreen: React.FC = () => {
       {/* ================================================================= */}
       {/* SECÇÃO 1 — MAPAS & SHUTOKO C1                                     */}
       {/* ================================================================= */}
-      <section className="space-y-4 rounded-xl border border-white/[0.08] bg-[#0F1218] p-5">
+      <section className="space-y-4 rounded-xl border border-white/[0.08] bg-[#0D1117] p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Map className="h-4 w-4 text-[#E11D48]" />
             <h2 className="text-xs font-bold tracking-[0.12em] text-[#F4F6F8] uppercase">
               Mapas &amp; Shutoko C1
             </h2>
-            <span className="telemetry-num rounded bg-[#141821] px-1.5 py-0.5 text-[10px] font-semibold text-[#94A3B8]">
+            <span className="telemetry-num rounded bg-[#131923] px-1.5 py-0.5 text-[10px] font-semibold text-[#94A3B8]">
               {installedMaps.length} custom
             </span>
           </div>
@@ -290,7 +322,7 @@ export const ContentScreen: React.FC = () => {
         </div>
 
         {/* Featured Shutoko C1 Card */}
-        <div className="relative overflow-hidden rounded-xl border border-white/[0.09] bg-[#090B0E] p-5">
+        <div className="relative overflow-hidden rounded-xl border border-white/[0.09] bg-[#07090D] p-5">
           <img
             src={MAP_BANNERS.custom}
             alt="Shutoko Expressway C1"
@@ -300,7 +332,7 @@ export const ContentScreen: React.FC = () => {
             className="pointer-events-none absolute inset-0"
             style={{
               background:
-                'linear-gradient(90deg, rgba(9,11,14,0.97) 0%, rgba(9,11,14,0.88) 58%, rgba(9,11,14,0.65) 100%)',
+                'linear-gradient(90deg, rgba(7,9,13,0.97) 0%, rgba(7,9,13,0.88) 58%, rgba(7,9,13,0.65) 100%)',
             }}
           />
 
@@ -319,8 +351,8 @@ export const ContentScreen: React.FC = () => {
                     <span>Instalado</span>
                   </span>
                 ) : (
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.1] bg-[#141821] px-2.5 py-0.5 text-[10px] font-semibold text-[#94A3B8]">
-                    <span className="h-1.5 w-1.5 rounded-full bg-[#64748B]" />
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.1] bg-[#131923] px-2.5 py-0.5 text-[10px] font-semibold text-[#94A3B8]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#8292A8]" />
                     <span>Não instalado</span>
                   </span>
                 )}
@@ -340,7 +372,7 @@ export const ContentScreen: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void autoInstallShutoko()}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-white px-4 py-2 text-xs font-bold text-[#090B0E] transition-colors hover:bg-[#E2E8F0]"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-white px-4 py-2 text-xs font-bold text-[#07090D] transition-colors hover:bg-[#E2E8F0]"
                 >
                   <Globe className="h-3.5 w-3.5" />
                   <span>Mostrar Janela</span>
@@ -350,7 +382,7 @@ export const ContentScreen: React.FC = () => {
                   type="button"
                   disabled={isShutokoBusy || importingMap}
                   onClick={() => void autoInstallShutoko()}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-white px-4 py-2 text-xs font-bold text-[#090B0E] transition-colors hover:bg-[#E2E8F0] disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-white px-4 py-2 text-xs font-bold text-[#07090D] transition-colors hover:bg-[#E2E8F0] disabled:opacity-50"
                 >
                   {isShutokoBusy ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -373,7 +405,7 @@ export const ContentScreen: React.FC = () => {
                 type="button"
                 disabled={importingMap || isShutokoBusy}
                 onClick={() => void importMapZip()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#141821] px-3.5 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.25] hover:bg-[#1A202C] disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#131923] px-3.5 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.25] hover:bg-[#1A202C] disabled:opacity-50"
               >
                 {importingMap ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -402,7 +434,7 @@ export const ContentScreen: React.FC = () => {
               className={`relative mt-4 rounded-lg border p-3.5 ${
                 mapInstallState.status === 'error'
                   ? 'border-[#E11D48]/40 bg-[#E11D48]/10'
-                  : 'border-white/[0.1] bg-[#0F1218]'
+                  : 'border-white/[0.1] bg-[#0D1117]'
               }`}
             >
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -440,10 +472,32 @@ export const ContentScreen: React.FC = () => {
                     {shutokoMbProgress ? ` · ${shutokoMbProgress}` : ''}
                   </span>
                 )}
+
+                {mapInstallState.status === 'error' && (
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void autoInstallShutoko()}
+                      className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-[11px] font-bold text-[#07090D] transition-colors hover:bg-[#E2E8F0]"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      <span>Tentar Novamente</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => dismissMapInstallError()}
+                      aria-label="Fechar aviso de erro do Shutoko"
+                      className="inline-flex items-center gap-1 rounded-lg border border-white/[0.12] bg-[#131923] px-2.5 py-1 text-[11px] font-semibold text-[#CBD5E1] transition-colors hover:border-white/[0.25] hover:text-white"
+                    >
+                      <X className="h-3 w-3" />
+                      <span>Fechar</span>
+                    </button>
+                  </div>
+                )}
               </div>
 
               {mapInstallState.status !== 'error' && (
-                <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[#141821]">
+                <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[#131923]">
                   <div
                     className={`h-full rounded-full transition-all duration-200 ${
                       mapInstallState.status === 'downloading' && mapInstallState.totalBytes > 0
@@ -468,7 +522,7 @@ export const ContentScreen: React.FC = () => {
         {showCustomUrl && (
           <form
             onSubmit={handleSaveShutokoUrl}
-            className="rounded-lg border border-white/[0.08] bg-[#090B0E] p-4"
+            className="rounded-lg border border-white/[0.08] bg-[#07090D] p-4"
           >
             <div className="flex flex-wrap items-center gap-2">
               <Link2 className="h-3.5 w-3.5 text-[#94A3B8]" />
@@ -496,12 +550,12 @@ export const ContentScreen: React.FC = () => {
                 value={shutokoUrlDraft}
                 onChange={(e) => setShutokoUrlDraft(e.target.value)}
                 placeholder="https://github.com/teu-user/repo/releases/download/maps/shutoko.zip"
-                className="telemetry-num flex-1 rounded-lg border border-white/[0.08] bg-[#0F1218] px-3 py-2 text-xs text-[#F4F6F8] placeholder-[#64748B] outline-none focus:border-white/30"
+                className="telemetry-num flex-1 rounded-lg border border-white/[0.08] bg-[#0D1117] px-3 py-2 text-xs text-[#F4F6F8] placeholder-[#8292A8] outline-none focus:border-white/30"
               />
               <button
                 type="submit"
                 disabled={savingShutokoUrl}
-                className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#141821] px-3.5 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.22] disabled:opacity-45"
+                className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#131923] px-3.5 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.22] disabled:opacity-45"
               >
                 {savingShutokoUrl ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -516,7 +570,7 @@ export const ContentScreen: React.FC = () => {
 
         {/* Installed Custom Maps Grid */}
         {installedMaps.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-white/[0.1] bg-[#090B0E] px-4 py-5 text-center text-xs text-[#94A3B8]">
+          <div className="rounded-lg border border-dashed border-white/[0.1] bg-[#07090D] px-4 py-5 text-center text-xs text-[#94A3B8]">
             Nenhum mapa custom detetado em{' '}
             <code className="telemetry-num text-[#F4F6F8]">BeamNG/mods</code> ou{' '}
             <code className="telemetry-num text-[#F4F6F8]">Resources/Client</code>. Clica em{' '}
@@ -537,8 +591,8 @@ export const ContentScreen: React.FC = () => {
                   key={m.levelPath}
                   className={`flex flex-col justify-between gap-3 rounded-xl border p-4 transition-colors ${
                     isSelected
-                      ? 'border-white/35 bg-[#141821]'
-                      : 'border-white/[0.08] bg-[#090B0E] hover:border-white/[0.18]'
+                      ? 'border-white/35 bg-[#131923]'
+                      : 'border-white/[0.08] bg-[#07090D] hover:border-white/[0.18]'
                   }`}
                 >
                   <div className="space-y-2">
@@ -554,12 +608,12 @@ export const ContentScreen: React.FC = () => {
                             </span>
                           )}
                         </div>
-                        <div className="telemetry-num mt-0.5 truncate text-[11px] text-[#64748B]">
+                        <div className="telemetry-num mt-0.5 truncate text-[11px] text-[#8292A8]">
                           {m.zipName}
                         </div>
                       </div>
 
-                      <span className="telemetry-num inline-flex shrink-0 items-center gap-1 rounded-md border border-white/[0.08] bg-[#141821] px-2 py-0.5 text-[10px] font-semibold text-[#CBD5E1]">
+                      <span className="telemetry-num inline-flex shrink-0 items-center gap-1 rounded-md border border-white/[0.08] bg-[#131923] px-2 py-0.5 text-[10px] font-semibold text-[#CBD5E1]">
                         <MapPin className="h-3 w-3 text-[#94A3B8]" />
                         <span>
                           {spawnCount} {spawnCount === 1 ? 'spawn' : 'spawns'}
@@ -597,7 +651,7 @@ export const ContentScreen: React.FC = () => {
                   </div>
 
                   <div className="flex items-center justify-between gap-2 border-t border-white/[0.06] pt-3">
-                    <span className="telemetry-num truncate text-[10px] text-[#64748B]">
+                    <span className="telemetry-num truncate text-[10px] text-[#8292A8]">
                       {m.levelPath}
                     </span>
 
@@ -607,7 +661,7 @@ export const ContentScreen: React.FC = () => {
                       className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-bold transition-colors ${
                         isSelected
                           ? 'border border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]'
-                          : 'bg-white text-[#090B0E] hover:bg-[#E2E8F0]'
+                          : 'bg-white text-[#07090D] hover:bg-[#E2E8F0]'
                       }`}
                     >
                       {isSelected ? (
@@ -630,14 +684,14 @@ export const ContentScreen: React.FC = () => {
       {/* ================================================================= */}
       {/* SECÇÃO 2 — CAR PACKS (JAPAN CAR PACK JDM & MODS)                  */}
       {/* ================================================================= */}
-      <section className="space-y-4 rounded-xl border border-white/[0.08] bg-[#0F1218] p-5">
+      <section className="space-y-4 rounded-xl border border-white/[0.08] bg-[#0D1117] p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Package className="h-4 w-4 text-[#E11D48]" />
             <h2 className="text-xs font-bold tracking-[0.12em] text-[#F4F6F8] uppercase">
               Car Packs · Japan JDM &amp; Mods
             </h2>
-            <span className="telemetry-num rounded bg-[#141821] px-1.5 py-0.5 text-[10px] font-semibold text-[#94A3B8]">
+            <span className="telemetry-num rounded bg-[#131923] px-1.5 py-0.5 text-[10px] font-semibold text-[#94A3B8]">
               {installedCarPacks.length} {installedCarPacks.length === 1 ? 'pack' : 'packs'} ·{' '}
               {totalCarPackVehicles} carros
             </span>
@@ -645,7 +699,7 @@ export const ContentScreen: React.FC = () => {
         </div>
 
         {/* Featured Japan Car Pack Card */}
-        <div className="rounded-xl border border-white/[0.09] bg-[#090B0E] p-5">
+        <div className="rounded-xl border border-white/[0.09] bg-[#07090D] p-5">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="min-w-0 flex-1 space-y-2.5">
               <div className="flex flex-wrap items-center gap-2">
@@ -662,8 +716,8 @@ export const ContentScreen: React.FC = () => {
                     </span>
                   </span>
                 ) : (
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.1] bg-[#141821] px-2.5 py-0.5 text-[10px] font-semibold text-[#94A3B8]">
-                    <span className="h-1.5 w-1.5 rounded-full bg-[#64748B]" />
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.1] bg-[#131923] px-2.5 py-0.5 text-[10px] font-semibold text-[#94A3B8]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#8292A8]" />
                     <span>Não instalado</span>
                   </span>
                 )}
@@ -691,7 +745,7 @@ export const ContentScreen: React.FC = () => {
                 type="button"
                 disabled={isCarPackBusy || importingCarPack}
                 onClick={() => void openCarPackHub()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-4 py-2 text-xs font-bold text-[#090B0E] transition-colors hover:bg-[#E2E8F0] disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-4 py-2 text-xs font-bold text-[#07090D] transition-colors hover:bg-[#E2E8F0] disabled:opacity-50"
               >
                 {isCarPackBusy ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -717,7 +771,7 @@ export const ContentScreen: React.FC = () => {
                 type="button"
                 disabled={importingCarPack || isCarPackBusy}
                 onClick={() => void handleBrowseImportCarPack()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#141821] px-3.5 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.25] hover:bg-[#1A202C] disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#131923] px-3.5 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.25] hover:bg-[#1A202C] disabled:opacity-50"
               >
                 {importingCarPack ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -735,7 +789,7 @@ export const ContentScreen: React.FC = () => {
               className={`mt-4 rounded-lg border p-3.5 ${
                 carPackInstallState.status === 'error'
                   ? 'border-[#E11D48]/40 bg-[#E11D48]/10'
-                  : 'border-white/[0.1] bg-[#0F1218]'
+                  : 'border-white/[0.1] bg-[#0D1117]'
               }`}
             >
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -765,27 +819,51 @@ export const ContentScreen: React.FC = () => {
                   </span>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-2.5">
+                <div className="flex shrink-0 items-center gap-2">
                   {(carPackInstallState.status === 'downloading' ||
-                    carPackInstallState.downloadedBytes > 0) && (
-                    <span className="telemetry-num text-xs font-bold text-[#F4F6F8]">
-                      {Math.round(carPackInstallState.percent)}%
-                      {carPackMbProgress ? ` · ${carPackMbProgress}` : ''}
-                    </span>
+                    carPackInstallState.downloadedBytes > 0) &&
+                    carPackInstallState.status !== 'error' && (
+                      <span className="telemetry-num text-xs font-bold text-[#F4F6F8]">
+                        {Math.round(carPackInstallState.percent)}%
+                        {carPackMbProgress ? ` · ${carPackMbProgress}` : ''}
+                      </span>
+                    )}
+
+                  {carPackInstallState.status === 'error' ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void openCarPackHub()}
+                        className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-[11px] font-bold text-[#07090D] transition-colors hover:bg-[#E2E8F0]"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        <span>Tentar Novamente</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => dismissCarPackInstallError()}
+                        aria-label="Fechar aviso de erro do Car Pack"
+                        className="inline-flex items-center gap-1 rounded-lg border border-white/[0.12] bg-[#131923] px-2.5 py-1 text-[11px] font-semibold text-[#CBD5E1] transition-colors hover:border-white/[0.25] hover:text-white"
+                      >
+                        <X className="h-3 w-3" />
+                        <span>Fechar</span>
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void cancelCarPackInstall()}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#E11D48]/45 bg-[#E11D48]/10 px-2.5 py-1 text-[11px] font-semibold text-[#FB7185] transition-colors hover:bg-[#E11D48]/20"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      <span>Cancelar</span>
+                    </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => void cancelCarPackInstall()}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[#E11D48]/45 bg-[#E11D48]/10 px-2.5 py-1 text-[11px] font-semibold text-[#FB7185] transition-colors hover:bg-[#E11D48]/20"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                    <span>Cancelar</span>
-                  </button>
                 </div>
               </div>
 
               {carPackInstallState.status !== 'error' && (
-                <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[#141821]">
+                <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[#131923]">
                   <div
                     className={`h-full rounded-full transition-all duration-200 ${
                       carPackInstallState.status === 'downloading' &&
@@ -815,7 +893,7 @@ export const ContentScreen: React.FC = () => {
 
         {/* Installed Car Packs Visual List */}
         {installedCarPacks.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-white/[0.1] bg-[#090B0E] px-4 py-5 text-center text-xs text-[#94A3B8]">
+          <div className="rounded-lg border border-dashed border-white/[0.1] bg-[#07090D] px-4 py-5 text-center text-xs text-[#94A3B8]">
             Nenhum Car Pack instalado ainda. Clica em{' '}
             <strong className="text-[#F4F6F8]">Instalar Japan Pack</strong> ou importa um{' '}
             <code className="telemetry-num text-[#F4F6F8]">.zip / .rar / .7z</code> de carros.
@@ -834,7 +912,7 @@ export const ContentScreen: React.FC = () => {
               return (
                 <div
                   key={pack.id || pack.zipName}
-                  className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#090B0E] p-4 transition-colors hover:border-white/[0.16]"
+                  className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#07090D] p-4 transition-colors hover:border-white/[0.16]"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -846,10 +924,10 @@ export const ContentScreen: React.FC = () => {
                           Japan Pack
                         </span>
                       )}
-                      <span className="telemetry-num rounded border border-white/[0.08] bg-[#141821] px-2 py-0.5 text-[10px] font-semibold text-[#F4F6F8]">
+                      <span className="telemetry-num rounded border border-white/[0.08] bg-[#131923] px-2 py-0.5 text-[10px] font-semibold text-[#F4F6F8]">
                         {totalPackCars} {totalPackCars === 1 ? 'carro' : 'carros'}
                       </span>
-                      <span className="telemetry-num text-[11px] text-[#64748B]">
+                      <span className="telemetry-num text-[11px] text-[#8292A8]">
                         {formatSizeMb(pack.sizeBytes)}
                       </span>
                     </div>
@@ -881,7 +959,7 @@ export const ContentScreen: React.FC = () => {
                         <span>Servidor BeamMP</span>
                       </span>
 
-                      <span className="telemetry-num truncate text-[10px] text-[#64748B]">
+                      <span className="telemetry-num truncate text-[10px] text-[#8292A8]">
                         {pack.zipName}
                       </span>
                     </div>
@@ -891,13 +969,13 @@ export const ContentScreen: React.FC = () => {
                         {sampleVehicles.map((veh) => (
                           <span
                             key={`${pack.zipName}-${veh.key}`}
-                            className="rounded-md border border-white/[0.08] bg-[#141821] px-2 py-0.5 text-[10px] font-medium text-[#CBD5E1]"
+                            className="rounded-md border border-white/[0.08] bg-[#131923] px-2 py-0.5 text-[10px] font-medium text-[#CBD5E1]"
                           >
                             {formatVehicleDisplayName(veh.brand, veh.name, veh.key)}
                           </span>
                         ))}
                         {extraVehicles > 0 && (
-                          <span className="telemetry-num rounded-md border border-white/[0.08] bg-[#141821] px-2 py-0.5 text-[10px] font-semibold text-[#94A3B8]">
+                          <span className="telemetry-num rounded-md border border-white/[0.08] bg-[#131923] px-2 py-0.5 text-[10px] font-semibold text-[#94A3B8]">
                             +{extraVehicles}
                           </span>
                         )}
@@ -905,19 +983,41 @@ export const ContentScreen: React.FC = () => {
                     )}
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={removingCarPackZip !== null || isCarPackBusy}
-                    onClick={() => void handleRemoveCarPack(pack.zipName)}
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[#E11D48]/35 bg-[#E11D48]/10 px-3 py-1.5 text-[11px] font-semibold text-[#FB7185] transition-colors hover:bg-[#E11D48]/20 disabled:cursor-not-allowed disabled:opacity-45"
-                  >
-                    {isRemovingThis ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Trash2 className="h-3.5 w-3.5" />
-                    )}
-                    <span>{isRemovingThis ? 'A remover...' : 'Remover'}</span>
-                  </button>
+                  {confirmRemoveZip === pack.zipName && !isRemovingThis ? (
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={removingCarPackZip !== null || isCarPackBusy}
+                        onClick={() => void handleRemoveCarPack(pack.zipName)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#E11D48] bg-[#E11D48] px-3 py-1.5 text-[11px] font-bold text-white transition-colors hover:bg-[#BE123C] disabled:cursor-not-allowed disabled:opacity-45"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>Confirmar?</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCancelRemoveConfirm}
+                        aria-label="Cancelar remoção do Car Pack"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.1] bg-[#131923] text-[#94A3B8] transition-colors hover:border-white/[0.25] hover:text-white"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={removingCarPackZip !== null || isCarPackBusy}
+                      onClick={() => handleRequestRemoveCarPack(pack.zipName)}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[#E11D48]/35 bg-[#E11D48]/10 px-3 py-1.5 text-[11px] font-semibold text-[#FB7185] transition-colors hover:bg-[#E11D48]/20 disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      {isRemovingThis ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-3.5 w-3.5" />
+                      )}
+                      <span>{isRemovingThis ? 'A remover...' : 'Remover'}</span>
+                    </button>
+                  )}
                 </div>
               );
             })}
@@ -928,7 +1028,7 @@ export const ContentScreen: React.FC = () => {
       {/* ================================================================= */}
       {/* SECÇÃO 3 — CARRO INICIAL DA SALA                                  */}
       {/* ================================================================= */}
-      <section className="space-y-4 rounded-xl border border-white/[0.08] bg-[#0F1218] p-5">
+      <section className="space-y-4 rounded-xl border border-white/[0.08] bg-[#0D1117] p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
@@ -940,12 +1040,12 @@ export const ContentScreen: React.FC = () => {
                 className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
                   starterEnabled
                     ? 'border-[#10B981]/30 bg-[#10B981]/10 text-[#10B981]'
-                    : 'border-white/[0.08] bg-[#141821] text-[#64748B]'
+                    : 'border-white/[0.08] bg-[#131923] text-[#8292A8]'
                 }`}
               >
                 <span
                   className={`h-1.5 w-1.5 rounded-full ${
-                    starterEnabled ? 'bg-[#10B981]' : 'bg-[#64748B]'
+                    starterEnabled ? 'bg-[#10B981]' : 'bg-[#8292A8]'
                   }`}
                 />
                 <span>{starterEnabled ? 'Ativo' : 'Carro Livre'}</span>
@@ -961,6 +1061,7 @@ export const ContentScreen: React.FC = () => {
             type="button"
             role="switch"
             aria-checked={starterEnabled}
+            aria-label="Ativar ou desativar carro inicial automático da sala"
             onClick={() =>
               void setStarterVehicle(
                 config.nohesiSettings.starterVehicleModel || 'etkc',
@@ -971,18 +1072,20 @@ export const ContentScreen: React.FC = () => {
             className={`relative h-5 w-10 shrink-0 cursor-pointer rounded-full border transition-colors ${
               starterEnabled
                 ? 'border-white bg-white'
-                : 'border-white/[0.14] bg-[#141821]'
+                : 'border-white/[0.14] bg-[#131923]'
             }`}
           >
             <span
               className={`block h-3.5 w-3.5 rounded-full transition-transform ${
-                starterEnabled ? 'translate-x-5 bg-[#090B0E]' : 'translate-x-0.5 bg-[#94A3B8]'
+                starterEnabled ? 'translate-x-5 bg-[#07090D]' : 'translate-x-0.5 bg-[#94A3B8]'
               }`}
             />
           </button>
         </div>
 
         <div
+          inert={!starterEnabled}
+          aria-disabled={!starterEnabled}
           className={`space-y-4 transition-opacity ${
             starterEnabled ? 'opacity-100' : 'pointer-events-none opacity-40'
           }`}
@@ -995,11 +1098,12 @@ export const ContentScreen: React.FC = () => {
                 <button
                   key={veh.model}
                   type="button"
+                  disabled={!starterEnabled}
                   onClick={() => void setStarterVehicle(veh.model, veh.defaultConfig, true)}
                   className={`flex items-center justify-between gap-2 rounded-xl border p-3.5 text-left transition-colors ${
                     selected
-                      ? 'border-white/45 bg-[#141821]'
-                      : 'border-white/[0.08] bg-[#090B0E] hover:border-white/[0.18] hover:bg-[#141821]/60'
+                      ? 'border-white/45 bg-[#131923]'
+                      : 'border-white/[0.08] bg-[#07090D] hover:border-white/[0.18] hover:bg-[#131923]/60'
                   }`}
                 >
                   <div className="min-w-0">
@@ -1007,7 +1111,7 @@ export const ContentScreen: React.FC = () => {
                       <span className="truncate text-xs font-bold text-[#F4F6F8]">
                         {veh.label}
                       </span>
-                      <span className="telemetry-num rounded border border-white/[0.08] bg-[#141821] px-1.5 py-0.5 text-[9px] font-bold text-[#94A3B8]">
+                      <span className="telemetry-num rounded border border-white/[0.08] bg-[#131923] px-1.5 py-0.5 text-[9px] font-bold text-[#94A3B8]">
                         {veh.tag}
                       </span>
                     </div>
@@ -1017,9 +1121,9 @@ export const ContentScreen: React.FC = () => {
                   </div>
 
                   <div className="flex shrink-0 items-center gap-2">
-                    <span className="telemetry-num text-[10px] text-[#64748B]">{veh.model}</span>
+                    <span className="telemetry-num text-[10px] text-[#8292A8]">{veh.model}</span>
                     {selected && (
-                      <span className="flex h-5 w-5 items-center justify-center rounded-full bg-white text-[#090B0E]">
+                      <span className="flex h-5 w-5 items-center justify-center rounded-full bg-white text-[#07090D]">
                         <Check className="h-3 w-3 stroke-[3]" />
                       </span>
                     )}
@@ -1031,18 +1135,18 @@ export const ContentScreen: React.FC = () => {
 
           {/* Installed Car Pack Vehicles */}
           {carPackStarterVehicles.length > 0 && (
-            <div className="rounded-lg border border-white/[0.08] bg-[#090B0E] p-3.5">
+            <div className="rounded-lg border border-white/[0.08] bg-[#07090D] p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Package className="h-3.5 w-3.5 text-[#E11D48]" />
                   <span className="text-[11px] font-bold tracking-wider text-[#F4F6F8] uppercase">
                     Carros dos Car Packs Instalados
                   </span>
-                  <span className="telemetry-num rounded bg-[#141821] px-1.5 py-0.5 text-[10px] font-semibold text-[#94A3B8]">
+                  <span className="telemetry-num rounded bg-[#131923] px-1.5 py-0.5 text-[10px] font-semibold text-[#94A3B8]">
                     {carPackStarterVehicles.length}
                   </span>
                 </div>
-                <span className="text-[11px] text-[#64748B]">
+                <span className="text-[11px] text-[#8292A8]">
                   1 clique para definir como carro inicial
                 </span>
               </div>
@@ -1054,18 +1158,19 @@ export const ContentScreen: React.FC = () => {
                     <button
                       key={veh.key}
                       type="button"
+                      disabled={!starterEnabled}
                       onClick={() => void setStarterVehicle(veh.key, '', true)}
                       className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
                         selected
-                          ? 'border-white bg-white text-[#090B0E]'
-                          : 'border-white/[0.08] bg-[#141821] text-[#F4F6F8] hover:border-white/[0.22] hover:bg-[#191E2A]'
+                          ? 'border-white bg-white text-[#07090D]'
+                          : 'border-white/[0.08] bg-[#131923] text-[#F4F6F8] hover:border-white/[0.22] hover:bg-[#191E2A]'
                       }`}
                     >
                       {selected && <Check className="h-3 w-3 shrink-0 stroke-[3]" />}
                       <span>{veh.label}</span>
                       <span
                         className={`telemetry-num text-[10px] ${
-                          selected ? 'text-[#090B0E]/70' : 'text-[#64748B]'
+                          selected ? 'text-[#07090D]/70' : 'text-[#8292A8]'
                         }`}
                       >
                         {veh.key}
@@ -1080,38 +1185,49 @@ export const ContentScreen: React.FC = () => {
           {/* Custom Model ID Form */}
           <form
             onSubmit={handleApplyCustomStarter}
-            className="grid grid-cols-1 items-end gap-3 rounded-lg border border-white/[0.08] bg-[#090B0E] p-3.5 md:grid-cols-12"
+            className="grid grid-cols-1 items-end gap-3 rounded-lg border border-white/[0.08] bg-[#07090D] p-3.5 md:grid-cols-12"
           >
             <div className="md:col-span-5">
-              <label className="mb-1.5 block text-[11px] font-semibold text-[#94A3B8]">
+              <label
+                htmlFor="content-starter-model"
+                className="mb-1.5 block text-[11px] font-semibold text-[#94A3B8]"
+              >
                 ID do Modelo BeamNG (ou Mod Custom)
               </label>
               <input
+                id="content-starter-model"
                 type="text"
+                disabled={!starterEnabled}
                 value={customModelInput}
                 onChange={(e) => setCustomModelInput(e.target.value)}
                 placeholder="ex: etkc, scintilla, bx, s15..."
-                className="telemetry-num w-full rounded-lg border border-white/[0.08] bg-[#0F1218] px-3 py-2 text-xs text-[#F4F6F8] placeholder-[#64748B] outline-none focus:border-white/30"
+                className="telemetry-num w-full rounded-lg border border-white/[0.08] bg-[#0D1117] px-3 py-2 text-xs text-[#F4F6F8] placeholder-[#8292A8] outline-none focus:border-white/30"
               />
             </div>
 
             <div className="md:col-span-5">
-              <label className="mb-1.5 block text-[11px] font-semibold text-[#94A3B8]">
+              <label
+                htmlFor="content-starter-config"
+                className="mb-1.5 block text-[11px] font-semibold text-[#94A3B8]"
+              >
                 Configuração / Trim (.pc opcional)
               </label>
               <input
+                id="content-starter-config"
                 type="text"
+                disabled={!starterEnabled}
                 value={customConfigInput}
                 onChange={(e) => setCustomConfigInput(e.target.value)}
                 placeholder="Deixa vazio para versão padrão"
-                className="telemetry-num w-full rounded-lg border border-white/[0.08] bg-[#0F1218] px-3 py-2 text-xs text-[#F4F6F8] placeholder-[#64748B] outline-none focus:border-white/30"
+                className="telemetry-num w-full rounded-lg border border-white/[0.08] bg-[#0D1117] px-3 py-2 text-xs text-[#F4F6F8] placeholder-[#8292A8] outline-none focus:border-white/30"
               />
             </div>
 
             <div className="md:col-span-2">
               <button
                 type="submit"
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#141821] px-3 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.25] hover:bg-[#1B212D]"
+                disabled={!starterEnabled}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#131923] px-3 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.25] hover:bg-[#1B212D] disabled:cursor-not-allowed"
               >
                 <Check className="h-3.5 w-3.5" />
                 <span>Aplicar</span>

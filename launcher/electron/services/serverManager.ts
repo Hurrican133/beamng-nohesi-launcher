@@ -1,4 +1,5 @@
 import { ChildProcess, execFile, spawn } from 'child_process';
+import crypto from 'crypto';
 import { EventEmitter } from 'events';
 import fs from 'fs';
 import path from 'path';
@@ -15,10 +16,16 @@ import type {
   ServerState,
 } from '../../src/types/ipc';
 import { resolveMapPathFromSettings } from '../store';
+import { getSystemRoot, resolveSystem32Tool } from './detector';
 import { syncModAll } from './modSync';
 
 const MAX_LOG_ENTRIES = 500;
+const MAX_OUTPUT_BUFFER_BYTES = 64 * 1024; // 64 KB cap per output stream buffer
 const ANSI_REGEX = /\u001b\[[0-9;]*m/g;
+const CHAT_TAG_REGEX = /\[CHAT\]/i;
+const AUTHENTICATED_EVENT_LINE_RE =
+  /^((?:\[[^\]]*\]\s*)*)\[NOHESI_EVENT:([A-Fa-f0-9]{16,64})\](.*)$/;
+const LEGACY_EVENT_LINE_RE = /^((?:\[[^\]]*\]\s*)*)\[NOHESI_EVENT\](.*)$/;
 
 const VALID_BONUS_EVENT_KINDS = new Set<BonusEventKind>([
   'near_miss',
@@ -26,6 +33,8 @@ const VALID_BONUS_EVENT_KINDS = new Set<BonusEventKind>([
   'wrong_way',
   'thread_needle',
   'speed_demon',
+  'speed_trap',
+  'tandem',
 ]);
 
 const BONUS_EVENT_LABELS: Record<BonusEventKind, string> = {
@@ -34,6 +43,8 @@ const BONUS_EVENT_LABELS: Record<BonusEventKind, string> = {
   wrong_way: 'WRONG WAY',
   thread_needle: 'THREAD THE NEEDLE',
   speed_demon: 'SPEED DEMON',
+  speed_trap: 'SPEED TRAP',
+  tandem: 'TANDEM',
 };
 
 export type ParsedServerLine =
@@ -43,9 +54,73 @@ export type ParsedServerLine =
       kind: 'near_miss';
       event: Omit<NearMissEvent, 'id' | 'ts'>;
     }
+  | {
+      kind: 'speed_trap_record';
+      trapId: string;
+      trapName: string;
+      holder: string;
+      speedKmh: number;
+      vehicle: string;
+    }
+  | {
+      kind: 'duel_start';
+      durationSec: number;
+      startedBy: string;
+    }
+  | {
+      kind: 'duel_end';
+      winnerName: string;
+      winnerScore: number;
+    }
+  | {
+      kind: 'room_env';
+      presetId?: string;
+      hour24?: number;
+      play?: boolean;
+      setBy: string;
+    }
   | { kind: 'server_ready' }
   | { kind: 'player_join'; name: string }
   | { kind: 'player_leave'; name: string };
+
+function finiteNumber(raw: unknown, fallback = 0): number {
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function finiteRounded(raw: unknown, fallback = 0): number {
+  return Math.round(finiteNumber(raw, fallback));
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function tokensEqualConstantTime(a: string, b: string): boolean {
+  const bufA = Buffer.from(a.toLowerCase(), 'utf8');
+  const bufB = Buffer.from(b.toLowerCase(), 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function writeFileAtomicSync(targetPath: string, content: string): void {
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.${Math.random()
+    .toString(16)
+    .slice(2, 8)}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, content, 'utf-8');
+    fs.renameSync(tmpPath, targetPath);
+  } finally {
+    try {
+      if (fs.existsSync(tmpPath)) {
+        fs.unlinkSync(tmpPath);
+      }
+    } catch {
+      // Ignore temp cleanup failure
+    }
+  }
+}
 
 function escapeTomlString(value: string): string {
   return String(value ?? '')
@@ -58,12 +133,13 @@ function escapeTomlString(value: string): string {
 }
 
 /**
- * Pure testable helper: scrubs exact non-empty AuthKey occurrences from server logs.
+ * Pure testable helper: scrubs non-empty AuthKey occurrences case-insensitively from server logs.
  */
 export function scrubAuthKeyFromLine(line: string, authKey: string): string {
   const secret = (authKey || '').trim();
   if (!secret || !line) return line;
-  return line.split(secret).join('[REDACTED]');
+  const re = new RegExp(escapeRegExp(secret), 'gi');
+  return line.replace(re, '[REDACTED]');
 }
 
 /**
@@ -97,18 +173,53 @@ export function generateServerConfigToml(cfg: ServerConfig, nohesi: NoHesiSettin
   return lines.join('\n');
 }
 
+function extractAuthenticatedEventJson(
+  line: string,
+  expectedIpcToken?: string
+): string | null {
+  if (CHAT_TAG_REGEX.test(line)) {
+    return null;
+  }
+
+  const token = (expectedIpcToken || '').trim();
+  if (token) {
+    const authMatch = line.match(AUTHENTICATED_EVENT_LINE_RE);
+    if (!authMatch) return null;
+    const prefix = authMatch[1] || '';
+    if (CHAT_TAG_REGEX.test(prefix)) return null;
+    const receivedToken = authMatch[2];
+    if (!tokensEqualConstantTime(receivedToken, token)) {
+      return null;
+    }
+    return authMatch[3].trim();
+  }
+
+  const legacyMatch = line.match(LEGACY_EVENT_LINE_RE);
+  if (!legacyMatch) return null;
+  const prefix = legacyMatch[1] || '';
+  if (CHAT_TAG_REGEX.test(prefix)) return null;
+  return legacyMatch[2].trim();
+}
+
 /**
- * Pure testable helper: parses structured `[NOHESI_EVENT]{...}` JSON output from
+ * Pure testable helper: parses structured `[NOHESI_EVENT:<token>]{...}` JSON output from
  * `mod/server/main.lua` as well as standard BeamMP-Server console lines.
+ * Strictly ignores `[CHAT]` lines for BOTH structured events and join/leave fallback regexes.
  */
-export function parseServerLine(rawLine: string): ParsedServerLine | null {
+export function parseServerLine(
+  rawLine: string,
+  expectedIpcToken?: string
+): ParsedServerLine | null {
   const line = rawLine.replace(ANSI_REGEX, '').trim();
   if (!line) return null;
 
-  const marker = '[NOHESI_EVENT]';
-  const markerIdx = line.indexOf(marker);
-  if (markerIdx !== -1) {
-    const jsonPart = line.slice(markerIdx + marker.length).trim();
+  // Never parse structured events or join/leave fallback regexes from player chat lines
+  if (CHAT_TAG_REGEX.test(line)) {
+    return null;
+  }
+
+  const jsonPart = extractAuthenticatedEventJson(line, expectedIpcToken);
+  if (jsonPart !== null) {
     try {
       const payload = JSON.parse(jsonPart) as Record<string, unknown>;
       if (payload.type === 'players' && payload.players && typeof payload.players === 'object') {
@@ -118,7 +229,10 @@ export function parseServerLine(rawLine: string): ParsedServerLine | null {
         const players: PlayerInfo[] = rawPlayers
           .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
           .map((p, idx) => ({
-            id: typeof p.id === 'number' ? p.id : idx,
+            id:
+              typeof p.id === 'number' && Number.isFinite(p.id)
+                ? Math.round(p.id)
+                : idx,
             name: String(p.name ?? `Player ${idx}`),
           }));
         return { kind: 'players', players };
@@ -131,13 +245,16 @@ export function parseServerLine(rawLine: string): ParsedServerLine | null {
         const entries: LeaderboardEntry[] = rawEntries
           .filter((e): e is Record<string, unknown> => Boolean(e && typeof e === 'object'))
           .map((e, idx) => ({
-            id: typeof e.id === 'number' ? e.id : idx,
+            id:
+              typeof e.id === 'number' && Number.isFinite(e.id)
+                ? Math.round(e.id)
+                : idx,
             name: String(e.name ?? `Player ${idx}`),
-            score: Math.round(Number(e.score) || 0),
-            bestScore: Math.round(Number(e.bestScore) || 0),
-            multiplier: Number(e.multiplier) || 1,
-            nearMisses: Math.round(Number(e.nearMisses) || 0),
-            speedKmh: Math.round(Number(e.speedKmh) || 0),
+            score: finiteRounded(e.score, 0),
+            bestScore: finiteRounded(e.bestScore, 0),
+            multiplier: finiteNumber(e.multiplier, 1),
+            nearMisses: finiteRounded(e.nearMisses, 0),
+            speedKmh: finiteRounded(e.speedKmh, 0),
           }));
         return { kind: 'leaderboard', entries };
       }
@@ -154,15 +271,54 @@ export function parseServerLine(rawLine: string): ParsedServerLine | null {
           event: {
             playerName: String(payload.playerName ?? 'Unknown'),
             kind: eventKind,
-            points: Math.round(Number(payload.points) || 0),
-            multiplier: Number(payload.multiplier) || 1,
-            speedKmh: Math.round(Number(payload.speedKmh) || 0),
+            points: finiteRounded(payload.points, 0),
+            multiplier: finiteNumber(payload.multiplier, 1),
+            speedKmh: finiteRounded(payload.speedKmh, 0),
           },
+        };
+      }
+
+      if (payload.type === 'speed_trap_record') {
+        return {
+          kind: 'speed_trap_record',
+          trapId: String(payload.trapId ?? ''),
+          trapName: String(payload.trapName ?? payload.trapId ?? 'Radar'),
+          holder: String(payload.holder ?? 'Unknown'),
+          speedKmh: finiteRounded(payload.speedKmh, 0),
+          vehicle: String(payload.vehicle ?? ''),
+        };
+      }
+
+      if (payload.type === 'duel_start') {
+        return {
+          kind: 'duel_start',
+          durationSec: finiteRounded(payload.durationSec, 0),
+          startedBy: String(payload.startedBy ?? 'Host'),
+        };
+      }
+
+      if (payload.type === 'duel_end') {
+        return {
+          kind: 'duel_end',
+          winnerName: String(payload.winnerName ?? ''),
+          winnerScore: finiteRounded(payload.winnerScore, 0),
+        };
+      }
+
+      if (payload.type === 'room_env') {
+        const rawHour = Number(payload.hour24);
+        return {
+          kind: 'room_env',
+          presetId: typeof payload.presetId === 'string' ? payload.presetId : undefined,
+          hour24: Number.isFinite(rawHour) ? rawHour : undefined,
+          play: typeof payload.play === 'boolean' ? payload.play : undefined,
+          setBy: String(payload.setBy ?? 'Host'),
         };
       }
     } catch {
       return null;
     }
+    return null;
   }
 
   if (
@@ -174,7 +330,7 @@ export function parseServerLine(rawLine: string): ParsedServerLine | null {
     return { kind: 'server_ready' };
   }
 
-  // Fallback BeamMP-Server join/leave logs
+  // Fallback BeamMP-Server join/leave logs (never matched on [CHAT] lines)
   const joinMatch =
     line.match(
       /(?:\[INFO\]|\])\s*([A-Za-z0-9_\-. ]{2,32}?)\s+(?:has joined the server|has joined|joined the server|connected)\b/i
@@ -216,6 +372,8 @@ export class ServerManager extends EventEmitter {
   private readyTimer: NodeJS.Timeout | null = null;
   private stopping = false;
   private activeAuthKey = '';
+  private activeIpcToken = '';
+  private inFlightTransition: Promise<unknown> = Promise.resolve();
 
   private state: ServerState = {
     status: 'stopped',
@@ -224,6 +382,15 @@ export class ServerManager extends EventEmitter {
     players: [],
     leaderboard: [],
   };
+
+  private enqueueTransition<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.inFlightTransition.then(task, task);
+    this.inFlightTransition = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
+  }
 
   public getState(): ServerState {
     return {
@@ -274,6 +441,11 @@ export class ServerManager extends EventEmitter {
       this.stdoutBuffer += text;
       const lines = this.stdoutBuffer.split(/\r?\n/);
       this.stdoutBuffer = lines.pop() ?? '';
+      if (this.stdoutBuffer.length > MAX_OUTPUT_BUFFER_BYTES) {
+        const truncated = this.stdoutBuffer.slice(0, MAX_OUTPUT_BUFFER_BYTES);
+        this.stdoutBuffer = '';
+        this.processLine(stream, truncated);
+      }
       for (const line of lines) {
         this.processLine(stream, line);
       }
@@ -281,6 +453,11 @@ export class ServerManager extends EventEmitter {
       this.stderrBuffer += text;
       const lines = this.stderrBuffer.split(/\r?\n/);
       this.stderrBuffer = lines.pop() ?? '';
+      if (this.stderrBuffer.length > MAX_OUTPUT_BUFFER_BYTES) {
+        const truncated = this.stderrBuffer.slice(0, MAX_OUTPUT_BUFFER_BYTES);
+        this.stderrBuffer = '';
+        this.processLine(stream, truncated);
+      }
       for (const line of lines) {
         this.processLine(stream, line);
       }
@@ -289,18 +466,46 @@ export class ServerManager extends EventEmitter {
 
   private processLine(stream: 'stdout' | 'stderr', rawLine: string): void {
     const clean = scrubAuthKeyFromLine(rawLine.replace(ANSI_REGEX, ''), this.activeAuthKey);
-    if (!clean.trim()) return;
+    const trimmed = clean.trim();
+    if (!trimmed) return;
 
-    const parsed = parseServerLine(clean);
+    const isAuthenticEvent =
+      extractAuthenticatedEventJson(trimmed, this.activeIpcToken) !== null;
+    const parsed = parseServerLine(trimmed, this.activeIpcToken);
 
-    // Keep raw non-protocol lines visible in console; suppress noisy JSON-only protocol spam if desired,
-    // or show concise summary for near-miss events.
-    if (clean.includes('[NOHESI_EVENT]')) {
+    // Suppress ONLY authenticated [NOHESI_EVENT:<token>] JSON protocol lines (never player chat)
+    if (isAuthenticEvent) {
       if (parsed?.kind === 'near_miss') {
         const label = BONUS_EVENT_LABELS[parsed.event.kind] || 'NEAR MISS';
         this.pushLog(
           'system',
           `[NoHesi] ${parsed.event.playerName}: ${label} +${parsed.event.points} (x${parsed.event.multiplier.toFixed(1)} @ ${parsed.event.speedKmh} km/h)`
+        );
+      } else if (parsed?.kind === 'speed_trap_record') {
+        const vehText = parsed.vehicle ? ` (${parsed.vehicle})` : '';
+        this.pushLog(
+          'system',
+          `[NoHesi Radar] Novo recorde em ${parsed.trapName}: ${parsed.holder} @ ${parsed.speedKmh} km/h${vehText}`
+        );
+      } else if (parsed?.kind === 'duel_start') {
+        const mins = Math.max(1, Math.round(parsed.durationSec / 60));
+        this.pushLog(
+          'system',
+          `[NoHesi Duelo] ${parsed.startedBy} iniciou um duelo de ${mins} min.`
+        );
+      } else if (parsed?.kind === 'duel_end') {
+        const winnerSummary = parsed.winnerName
+          ? `Vencedor: ${parsed.winnerName} (+${parsed.winnerScore} pts)`
+          : 'Sem vencedor';
+        this.pushLog('system', `[NoHesi Duelo] Duelo terminado — ${winnerSummary}.`);
+      } else if (parsed?.kind === 'room_env') {
+        const parts: string[] = [];
+        if (parsed.presetId) parts.push(`preset=${parsed.presetId}`);
+        if (parsed.hour24 !== undefined) parts.push(`hora=${parsed.hour24.toFixed(1)}h`);
+        if (parsed.play !== undefined) parts.push(`ciclo=${parsed.play ? 'ON' : 'OFF'}`);
+        this.pushLog(
+          'system',
+          `[NoHesi Ambiente] ${parsed.setBy} sincronizou a sala (${parts.join(', ') || 'atualizado'}).`
         );
       }
     } else {
@@ -353,10 +558,23 @@ export class ServerManager extends EventEmitter {
         }
         break;
       }
+      case 'speed_trap_record':
+      case 'duel_start':
+      case 'duel_end':
+      case 'room_env':
+        // Already logged cleanly to Host Console above
+        break;
     }
   }
 
-  public async start(config: PersistedAppConfig, lanAddress: string): Promise<ActionResult> {
+  public start(config: PersistedAppConfig, lanAddress: string): Promise<ActionResult> {
+    return this.enqueueTransition(() => this.startInternal(config, lanAddress));
+  }
+
+  private async startInternal(
+    config: PersistedAppConfig,
+    lanAddress: string
+  ): Promise<ActionResult> {
     if (this.proc && !this.proc.killed) {
       return { ok: false, error: 'O servidor já está em execução.' };
     }
@@ -377,9 +595,30 @@ export class ServerManager extends EventEmitter {
       return { ok: false, error };
     }
 
-    // Sync mod files before booting server
+    if (path.basename(serverExe).toLowerCase() !== 'beammp-server.exe') {
+      const error =
+        'Caminho do servidor inválido: seleciona o executável oficial BeamMP-Server.exe.';
+      this.state = {
+        ...this.state,
+        status: 'error',
+        lanAddress,
+        port: config.serverConfig.port,
+        errorMessage: error,
+      };
+      this.pushLog('system', `[ERRO] ${error}`);
+      this.emitState();
+      return { ok: false, error };
+    }
+
+    // Generate per-boot cryptographic IPC nonce so player chat can never forge [NOHESI_EVENT]
+    const bootIpcToken = crypto.randomBytes(16).toString('hex');
+
+    // Sync mod files before booting server (injecting per-boot ipcToken into config.json)
     this.pushLog('system', 'A sincronizar Mod NoHesi (Client ZIP + Server Plugin)...');
-    const syncRes = syncModAll(config.paths, config.nohesiSettings);
+    const syncRes = syncModAll(config.paths, config.nohesiSettings, {
+      ipcToken: bootIpcToken,
+      ignoreRunningServer: true,
+    });
     if (!syncRes.ok) {
       const error = syncRes.error || 'Falha ao sincronizar o mod NoHesi antes de iniciar.';
       this.pushLog('system', `[ERRO] ${error}`);
@@ -391,7 +630,7 @@ export class ServerManager extends EventEmitter {
     const tomlContent = generateServerConfigToml(config.serverConfig, config.nohesiSettings);
 
     try {
-      fs.writeFileSync(tomlPath, tomlContent, 'utf-8');
+      writeFileAtomicSync(tomlPath, tomlContent);
       this.pushLog('system', `ServerConfig.toml atualizado em: ${tomlPath}`);
     } catch (err) {
       const error = `Erro ao gravar ServerConfig.toml: ${
@@ -401,6 +640,7 @@ export class ServerManager extends EventEmitter {
       return { ok: false, error };
     }
 
+    this.activeIpcToken = bootIpcToken;
     this.activeAuthKey = (config.serverConfig.authKey || '').trim();
     if (!this.activeAuthKey) {
       this.pushLog(
@@ -532,7 +772,11 @@ export class ServerManager extends EventEmitter {
     }
   }
 
-  public async stop(): Promise<ActionResult> {
+  public stop(): Promise<ActionResult> {
+    return this.enqueueTransition(() => this.stopInternal());
+  }
+
+  private async stopInternal(): Promise<ActionResult> {
     const child = this.proc;
     if (!child) {
       if (this.state.status !== 'stopped') {
@@ -598,15 +842,21 @@ export class ServerManager extends EventEmitter {
         if (settled) return;
         if (pid) {
           this.pushLog('system', `Timeout ao parar servidor — a forçar taskkill (PID ${pid})...`);
-          execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {
-            try {
-              child.kill('SIGKILL');
-            } catch {
-              // ignore
+          const taskkillExe = resolveSystem32Tool('taskkill.exe');
+          execFile(
+            taskkillExe,
+            ['/PID', String(pid), '/T', '/F'],
+            { cwd: getSystemRoot(), windowsHide: true, timeout: 5000 },
+            () => {
+              try {
+                child.kill('SIGKILL');
+              } catch {
+                // ignore
+              }
+              clearStaleChildState();
+              finish();
             }
-            clearStaleChildState();
-            finish();
-          });
+          );
         } else {
           try {
             child.kill('SIGKILL');
@@ -620,10 +870,12 @@ export class ServerManager extends EventEmitter {
     });
   }
 
-  public async restart(config: PersistedAppConfig, lanAddress: string): Promise<ActionResult> {
-    this.pushLog('system', 'A reiniciar BeamMP-Server...');
-    await this.stop();
-    return this.start(config, lanAddress);
+  public restart(config: PersistedAppConfig, lanAddress: string): Promise<ActionResult> {
+    return this.enqueueTransition(async () => {
+      this.pushLog('system', 'A reiniciar BeamMP-Server...');
+      await this.stopInternal();
+      return this.startInternal(config, lanAddress);
+    });
   }
 
   public sendCommand(cmd: string): ActionResult {

@@ -1,8 +1,10 @@
 import AdmZip from 'adm-zip';
-import { execFileSync, spawnSync } from 'child_process';
+import { spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { Transform } from 'stream';
+import { pipeline } from 'stream/promises';
 import zlib from 'zlib';
 import type {
   AppPaths,
@@ -12,6 +14,13 @@ import type {
   InstalledCarPackInfo,
   RemoveCarPackResult,
 } from '../../src/types/ipc';
+import {
+  getSystemRoot,
+  guardWindowsReservedName,
+  isBeamMPServerRunning,
+  isBeamNGRunning,
+  resolveSystem32Tool,
+} from './detector';
 import { parseRelaxedInfoJson } from './mapManager';
 
 export const JAPAN_CAR_PACK_URL =
@@ -86,24 +95,13 @@ export interface InspectCarPackResult {
   error?: string;
 }
 
-function isBeamNGRunning(): boolean {
-  if (process.platform !== 'win32') return false;
-  try {
-    const out = execFileSync(
-      'tasklist',
-      ['/FI', 'IMAGENAME eq BeamNG.drive.x64.exe', '/NH'],
-      { encoding: 'utf-8', timeout: 2500, windowsHide: true }
-    );
-    return out.toLowerCase().includes('beamng.drive.x64.exe');
-  } catch {
-    return false;
-  }
-}
-
 function hasPathTraversal(rawName: string): boolean {
   if (rawName.includes('\0')) return true;
   if (/^[A-Za-z]:/.test(rawName)) return true;
+  // Block NTFS Alternate Data Streams (e.g. `file.txt:stream`) and drive specifiers
+  if (rawName.includes(':')) return true;
   const slashNormalized = rawName.replace(/\\/g, '/');
+  if (slashNormalized.startsWith('/')) return true;
   const segments = slashNormalized.split('/');
   return segments.some((seg) => seg === '..');
 }
@@ -149,43 +147,53 @@ function sanitizeCarPackZipName(rawName: string): string {
   if (!base.toLowerCase().endsWith('.zip')) {
     base = `${base}.zip`;
   }
-  return base;
+  return guardWindowsReservedName(base, 'car_pack.zip', 120);
 }
 
 function getArchiveExtractorCandidates(ext?: '.rar' | '.7z'): ArchiveExtractorInfo[] {
-  const systemRoot = (process.env.SystemRoot || 'C:\\Windows').trim();
-  const tarExe = path.join(systemRoot, 'System32', 'tar.exe');
+  const tarExe = resolveSystem32Tool('tar.exe');
+  const pfRoots = Array.from(
+    new Set(
+      [
+        process.env.ProgramFiles,
+        process.env['ProgramFiles(x86)'],
+        'C:\\Program Files',
+        'C:\\Program Files (x86)',
+      ]
+        .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        .map((v) => path.normalize(v.trim()))
+    )
+  );
 
-  const unrar64: ArchiveExtractorInfo = {
+  const unrarList: ArchiveExtractorInfo[] = pfRoots.map((root) => ({
     kind: 'unrar',
-    exePath: 'C:\\Program Files\\WinRAR\\UnRAR.exe',
-  };
-  const winrar64: ArchiveExtractorInfo = {
+    exePath: path.join(root, 'WinRAR', 'UnRAR.exe'),
+  }));
+  const winrarList: ArchiveExtractorInfo[] = pfRoots.map((root) => ({
     kind: 'winrar',
-    exePath: 'C:\\Program Files\\WinRAR\\WinRAR.exe',
-  };
-  const unrar32: ArchiveExtractorInfo = {
-    kind: 'unrar',
-    exePath: 'C:\\Program Files (x86)\\WinRAR\\UnRAR.exe',
-  };
-  const sevenZip64: ArchiveExtractorInfo = {
+    exePath: path.join(root, 'WinRAR', 'WinRAR.exe'),
+  }));
+  const sevenZipList: ArchiveExtractorInfo[] = pfRoots.map((root) => ({
     kind: '7z',
-    exePath: 'C:\\Program Files\\7-Zip\\7z.exe',
-  };
-  const sevenZip32: ArchiveExtractorInfo = {
-    kind: '7z',
-    exePath: 'C:\\Program Files (x86)\\7-Zip\\7z.exe',
-  };
+    exePath: path.join(root, '7-Zip', '7z.exe'),
+  }));
   const bsdtar: ArchiveExtractorInfo = {
     kind: 'tar',
     exePath: tarExe,
   };
 
-  if (ext === '.7z') {
-    return [sevenZip64, sevenZip32, winrar64, bsdtar];
-  }
+  const ordered =
+    ext === '.7z'
+      ? [...sevenZipList, ...winrarList, bsdtar]
+      : [...unrarList, ...sevenZipList, ...winrarList, bsdtar];
 
-  return [unrar64, winrar64, unrar32, sevenZip64, sevenZip32, bsdtar];
+  const seen = new Set<string>();
+  return ordered.filter((item) => {
+    const key = item.exePath.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 function findArchiveExtractors(ext?: '.rar' | '.7z'): ArchiveExtractorInfo[] {
@@ -212,23 +220,427 @@ export function findArchiveExtractor(ext?: '.rar' | '.7z'): ArchiveExtractorInfo
   return list.length > 0 ? list[0] : null;
 }
 
+interface ArchivePreValidationResult {
+  ok: boolean;
+  unsupported?: boolean;
+  securityViolation?: boolean;
+  fatalNoRetry?: boolean;
+  error?: string;
+}
+
+function isFatalNoRetrySpawn(
+  err: Error | undefined,
+  signal: NodeJS.Signals | null | undefined,
+  stderr: string
+): boolean {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  if (code === 'ETIMEDOUT' || code === 'ENOSPC') return true;
+  if (signal === 'SIGTERM' || signal === 'SIGKILL') return true;
+  if (/timed out|timeout|enospc|no space|disk full|espa[çc]o insuficiente/i.test(stderr)) {
+    return true;
+  }
+  return false;
+}
+
+function validatePreExtractArchivePath(rawPath: string): string | null {
+  const cleaned = String(rawPath ?? '').replace(/[\r\n]+$/, '');
+  if (!cleaned) return null;
+  if (hasPathTraversal(cleaned)) {
+    return 'Arquivo rejeitado por segurança (pré-extração): contém caminho perigoso ("..", absoluto, drive ou NTFS ADS ":").';
+  }
+  return null;
+}
+
+function parse7zSltListing(stdout: string): ArchivePreValidationResult {
+  const sepIdx = stdout.indexOf('----------');
+  if (sepIdx === -1) {
+    return {
+      ok: false,
+      unsupported: true,
+      error: 'Formato de listagem 7-Zip não reconhecido.',
+    };
+  }
+
+  const body = stdout.slice(sepIdx + '----------'.length);
+  const blocks = body.split(/\r?\n\r?\n+/);
+  let fileCount = 0;
+  let totalBytes = 0;
+
+  for (const block of blocks) {
+    const lines = block
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length === 0) continue;
+
+    let entryPath = '';
+    let size = 0;
+    let isFolder = false;
+    let attrs = '';
+    let characteristics = '';
+    let symLink = '';
+    let hardLink = '';
+
+    for (const line of lines) {
+      const eqIdx = line.indexOf('=');
+      if (eqIdx === -1) continue;
+      const key = line.slice(0, eqIdx).trim().toLowerCase();
+      const val = line.slice(eqIdx + 1).trim();
+
+      if (key === 'path') entryPath = val;
+      else if (key === 'size') {
+        const parsed = Number.parseInt(val, 10);
+        if (Number.isFinite(parsed) && parsed > 0) size = parsed;
+      } else if (key === 'folder') isFolder = val === '+';
+      else if (key === 'attributes') attrs = val;
+      else if (key === 'characteristics') characteristics = val;
+      else if (key === 'symbolic link') symLink = val;
+      else if (key === 'hard link') hardLink = val;
+    }
+
+    if (!entryPath) continue;
+
+    if (
+      symLink ||
+      hardLink ||
+      /reparse|symlink|link/i.test(characteristics) ||
+      /\bL\b|^[A-Z._-]*L[A-Z._-]*(?:\s|$)/.test(attrs) ||
+      /(?:^|\s)l[rwxst-]{9}/i.test(attrs)
+    ) {
+      return {
+        ok: false,
+        securityViolation: true,
+        error:
+          'Arquivo rejeitado por segurança (pré-extração): contém ligações simbólicas/junctions ou reparse points.',
+      };
+    }
+
+    const pathErr = validatePreExtractArchivePath(entryPath);
+    if (pathErr) {
+      return { ok: false, securityViolation: true, error: pathErr };
+    }
+
+    if (!isFolder) {
+      fileCount += 1;
+      if (fileCount > MAX_EXTRACTED_FILES) {
+        return {
+          ok: false,
+          securityViolation: true,
+          error: `Arquivo rejeitado por segurança (pré-extração): excede o limite máximo de ${MAX_EXTRACTED_FILES} ficheiros.`,
+        };
+      }
+      totalBytes += size;
+      if (totalBytes > MAX_BUNDLE_TOTAL_BYTES) {
+        return {
+          ok: false,
+          securityViolation: true,
+          error:
+            'Arquivo rejeitado por segurança (pré-extração): tamanho descomprimido excede o limite de 4 GB (proteção anti-bomb).',
+        };
+      }
+    }
+  }
+
+  if (fileCount === 0) {
+    return {
+      ok: false,
+      error: 'O arquivo não contém ficheiros extraíveis válidos.',
+    };
+  }
+
+  return { ok: true };
+}
+
+function parseUnrarTechnicalListing(stdout: string): ArchivePreValidationResult {
+  const blocks = stdout.split(/\r?\n\r?\n+/);
+  let fileCount = 0;
+  let totalBytes = 0;
+  let sawAnyEntry = false;
+
+  for (const block of blocks) {
+    const lines = block
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length === 0) continue;
+
+    let entryName = '';
+    let entryType = '';
+    let entrySize = 0;
+    let entryTarget = '';
+    let entryAttrs = '';
+    let entryService = '';
+
+    for (const line of lines) {
+      const colonIdx = line.indexOf(':');
+      if (colonIdx === -1) continue;
+      const key = line.slice(0, colonIdx).trim().toLowerCase();
+      const val = line.slice(colonIdx + 1).trim();
+
+      if (key === 'name') entryName = val;
+      else if (key === 'type') entryType = val;
+      else if (key === 'size') {
+        const parsed = Number.parseInt(val, 10);
+        if (Number.isFinite(parsed) && parsed > 0) entrySize = parsed;
+      } else if (key === 'target' || key === 'symlink target') entryTarget = val;
+      else if (key === 'attributes') entryAttrs = val;
+      else if (key === 'service') entryService = val;
+    }
+
+    if (!entryName && !entryType && !entryService) continue;
+    sawAnyEntry = true;
+
+    const lowerType = entryType.toLowerCase();
+    const lowerService = entryService.toLowerCase();
+
+    // Block RAR5 NTFS Alternate Data Streams (Service: STM / Type: Service + STM) and any links/reparse
+    if (
+      lowerService === 'stm' ||
+      (lowerType === 'service' && (entryName.toUpperCase() === 'STM' || entryName.includes(':'))) ||
+      /symlink|hardlink|junction|link|reparse/i.test(lowerType) ||
+      Boolean(entryTarget)
+    ) {
+      return {
+        ok: false,
+        securityViolation: true,
+        error:
+          'Arquivo rejeitado por segurança (pré-extração): contém symlinks, junctions ou NTFS Alternate Data Streams (ADS).',
+      };
+    }
+
+    // Benign archive metadata headers (e.g. CMT archive comment, QO quick open)
+    if (lowerType === 'service') {
+      continue;
+    }
+
+    if (
+      /\bL\b|^[A-Z._-]*L[A-Z._-]*(?:\s|$)/.test(entryAttrs) ||
+      /^l[rwxst-]{9}/i.test(entryAttrs)
+    ) {
+      return {
+        ok: false,
+        securityViolation: true,
+        error:
+          'Arquivo rejeitado por segurança (pré-extração): contém atributos de symlink/reparse point.',
+      };
+    }
+
+    if (entryName) {
+      const pathErr = validatePreExtractArchivePath(entryName);
+      if (pathErr) {
+        return { ok: false, securityViolation: true, error: pathErr };
+      }
+    }
+
+    if (lowerType !== 'directory') {
+      fileCount += 1;
+      if (fileCount > MAX_EXTRACTED_FILES) {
+        return {
+          ok: false,
+          securityViolation: true,
+          error: `Arquivo rejeitado por segurança (pré-extração): excede o limite máximo de ${MAX_EXTRACTED_FILES} ficheiros.`,
+        };
+      }
+      totalBytes += entrySize;
+      if (totalBytes > MAX_BUNDLE_TOTAL_BYTES) {
+        return {
+          ok: false,
+          securityViolation: true,
+          error:
+            'Arquivo rejeitado por segurança (pré-extração): tamanho descomprimido excede o limite de 4 GB (proteção anti-bomb).',
+        };
+      }
+    }
+  }
+
+  if (!sawAnyEntry) {
+    return {
+      ok: false,
+      unsupported: true,
+      error: 'Não foi possível ler a listagem técnica do arquivo RAR.',
+    };
+  }
+  if (fileCount === 0) {
+    return {
+      ok: false,
+      error: 'O arquivo não contém ficheiros extraíveis válidos.',
+    };
+  }
+
+  return { ok: true };
+}
+
+function parseTarVerboseListing(stdout: string): ArchivePreValidationResult {
+  const lines = stdout
+    .split(/\r?\n/)
+    .map((l) => l.trimEnd())
+    .filter((l) => l.trim().length > 0);
+  if (lines.length === 0) {
+    return { ok: false, unsupported: true, error: 'Listagem tar vazia.' };
+  }
+
+  let fileCount = 0;
+  let totalBytes = 0;
+
+  for (const line of lines) {
+    const modeChar = line[0];
+    if (
+      modeChar === 'l' ||
+      modeChar === 'h' ||
+      modeChar === 'b' ||
+      modeChar === 'c' ||
+      modeChar === 'p' ||
+      line.includes(' -> ') ||
+      line.includes(' link to ')
+    ) {
+      return {
+        ok: false,
+        securityViolation: true,
+        error:
+          'Arquivo rejeitado por segurança (pré-extração): contém ligações simbólicas, hard links ou dispositivos especiais.',
+      };
+    }
+
+    // bsdtar -tvf format:
+    // drwxr-xr-x  0 user group       0 Jan  1 00:00 path/to/dir/
+    // -rw-r--r--  0 user group  123456 Jan  1 00:00 path/to/file.zip
+    const match = line.match(
+      /^([d\-rwxstST]{10})\s+\d+\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\d+\s+\S+\s+(.+)$/
+    );
+    if (!match) {
+      return {
+        ok: false,
+        unsupported: true,
+        error: 'Formato de listagem bsdtar não reconhecido.',
+      };
+    }
+
+    const mode = match[1];
+    const size = Number.parseInt(match[2], 10) || 0;
+    const entryPath = match[3];
+    const pathErr = validatePreExtractArchivePath(entryPath);
+    if (pathErr) {
+      return { ok: false, securityViolation: true, error: pathErr };
+    }
+
+    if (!mode.startsWith('d')) {
+      fileCount += 1;
+      if (fileCount > MAX_EXTRACTED_FILES) {
+        return {
+          ok: false,
+          securityViolation: true,
+          error: `Arquivo rejeitado por segurança (pré-extração): excede o limite máximo de ${MAX_EXTRACTED_FILES} ficheiros.`,
+        };
+      }
+      totalBytes += size;
+      if (totalBytes > MAX_BUNDLE_TOTAL_BYTES) {
+        return {
+          ok: false,
+          securityViolation: true,
+          error:
+            'Arquivo rejeitado por segurança (pré-extração): tamanho descomprimido excede o limite de 4 GB (proteção anti-bomb).',
+        };
+      }
+    }
+  }
+
+  if (fileCount === 0) {
+    return {
+      ok: false,
+      error: 'O arquivo não contém ficheiros extraíveis válidos.',
+    };
+  }
+
+  return { ok: true };
+}
+
+/**
+ * Inspects an untrusted `.rar`/`.7z` archive BEFORE extracting a single byte to disk:
+ * validates file count (`<= 15,000`), total uncompressed bytes (`<= 4 GB`), zero `..`/absolute/
+ * drive-letter/ADS (`:`) paths, and zero symlink/hardlink/reparse entries.
+ */
+function preValidateExternalArchive(
+  extractor: ArchiveExtractorInfo,
+  archivePath: string
+): ArchivePreValidationResult {
+  if (extractor.kind === 'winrar') {
+    // WinRAR.exe is a GUI binary and does not reliably emit technical listing to stdout
+    return { ok: false, unsupported: true };
+  }
+
+  let listArgs: string[];
+  switch (extractor.kind) {
+    case '7z':
+      listArgs = ['l', '-slt', '-p', archivePath];
+      break;
+    case 'unrar':
+      listArgs = ['vta', '-p-', '-c-', archivePath];
+      break;
+    case 'tar':
+      listArgs = ['-tvf', archivePath];
+      break;
+  }
+
+  try {
+    const res = spawnSync(extractor.exePath, listArgs, {
+      cwd: getSystemRoot(),
+      windowsHide: true,
+      timeout: 60_000,
+      maxBuffer: 32 * 1024 * 1024,
+      stdio: 'pipe',
+      shell: false,
+    });
+    const stderr = res.stderr ? res.stderr.toString('utf-8').trim() : '';
+    const stdout = res.stdout ? res.stdout.toString('utf-8') : '';
+
+    if (res.error || isFatalNoRetrySpawn(res.error, res.signal, stderr)) {
+      return {
+        ok: false,
+        fatalNoRetry: isFatalNoRetrySpawn(res.error, res.signal, stderr),
+        error: res.error?.message || stderr || 'Timeout ao validar arquivo antes da extração.',
+      };
+    }
+
+    if (res.status !== 0) {
+      return {
+        ok: false,
+        unsupported: true,
+        error: stderr || `Listagem de pré-validação terminou com código ${res.status}.`,
+      };
+    }
+
+    if (extractor.kind === '7z') {
+      return parse7zSltListing(stdout);
+    }
+    if (extractor.kind === 'unrar') {
+      return parseUnrarTechnicalListing(stdout);
+    }
+    return parseTarVerboseListing(stdout);
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 function runArchiveExtractor(
   extractor: ArchiveExtractorInfo,
   archivePath: string,
   destDir: string
-): { ok: boolean; error?: string } {
+): { ok: boolean; error?: string; fatalNoRetry?: boolean } {
   const destWithSep = destDir.endsWith(path.sep) ? destDir : `${destDir}${path.sep}`;
   let args: string[];
 
   switch (extractor.kind) {
     case 'unrar':
-      args = ['x', '-o+', '-y', '-idq', archivePath, destWithSep];
+      args = ['x', '-o+', '-y', '-p-', '-ol-', '-idq', archivePath, destWithSep];
       break;
     case 'winrar':
-      args = ['x', '-o+', '-y', '-ibck', archivePath, destWithSep];
+      args = ['x', '-o+', '-y', '-p-', '-ol-', '-ibck', archivePath, destWithSep];
       break;
     case '7z':
-      args = ['x', '-y', '-bd', `-o${destDir}`, archivePath];
+      args = ['x', '-y', '-bd', '-p', '-snl-', '-snh-', `-o${destDir}`, archivePath];
       break;
     case 'tar':
       args = ['-xf', archivePath, '-C', destDir];
@@ -237,26 +649,32 @@ function runArchiveExtractor(
 
   try {
     const res = spawnSync(extractor.exePath, args, {
+      cwd: getSystemRoot(),
       windowsHide: true,
       timeout: EXTRACTOR_TIMEOUT_MS,
       stdio: 'pipe',
       shell: false,
     });
+    const stderr = res.stderr ? res.stderr.toString('utf-8').trim() : '';
+    const fatalNoRetry = isFatalNoRetrySpawn(res.error, res.signal, stderr);
+
     if (res.error) {
-      return { ok: false, error: res.error.message };
+      return { ok: false, error: res.error.message, fatalNoRetry };
     }
     if (res.status !== 0) {
-      const stderr = res.stderr ? res.stderr.toString('utf-8').trim() : '';
       return {
         ok: false,
         error: stderr || `Extrator terminou com código ${res.status}.`,
+        fatalNoRetry,
       };
     }
     return { ok: true };
   } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
     return {
       ok: false,
-      error: err instanceof Error ? err.message : String(err),
+      error: msg,
+      fatalNoRetry: isFatalNoRetrySpawn(err instanceof Error ? err : undefined, null, msg),
     };
   }
 }
@@ -341,18 +759,70 @@ function scanAndValidateExtractedDir(extractRoot: string): ExtractedTreeScan {
         };
       }
 
-      const relFromRoot = normalizeZipEntryName(path.relative(resolvedRoot, fullPath));
+      // Check lstatSync + realpathSync on EVERY directory AND file to catch Windows NTFS junctions & symlinks
+      let st: fs.Stats;
+      try {
+        st = fs.lstatSync(fullPath);
+      } catch (err) {
+        return {
+          ok: false,
+          error: `Falha ao validar entrada extraída: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+          nestedZipPaths: [],
+          vehicleRoots: [],
+          hasNoHesiMod: false,
+          hasLevelInfo: false,
+        };
+      }
+      if (st.isSymbolicLink()) {
+        return {
+          ok: false,
+          error: 'Arquivo rejeitado por segurança: contém ligações simbólicas/junctions (symlinks).',
+          nestedZipPaths: [],
+          vehicleRoots: [],
+          hasNoHesiMod: false,
+          hasLevelInfo: false,
+        };
+      }
+      let resolvedRealPath: string;
+      try {
+        resolvedRealPath = fs.realpathSync(fullPath);
+      } catch {
+        return {
+          ok: false,
+          error: 'Arquivo rejeitado por segurança: caminho real inválido ou quebrado.',
+          nestedZipPaths: [],
+          vehicleRoots: [],
+          hasNoHesiMod: false,
+          hasLevelInfo: false,
+        };
+      }
+      if (!isInsideRoot(resolvedRealPath)) {
+        return {
+          ok: false,
+          error:
+            'Arquivo rejeitado por segurança: ligação simbólica/junction aponta para fora da pasta temporária.',
+          nestedZipPaths: [],
+          vehicleRoots: [],
+          hasNoHesiMod: false,
+          hasLevelInfo: false,
+        };
+      }
+
+      const relFromRoot = normalizeZipEntryName(path.relative(resolvedRoot, resolvedRealPath));
       if (relFromRoot.startsWith('__MACOSX/') || relFromRoot.includes('/__MACOSX/')) {
         continue;
       }
 
-      if (entry.isDirectory()) {
+      if (st.isDirectory()) {
         if (entry.name.toLowerCase() === 'vehicles') {
           try {
             const subEntries = fs.readdirSync(fullPath, { withFileTypes: true });
             const hasValidVehicleSubdir = subEntries.some(
               (sub) =>
                 sub.isDirectory() &&
+                !sub.isSymbolicLink() &&
                 /^[A-Za-z0-9_-]+$/.test(sub.name) &&
                 !IGNORED_VEHICLE_KEYS.has(sub.name.toLowerCase())
             );
@@ -363,34 +833,17 @@ function scanAndValidateExtractedDir(extractRoot: string): ExtractedTreeScan {
             // Ignore unreadable subdirectory
           }
         }
-        stack.push(fullPath);
+        stack.push(resolvedRealPath);
         continue;
       }
 
-      if (!entry.isFile()) continue;
+      if (!st.isFile()) continue;
 
       fileCount += 1;
       if (fileCount > MAX_EXTRACTED_FILES) {
         return {
           ok: false,
           error: `Arquivo rejeitado por segurança: excede o limite máximo de ${MAX_EXTRACTED_FILES} ficheiros extraídos.`,
-          nestedZipPaths: [],
-          vehicleRoots: [],
-          hasNoHesiMod: false,
-          hasLevelInfo: false,
-        };
-      }
-
-      let st: fs.Stats;
-      try {
-        st = fs.lstatSync(fullPath);
-      } catch {
-        continue;
-      }
-      if (st.isSymbolicLink()) {
-        return {
-          ok: false,
-          error: 'Arquivo rejeitado por segurança: contém ligações simbólicas (symlinks).',
           nestedZipPaths: [],
           vehicleRoots: [],
           hasNoHesiMod: false,
@@ -433,11 +886,11 @@ function scanAndValidateExtractedDir(extractRoot: string): ExtractedTreeScan {
   };
 }
 
-function importExternalArchiveCarPack(
+async function importExternalArchiveCarPack(
   sourceResolved: string,
   ext: '.rar' | '.7z',
   paths: AppPaths
-): ImportCarPackResult {
+): Promise<ImportCarPackResult> {
   const extractors = findArchiveExtractors(ext);
   if (extractors.length === 0) {
     return {
@@ -448,6 +901,54 @@ function importExternalArchiveCarPack(
       error: MISSING_EXTRACTOR_ERROR,
     };
   }
+
+  // SECURITY GATE: ALWAYS pre-validate archive listing BEFORE extracting any byte to disk!
+  let validatedByExtractor: ArchiveExtractorInfo | null = null;
+  let lastPreValidateError = '';
+
+  for (const candidate of extractors) {
+    const preCheck = preValidateExternalArchive(candidate, sourceResolved);
+    if (preCheck.ok) {
+      validatedByExtractor = candidate;
+      break;
+    }
+    if (preCheck.securityViolation || preCheck.fatalNoRetry) {
+      return {
+        ok: false,
+        packs: [],
+        copiedTargets: [],
+        warnings: [],
+        error:
+          preCheck.error ||
+          'Arquivo rejeitado por segurança durante a inspeção pré-extração.',
+      };
+    }
+    if (preCheck.error) {
+      lastPreValidateError = preCheck.error;
+    }
+  }
+
+  if (!validatedByExtractor) {
+    const onlyTarOrGui = extractors.every((e) => e.kind === 'tar' || e.kind === 'winrar');
+    return {
+      ok: false,
+      packs: [],
+      copiedTargets: [],
+      warnings: [],
+      error: onlyTarOrGui
+        ? MISSING_EXTRACTOR_ERROR
+        : `Não foi possível validar o conteúdo do ficheiro ${ext} antes da extração: ${
+            lastPreValidateError ||
+            'verifica se o arquivo não está corrompido ou protegido por palavra-passe.'
+          }`,
+    };
+  }
+
+  // Prefer the extractor that successfully validated the archive first
+  const orderedExtractors: ArchiveExtractorInfo[] = [
+    validatedByExtractor,
+    ...extractors.filter((e) => e.exePath.toLowerCase() !== validatedByExtractor!.exePath.toLowerCase()),
+  ];
 
   const serverExe = (paths?.beammpServerExe || '').trim();
   const userDir = (paths?.beamngUserDir || '').trim();
@@ -470,10 +971,10 @@ function importExternalArchiveCarPack(
     let extractedDir = '';
     let lastExtractError = '';
 
-    for (let i = 0; i < extractors.length; i += 1) {
+    for (let i = 0; i < orderedExtractors.length; i += 1) {
       const attemptDir = path.join(stagingDir, `extract_${i}`);
       fs.mkdirSync(attemptDir, { recursive: true });
-      const res = runArchiveExtractor(extractors[i], sourceResolved, attemptDir);
+      const res = runArchiveExtractor(orderedExtractors[i], sourceResolved, attemptDir);
       if (res.ok) {
         extractedDir = attemptDir;
         break;
@@ -483,6 +984,10 @@ function importExternalArchiveCarPack(
         fs.rmSync(attemptDir, { recursive: true, force: true });
       } catch {
         // Ignore cleanup failure between attempts
+      }
+      // Never retry remaining extractors on timeout or out-of-disk-space errors
+      if (res.fatalNoRetry) {
+        break;
       }
     }
 
@@ -584,7 +1089,7 @@ function importExternalArchiveCarPack(
           continue;
         }
 
-        const outcome = installValidatedCarPackFile(
+        const outcome = await installValidatedCarPackFile(
           nestedZip,
           safeName,
           nestedCheck.vehicles,
@@ -642,7 +1147,7 @@ function importExternalArchiveCarPack(
           continue;
         }
 
-        const outcome = installValidatedCarPackFile(
+        const outcome = await installValidatedCarPackFile(
           packedZipPath,
           safeName,
           packedCheck.vehicles,
@@ -1361,7 +1866,7 @@ export function scanInstalledCarPacks(paths: AppPaths): InstalledCarPackInfo[] {
   });
 }
 
-function copyFileAtomic(sourcePath: string, destPath: string): void {
+async function copyFileAtomicAsync(sourcePath: string, destPath: string): Promise<void> {
   const srcResolved = path.resolve(sourcePath);
   const dstResolved = path.resolve(destPath);
   if (srcResolved.toLowerCase() === dstResolved.toLowerCase()) {
@@ -1369,10 +1874,12 @@ function copyFileAtomic(sourcePath: string, destPath: string): void {
   }
 
   fs.mkdirSync(path.dirname(dstResolved), { recursive: true });
-  const tmpPath = `${dstResolved}.${process.pid}.${Date.now()}.tmp`;
+  const tmpPath = `${dstResolved}.${process.pid}.${Date.now()}.${Math.random()
+    .toString(16)
+    .slice(2, 8)}.tmp`;
   try {
-    fs.copyFileSync(srcResolved, tmpPath);
-    fs.renameSync(tmpPath, dstResolved);
+    await fs.promises.copyFile(srcResolved, tmpPath);
+    await fs.promises.rename(tmpPath, dstResolved);
     invalidateCacheForPath(dstResolved);
   } catch (err) {
     try {
@@ -1386,13 +1893,14 @@ function copyFileAtomic(sourcePath: string, destPath: string): void {
   }
 }
 
-function extractNestedZipEntryToFile(
+async function extractNestedZipEntryToFileAsync(
+  sourceZipPath: string,
   srcFd: number,
   fileSize: number,
   entry: CentralDirEntry,
   destPath: string,
   remainingTotalBudget: number
-): number {
+): Promise<number> {
   const entryCap = Math.min(MAX_NESTED_ENTRY_BYTES, remainingTotalBudget);
   if (entryCap <= 0) {
     throw new Error('Limite total de extração de 4 GB excedido para este pacote.');
@@ -1425,56 +1933,57 @@ function extractNestedZipEntryToFile(
     throw new Error(`Dados truncados para "${entry.normalizedName}".`);
   }
 
-  if (entry.compressionMethod === 0) {
-    // Stored (uncompressed): stream in 4 MB chunks directly to disk
-    let dstFd: number | null = null;
-    try {
-      dstFd = fs.openSync(destPath, 'w');
-      const chunk = Buffer.alloc(Math.min(STREAM_CHUNK_BYTES, Math.max(1, entry.compressedSize)));
-      let remaining = entry.compressedSize;
-      let readOffset = dataOffset;
-      let totalWritten = 0;
+  if (entry.compressedSize === 0) {
+    await fs.promises.writeFile(destPath, Buffer.alloc(0));
+    return 0;
+  }
 
-      while (remaining > 0) {
-        const toRead = Math.min(chunk.length, remaining);
-        const bytesRead = fs.readSync(srcFd, chunk, 0, toRead, readOffset);
-        if (bytesRead <= 0) {
-          throw new Error(`Leitura inesperada ao extrair "${entry.normalizedName}".`);
-        }
-        totalWritten += bytesRead;
-        if (totalWritten > entryCap) {
-          throw new Error(
+  if (entry.compressionMethod !== 0 && entry.compressionMethod !== 8) {
+    throw new Error(
+      `Método de compressão ZIP não suportado (${entry.compressionMethod}) em "${entry.normalizedName}".`
+    );
+  }
+
+  let totalWritten = 0;
+  const byteLimiter = new Transform({
+    transform(chunk: Buffer, _enc, callback) {
+      totalWritten += chunk.length;
+      if (totalWritten > entryCap) {
+        callback(
+          new Error(
             `Ficheiro interno "${entry.normalizedName}" excedeu o limite seguro de extração.`
-          );
-        }
-        fs.writeSync(dstFd, chunk, 0, bytesRead);
-        readOffset += bytesRead;
-        remaining -= bytesRead;
+          )
+        );
+        return;
       }
+      callback(null, chunk);
+    },
+  });
 
-      return totalWritten;
-    } finally {
-      if (dstFd !== null) {
-        try {
-          fs.closeSync(dstFd);
-        } catch {
-          // Ignore
-        }
-      }
+  const readStream = fs.createReadStream(sourceZipPath, {
+    start: dataOffset,
+    end: dataOffset + entry.compressedSize - 1,
+    highWaterMark: STREAM_CHUNK_BYTES,
+  });
+  const writeStream = fs.createWriteStream(destPath);
+
+  try {
+    if (entry.compressionMethod === 0) {
+      await pipeline(readStream, byteLimiter, writeStream);
+    } else {
+      await pipeline(readStream, zlib.createInflateRaw(), byteLimiter, writeStream);
     }
+    return totalWritten;
+  } catch (err) {
+    try {
+      if (fs.existsSync(destPath)) {
+        fs.unlinkSync(destPath);
+      }
+    } catch {
+      // Ignore partial file cleanup error
+    }
+    throw err;
   }
-
-  if (entry.compressionMethod === 8) {
-    // Deflate: bounded strictly by maxOutputLength anti-Zip-Bomb cap
-    const compressedBuf = readExact(srcFd, entry.compressedSize, dataOffset);
-    const inflated = zlib.inflateRawSync(compressedBuf, { maxOutputLength: entryCap });
-    fs.writeFileSync(destPath, inflated);
-    return inflated.length;
-  }
-
-  throw new Error(
-    `Método de compressão ZIP não suportado (${entry.compressionMethod}) em "${entry.normalizedName}".`
-  );
 }
 
 interface SingleInstallOutcome {
@@ -1484,13 +1993,13 @@ interface SingleInstallOutcome {
   beamngRunningBlocked: boolean;
 }
 
-function installValidatedCarPackFile(
+async function installValidatedCarPackFile(
   sourceFilePath: string,
   safeZipName: string,
   vehicles: CarPackVehicleInfo[],
   paths: AppPaths,
   beamngRunning: boolean
-): SingleInstallOutcome {
+): Promise<SingleInstallOutcome> {
   const copiedTargets: string[] = [];
   const warnings: string[] = [];
   let inServerClient = false;
@@ -1501,12 +2010,24 @@ function installValidatedCarPackFile(
   const userDir = (paths?.beamngUserDir || '').trim();
 
   if (serverExe) {
+    const serverRunning = isBeamMPServerRunning();
     try {
       const serverClientDir = path.join(path.dirname(serverExe), 'Resources', 'Client');
       const destPath = path.join(serverClientDir, safeZipName);
-      copyFileAtomic(sourceFilePath, destPath);
-      inServerClient = true;
-      copiedTargets.push(destPath);
+      if (serverRunning && fs.existsSync(destPath)) {
+        warnings.push(
+          `BeamMP-Server está em execução — para o servidor antes de substituir ${safeZipName} em Resources/Client/.`
+        );
+      } else {
+        await copyFileAtomicAsync(sourceFilePath, destPath);
+        inServerClient = true;
+        copiedTargets.push(destPath);
+        if (serverRunning) {
+          warnings.push(
+            `BeamMP-Server está em execução — reinicia o servidor para carregar ${safeZipName}.`
+          );
+        }
+      }
     } catch (err) {
       warnings.push(
         `Falha ao copiar ${safeZipName} para Resources/Client: ${
@@ -1523,7 +2044,7 @@ function installValidatedCarPackFile(
       try {
         const modsDir = path.join(userDir, 'mods');
         const destPath = path.join(modsDir, safeZipName);
-        copyFileAtomic(sourceFilePath, destPath);
+        await copyFileAtomicAsync(sourceFilePath, destPath);
         inBeamngMods = true;
         copiedTargets.push(destPath);
       } catch (err) {
@@ -1570,11 +2091,14 @@ function installValidatedCarPackFile(
 }
 
 /**
- * Validates and installs a Car Pack `.zip` (either a single BeamNG car pack or a Modland
- * bundle containing nested car `.zip`s) atomically into `<BeamNGUserDir>/mods/` and
- * `<ServerDir>/Resources/Client/`.
+ * Validates and installs a Car Pack `.zip` / `.rar` / `.7z` (either a single BeamNG car pack
+ * or a Modland bundle containing nested car `.zip`s) asynchronously and atomically into
+ * `<BeamNGUserDir>/mods/` and `<ServerDir>/Resources/Client/`.
  */
-export function importCarPackZip(sourceZipPath: string, paths: AppPaths): ImportCarPackResult {
+export async function importCarPackZip(
+  sourceZipPath: string,
+  paths: AppPaths
+): Promise<ImportCarPackResult> {
   const trimmed = (sourceZipPath || '').trim();
   if (!trimmed) {
     return {
@@ -1678,7 +2202,7 @@ export function importCarPackZip(sourceZipPath: string, paths: AppPaths): Import
       };
     }
 
-    const outcome = installValidatedCarPackFile(
+    const outcome = await installValidatedCarPackFile(
       sourceResolved,
       safeName,
       inspected.vehicles,
@@ -1782,7 +2306,8 @@ export function importCarPackZip(sourceZipPath: string, paths: AppPaths): Import
       const stagedPath = path.join(stagingDir, safeName);
 
       try {
-        const extractedSize = extractNestedZipEntryToFile(
+        const extractedSize = await extractNestedZipEntryToFileAsync(
+          sourceResolved,
           srcFd,
           stat.size,
           entry,
@@ -1809,7 +2334,7 @@ export function importCarPackZip(sourceZipPath: string, paths: AppPaths): Import
         continue;
       }
 
-      const outcome = installValidatedCarPackFile(
+      const outcome = await installValidatedCarPackFile(
         stagedPath,
         safeName,
         nestedCheck.vehicles,
@@ -1878,16 +2403,27 @@ export function importCarPackZip(sourceZipPath: string, paths: AppPaths): Import
 }
 
 function inspectZipSafetyForRemoval(zipPath: string): {
+  ok: boolean;
   isMap: boolean;
   isNoHesi: boolean;
+  error?: string;
 } {
   let fd: number | null = null;
   try {
     const stat = fs.statSync(zipPath);
-    if (!stat.isFile()) return { isMap: false, isNoHesi: false };
+    if (!stat.isFile()) {
+      return { ok: false, isMap: false, isNoHesi: false, error: 'O alvo não é um ficheiro regular.' };
+    }
     fd = fs.openSync(zipPath, 'r');
     const cd = readZipCentralDirectory(fd, stat.size);
-    if (!cd.ok) return { isMap: false, isNoHesi: false };
+    if (!cd.ok) {
+      return {
+        ok: false,
+        isMap: false,
+        isNoHesi: false,
+        error: cd.error || 'Não foi possível inspecionar o ficheiro .zip antes da remoção.',
+      };
+    }
 
     let isMap = false;
     let isNoHesi = false;
@@ -1900,9 +2436,14 @@ function inspectZipSafetyForRemoval(zipPath: string): {
       }
       if (isMap || isNoHesi) break;
     }
-    return { isMap, isNoHesi };
-  } catch {
-    return { isMap: false, isNoHesi: false };
+    return { ok: true, isMap, isNoHesi };
+  } catch (err) {
+    return {
+      ok: false,
+      isMap: false,
+      isNoHesi: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
   } finally {
     if (fd !== null) {
       try {
@@ -2004,6 +2545,16 @@ export function removeCarPack(zipName: string, paths: AppPaths): RemoveCarPackRe
     if (!stat.isFile()) continue;
 
     const safety = inspectZipSafetyForRemoval(candidatePath);
+    if (!safety.ok) {
+      return {
+        ok: false,
+        removedTargets: [],
+        warnings: [],
+        error: `Remoção bloqueada por segurança: não foi possível verificar o conteúdo de "${trimmed}" (${
+          safety.error || 'arquivo ilegível'
+        }).`,
+      };
+    }
     if (safety.isNoHesi) {
       return {
         ok: false,

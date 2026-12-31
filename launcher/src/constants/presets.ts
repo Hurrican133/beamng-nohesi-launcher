@@ -1,5 +1,4 @@
 import type {
-  BonusEventKind,
   GameplayPresetId,
   GfxBackend,
   LocalPerformanceSettings,
@@ -8,9 +7,6 @@ import type {
   TrafficAiStyle,
 } from '../types/ipc';
 import { MAP_BANNERS } from '../assets/banners';
-
-export const SHUTOKO_OFFICIAL_URL =
-  'https://www.beamng.com/threads/tokyos-shuto-expressway-metropolitan-expressway.61259/';
 
 export type PresetAccent = 'emerald' | 'cyan' | 'violet' | 'crimson';
 
@@ -156,6 +152,7 @@ export function detectActivePreset(
       settings.trafficSpeedKmh === v.trafficSpeedKmh &&
       approxEq(settings.trafficRisk ?? -1, v.trafficRisk) &&
       settings.trafficAiMode === v.trafficAiMode &&
+      (settings.trafficAiStyle ?? DEFAULT_NOHESI_SETTINGS.trafficAiStyle) === v.trafficAiStyle &&
       settings.minScoreSpeedKmh === v.minScoreSpeedKmh &&
       approxEq(settings.nearMissDistanceM ?? -1, v.nearMissDistanceM) &&
       approxEq(settings.closeCallDistanceM ?? -1, v.closeCallDistanceM) &&
@@ -163,7 +160,8 @@ export function detectActivePreset(
       Boolean(settings.crashResetsCombo) === v.crashResetsCombo &&
       (settings.autoSpawnTraffic ?? true) === v.autoSpawnTraffic &&
       (settings.smartTrafficVariance ?? true) === v.smartTrafficVariance &&
-      (settings.smartTrafficRecycle ?? true) === v.smartTrafficRecycle;
+      (settings.smartTrafficRecycle ?? true) === v.smartTrafficRecycle &&
+      (settings.simpleTrafficVehicles ?? true) === v.simpleTrafficVehicles;
 
     if (match) return preset.id;
   }
@@ -244,12 +242,6 @@ export function getStarterVehicleLabel(model: string): string {
   return model.trim() ? `Mod (${model.trim()})` : 'ETK K-Series';
 }
 
-export interface SpawnZonePreset {
-  id: string;
-  label: string;
-  hint: string;
-}
-
 export interface BuiltinMapDef {
   id: 'west_coast_usa' | 'italy' | 'hirochi_raceway' | 'custom';
   label: string;
@@ -258,7 +250,6 @@ export interface BuiltinMapDef {
   badge: string;
   accent: 'cyan' | 'amber' | 'crimson' | 'violet';
   banner: string;
-  spawnZones: SpawnZonePreset[];
 }
 
 export const BUILTIN_MAPS: BuiltinMapDef[] = [
@@ -270,11 +261,6 @@ export const BUILTIN_MAPS: BuiltinMapDef[] = [
     badge: 'Recomendado',
     accent: 'cyan',
     banner: MAP_BANNERS.west_coast_usa,
-    spawnZones: [
-      { id: 'default', label: 'Autoestrada Belasco (Default)', hint: 'Spawn oficial na autoestrada' },
-      { id: 'belasco_city', label: 'Belasco City', hint: 'Acesso ao centro de Belasco' },
-      { id: 'belasco_industrial', label: 'Zona Industrial', hint: 'Docas e zona industrial' },
-    ],
   },
   {
     id: 'italy',
@@ -284,11 +270,6 @@ export const BUILTIN_MAPS: BuiltinMapDef[] = [
     badge: 'Costeira',
     accent: 'amber',
     banner: MAP_BANNERS.italy,
-    spawnZones: [
-      { id: 'default', label: 'Autostrada / Aeroporto (Default)', hint: 'Spawn oficial na reta' },
-      { id: 'italy_port', label: 'Porto Norte', hint: 'Autoestrada costeira junto ao porto' },
-      { id: 'italy_town', label: 'Cidade Norte', hint: 'Saída da cidade para a autoestrada' },
-    ],
   },
   {
     id: 'hirochi_raceway',
@@ -298,10 +279,6 @@ export const BUILTIN_MAPS: BuiltinMapDef[] = [
     badge: 'Pista',
     accent: 'crimson',
     banner: MAP_BANNERS.hirochi_raceway,
-    spawnZones: [
-      { id: 'default', label: 'Reta Principal (Default)', hint: 'Spawn oficial na meta' },
-      { id: 'hirochi_paddock', label: 'Paddock', hint: 'Zona de boxes e paddock' },
-    ],
   },
   {
     id: 'custom',
@@ -311,19 +288,8 @@ export const BUILTIN_MAPS: BuiltinMapDef[] = [
     badge: 'Shutoko / Mod',
     accent: 'violet',
     banner: MAP_BANNERS.custom,
-    spawnZones: [
-      { id: 'default', label: 'Tatsumi 1st PA (Padrão)', hint: 'Área de serviço clássica C1 (spawn padrão)' },
-      { id: 'shibaura_pa', label: 'Shibaura PA', hint: 'Entrada direta para o C1 Loop' },
-      { id: 'yotsuyakamicho', label: 'Yotsuyakamicho', hint: 'Acesso rápido à reta central C1' },
-      { id: 'daikoku_pa', label: 'Daikoku PA', hint: 'Encontro noturno Wangan' },
-    ],
   },
 ];
-
-export function getSpawnZonesForMap(mapId: string): SpawnZonePreset[] {
-  const found = BUILTIN_MAPS.find((m) => m.id === mapId);
-  return found ? found.spawnZones : BUILTIN_MAPS[3].spawnZones;
-}
 
 export const LOCAL_TRAFFIC_CAP_OPTIONS = [
   { value: 0, label: 'Auto' },
@@ -434,49 +400,6 @@ export function getGfxBackendShortLabel(
   return found ? found.shortLabel : 'Auto';
 }
 
-export const BONUS_EVENT_META: Record<
-  BonusEventKind,
-  {
-    label: string;
-    cardClass: string;
-    badgeClass: string;
-    pointsClass: string;
-  }
-> = {
-  near_miss: {
-    label: 'Near Miss',
-    cardClass: 'border-[#00E5FF]/35 bg-[#00E5FF]/[0.07]',
-    badgeClass: 'border-[#00E5FF]/40 bg-[#00E5FF]/15 text-[#00E5FF]',
-    pointsClass: 'text-[#00E5FF]',
-  },
-  close_call: {
-    label: 'Close Call!',
-    cardClass: 'border-[#FF2E55]/45 bg-[#FF2E55]/[0.09]',
-    badgeClass: 'border-[#FF2E55]/45 bg-[#FF2E55]/18 text-[#FF5C7A]',
-    pointsClass: 'text-[#FF5C7A]',
-  },
-  wrong_way: {
-    label: 'Wrong-Way',
-    cardClass: 'border-amber-400/45 bg-amber-500/[0.09]',
-    badgeClass: 'border-amber-400/45 bg-amber-500/18 text-amber-300',
-    pointsClass: 'text-amber-300',
-  },
-  thread_needle: {
-    label: 'Thread the Needle',
-    cardClass: 'border-[#A855F7]/45 bg-[#A855F7]/[0.10]',
-    badgeClass: 'border-[#A855F7]/45 bg-[#A855F7]/20 text-[#C084FC]',
-    pointsClass: 'text-[#C084FC]',
-  },
-  speed_demon: {
-    label: 'Speed Demon',
-    cardClass:
-      'border-[#00E5FF]/45 bg-gradient-to-r from-[#00E5FF]/[0.10] via-[#A855F7]/[0.11] to-[#FF2E55]/[0.08]',
-    badgeClass:
-      'border-[#A855F7]/50 bg-gradient-to-r from-[#00E5FF]/20 to-[#A855F7]/25 text-cyan-200',
-    pointsClass: 'text-emerald-300',
-  },
-};
-
 export const DEFAULT_NOHESI_SETTINGS: NoHesiSettings = {
   presetId: 'nohesi_classic',
   mapId: 'west_coast_usa',
@@ -485,7 +408,7 @@ export const DEFAULT_NOHESI_SETTINGS: NoHesiSettings = {
   trafficSpeedKmh: 110,
   trafficRisk: 0.6,
   trafficAiMode: 'traffic',
-  trafficAiStyle: 'realistic',
+  trafficAiStyle: 'highway_flow',
   modernTrafficFleet: true,
   trafficSignalsAndLights: true,
   trafficPoliceEnabled: false,

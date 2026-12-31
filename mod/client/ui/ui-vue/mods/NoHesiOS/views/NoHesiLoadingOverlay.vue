@@ -169,7 +169,6 @@ let fadeTimeoutId = null
 let coverReleaseTimeoutId = null
 let cancelFallbackTimerId = null
 let stopScreenCoverWatch = null
-let detectedUnitScale = false
 let loadSessionCount = 0
 
 const showCancelButton = computed(() => infobox.value === "multiplayer_cancel")
@@ -384,7 +383,6 @@ function resetProgressState() {
   hasDeterminateProgress.value = false
   activeStageKey.value = ""
   completedStageKeys.value = []
-  detectedUnitScale = false
   cancelling.value = false
 }
 
@@ -465,11 +463,7 @@ function normalizeProgress(rawProgress) {
   if (num > 1) {
     return Math.min(100, Math.round(num))
   }
-  if (num < 1) {
-    detectedUnitScale = true
-    return Math.max(1, Math.min(100, Math.round(num * 100)))
-  }
-  return detectedUnitScale ? 100 : 1
+  return Math.max(1, Math.min(100, Math.round(num * 100)))
 }
 
 function onProgressUpdate(payload) {

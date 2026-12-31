@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   CloudDownload,
@@ -124,7 +124,7 @@ function getUpdateStatusMeta(
       return {
         label: 'A verificar...',
         dotClass: 'bg-white',
-        badgeClass: 'border-white/[0.14] bg-[#141821] text-[#F4F6F8]',
+        badgeClass: 'border-white/[0.14] bg-[#131923] text-[#F4F6F8]',
         pulse: true,
       };
     case 'up-to-date':
@@ -144,7 +144,7 @@ function getUpdateStatusMeta(
       return {
         label: 'A transferir...',
         dotClass: 'bg-white',
-        badgeClass: 'border-white/[0.14] bg-[#141821] text-[#F4F6F8]',
+        badgeClass: 'border-white/[0.14] bg-[#131923] text-[#F4F6F8]',
         pulse: true,
       };
     case 'ready':
@@ -163,14 +163,14 @@ function getUpdateStatusMeta(
     case 'not-configured':
       return {
         label: 'Não configurado',
-        dotClass: 'bg-[#64748B]',
-        badgeClass: 'border-white/[0.08] bg-[#141821] text-[#94A3B8]',
+        dotClass: 'bg-[#8292A8]',
+        badgeClass: 'border-white/[0.08] bg-[#131923] text-[#94A3B8]',
       };
     default:
       return {
         label: 'Pronto',
-        dotClass: 'bg-[#64748B]',
-        badgeClass: 'border-white/[0.08] bg-[#141821] text-[#94A3B8]',
+        dotClass: 'bg-[#8292A8]',
+        badgeClass: 'border-white/[0.08] bg-[#131923] text-[#94A3B8]',
       };
   }
 }
@@ -230,6 +230,10 @@ export const SetupScreen: React.FC = () => {
   const [savingRepo, setSavingRepo] = useState(false);
   const [authKeyDraft, setAuthKeyDraft] = useState(config.serverConfig.authKey || '');
   const [showAuthKey, setShowAuthKey] = useState(false);
+  const [startingDownload, setStartingDownload] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+
+  const authKeyGroupRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setRepoInput(config.updateRepo || updateState.repo || '');
@@ -238,6 +242,23 @@ export const SetupScreen: React.FC = () => {
   useEffect(() => {
     setAuthKeyDraft(config.serverConfig.authKey || '');
   }, [config.serverConfig.authKey]);
+
+  useEffect(() => {
+    if (!showAuthKey) return;
+    const timer = window.setTimeout(() => {
+      setShowAuthKey(false);
+    }, 15_000);
+    return () => window.clearTimeout(timer);
+  }, [showAuthKey]);
+
+  useEffect(() => {
+    if (updateState.status !== 'available') {
+      setStartingDownload(false);
+    }
+    if (updateState.status !== 'ready') {
+      setInstallingUpdate(false);
+    }
+  }, [updateState.status]);
 
   const handleSaveAuthKey = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -254,8 +275,9 @@ export const SetupScreen: React.FC = () => {
     try {
       const res = await setUpdateRepo(repoInput);
       if (res.ok) {
-        setRepoInput(res.repo);
-        if (res.repo) {
+        const liveRepo = useAppStore.getState().updateState.repo;
+        setRepoInput(res.repo || liveRepo);
+        if (liveRepo) {
           await checkForUpdates(false);
         }
       }
@@ -264,9 +286,32 @@ export const SetupScreen: React.FC = () => {
     }
   };
 
+  const handleDownloadUpdate = async () => {
+    if (startingDownload || updateState.status === 'downloading') return;
+    setStartingDownload(true);
+    try {
+      await downloadUpdate();
+    } finally {
+      setStartingDownload(false);
+    }
+  };
+
+  const handleInstallAndRestart = async () => {
+    if (installingUpdate) return;
+    setInstallingUpdate(true);
+    try {
+      const ok = await installUpdateAndRestart();
+      if (!ok || !window.nohesi) {
+        setInstallingUpdate(false);
+      }
+    } catch {
+      setInstallingUpdate(false);
+    }
+  };
+
   const updateMeta = getUpdateStatusMeta(updateState.status, updateState.latestVersion);
   const detectedShutoko = useMemo(
-    () => installedMaps.find((m) => m.isShutoko) || installedMaps[0] || null,
+    () => installedMaps.find((m) => m.isShutoko) || null,
     [installedMaps]
   );
 
@@ -317,7 +362,7 @@ export const SetupScreen: React.FC = () => {
   return (
     <div className="screen-enter space-y-5 pb-4">
       {/* Clean Summary Header */}
-        <header className="rounded-xl border border-white/[0.08] bg-[#0F1218] p-5">
+        <header className="rounded-xl border border-white/[0.08] bg-[#0D1117] p-5">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
               <div className="flex flex-wrap items-center gap-2.5">
@@ -341,7 +386,7 @@ export const SetupScreen: React.FC = () => {
                 type="button"
                 disabled={isBusy.syncing}
                 onClick={() => syncMod()}
-                className="inline-flex items-center gap-2 rounded-lg border border-white/[0.08] bg-[#141821] px-4 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18] hover:bg-[#191E2A] disabled:opacity-50"
+                className="inline-flex items-center gap-2 rounded-lg border border-white/[0.08] bg-[#131923] px-4 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18] hover:bg-[#191E2A] disabled:opacity-50"
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 text-[#94A3B8] ${isBusy.syncing ? 'animate-spin' : ''}`}
@@ -353,7 +398,7 @@ export const SetupScreen: React.FC = () => {
                 type="button"
                 disabled={isBusy.detecting}
                 onClick={() => autoDetectPaths()}
-                className="inline-flex items-center gap-2 rounded-lg bg-white px-4 py-2 text-xs font-bold text-[#090B0E] transition-colors hover:bg-[#E2E8F0] disabled:opacity-50"
+                className="inline-flex items-center gap-2 rounded-lg bg-white px-4 py-2 text-xs font-bold text-[#07090D] transition-colors hover:bg-[#E2E8F0] disabled:opacity-50"
               >
                 <ScanSearch className={`h-3.5 w-3.5 ${isBusy.detecting ? 'animate-pulse' : ''}`} />
                 <span>{isBusy.detecting ? 'A analisar discos...' : 'Auto-Detetar Tudo'}</span>
@@ -362,7 +407,7 @@ export const SetupScreen: React.FC = () => {
           </div>
 
           {/* Minimal Readiness Bar */}
-          <div className="mt-4 h-1.5 w-full overflow-hidden rounded-full bg-[#141821]">
+          <div className="mt-4 h-1.5 w-full overflow-hidden rounded-full bg-[#131923]">
             <div
               className={`h-full rounded-full transition-all duration-300 ${
                 checklistCompleted === 6 ? 'bg-[#10B981]' : 'bg-white'
@@ -381,7 +426,7 @@ export const SetupScreen: React.FC = () => {
             return (
               <article
                 key={card.field}
-                className="flex flex-col justify-between rounded-xl border border-white/[0.08] bg-[#0F1218] p-4 transition-colors hover:border-white/[0.14]"
+                className="flex flex-col justify-between rounded-xl border border-white/[0.08] bg-[#0D1117] p-4 transition-colors hover:border-white/[0.14]"
               >
                 <div>
                   <div className="flex items-start justify-between gap-2">
@@ -401,18 +446,23 @@ export const SetupScreen: React.FC = () => {
                     {card.description}
                   </p>
 
-                  <div className="mt-3 rounded-lg border border-white/[0.08] bg-[#090B0E] px-3 py-2">
-                    <div className="telemetry-num selectable break-all text-[11px] text-[#F4F6F8]">
+                  <div className="mt-3 rounded-lg border border-white/[0.08] bg-[#07090D] px-3 py-2">
+                    <div
+                      title={currentVal || undefined}
+                      className="telemetry-num selectable truncate text-[11px] text-[#F4F6F8]"
+                    >
                       {currentVal || 'Nenhum caminho configurado'}
                     </div>
                     {status.detail && (
-                      <div className="mt-0.5 text-[10px] text-[#64748B]">{status.detail}</div>
+                      <div className="mt-0.5 truncate text-[10px] text-[#8292A8]">
+                        {status.detail}
+                      </div>
                     )}
                   </div>
 
                   {card.field === 'beammpServerExe' &&
                     (isBusy.downloadingBeamMP || beammpDownloadProgress) && (
-                      <div className="mt-3 rounded-lg border border-white/[0.08] bg-[#090B0E] p-3">
+                      <div className="mt-3 rounded-lg border border-white/[0.08] bg-[#07090D] p-3">
                         <div className="flex items-center justify-between gap-2 text-[11px]">
                           <span
                             className={`truncate font-semibold ${
@@ -432,7 +482,7 @@ export const SetupScreen: React.FC = () => {
                           </span>
                         </div>
 
-                        <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#141821]">
+                        <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#131923]">
                           <div
                             className={`h-full rounded-full transition-all duration-200 ${
                               beammpDownloadProgress?.stage === 'error'
@@ -456,7 +506,7 @@ export const SetupScreen: React.FC = () => {
                         {beammpDownloadProgress &&
                           (beammpDownloadProgress.downloadedBytes > 0 ||
                             beammpDownloadProgress.totalBytes > 0) && (
-                            <div className="telemetry-num mt-1.5 flex items-center justify-between text-[10px] text-[#64748B]">
+                            <div className="telemetry-num mt-1.5 flex items-center justify-between text-[10px] text-[#8292A8]">
                               <span>
                                 {formatBytes(beammpDownloadProgress.downloadedBytes)}
                                 {beammpDownloadProgress.totalBytes > 0
@@ -478,8 +528,8 @@ export const SetupScreen: React.FC = () => {
                       onClick={() => downloadBeamMPServer()}
                       className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-colors disabled:opacity-50 ${
                         status.found
-                          ? 'border border-white/[0.08] bg-[#141821] text-[#F4F6F8] hover:border-white/[0.18]'
-                          : 'bg-white text-[#090B0E] hover:bg-[#E2E8F0]'
+                          ? 'border border-white/[0.08] bg-[#131923] text-[#F4F6F8] hover:border-white/[0.18]'
+                          : 'bg-white text-[#07090D] hover:bg-[#E2E8F0]'
                       }`}
                     >
                       {isBusy.downloadingBeamMP ? (
@@ -501,7 +551,7 @@ export const SetupScreen: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => openExternalUrl(card.downloadUrl!)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141821] px-3 py-1.5 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18]"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#131923] px-3 py-1.5 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18]"
                     >
                       <span>Descarregar</span>
                       <ExternalLink className="h-3 w-3 text-[#94A3B8]" />
@@ -512,7 +562,7 @@ export const SetupScreen: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => openLocalPath(currentVal)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141821] px-3 py-1.5 text-xs font-medium text-[#94A3B8] transition-colors hover:border-white/[0.18] hover:text-[#F4F6F8]"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#131923] px-3 py-1.5 text-xs font-medium text-[#94A3B8] transition-colors hover:border-white/[0.18] hover:text-[#F4F6F8]"
                     >
                       <FolderOpen className="h-3.5 w-3.5" />
                       <span>Abrir</span>
@@ -523,7 +573,7 @@ export const SetupScreen: React.FC = () => {
                     type="button"
                     disabled={card.field === 'beammpServerExe' && isBusy.downloadingBeamMP}
                     onClick={() => browseAndSetPath(card.field, card.kind, card.dialogTitle)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141821] px-3 py-1.5 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18] disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#131923] px-3 py-1.5 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18] disabled:opacity-50"
                   >
                     <FolderSearch className="h-3.5 w-3.5 text-[#94A3B8]" />
                     <span>Procurar...</span>
@@ -539,7 +589,7 @@ export const SetupScreen: React.FC = () => {
           {/* BeamMP AuthKey Card */}
           <form
             onSubmit={handleSaveAuthKey}
-            className="flex flex-col justify-between rounded-xl border border-white/[0.08] bg-[#0F1218] p-5"
+            className="flex flex-col justify-between rounded-xl border border-white/[0.08] bg-[#0D1117] p-5"
           >
             <div>
               <div className="flex items-start justify-between gap-2">
@@ -554,19 +604,31 @@ export const SetupScreen: React.FC = () => {
                 Chave gratuita do BeamMP Keymaster obrigatória para iniciar o teu servidor dedicado.
               </p>
 
-              <div className="relative mt-3 flex items-center">
+              <div
+                ref={authKeyGroupRef}
+                onBlur={(e) => {
+                  if (!authKeyGroupRef.current?.contains(e.relatedTarget as Node | null)) {
+                    setShowAuthKey(false);
+                  }
+                }}
+                className="relative mt-3 flex items-center"
+              >
                 <input
+                  id="setup-authkey"
+                  aria-label="BeamMP AuthKey"
                   type={showAuthKey ? 'text' : 'password'}
+                  autoComplete="off"
+                  spellCheck={false}
                   value={authKeyDraft}
                   onChange={(e) => setAuthKeyDraft(e.target.value)}
                   placeholder="Cola aqui a tua AuthKey do Keymaster..."
-                  className="telemetry-num w-full rounded-lg border border-white/[0.08] bg-[#090B0E] py-2 pr-10 pl-3 text-xs text-[#F4F6F8] placeholder-[#64748B] outline-none focus:border-white/30"
+                  className="telemetry-num w-full rounded-lg border border-white/[0.08] bg-[#07090D] py-2 pr-10 pl-3 text-xs text-[#F4F6F8] placeholder-[#8292A8] outline-none focus:border-white/30"
                 />
                 <button
                   type="button"
                   onClick={() => setShowAuthKey((v) => !v)}
                   aria-label={showAuthKey ? 'Ocultar AuthKey' : 'Mostrar AuthKey'}
-                  className="absolute right-2 rounded p-1 text-[#94A3B8] hover:bg-[#141821] hover:text-[#F4F6F8]"
+                  className="absolute right-2 rounded p-1 text-[#94A3B8] hover:bg-[#131923] hover:text-[#F4F6F8]"
                 >
                   {showAuthKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                 </button>
@@ -586,7 +648,7 @@ export const SetupScreen: React.FC = () => {
               <button
                 type="submit"
                 disabled={!authKeyDirty || isBusy.saving}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141821] px-3 py-1.5 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18] disabled:cursor-not-allowed disabled:opacity-40"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#131923] px-3 py-1.5 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18] disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <Save className="h-3.5 w-3.5 text-[#94A3B8]" />
                 <span>Guardar AuthKey</span>
@@ -595,7 +657,7 @@ export const SetupScreen: React.FC = () => {
           </form>
 
           {/* Mapa Shutoko C1 Card */}
-          <article className="flex flex-col justify-between rounded-xl border border-white/[0.08] bg-[#0F1218] p-5">
+          <article className="flex flex-col justify-between rounded-xl border border-white/[0.08] bg-[#0D1117] p-5">
             <div>
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -610,25 +672,25 @@ export const SetupScreen: React.FC = () => {
                 <code className="telemetry-num text-[#F4F6F8]">.zip</code>.
               </p>
 
-              <div className="mt-3 rounded-lg border border-white/[0.08] bg-[#090B0E] px-3 py-2">
+              <div className="mt-3 rounded-lg border border-white/[0.08] bg-[#07090D] px-3 py-2">
                 {detectedShutoko ? (
                   <>
                     <div className="text-xs font-semibold text-[#F4F6F8]">
                       {detectedShutoko.title}
                     </div>
-                    <div className="telemetry-num mt-0.5 truncate text-[10px] text-[#64748B]">
+                    <div className="telemetry-num mt-0.5 truncate text-[10px] text-[#8292A8]">
                       {detectedShutoko.levelPath} · {detectedShutoko.zipName}
                     </div>
                   </>
                 ) : (
-                  <div className="text-[11px] text-[#64748B]">
+                  <div className="text-[11px] text-[#8292A8]">
                     Nenhum mapa Shutoko (.zip) detetado em Resources/Client ou BeamNG/mods.
                   </div>
                 )}
               </div>
 
               {(isShutokoBusy || isShutokoBrowsingHub || isShutokoWatching) && (
-                <div className="mt-2.5 rounded-lg border border-white/[0.08] bg-[#090B0E] p-2.5">
+                <div className="mt-2.5 rounded-lg border border-white/[0.08] bg-[#07090D] p-2.5">
                   <div className="flex items-center justify-between gap-2 text-[11px]">
                     <span className="truncate font-semibold text-[#F4F6F8]">
                       {isShutokoBrowsingHub
@@ -644,7 +706,7 @@ export const SetupScreen: React.FC = () => {
                     )}
                   </div>
                   {isShutokoBusy && (
-                    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#141821]">
+                    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#131923]">
                       <div
                         className="h-full rounded-full bg-white transition-all duration-200"
                         style={{
@@ -673,7 +735,7 @@ export const SetupScreen: React.FC = () => {
                 type="button"
                 disabled={importingMap || isShutokoBusy}
                 onClick={() => importMapZip()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141821] px-3 py-1.5 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18] disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#131923] px-3 py-1.5 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18] disabled:opacity-50"
               >
                 {importingMap ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -689,8 +751,8 @@ export const SetupScreen: React.FC = () => {
                 onClick={() => autoInstallShutoko()}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-colors disabled:opacity-50 ${
                   hasShutoko
-                    ? 'border border-white/[0.08] bg-[#141821] text-[#F4F6F8] hover:border-white/[0.18]'
-                    : 'bg-white text-[#090B0E] hover:bg-[#E2E8F0]'
+                    ? 'border border-white/[0.08] bg-[#131923] text-[#F4F6F8] hover:border-white/[0.18]'
+                    : 'bg-white text-[#07090D] hover:bg-[#E2E8F0]'
                 }`}
               >
                 {isShutokoBrowsingHub ? (
@@ -711,7 +773,7 @@ export const SetupScreen: React.FC = () => {
         </section>
 
         {/* Mod NoHesi Sync Card */}
-        <section className="rounded-xl border border-white/[0.08] bg-[#0F1218] p-5">
+        <section className="rounded-xl border border-white/[0.08] bg-[#0D1117] p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="flex items-center gap-2.5">
@@ -734,7 +796,7 @@ export const SetupScreen: React.FC = () => {
               type="button"
               disabled={isBusy.syncing}
               onClick={() => syncMod()}
-              className="inline-flex items-center gap-2 rounded-lg bg-white px-4 py-2 text-xs font-bold text-[#090B0E] transition-colors hover:bg-[#E2E8F0] disabled:opacity-50"
+              className="inline-flex items-center gap-2 rounded-lg bg-white px-4 py-2 text-xs font-bold text-[#07090D] transition-colors hover:bg-[#E2E8F0] disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${isBusy.syncing ? 'animate-spin' : ''}`} />
               <span>
@@ -747,7 +809,7 @@ export const SetupScreen: React.FC = () => {
             {deployTargets.map((item) => (
               <div
                 key={item.label}
-                className="rounded-lg border border-white/[0.08] bg-[#090B0E] p-3.5"
+                className="rounded-lg border border-white/[0.08] bg-[#07090D] p-3.5"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="telemetry-num truncate text-xs font-bold text-[#F4F6F8]">
@@ -760,14 +822,14 @@ export const SetupScreen: React.FC = () => {
                   />
                 </div>
                 <p className="mt-1 text-[11px] leading-relaxed text-[#94A3B8]">{item.desc}</p>
-                <div className="telemetry-num mt-2 truncate text-[10px] text-[#64748B]">
+                <div className="telemetry-num mt-2 truncate text-[10px] text-[#8292A8]">
                   {item.target.path || 'Caminho de destino ainda não configurado'}
                 </div>
               </div>
             ))}
           </div>
 
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#64748B]">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#8292A8]">
             <span>
               Última sincronização:{' '}
               <span className="telemetry-num text-[#94A3B8]">
@@ -779,7 +841,7 @@ export const SetupScreen: React.FC = () => {
         </section>
 
         {/* Rede & Firewall Strip */}
-        <section className="rounded-xl border border-white/[0.08] bg-[#0F1218] p-5">
+        <section className="rounded-xl border border-white/[0.08] bg-[#0D1117] p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
@@ -790,7 +852,7 @@ export const SetupScreen: React.FC = () => {
                   readyLabel={networkStatus.bestMethodLabel}
                   pendingLabel={networkStatus.bestMethodLabel || 'Rede Local (LAN)'}
                 />
-                <span className="telemetry-num rounded-md border border-white/[0.08] bg-[#090B0E] px-2 py-0.5 text-[11px] font-semibold text-[#F4F6F8]">
+                <span className="telemetry-num rounded-md border border-white/[0.08] bg-[#07090D] px-2 py-0.5 text-[11px] font-semibold text-[#F4F6F8]">
                   {networkStatus.bestAddress}
                 </span>
               </div>
@@ -806,7 +868,7 @@ export const SetupScreen: React.FC = () => {
                 type="button"
                 disabled={upnpBusy}
                 onClick={() => setupUpnp(false)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141821] px-3 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18] disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#131923] px-3 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18] disabled:opacity-50"
               >
                 {upnpBusy ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -830,7 +892,7 @@ export const SetupScreen: React.FC = () => {
                 type="button"
                 disabled={firewallBusy}
                 onClick={() => openFirewall()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141821] px-3 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18] disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#131923] px-3 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18] disabled:opacity-50"
               >
                 {firewallBusy ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -851,7 +913,7 @@ export const SetupScreen: React.FC = () => {
               <button
                 type="button"
                 onClick={() => copyFriendInvite()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141821] px-3 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18]"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#131923] px-3 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18]"
               >
                 <Share2 className="h-3.5 w-3.5 text-[#94A3B8]" />
                 <span>Copiar Convite</span>
@@ -861,7 +923,7 @@ export const SetupScreen: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => openExternalUrl('https://www.radmin-vpn.com/')}
-                  className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#090B0E] px-3 py-2 text-xs font-semibold text-[#94A3B8] transition-colors hover:border-white/[0.18] hover:text-[#F4F6F8]"
+                  className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#07090D] px-3 py-2 text-xs font-semibold text-[#94A3B8] transition-colors hover:border-white/[0.18] hover:text-[#F4F6F8]"
                 >
                   <span>Radmin VPN</span>
                   <ExternalLink className="h-3 w-3" />
@@ -872,16 +934,16 @@ export const SetupScreen: React.FC = () => {
         </section>
 
         {/* Atualizações Automáticas */}
-        <section className="rounded-xl border border-white/[0.08] bg-[#0F1218] p-5">
+        <section className="rounded-xl border border-white/[0.08] bg-[#0D1117] p-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <CloudDownload className="h-4 w-4 text-[#94A3B8]" />
                 <h2 className="text-sm font-bold text-[#F4F6F8]">Atualizações Automáticas</h2>
-                <span className="telemetry-num rounded-md border border-white/[0.08] bg-[#141821] px-2 py-0.5 text-[10px] font-semibold text-[#F4F6F8]">
-                  v{updateState.currentVersion || '3.4.0'}
+                <span className="telemetry-num rounded-md border border-white/[0.08] bg-[#131923] px-2 py-0.5 text-[10px] font-semibold text-[#F4F6F8]">
+                  v{updateState.currentVersion || '4.3.0'}
                 </span>
-                <span className="rounded-md border border-white/[0.08] bg-[#090B0E] px-2 py-0.5 text-[10px] font-medium text-[#94A3B8]">
+                <span className="rounded-md border border-white/[0.08] bg-[#07090D] px-2 py-0.5 text-[10px] font-medium text-[#94A3B8]">
                   {updateState.isPortable ? 'Portátil' : 'Instalador'}
                 </span>
                 <span
@@ -904,22 +966,36 @@ export const SetupScreen: React.FC = () => {
             {updateState.status === 'available' && (
               <button
                 type="button"
-                onClick={() => downloadUpdate()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-4 py-2 text-xs font-bold text-[#090B0E] transition-colors hover:bg-[#E2E8F0]"
+                disabled={startingDownload}
+                onClick={() => void handleDownloadUpdate()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-4 py-2 text-xs font-bold text-[#07090D] transition-colors hover:bg-[#E2E8F0] disabled:cursor-not-allowed disabled:opacity-55"
               >
-                <ArrowDownToLine className="h-3.5 w-3.5" />
-                <span>Descarregar v{updateState.latestVersion}</span>
+                {startingDownload ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <ArrowDownToLine className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {startingDownload
+                    ? 'A iniciar...'
+                    : `Descarregar v${updateState.latestVersion}`}
+                </span>
               </button>
             )}
 
             {updateState.status === 'ready' && (
               <button
                 type="button"
-                onClick={() => installUpdateAndRestart()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-4 py-2 text-xs font-bold text-[#090B0E] transition-colors hover:bg-[#E2E8F0]"
+                disabled={installingUpdate}
+                onClick={() => void handleInstallAndRestart()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-4 py-2 text-xs font-bold text-[#07090D] transition-colors hover:bg-[#E2E8F0] disabled:cursor-not-allowed disabled:opacity-55"
               >
-                <RotateCw className="h-3.5 w-3.5" />
-                <span>Instalar &amp; Reiniciar</span>
+                {installingUpdate ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RotateCw className="h-3.5 w-3.5" />
+                )}
+                <span>{installingUpdate ? 'A reiniciar...' : 'Instalar & Reiniciar'}</span>
               </button>
             )}
           </div>
@@ -933,7 +1009,7 @@ export const SetupScreen: React.FC = () => {
               value={repoInput}
               onChange={(e) => setRepoInput(e.target.value)}
               placeholder="utilizador/repositorio ou https://github.com/utilizador/repositorio"
-              className="telemetry-num flex-1 rounded-lg border border-white/[0.08] bg-[#090B0E] px-3.5 py-2 text-xs text-[#F4F6F8] placeholder-[#64748B] outline-none focus:border-white/30"
+              className="telemetry-num flex-1 rounded-lg border border-white/[0.08] bg-[#07090D] px-3.5 py-2 text-xs text-[#F4F6F8] placeholder-[#8292A8] outline-none focus:border-white/30"
             />
 
             <button
@@ -943,7 +1019,7 @@ export const SetupScreen: React.FC = () => {
                 updateState.status === 'checking' ||
                 updateState.status === 'downloading'
               }
-              className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg border border-white/[0.08] bg-[#141821] px-4 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18] disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg border border-white/[0.08] bg-[#131923] px-4 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18] disabled:cursor-not-allowed disabled:opacity-50"
             >
               {savingRepo || updateState.status === 'checking' ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -957,7 +1033,7 @@ export const SetupScreen: React.FC = () => {
           </form>
 
           {updateState.status === 'downloading' && (
-            <div className="mt-3 rounded-lg border border-white/[0.08] bg-[#090B0E] p-3">
+            <div className="mt-3 rounded-lg border border-white/[0.08] bg-[#07090D] p-3">
               <div className="flex items-center justify-between text-[11px]">
                 <span className="truncate font-semibold text-[#F4F6F8]">
                   A transferir {updateState.assetName || 'atualização'}...
@@ -966,14 +1042,14 @@ export const SetupScreen: React.FC = () => {
                   {updateState.downloadPercent}%
                 </span>
               </div>
-              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#141821]">
+              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#131923]">
                 <div
                   className="h-full rounded-full bg-white transition-all duration-150"
                   style={{ width: `${Math.max(2, Math.min(100, updateState.downloadPercent))}%` }}
                 />
               </div>
               {updateState.totalBytes > 0 && (
-                <div className="telemetry-num mt-1.5 text-[10px] text-[#64748B]">
+                <div className="telemetry-num mt-1.5 text-[10px] text-[#8292A8]">
                   {formatBytes(updateState.downloadedBytes)} / {formatBytes(updateState.totalBytes)}
                 </div>
               )}
@@ -986,13 +1062,13 @@ export const SetupScreen: React.FC = () => {
             </div>
           )}
 
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#64748B]">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#8292A8]">
             <span>
               Suporta atualização automática para versões Instalada e Portátil via{' '}
               <code className="telemetry-num text-[#94A3B8]">Publicar Atualizacao.bat</code>.
             </span>
             {updateState.checkedAt && (
-              <span className="telemetry-num shrink-0 text-[10px] text-[#64748B]">
+              <span className="telemetry-num shrink-0 text-[10px] text-[#8292A8]">
                 Verificado: {formatSyncTime(updateState.checkedAt)}
               </span>
             )}
@@ -1000,7 +1076,7 @@ export const SetupScreen: React.FC = () => {
         </section>
 
         {/* Official Downloads */}
-        <section className="rounded-xl border border-white/[0.08] bg-[#0F1218] p-5">
+        <section className="rounded-xl border border-white/[0.08] bg-[#0D1117] p-5">
           <div className="flex items-center gap-2">
             <Download className="h-4 w-4 text-[#E11D48]" />
             <h2 className="text-xs font-bold tracking-wider text-[#F4F6F8] uppercase">
@@ -1012,11 +1088,11 @@ export const SetupScreen: React.FC = () => {
             {OFFICIAL_DOWNLOADS.map(({ title, description, url, cta, Icon }) => (
               <div
                 key={title}
-                className="flex flex-col justify-between rounded-lg border border-white/[0.08] bg-[#090B0E] p-4"
+                className="flex flex-col justify-between rounded-lg border border-white/[0.08] bg-[#07090D] p-4"
               >
                 <div>
                   <div className="flex items-center gap-2.5">
-                    <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.08] bg-[#141821] text-[#F4F6F8]">
+                    <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.08] bg-[#131923] text-[#F4F6F8]">
                       <Icon className="h-4 w-4" />
                     </div>
                     <h3 className="text-xs font-bold text-[#F4F6F8]">{title}</h3>
@@ -1027,7 +1103,7 @@ export const SetupScreen: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => openExternalUrl(url)}
-                  className="mt-3.5 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141821] px-3 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18]"
+                  className="mt-3.5 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#131923] px-3 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.18]"
                 >
                   <span>{cta}</span>
                   <ExternalLink className="h-3.5 w-3.5 text-[#94A3B8]" />

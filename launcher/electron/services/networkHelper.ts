@@ -14,35 +14,55 @@ import type {
   NetworkStatus,
   VpnInterface,
 } from '../../src/types/ipc';
+import { getSystemRoot, resolveSystem32Tool } from './detector';
 
 const VPN_ADAPTER_REGEX = /radmin|tailscale|zerotier|hamachi/i;
+const VIRTUAL_LOW_PRIORITY_ADAPTER_REGEX =
+  /vethernet|wsl|docker|vmware|virtualbox|hyper-v|loopback|vboxnet/i;
+const TAILSCALE_TUNNEL_ADAPTER_REGEX =
+  /tailscale|wintun|wireguard|\btun\d*\b|\butun\d*\b|tunnel/i;
 
-function getLocalLanIp(): string {
+function isTailscaleCgnatIp(ip: string): boolean {
+  const match = ip.match(/^100\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/);
+  if (!match) return false;
+  const secondOctet = Number(match[1]);
+  return secondOctet >= 64 && secondOctet <= 127;
+}
+
+export function getLocalLanIp(): string {
   const interfaces = os.networkInterfaces();
   let bestIp = '';
-  let bestRank = -2;
+  let bestRank = -3;
 
   for (const [adapterName, entries] of Object.entries(interfaces)) {
     if (!entries) continue;
     for (const iface of entries) {
       const family = String(iface.family);
       if ((family !== 'IPv4' && family !== '4') || iface.internal) continue;
-      if (iface.address.startsWith('169.254.')) continue;
+      const ip = String(iface.address ?? '').trim();
+      if (!ip || ip.startsWith('169.254.')) continue;
 
       let rank = 0;
-      if (VPN_ADAPTER_REGEX.test(adapterName)) {
+      if (
+        VPN_ADAPTER_REGEX.test(adapterName) ||
+        ip.startsWith('26.') ||
+        ip.startsWith('25.') ||
+        isTailscaleCgnatIp(ip)
+      ) {
+        rank = -2;
+      } else if (VIRTUAL_LOW_PRIORITY_ADAPTER_REGEX.test(adapterName)) {
         rank = -1;
-      } else if (iface.address.startsWith('192.168.')) {
+      } else if (ip.startsWith('192.168.')) {
         rank = 3;
-      } else if (iface.address.startsWith('10.')) {
+      } else if (ip.startsWith('10.')) {
         rank = 2;
-      } else if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(iface.address)) {
+      } else if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(ip)) {
         rank = 1;
       }
 
       if (rank > bestRank) {
         bestRank = rank;
-        bestIp = iface.address;
+        bestIp = ip;
       }
     }
   }
@@ -145,11 +165,13 @@ function isPrivateOrReservedIpv4(ip: string): boolean {
   return false;
 }
 
-function isTailscaleCgnatIp(ip: string): boolean {
-  const match = ip.match(/^100\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/);
-  if (!match) return false;
-  const secondOctet = Number(match[1]);
-  return secondOctet >= 64 && secondOctet <= 127;
+function decodeXmlEntities(raw: string): string {
+  return String(raw ?? '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'");
 }
 
 /**
@@ -200,10 +222,10 @@ export function detectVpnInterfaces(
         continue;
       }
 
-      // Fallback to well-known VPN IP ranges
+      // Fallback to well-known VPN IP ranges (require tunnel/Wintun adapter for 100.64/10 to avoid ISP CGNAT false positives)
       if (ip.startsWith('26.')) {
         addUnique({ provider: 'radmin', label: 'Radmin VPN', ip });
-      } else if (isTailscaleCgnatIp(ip)) {
+      } else if (isTailscaleCgnatIp(ip) && TAILSCALE_TUNNEL_ADAPTER_REGEX.test(name)) {
         addUnique({ provider: 'tailscale', label: 'Tailscale VPN', ip });
       } else if (ip.startsWith('25.')) {
         addUnique({ provider: 'hamachi', label: 'Hamachi VPN', ip });
@@ -358,7 +380,7 @@ export function parseUpnpServiceFromXml(
   if (!xml || !locationUrl || !isAllowedUpnpLanUrl(locationUrl)) return null;
 
   const urlBaseMatch = xml.match(/<URLBase[^>]*>([^<]+)<\/URLBase>/i);
-  const rawBaseUrl = urlBaseMatch?.[1]?.trim();
+  const rawBaseUrl = urlBaseMatch?.[1] ? decodeXmlEntities(urlBaseMatch[1].trim()) : undefined;
   const baseUrl = rawBaseUrl && isAllowedUpnpLanUrl(rawBaseUrl) ? rawBaseUrl : locationUrl;
 
   const serviceBlocks = xml.match(/<service\b[^>]*>[\s\S]*?<\/service>/gi) || [];
@@ -374,7 +396,7 @@ export function parseUpnpServiceFromXml(
       continue;
     }
 
-    const rawControlUrl = controlMatch[1].trim();
+    const rawControlUrl = decodeXmlEntities(controlMatch[1].trim());
 
     let resolvedUrl: string;
     try {
@@ -608,7 +630,10 @@ function sendSoapRequest(
   });
 }
 
-function discoverUpnpLocations(timeoutMs = SSDP_TIMEOUT_MS): Promise<string[]> {
+function discoverUpnpLocations(
+  timeoutMs = SSDP_TIMEOUT_MS,
+  localLanIp?: string
+): Promise<string[]> {
   return new Promise((resolve) => {
     const locations = new Set<string>();
     let finished = false;
@@ -665,7 +690,11 @@ function discoverUpnpLocations(timeoutMs = SSDP_TIMEOUT_MS): Promise<string[]> {
         const url = locMatch[1].trim();
         if (isAllowedUpnpLanUrl(url)) {
           locations.add(url);
-          if (!earlyTimer) {
+          const isIgdResponse =
+            /^(?:st|usn):.*(?:InternetGatewayDevice|WANIPConnection|WANPPPConnection)/im.test(
+              text
+            );
+          if (isIgdResponse && !earlyTimer) {
             earlyTimer = setTimeout(done, 750);
           }
         }
@@ -676,6 +705,13 @@ function discoverUpnpLocations(timeoutMs = SSDP_TIMEOUT_MS): Promise<string[]> {
 
     try {
       socket.bind(0, () => {
+        if (localLanIp && isRfc1918PrivateIpv4(localLanIp)) {
+          try {
+            socket.setMulticastInterface(localLanIp);
+          } catch {
+            // Fall back to default OS multicast routing if interface bind fails
+          }
+        }
         sendSearchBurst();
         retryTimer = setTimeout(() => {
           if (!finished && locations.size === 0) {
@@ -689,8 +725,8 @@ function discoverUpnpLocations(timeoutMs = SSDP_TIMEOUT_MS): Promise<string[]> {
   });
 }
 
-async function discoverUpnpService(): Promise<UpnpControlService | null> {
-  const locations = await discoverUpnpLocations(SSDP_TIMEOUT_MS);
+async function discoverUpnpService(localLanIp?: string): Promise<UpnpControlService | null> {
+  const locations = await discoverUpnpLocations(SSDP_TIMEOUT_MS, localLanIp);
   for (const location of locations) {
     if (!isAllowedUpnpLanUrl(location)) continue;
     try {
@@ -834,7 +870,7 @@ export async function mapPortUpnp(port: number, internalIp?: string): Promise<Up
   }
 
   try {
-    const service = await discoverUpnpService();
+    const service = await discoverUpnpService(targetInternalIp);
     if (!service) {
       return {
         ok: false,
@@ -951,7 +987,8 @@ function validateFirewallExePath(exePath: string | undefined): string | null {
   if (/^(\\\\|\/\/)/.test(trimmed)) return null;
 
   const resolved = path.resolve(trimmed);
-  if (!resolved.toLowerCase().endsWith('.exe')) {
+  // Restrict firewall application whitelisting strictly to verified BeamMP-Server.exe
+  if (path.basename(resolved).toLowerCase() !== 'beammp-server.exe') {
     return null;
   }
 
@@ -966,9 +1003,8 @@ function validateFirewallExePath(exePath: string | undefined): string | null {
 
 /**
  * 1-click Windows Firewall helper: spawns an elevated PowerShell prompt (UAC)
- * to add/update inbound TCP & UDP allow rules for `port` (and optionally `exePath`).
- * All file paths are passed via Base64-decoded UTF-8 PowerShell variables to prevent
- * PowerShell quote / Unicode delimiter injection.
+ * using absolute System32 tool paths and `cwd: SystemRoot` to add/update inbound
+ * TCP & UDP allow rules for `port` (and optionally verified `BeamMP-Server.exe`).
  */
 export function openWindowsFirewallPort(
   port: number,
@@ -983,35 +1019,49 @@ export function openWindowsFirewallPort(
 
   const safePort = normalizePort(port);
   const validatedExe = validateFirewallExePath(exePath);
+  const sysRoot = getSystemRoot();
+  const psExe = resolveSystem32Tool('powershell.exe');
+  const netshExe = resolveSystem32Tool('netsh.exe');
+
+  const netshB64 = Buffer.from(netshExe, 'utf8').toString('base64');
+  const psB64 = Buffer.from(psExe, 'utf8').toString('base64');
+  const sysRootB64 = Buffer.from(sysRoot, 'utf8').toString('base64');
 
   const innerLines = [
     `$ErrorActionPreference = 'Continue'`,
-    `netsh advfirewall firewall delete rule name='BeamNG NoHesi Server TCP' | Out-Null`,
-    `netsh advfirewall firewall delete rule name='BeamNG NoHesi Server UDP' | Out-Null`,
-    `netsh advfirewall firewall add rule name='BeamNG NoHesi Server TCP' dir=in action=allow protocol=TCP localport=${safePort} profile=any | Out-Null`,
+    `$netshExe = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${netshB64}'))`,
+    `& $netshExe advfirewall firewall delete rule 'name=BeamNG NoHesi Server TCP' | Out-Null`,
+    `& $netshExe advfirewall firewall delete rule 'name=BeamNG NoHesi Server UDP' | Out-Null`,
+    `& $netshExe advfirewall firewall add rule 'name=BeamNG NoHesi Server TCP' dir=in action=allow protocol=TCP localport=${safePort} profile=any | Out-Null`,
     `$rcTcp = $LASTEXITCODE`,
-    `netsh advfirewall firewall add rule name='BeamNG NoHesi Server UDP' dir=in action=allow protocol=UDP localport=${safePort} profile=any | Out-Null`,
+    `& $netshExe advfirewall firewall add rule 'name=BeamNG NoHesi Server UDP' dir=in action=allow protocol=UDP localport=${safePort} profile=any | Out-Null`,
     `$rcUdp = $LASTEXITCODE`,
+    `$rcApp = 0`,
   ];
 
   if (validatedExe) {
     const exeB64 = Buffer.from(validatedExe, 'utf8').toString('base64');
     innerLines.push(
       `$exePath = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${exeB64}'))`,
-      `netsh advfirewall firewall delete rule name='BeamNG NoHesi Server App' | Out-Null`,
-      `& netsh.exe advfirewall firewall add rule 'name=BeamNG NoHesi Server App' dir=in action=allow "program=$exePath" profile=any | Out-Null`
+      `& $netshExe advfirewall firewall delete rule 'name=BeamNG NoHesi Server App' | Out-Null`,
+      `& $netshExe advfirewall firewall add rule 'name=BeamNG NoHesi Server App' dir=in action=allow "program=$exePath" profile=private,domain | Out-Null`,
+      `$rcApp = $LASTEXITCODE`
     );
   }
 
-  innerLines.push(`if ($rcTcp -ne 0 -or $rcUdp -ne 0) { exit 1 } else { exit 0 }`);
+  innerLines.push(
+    `if ($rcTcp -ne 0 -or $rcUdp -ne 0 -or $rcApp -ne 0) { exit 1 } else { exit 0 }`
+  );
 
   const innerScript = innerLines.join('; ');
   const encodedInner = Buffer.from(innerScript, 'utf16le').toString('base64');
 
   const outerCommand = [
     `$ErrorActionPreference = 'Stop'`,
+    `$psExe = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${psB64}'))`,
+    `$sysRoot = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${sysRootB64}'))`,
     `try {`,
-    `  $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -PassThru -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand','${encodedInner}')`,
+    `  $p = Start-Process -FilePath $psExe -WorkingDirectory $sysRoot -Verb RunAs -WindowStyle Hidden -PassThru -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand','${encodedInner}')`,
     `  $p.WaitForExit()`,
     `  exit $p.ExitCode`,
     `} catch {`,
@@ -1022,9 +1072,9 @@ export function openWindowsFirewallPort(
 
   return new Promise<ActionResult>((resolve) => {
     execFile(
-      'powershell.exe',
+      psExe,
       ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', outerCommand],
-      { windowsHide: true, timeout: 60_000 },
+      { cwd: sysRoot, windowsHide: true, timeout: 60_000 },
       (err, _stdout, stderr) => {
         if (!err) {
           resolve({ ok: true });
@@ -1069,17 +1119,14 @@ function probeTcpPort(host: string, port: number, timeoutMs = 1200): Promise<boo
   });
 }
 
-function checkWindowsFirewallRulePresent(): Promise<boolean> {
-  if (process.platform !== 'win32') {
-    return Promise.resolve(false);
-  }
-
+function checkSingleNetshFirewallRule(ruleName: string, safePort: number): Promise<boolean> {
   return new Promise((resolve) => {
     try {
+      const netshExe = resolveSystem32Tool('netsh.exe');
       execFile(
-        'netsh',
-        ['advfirewall', 'firewall', 'show', 'rule', 'name=BeamNG NoHesi Server TCP'],
-        { timeout: 2500, windowsHide: true },
+        netshExe,
+        ['advfirewall', 'firewall', 'show', 'rule', `name=${ruleName}`],
+        { cwd: getSystemRoot(), timeout: 3000, windowsHide: true },
         (err, stdout) => {
           if (err) {
             resolve(false);
@@ -1090,13 +1137,37 @@ function checkWindowsFirewallRulePresent(): Promise<boolean> {
             resolve(false);
             return;
           }
-          resolve(/BeamNG NoHesi Server TCP/i.test(out));
+          if (!out.toLowerCase().includes(ruleName.toLowerCase())) {
+            resolve(false);
+            return;
+          }
+          // Verify the rule is NOT disabled across common Windows locales (EN/PT/ES/FR/DE)
+          const disabledLine = /^(?:Enabled|Ativada|Habilitado|Activ[ée]|Aktiviert)\s*:\s*(?:No|N[aã]o|False|Non|Nein)\b/im;
+          if (disabledLine.test(out)) {
+            resolve(false);
+            return;
+          }
+          // Verify the rule actually matches the active server port
+          const portRe = new RegExp(`(?:^|[:,\\s])${safePort}(?:$|[,\\s\\r\\n])`);
+          resolve(portRe.test(out));
         }
       );
     } catch {
       resolve(false);
     }
   });
+}
+
+async function checkWindowsFirewallRulePresent(port: number): Promise<boolean> {
+  if (process.platform !== 'win32') {
+    return false;
+  }
+  const safePort = normalizePort(port);
+  const [tcpOk, udpOk] = await Promise.all([
+    checkSingleNetshFirewallRule('BeamNG NoHesi Server TCP', safePort),
+    checkSingleNetshFirewallRule('BeamNG NoHesi Server UDP', safePort),
+  ]);
+  return tcpOk && udpOk;
 }
 
 export interface DiagnoseNetworkOptions {
@@ -1144,7 +1215,7 @@ export async function diagnoseNetwork(
 
   const [serverListening, firewallAllowed] = await Promise.all([
     probeServerListening(),
-    options.firewallRuleAdded ? Promise.resolve(true) : checkWindowsFirewallRulePresent(),
+    options.firewallRuleAdded ? Promise.resolve(true) : checkWindowsFirewallRulePresent(safePort),
   ]);
 
   const ok = serverListening && firewallAllowed;
@@ -1173,8 +1244,8 @@ export async function diagnoseNetwork(
       ? `Servidor BeamMP: a escutar na porta ${safePort} (TCP OK)`
       : `Servidor BeamMP: sem resposta na porta ${safePort} (inicia o servidor primeiro)`,
     firewallAllowed
-      ? 'Firewall do Windows: regra "BeamNG NoHesi Server TCP" ativa'
-      : 'Firewall do Windows: regra não encontrada — clica em Abrir Firewall',
+      ? `Firewall do Windows: regras TCP e UDP ativas na porta ${safePort}`
+      : `Firewall do Windows: regras TCP/UDP para a porta ${safePort} não encontradas — clica em Abrir Firewall`,
     vpnActive
       ? `VPN ativa: ${vpnInterfaces.map((v) => `${v.label} (${v.ip})`).join(', ')}`
       : 'VPN: nenhuma interface detetada (Radmin VPN / Tailscale / ZeroTier)',
@@ -1203,6 +1274,7 @@ export class NetworkHelper extends EventEmitter {
   private upnpStatus: NetworkStatus['upnpStatus'] = 'idle';
   private upnpMessage = '';
   private firewallRuleAdded = false;
+  private firewallRulePort: number | null = null;
   private mappedPort: number | null = null;
   private activeUpnpPromise: Promise<NetworkStatus> | null = null;
   private upnpRunGen = 0;
@@ -1253,6 +1325,8 @@ export class NetworkHelper extends EventEmitter {
     if (nextPort !== this.port) {
       this.upnpRunGen += 1;
       this.activeUpnpPromise = null;
+      this.firewallRuleAdded = false;
+      this.firewallRulePort = null;
       if (this.mappedPort !== null && this.mappedPort !== nextPort) {
         const oldPort = this.mappedPort;
         this.mappedPort = null;
@@ -1269,7 +1343,11 @@ export class NetworkHelper extends EventEmitter {
   }
 
   public hasActiveUpnpMapping(): boolean {
-    return this.mappedPort !== null || activeUpnpMappings.size > 0;
+    return (
+      this.mappedPort !== null ||
+      this.upnpStatus === 'mapping' ||
+      activeUpnpMappings.size > 0
+    );
   }
 
   public async setupUpnp(portOverride?: number): Promise<NetworkStatus> {
@@ -1359,6 +1437,7 @@ export class NetworkHelper extends EventEmitter {
     const res = await openWindowsFirewallPort(targetPort, exePath);
     if (res.ok) {
       this.firewallRuleAdded = true;
+      this.firewallRulePort = targetPort;
       this.emitStatus();
     }
     return res;
@@ -1399,13 +1478,20 @@ export class NetworkHelper extends EventEmitter {
   ): Promise<NetworkDiagnosticResult> {
     const effectivePort =
       typeof portOverride === 'number' ? normalizePort(portOverride) : this.port;
+    const firewallKnownForPort =
+      this.firewallRuleAdded && this.firewallRulePort === effectivePort;
     const result = await diagnoseNetwork(effectivePort, preferredMethod, {
       publicIp: this.publicIp,
       upnpMapped: this.upnpStatus === 'mapped' && Boolean(this.publicIp),
-      firewallRuleAdded: this.firewallRuleAdded,
+      firewallRuleAdded: firewallKnownForPort,
     });
-    if (result.firewallAllowed && !this.firewallRuleAdded) {
+    if (result.firewallAllowed && (!this.firewallRuleAdded || this.firewallRulePort !== effectivePort)) {
       this.firewallRuleAdded = true;
+      this.firewallRulePort = effectivePort;
+      this.emitStatus();
+    } else if (!result.firewallAllowed && this.firewallRuleAdded) {
+      this.firewallRuleAdded = false;
+      this.firewallRulePort = null;
       this.emitStatus();
     }
     return result;

@@ -3,8 +3,10 @@ import {
   CloudDownload,
   Layers,
   Minus,
+  PackageCheck,
   Play,
   RefreshCw,
+  Server,
   SlidersHorizontal,
   Square,
   Terminal,
@@ -48,7 +50,7 @@ const SERVER_INDICATOR: Record<
   },
   stopped: {
     label: 'Offline',
-    dotClass: 'bg-[#64748B]',
+    dotClass: 'bg-[#8292A8]',
     textClass: 'text-[#94A3B8]',
   },
 };
@@ -68,6 +70,7 @@ export const TitleBar: React.FC = () => {
   const updateState = useAppStore((s) => s.updateState);
   const updateBannerDismissed = useAppStore((s) => s.updateBannerDismissed);
   const checkForUpdates = useAppStore((s) => s.checkForUpdates);
+  const installUpdateAndRestart = useAppStore((s) => s.installUpdateAndRestart);
   const isPreviewMode = useAppStore((s) => s.isPreviewMode);
 
   const indicator = SERVER_INDICATOR[serverState.status];
@@ -100,11 +103,20 @@ export const TitleBar: React.FC = () => {
       setActiveTab('setup');
       return;
     }
+    if (isUpdateReady) {
+      if (updateBannerDismissed) {
+        useAppStore.setState({ updateBannerDismissed: false });
+      } else {
+        void installUpdateAndRestart();
+      }
+      return;
+    }
     if (hasUpdateAttention) {
       if (updateBannerDismissed) {
         useAppStore.setState({ updateBannerDismissed: false });
       } else {
-        setActiveTab('setup');
+        const bannerEl = document.getElementById('nohesi-update-banner');
+        bannerEl?.focus({ preventScroll: true });
       }
       return;
     }
@@ -124,7 +136,9 @@ export const TitleBar: React.FC = () => {
   };
 
   const updateTitle = isUpdateReady
-    ? `Atualização v${updateState.latestVersion} pronta a instalar`
+    ? updateBannerDismissed
+      ? `Mostrar aviso de atualização v${updateState.latestVersion} pronta`
+      : `Instalar atualização v${updateState.latestVersion} e reiniciar`
     : isUpdateAvailable
       ? `Atualização v${updateState.latestVersion} disponível`
       : isUpdateDownloading
@@ -133,10 +147,18 @@ export const TitleBar: React.FC = () => {
           ? 'Configurar atualizações automáticas'
           : 'Verificar atualizações agora';
 
+  const modSyncTitle = isSyncing
+    ? 'A sincronizar mod NoHesi...'
+    : modStatus.inSync
+      ? 'Mod sincronizado — clique para re-sincronizar'
+      : 'Mod pendente — clique para sincronizar';
+
+  const serverPillTitle = `Servidor: ${indicator.label} — Abrir Consola`;
+
   return (
-    <header className="app-drag relative z-20 flex h-14 shrink-0 items-center justify-between gap-4 border-b border-white/[0.07] bg-[#07090D] pr-2 pl-5 select-none">
+    <header className="app-drag relative z-20 flex h-14 shrink-0 items-center gap-2 border-b border-white/[0.07] bg-[#07090D] pr-2 pl-4 select-none xl:gap-3 xl:pl-5">
       {/* Left: Crisp NOHESI motorsport wordmark + crimson slash + version pill */}
-      <div className="flex shrink-0 items-center gap-2.5">
+      <div className="flex shrink-0 items-center gap-2">
         <span
           aria-hidden="true"
           className="h-[18px] w-[3px] shrink-0 -skew-x-[14deg] bg-[#E11D48]"
@@ -149,16 +171,19 @@ export const TitleBar: React.FC = () => {
         </span>
 
         {isPreviewMode && (
-          <span className="app-no-drag rounded border border-white/[0.08] bg-[#131923] px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-[#64748B] uppercase">
+          <span className="rounded border border-white/[0.08] bg-[#131923] px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-[#8292A8] uppercase">
             Preview
           </span>
         )}
       </div>
 
+      {/* Left drag spacer so nav centers cleanly on wide screens and remains draggable at 1024px */}
+      <div className="app-drag h-full min-w-[12px] flex-1" aria-hidden="true" />
+
       {/* Center: Full-height Horizontal Navigation Tabs */}
       <nav
         aria-label="Navegação principal"
-        className="app-no-drag flex h-full min-w-0 items-stretch gap-1"
+        className="app-no-drag flex h-full shrink-0 items-stretch gap-0.5 xl:gap-1"
       >
         {NAV_ITEMS.map(({ id, label, Icon }) => {
           const active = activeTab === id;
@@ -168,7 +193,7 @@ export const TitleBar: React.FC = () => {
               type="button"
               onClick={() => setActiveTab(id)}
               aria-current={active ? 'page' : undefined}
-              className={`group relative flex h-full items-center gap-2 px-3.5 text-[13px] transition-colors ${
+              className={`group relative flex h-full items-center gap-1.5 px-2.5 text-[13px] transition-colors xl:gap-2 xl:px-3.5 ${
                 active
                   ? 'font-semibold text-[#FFFFFF]'
                   : 'font-medium text-[#94A3B8] hover:text-[#F4F6F8]'
@@ -178,7 +203,7 @@ export const TitleBar: React.FC = () => {
                 className={`h-3.5 w-3.5 shrink-0 transition-colors ${
                   active
                     ? 'text-[#FFFFFF]'
-                    : 'text-[#64748B] group-hover:text-[#94A3B8]'
+                    : 'text-[#8292A8] group-hover:text-[#CBD5E1]'
                 }`}
               />
               <span className="whitespace-nowrap">{label}</span>
@@ -220,34 +245,37 @@ export const TitleBar: React.FC = () => {
         })}
       </nav>
 
+      {/* Dedicated right drag spacer so window dragging & controls never clip at 1024px */}
+      <div className="app-drag h-full min-w-[16px] flex-1" aria-hidden="true" />
+
       {/* Right: Compact Mod Sync, Update, Server Status pills + Window Controls */}
-      <div className="app-no-drag flex shrink-0 items-center gap-2">
+      <div className="app-no-drag flex shrink-0 items-center gap-1.5 xl:gap-2">
         {/* 1-click Mod Sync pill */}
         <button
           type="button"
           disabled={isSyncing}
           onClick={() => void syncMod()}
-          title={
-            modStatus.inSync
-              ? 'Mod sincronizado — clique para re-sincronizar'
-              : 'Mod pendente — clique para sincronizar'
-          }
-          className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-55 ${
+          title={modSyncTitle}
+          aria-label={modSyncTitle}
+          className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-55 xl:px-2.5 ${
             modStatus.inSync
               ? 'border-white/[0.08] bg-[#0D1117] text-[#CBD5E1] hover:border-white/[0.2] hover:bg-[#131923] hover:text-[#F4F6F8]'
               : 'border-[#F59E0B]/30 bg-[#0D1117] text-[#F59E0B] hover:border-[#F59E0B]/55 hover:bg-[#131923]'
           }`}
         >
           {isSyncing ? (
-            <RefreshCw className="h-3 w-3 shrink-0 animate-spin text-[#94A3B8]" />
+            <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-[#94A3B8]" />
           ) : (
-            <span
-              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                modStatus.inSync ? 'bg-[#10B981]' : 'bg-[#F59E0B]'
-              }`}
-            />
+            <>
+              <PackageCheck className="h-3.5 w-3.5 shrink-0 xl:hidden" />
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                  modStatus.inSync ? 'bg-[#10B981]' : 'bg-[#F59E0B]'
+                }`}
+              />
+            </>
           )}
-          <span className="whitespace-nowrap">
+          <span className="hidden whitespace-nowrap xl:inline">
             {isSyncing
               ? 'A sincronizar...'
               : modStatus.inSync
@@ -284,13 +312,13 @@ export const TitleBar: React.FC = () => {
           )}
           {isUpdateReady && (
             <>
-              <span className="whitespace-nowrap">Instalar</span>
+              <span className="hidden whitespace-nowrap xl:inline">Instalar</span>
               <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#10B981]" />
             </>
           )}
           {isUpdateAvailable && (
             <>
-              <span className="telemetry-num whitespace-nowrap">
+              <span className="telemetry-num hidden whitespace-nowrap xl:inline">
                 {updateState.latestVersion ? `v${updateState.latestVersion}` : 'Update'}
               </span>
               <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#E11D48]" />
@@ -305,11 +333,13 @@ export const TitleBar: React.FC = () => {
         <button
           type="button"
           onClick={() => setActiveTab('console')}
-          title="Abrir Consola do Servidor"
-          className="inline-flex h-7 items-center gap-1.5 rounded-md border border-white/[0.08] bg-[#0D1117] px-2.5 text-[11px] font-medium transition-colors hover:border-white/[0.2] hover:bg-[#131923]"
+          title={serverPillTitle}
+          aria-label={serverPillTitle}
+          className="inline-flex h-7 items-center gap-1.5 rounded-md border border-white/[0.08] bg-[#0D1117] px-2 text-[11px] font-medium transition-colors hover:border-white/[0.2] hover:bg-[#131923] xl:px-2.5"
         >
+          <Server className="h-3.5 w-3.5 shrink-0 text-[#94A3B8] xl:hidden" />
           <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${indicator.dotClass}`} />
-          <span className={`whitespace-nowrap ${indicator.textClass}`}>
+          <span className={`hidden whitespace-nowrap xl:inline ${indicator.textClass}`}>
             {indicator.label}
           </span>
         </button>

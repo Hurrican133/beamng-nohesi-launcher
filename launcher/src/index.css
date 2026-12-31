@@ -5,14 +5,13 @@
     color-scheme: dark;
     --bg-canvas: #07090d;
     --bg-topbar: #07090d;
-    --bg-sidebar: #0a0d13;
     --bg-surface: #0d1117;
     --bg-elevated: #131923;
     --border-hairline: rgba(255, 255, 255, 0.07);
     --border-hover: rgba(255, 255, 255, 0.2);
     --text-primary: #f4f6f8;
     --text-secondary: #94a3b8;
-    --text-muted: #64748b;
+    --text-muted: #8292a8;
     --accent-cta: #ffffff;
     --accent-cta-hover: #e2e8f0;
     --accent-racing: #e11d48;
@@ -50,6 +49,11 @@
   pre,
   .selectable {
     user-select: text;
+  }
+
+  :where(button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])):focus-visible {
+    outline: 2px solid rgba(255, 255, 255, 0.72);
+    outline-offset: 2px;
   }
 }
 
@@ -102,8 +106,16 @@ input[type='range'].nohesi-slider {
   border-radius: 9999px;
   background: #131923;
   border: 1px solid rgba(255, 255, 255, 0.08);
-  outline: none;
   cursor: pointer;
+}
+
+input[type='range'].nohesi-slider:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.72);
+  outline-offset: 4px;
+}
+
+input[type='range'].nohesi-slider.crimson:focus-visible {
+  outline-color: rgba(225, 29, 72, 0.85);
 }
 
 input[type='range'].nohesi-slider::-webkit-slider-thumb {

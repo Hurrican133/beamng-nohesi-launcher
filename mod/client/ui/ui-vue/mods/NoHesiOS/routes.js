@@ -52,7 +52,6 @@ export const routeRecords = [
       uiNav: false,
       luaRoute: {
         title: "Opções NoHesi OS",
-        backTarget: "nohesiMain",
       },
     },
   },

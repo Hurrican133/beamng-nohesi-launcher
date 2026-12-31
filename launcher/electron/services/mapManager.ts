@@ -1,4 +1,4 @@
-import AdmZip from 'adm-zip';
+import dns from 'dns';
 import { EventEmitter } from 'events';
 import fs from 'fs';
 import http from 'http';
@@ -13,13 +13,28 @@ import type {
   MapInstallState,
   SpawnPointInfo,
 } from '../../src/types/ipc';
+import {
+  guardWindowsReservedName,
+  isBeamNGRunning,
+  isPrivateOrNonPublicIp,
+  isPublicHttpsUrl,
+} from './detector';
 
 export const SHUTOKO_OFFICIAL_URL =
   'https://www.beamng.com/threads/tokyos-shuto-expressway-metropolitan-expressway.61259/';
 
 const LEVEL_INFO_REGEX = /^levels\/([A-Za-z0-9_-]+)\/info\.json$/i;
+const NOHESI_MOD_REGEX = /^lua\/ge\/extensions\/nohesi\//i;
+const BEAMMP_ZIP_REGEX = /^beammp.*\.zip$/i;
 const SHUTOKO_REGEX = /shuto|shutoko|c1|tokyo|wangan|srp/i;
-const ADM_ZIP_MAX_BYTES = 128 * 1024 * 1024; // 128 MB threshold before switching to streaming CD reader
+const ALLOWED_GITHUB_HOSTS = new Set([
+  'github.com',
+  'api.github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'raw.githubusercontent.com',
+  'codeload.github.com',
+]);
 const MAX_CENTRAL_DIR_BYTES = 64 * 1024 * 1024;
 const MAX_INFO_JSON_BYTES = 16 * 1024 * 1024;
 const MAX_JSON_RESPONSE_BYTES = 2 * 1024 * 1024;
@@ -47,6 +62,77 @@ interface ExtractedLevelInfo {
   id: string;
   infoText: string;
 }
+
+interface StreamingMapInspectResult {
+  extracted: ExtractedLevelInfo | null;
+  securityError?: string;
+}
+
+function isProtectedMapZipName(zipName: string): boolean {
+  const lower = path.basename(String(zipName ?? '')).toLowerCase();
+  return lower === 'nohesi.zip' || BEAMMP_ZIP_REGEX.test(lower);
+}
+
+function hasZipEntryPathTraversal(rawName: string): boolean {
+  if (rawName.includes('\0')) return true;
+  if (/^[A-Za-z]:/.test(rawName)) return true;
+  if (rawName.includes(':')) return true;
+  const slashNormalized = rawName.replace(/\\/g, '/');
+  if (slashNormalized.startsWith('/')) return true;
+  const segments = slashNormalized.split('/');
+  return segments.some((seg) => seg === '..');
+}
+
+function isTrustedGitHubHttpsUrl(urlStr: string): boolean {
+  try {
+    const parsed = new URL(urlStr);
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    return ALLOWED_GITHUB_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+const safePublicDnsLookup: NonNullable<https.RequestOptions['lookup']> = (
+  hostname,
+  options,
+  callback
+) => {
+  const opts = typeof options === 'number' ? { family: options } : options || {};
+  const wantAll = Boolean((opts as dns.LookupAllOptions).all);
+
+  dns.lookup(hostname, { ...opts, all: true }, (err, addresses) => {
+    if (err) {
+      (callback as (e: NodeJS.ErrnoException | null, addr?: unknown, fam?: number) => void)(err);
+      return;
+    }
+    const list = Array.isArray(addresses) ? addresses : [];
+    if (list.length === 0) {
+      (callback as (e: Error) => void)(new Error(`Falha ao resolver DNS para ${hostname}.`));
+      return;
+    }
+    for (const item of list) {
+      if (isPrivateOrNonPublicIp(item.address)) {
+        (callback as (e: Error) => void)(
+          new Error(
+            `Ligação bloqueada por segurança (SSRF): "${hostname}" resolve para um endereço interno/privado (${item.address}).`
+          )
+        );
+        return;
+      }
+    }
+    if (wantAll) {
+      (callback as (e: null, addrs: dns.LookupAddress[]) => void)(null, list);
+    } else {
+      (callback as (e: null, addr: string, family: number) => void)(
+        null,
+        list[0].address,
+        list[0].family
+      );
+    }
+  });
+};
 
 function normalizeZipEntryName(entryName: string): string {
   return String(entryName ?? '')
@@ -235,14 +321,10 @@ function readExact(fd: number, size: number, position: number): Buffer {
   return totalRead === size ? buf : buf.subarray(0, totalRead);
 }
 
-/**
- * Reads only the ZIP Central Directory (supporting ZIP64) and inflates `levels/<id>/info.json`
- * directly from disk without loading multi-GB map archives (such as Shutoko Expressway) into RAM.
- */
-export function extractLevelInfoStreaming(zipPath: string): ExtractedLevelInfo | null {
+function inspectLevelInfoStreamingInternal(zipPath: string): StreamingMapInspectResult {
   const stat = fs.statSync(zipPath);
   const fileSize = stat.size;
-  if (fileSize < 22) return null;
+  if (fileSize < 22) return { extracted: null };
 
   const fd = fs.openSync(zipPath, 'r');
   try {
@@ -251,13 +333,23 @@ export function extractLevelInfoStreaming(zipPath: string): ExtractedLevelInfo |
     const tail = readExact(fd, tailSize, tailStart);
 
     let eocdPos = -1;
+    let fallbackEocdPos = -1;
     for (let i = tail.length - 22; i >= 0; i -= 1) {
       if (tail.readUInt32LE(i) === EOCD_SIG) {
-        eocdPos = i;
-        break;
+        if (fallbackEocdPos === -1) {
+          fallbackEocdPos = i;
+        }
+        const commentLen = tail.readUInt16LE(i + 20);
+        if (i + 22 + commentLen === tail.length) {
+          eocdPos = i;
+          break;
+        }
       }
     }
-    if (eocdPos === -1) return null;
+    if (eocdPos === -1) {
+      eocdPos = fallbackEocdPos;
+    }
+    if (eocdPos === -1) return { extracted: null };
 
     let cdSize = tail.readUInt32LE(eocdPos + 12);
     let cdOffset = tail.readUInt32LE(eocdPos + 16);
@@ -285,12 +377,21 @@ export function extractLevelInfoStreaming(zipPath: string): ExtractedLevelInfo |
       cdOffset < 0 ||
       cdOffset + cdSize > fileSize
     ) {
-      return null;
+      return { extracted: null };
     }
 
     const cdBuf = readExact(fd, cdSize, cdOffset);
     let pos = 0;
 
+    let matchedLevel: {
+      id: string;
+      compressionMethod: number;
+      compressedSize: number;
+      uncompressedSize: number;
+      localHeaderOffset: number;
+    } | null = null;
+
+    // Walk EVERY Central Directory entry to enforce path traversal and NoHesi shadowing checks
     while (pos + 46 <= cdBuf.length) {
       if (cdBuf.readUInt32LE(pos) !== CEN_SIG) {
         break;
@@ -311,152 +412,135 @@ export function extractLevelInfoStreaming(zipPath: string): ExtractedLevelInfo |
       if (nextPos > cdBuf.length) break;
 
       const rawName = cdBuf.subarray(nameStart, nameEnd).toString('utf-8');
+      if (hasZipEntryPathTraversal(rawName)) {
+        return {
+          extracted: null,
+          securityError:
+            'Ficheiro .zip rejeitado por segurança: contém caminhos inválidos (path traversal / drive / ADS).',
+        };
+      }
+
       const normalized = normalizeZipEntryName(rawName);
-      const match = normalized.match(LEVEL_INFO_REGEX);
+      if (NOHESI_MOD_REGEX.test(normalized)) {
+        return {
+          extracted: null,
+          securityError:
+            'Este ficheiro .zip contém extensões do mod NoHesi (lua/ge/extensions/nohesi/) e não pode ser importado como mapa.',
+        };
+      }
 
-      if (match?.[1]) {
-        // Parse ZIP64 extra field if needed
-        if (
-          uncompressedSize === 0xffffffff ||
-          compressedSize === 0xffffffff ||
-          localHeaderOffset === 0xffffffff
-        ) {
-          let exPos = nameEnd;
-          while (exPos + 4 <= extraEnd) {
-            const headerId = cdBuf.readUInt16LE(exPos);
-            const dataSize = cdBuf.readUInt16LE(exPos + 2);
-            const dataStart = exPos + 4;
-            if (headerId === 0x0001 && dataStart + dataSize <= extraEnd) {
-              let cursor = dataStart;
-              if (uncompressedSize === 0xffffffff && cursor + 8 <= dataStart + dataSize) {
-                uncompressedSize = Number(cdBuf.readBigUInt64LE(cursor));
-                cursor += 8;
+      if (!matchedLevel && !normalized.endsWith('/')) {
+        const match = normalized.match(LEVEL_INFO_REGEX);
+        if (match?.[1]) {
+          // Parse ZIP64 extra field if needed
+          if (
+            uncompressedSize === 0xffffffff ||
+            compressedSize === 0xffffffff ||
+            localHeaderOffset === 0xffffffff
+          ) {
+            let exPos = nameEnd;
+            while (exPos + 4 <= extraEnd) {
+              const headerId = cdBuf.readUInt16LE(exPos);
+              const dataSize = cdBuf.readUInt16LE(exPos + 2);
+              const dataStart = exPos + 4;
+              if (headerId === 0x0001 && dataStart + dataSize <= extraEnd) {
+                let cursor = dataStart;
+                if (uncompressedSize === 0xffffffff && cursor + 8 <= dataStart + dataSize) {
+                  uncompressedSize = Number(cdBuf.readBigUInt64LE(cursor));
+                  cursor += 8;
+                }
+                if (compressedSize === 0xffffffff && cursor + 8 <= dataStart + dataSize) {
+                  compressedSize = Number(cdBuf.readBigUInt64LE(cursor));
+                  cursor += 8;
+                }
+                if (localHeaderOffset === 0xffffffff && cursor + 8 <= dataStart + dataSize) {
+                  localHeaderOffset = Number(cdBuf.readBigUInt64LE(cursor));
+                }
+                break;
               }
-              if (compressedSize === 0xffffffff && cursor + 8 <= dataStart + dataSize) {
-                compressedSize = Number(cdBuf.readBigUInt64LE(cursor));
-                cursor += 8;
-              }
-              if (localHeaderOffset === 0xffffffff && cursor + 8 <= dataStart + dataSize) {
-                localHeaderOffset = Number(cdBuf.readBigUInt64LE(cursor));
-              }
-              break;
+              exPos = dataStart + dataSize;
             }
-            exPos = dataStart + dataSize;
           }
-        }
 
-        if (
-          !Number.isFinite(uncompressedSize) ||
-          !Number.isFinite(compressedSize) ||
-          uncompressedSize < 0 ||
-          compressedSize < 0 ||
-          uncompressedSize > MAX_INFO_JSON_BYTES ||
-          compressedSize > MAX_INFO_JSON_BYTES ||
-          localHeaderOffset < 0 ||
-          localHeaderOffset + 30 > fileSize
-        ) {
-          return null;
+          matchedLevel = {
+            id: match[1],
+            compressionMethod,
+            compressedSize,
+            uncompressedSize,
+            localHeaderOffset,
+          };
         }
-
-        const locBuf = readExact(fd, 30, localHeaderOffset);
-        if (locBuf.length < 30 || locBuf.readUInt32LE(0) !== LOC_SIG) {
-          return { id: match[1], infoText: '' };
-        }
-
-        const lfNameLen = locBuf.readUInt16LE(26);
-        const lfExtraLen = locBuf.readUInt16LE(28);
-        const dataOffset = localHeaderOffset + 30 + lfNameLen + lfExtraLen;
-        if (dataOffset + compressedSize > fileSize) {
-          return { id: match[1], infoText: '' };
-        }
-
-        const rawData = readExact(fd, compressedSize, dataOffset);
-        let infoText = '';
-        if (compressionMethod === 0) {
-          if (rawData.length > MAX_INFO_JSON_BYTES) {
-            return null;
-          }
-          infoText = rawData.toString('utf-8');
-        } else if (compressionMethod === 8) {
-          try {
-            infoText = zlib
-              .inflateRawSync(rawData, { maxOutputLength: MAX_INFO_JSON_BYTES })
-              .toString('utf-8');
-          } catch (err) {
-            const code = (err as NodeJS.ErrnoException)?.code;
-            if (code === 'ERR_BUFFER_TOO_LARGE') {
-              return null;
-            }
-            infoText = '';
-          }
-        }
-
-        return { id: match[1], infoText };
       }
 
       pos = nextPos;
     }
 
-    return null;
+    if (!matchedLevel) {
+      return { extracted: null };
+    }
+
+    const { id, compressionMethod, compressedSize, uncompressedSize, localHeaderOffset } =
+      matchedLevel;
+
+    if (
+      !Number.isFinite(uncompressedSize) ||
+      !Number.isFinite(compressedSize) ||
+      uncompressedSize < 0 ||
+      compressedSize < 0 ||
+      uncompressedSize > MAX_INFO_JSON_BYTES ||
+      compressedSize > MAX_INFO_JSON_BYTES ||
+      localHeaderOffset < 0 ||
+      localHeaderOffset + 30 > fileSize
+    ) {
+      return { extracted: null };
+    }
+
+    const locBuf = readExact(fd, 30, localHeaderOffset);
+    if (locBuf.length < 30 || locBuf.readUInt32LE(0) !== LOC_SIG) {
+      return { extracted: { id, infoText: '' } };
+    }
+
+    const lfNameLen = locBuf.readUInt16LE(26);
+    const lfExtraLen = locBuf.readUInt16LE(28);
+    const dataOffset = localHeaderOffset + 30 + lfNameLen + lfExtraLen;
+    if (dataOffset < 0 || dataOffset + compressedSize > fileSize) {
+      return { extracted: { id, infoText: '' } };
+    }
+
+    const rawData = readExact(fd, compressedSize, dataOffset);
+    let infoText = '';
+    if (compressionMethod === 0) {
+      if (rawData.length > MAX_INFO_JSON_BYTES) {
+        return { extracted: null };
+      }
+      infoText = rawData.toString('utf-8');
+    } else if (compressionMethod === 8) {
+      try {
+        infoText = zlib
+          .inflateRawSync(rawData, { maxOutputLength: MAX_INFO_JSON_BYTES })
+          .toString('utf-8');
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code === 'ERR_BUFFER_TOO_LARGE') {
+          return { extracted: null };
+        }
+        infoText = '';
+      }
+    }
+
+    return { extracted: { id, infoText } };
   } finally {
     fs.closeSync(fd);
   }
 }
 
-function extractLevelInfoWithAdmZip(zipPath: string): ExtractedLevelInfo | null {
-  const zip = new AdmZip(zipPath);
-  const entries = zip.getEntries();
-
-  for (const entry of entries) {
-    if (entry.isDirectory) continue;
-    const normalized = normalizeZipEntryName(entry.entryName);
-    const match = normalized.match(LEVEL_INFO_REGEX);
-    if (match?.[1]) {
-      const uncompressedSize = entry.header?.size ?? 0;
-      const compressedSize = entry.header?.compressedSize ?? 0;
-      if (
-        !Number.isFinite(uncompressedSize) ||
-        !Number.isFinite(compressedSize) ||
-        uncompressedSize < 0 ||
-        compressedSize < 0 ||
-        uncompressedSize > MAX_INFO_JSON_BYTES ||
-        compressedSize > MAX_INFO_JSON_BYTES
-      ) {
-        return null;
-      }
-
-      let infoText = '';
-      try {
-        const rawData = entry.getCompressedData();
-        const method = entry.header?.method ?? 0;
-        if (method === 0) {
-          if (rawData.length > MAX_INFO_JSON_BYTES) {
-            return null;
-          }
-          infoText = rawData.toString('utf-8');
-        } else if (method === 8) {
-          infoText = zlib
-            .inflateRawSync(rawData, { maxOutputLength: MAX_INFO_JSON_BYTES })
-            .toString('utf-8');
-        } else {
-          const data = entry.getData();
-          if (data.length > MAX_INFO_JSON_BYTES) {
-            return null;
-          }
-          infoText = data.toString('utf-8');
-        }
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException)?.code;
-        if (code === 'ERR_BUFFER_TOO_LARGE') {
-          return null;
-        }
-        infoText = '';
-      }
-      return { id: match[1], infoText };
-    }
-  }
-
-  return null;
+/**
+ * Reads only the ZIP Central Directory (supporting ZIP64) and inflates `levels/<id>/info.json`
+ * directly from disk without loading multi-GB map archives into RAM, while validating every
+ * entry against path traversal and NoHesi mod shadowing.
+ */
+export function extractLevelInfoStreaming(zipPath: string): ExtractedLevelInfo | null {
+  return inspectLevelInfoStreamingInternal(zipPath).extracted;
 }
 
 function buildInstalledMapInfo(
@@ -557,13 +641,20 @@ export function inspectMapZip(zipPath: string): {
     return { ok: false, error: 'Seleciona um ficheiro de mapa com extensão .zip.' };
   }
 
-  try {
-    const extracted =
-      stat.size <= ADM_ZIP_MAX_BYTES
-        ? extractLevelInfoWithAdmZip(trimmed)
-        : extractLevelInfoStreaming(trimmed);
+  if (isProtectedMapZipName(trimmed)) {
+    return {
+      ok: false,
+      error:
+        'Os ficheiros NoHesi.zip e BeamMP*.zip são reservados e não podem ser importados como mapa.',
+    };
+  }
 
-    if (!extracted) {
+  try {
+    const inspected = inspectLevelInfoStreamingInternal(trimmed);
+    if (inspected.securityError) {
+      return { ok: false, error: inspected.securityError };
+    }
+    if (!inspected.extracted) {
       return {
         ok: false,
         error:
@@ -571,7 +662,7 @@ export function inspectMapZip(zipPath: string): {
       };
     }
 
-    const map = buildInstalledMapInfo(trimmed, extracted);
+    const map = buildInstalledMapInfo(trimmed, inspected.extracted);
     return { ok: true, map };
   } catch (err) {
     return {
@@ -642,7 +733,7 @@ function scanDirectoryForMaps(
     if (!entry.isFile()) continue;
     const lowerName = entry.name.toLowerCase();
     if (!lowerName.endsWith('.zip')) continue;
-    if (lowerName === 'nohesi.zip') continue;
+    if (isProtectedMapZipName(entry.name)) continue;
 
     const fullPath = path.join(dirPath, entry.name);
     const map = inspectZipCached(fullPath);
@@ -745,7 +836,7 @@ export function removeStaleMapCopiesForId(
       if (!entry.isFile()) continue;
       const lowerName = entry.name.toLowerCase();
       if (!lowerName.endsWith('.zip')) continue;
-      if (lowerName === 'nohesi.zip') continue;
+      if (isProtectedMapZipName(entry.name)) continue;
       if (keepLower && lowerName === keepLower) continue;
 
       const fullPath = path.join(dirPath, entry.name);
@@ -765,19 +856,47 @@ export function removeStaleMapCopiesForId(
   return removedCount;
 }
 
+async function copyMapFileAtomic(sourcePath: string, destPath: string): Promise<void> {
+  const srcResolved = path.resolve(sourcePath);
+  const dstResolved = path.resolve(destPath);
+  if (srcResolved.toLowerCase() === dstResolved.toLowerCase()) {
+    return;
+  }
+
+  fs.mkdirSync(path.dirname(dstResolved), { recursive: true });
+  const tmpPath = `${dstResolved}.${process.pid}.${Date.now()}.${Math.random()
+    .toString(16)
+    .slice(2, 8)}.tmp`;
+  try {
+    await fs.promises.copyFile(srcResolved, tmpPath);
+    await fs.promises.rename(tmpPath, dstResolved);
+    invalidateCacheForPath(dstResolved);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) {
+        fs.unlinkSync(tmpPath);
+      }
+    } catch {
+      // ignore temp cleanup failure
+    }
+    throw err;
+  }
+}
+
 /**
- * Validates a map `.zip` via `inspectMapZip` and copies it into both
- * `<ServerDir>/Resources/Client/<basename>` and `<BeamNGUserDir>/mods/<basename>`.
+ * Validates a map `.zip` via `inspectMapZip` and copies it atomically (off the main thread)
+ * into `<ServerDir>/Resources/Client/<basename>` and `<BeamNGUserDir>/mods/<basename>`.
+ * Guards `mods/` against overwriting while BeamNG.drive is running.
  */
-export function importMapZip(zipPath: string, paths: AppPaths): ImportMapResult {
-  const candidateBase = path.basename((zipPath || '').trim()).toLowerCase();
-  if (candidateBase === 'nohesi.zip') {
+export async function importMapZip(zipPath: string, paths: AppPaths): Promise<ImportMapResult> {
+  const candidateBase = path.basename((zipPath || '').trim());
+  if (isProtectedMapZipName(candidateBase)) {
     return {
       ok: false,
       copiedTargets: [],
       warnings: [],
       error:
-        'O ficheiro NoHesi.zip é reservado ao mod principal e não pode ser importado como mapa.',
+        'Os ficheiros NoHesi.zip e BeamMP*.zip são reservados e não podem ser importados como mapa.',
     };
   }
 
@@ -794,11 +913,20 @@ export function importMapZip(zipPath: string, paths: AppPaths): ImportMapResult 
   }
 
   const sourceResolved = path.resolve(zipPath.trim());
-  const zipName = path.basename(sourceResolved);
+  const zipName = sanitizeZipFileName(path.basename(sourceResolved), 'custom_map.zip');
+  if (isProtectedMapZipName(zipName)) {
+    return {
+      ok: false,
+      copiedTargets: [],
+      warnings: [],
+      error: 'Nome de ficheiro reservado não permitido para mapa.',
+    };
+  }
   const copiedTargets: string[] = [];
   const warnings: string[] = [];
   let inServerClient = false;
   let inBeamngMods = false;
+  let beamngRunningBlocked = false;
 
   const serverExe = (paths?.beammpServerExe || '').trim();
   const userDir = (paths?.beamngUserDir || '').trim();
@@ -817,12 +945,8 @@ export function importMapZip(zipPath: string, paths: AppPaths): ImportMapResult 
   if (serverExe) {
     try {
       const serverClientDir = path.join(path.dirname(serverExe), 'Resources', 'Client');
-      fs.mkdirSync(serverClientDir, { recursive: true });
       const destPath = path.join(serverClientDir, zipName);
-      if (path.resolve(destPath).toLowerCase() !== sourceResolved.toLowerCase()) {
-        fs.copyFileSync(sourceResolved, destPath);
-        invalidateCacheForPath(destPath);
-      }
+      await copyMapFileAtomic(sourceResolved, destPath);
       inServerClient = true;
       copiedTargets.push(destPath);
     } catch (err) {
@@ -839,22 +963,25 @@ export function importMapZip(zipPath: string, paths: AppPaths): ImportMapResult 
   }
 
   if (userDir) {
-    try {
-      const modsDir = path.join(userDir, 'mods');
-      fs.mkdirSync(modsDir, { recursive: true });
-      const destPath = path.join(modsDir, zipName);
-      if (path.resolve(destPath).toLowerCase() !== sourceResolved.toLowerCase()) {
-        fs.copyFileSync(sourceResolved, destPath);
-        invalidateCacheForPath(destPath);
-      }
-      inBeamngMods = true;
-      copiedTargets.push(destPath);
-    } catch (err) {
+    if (isBeamNGRunning()) {
+      beamngRunningBlocked = true;
       warnings.push(
-        `Falha ao copiar mapa para mods/ do BeamNG: ${
-          err instanceof Error ? err.message : String(err)
-        }`
+        'BeamNG.drive está aberto — fecha o jogo antes de copiar o mapa para mods/ (Modo Solo) para evitar erros ou corrupção.'
       );
+    } else {
+      try {
+        const modsDir = path.join(userDir, 'mods');
+        const destPath = path.join(modsDir, zipName);
+        await copyMapFileAtomic(sourceResolved, destPath);
+        inBeamngMods = true;
+        copiedTargets.push(destPath);
+      } catch (err) {
+        warnings.push(
+          `Falha ao copiar mapa para mods/ do BeamNG: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+      }
     }
   } else {
     warnings.push(
@@ -868,7 +995,9 @@ export function importMapZip(zipPath: string, paths: AppPaths): ImportMapResult 
       map: inspected.map,
       copiedTargets,
       warnings,
-      error: warnings[0] || 'Não foi possível copiar o mapa para nenhuma pasta de destino.',
+      error: beamngRunningBlocked
+        ? 'Fecha o BeamNG.drive antes de instalar este mapa em mods/.'
+        : warnings[0] || 'Não foi possível copiar o mapa para nenhuma pasta de destino.',
     };
   }
 
@@ -876,6 +1005,7 @@ export function importMapZip(zipPath: string, paths: AppPaths): ImportMapResult 
     ok: true,
     map: {
       ...inspected.map,
+      zipName,
       inServerClient,
       inBeamngMods,
     },
@@ -975,20 +1105,17 @@ export function findShutokoZipInDir(
 
 /**
  * Pure testable helper: validates a direct map download URL.
- * Accepts empty string (`''`) to clear the custom URL, or a valid `https://` URL.
- * Rejects `http:`, `javascript:`, `file:`, and malformed URLs (`null`).
+ * Accepts empty string (`''`) to clear the custom URL, or a valid public `https://` URL.
+ * Rejects `http:`, credentials, loopback, RFC1918, link-local, IPv6 ULA, and malformed URLs (`null`).
  */
 export function validateDirectMapUrl(raw: string): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  if (/[\r\n\0]/.test(trimmed)) return null;
+  if (!isPublicHttpsUrl(trimmed)) return null;
 
   try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'https:') return null;
-    if (!parsed.hostname) return null;
-    return parsed.toString();
+    return new URL(trimmed).toString();
   } catch {
     return null;
   }
@@ -1097,6 +1224,18 @@ function normalizeGitHubRepoSlug(raw?: string): string {
   return parts.length === 2 ? validatePair(parts[0], parts[1]) : '';
 }
 
+function getPrivateMapDownloadsDir(): string {
+  const electron = getElectronModule();
+  try {
+    if (electron?.app?.getPath) {
+      return path.join(electron.app.getPath('userData'), 'map-downloads');
+    }
+  } catch {
+    // Fallback outside Electron runtime
+  }
+  return path.join(os.tmpdir(), 'nohesi-map-dl');
+}
+
 function sanitizeZipFileName(rawName: string | undefined, fallback = 'shutoko_expressway.zip'): string {
   if (!rawName) return fallback;
   let decoded = rawName;
@@ -1106,7 +1245,7 @@ function sanitizeZipFileName(rawName: string | undefined, fallback = 'shutoko_ex
     decoded = rawName;
   }
 
-  const base = path
+  let base = path
     .basename(decoded)
     .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
     .trim();
@@ -1117,7 +1256,8 @@ function sanitizeZipFileName(rawName: string | undefined, fallback = 'shutoko_ex
   if (!base.toLowerCase().endsWith('.zip')) {
     return fallback;
   }
-  if (base.toLowerCase() === 'nohesi.zip') {
+  base = guardWindowsReservedName(base, fallback, 120);
+  if (isProtectedMapZipName(base)) {
     return fallback;
   }
   return base;
@@ -1205,7 +1345,7 @@ function fetchHttpsJson<T>(
       return;
     }
 
-    if (parsed.protocol !== 'https:') {
+    if (!isTrustedGitHubHttpsUrl(parsed.toString())) {
       resolve(null);
       return;
     }
@@ -1227,13 +1367,14 @@ function fetchHttpsJson<T>(
     };
 
     const req = https.get(
-      urlStr,
+      parsed,
       {
         headers: {
           'User-Agent': USER_AGENT,
           Accept: 'application/vnd.github+json',
         },
         timeout: timeoutMs,
+        lookup: safePublicDnsLookup,
       },
       (res) => {
         const status = res.statusCode ?? 0;
@@ -1341,18 +1482,16 @@ function downloadHttpsZipWithRedirects(
       return;
     }
 
-    let parsed: URL;
-    try {
-      parsed = new URL(urlStr);
-    } catch {
-      reject(new Error('URL de transferência inválido.'));
+    const validUrl = validateDirectMapUrl(urlStr);
+    if (!validUrl) {
+      reject(
+        new Error(
+          'Ligação bloqueada por segurança: apenas URLs públicos HTTPS sem endereços internos são permitidos.'
+        )
+      );
       return;
     }
-
-    if (parsed.protocol !== 'https:') {
-      reject(new Error('Apenas ligações diretas HTTPS são permitidas para transferência de mapas.'));
-      return;
-    }
+    const parsed = new URL(validUrl);
 
     let settled = false;
     let activeRes: http.IncomingMessage | null = null;
@@ -1368,25 +1507,41 @@ function downloadHttpsZipWithRedirects(
       settled = true;
       cleanupListeners();
       try {
-        fileStream?.destroy();
-      } catch {
-        // ignore
-      }
-      try {
         activeRes?.destroy();
       } catch {
         // ignore
       }
-      reject(err);
+      const stream = fileStream;
+      fileStream = null;
+      if (stream && !stream.closed) {
+        let rejected = false;
+        const done = () => {
+          if (rejected) return;
+          rejected = true;
+          clearTimeout(fallbackTimer);
+          reject(err);
+        };
+        const fallbackTimer = setTimeout(done, 1000);
+        fallbackTimer.unref();
+        stream.once('close', done);
+        try {
+          stream.destroy();
+        } catch {
+          done();
+        }
+      } else {
+        reject(err);
+      }
     };
 
     const req = https.get(
-      urlStr,
+      parsed,
       {
         headers: {
           'User-Agent': USER_AGENT,
         },
         timeout: DOWNLOAD_IDLE_TIMEOUT_MS,
+        lookup: safePublicDnsLookup,
       },
       (res) => {
         activeRes = res;
@@ -1731,7 +1886,9 @@ export class ShutokoAutoInstaller extends EventEmitter {
     const zipAssets = release.assets
       .map((asset) => {
         const name = typeof asset?.name === 'string' ? asset.name.trim() : '';
-        const validUrl = validateDirectMapUrl(asset?.browser_download_url || '');
+        const rawUrl = asset?.browser_download_url || '';
+        const validUrl =
+          isTrustedGitHubHttpsUrl(rawUrl) ? validateDirectMapUrl(rawUrl) : null;
         const size = typeof asset?.size === 'number' && asset.size > 0 ? asset.size : 0;
         return { name, validUrl, size };
       })
@@ -1740,7 +1897,7 @@ export class ShutokoAutoInstaller extends EventEmitter {
           Boolean(
             asset.name &&
               asset.name.toLowerCase().endsWith('.zip') &&
-              asset.name.toLowerCase() !== 'nohesi.zip' &&
+              !isProtectedMapZipName(asset.name) &&
               asset.validUrl
           )
       );
@@ -1851,40 +2008,42 @@ export class ShutokoAutoInstaller extends EventEmitter {
               const zipSize = candidate.size;
 
               setImmediate(() => {
-                try {
-                  if (runId !== this.activeRunId) {
-                    return;
+                void (async () => {
+                  try {
+                    if (runId !== this.activeRunId) {
+                      return;
+                    }
+                    const importRes = await importMapZip(zipToInstall, paths);
+                    if (runId !== this.activeRunId) {
+                      return;
+                    }
+                    if (importRes.ok && importRes.map) {
+                      this.invokeInstalledCallback(onInstalled, importRes.map);
+                      this.setState({
+                        status: 'done',
+                        percent: 100,
+                        downloadedBytes: zipSize,
+                        totalBytes: zipSize,
+                        message: `${importRes.map.title} instalado automaticamente!`,
+                        installedMap: importRes.map,
+                      });
+                    } else {
+                      const errMsg = importRes.error || 'Falha ao instalar o mapa Shutoko.';
+                      this.setState({
+                        status: 'error',
+                        percent: 0,
+                        downloadedBytes: 0,
+                        totalBytes: 0,
+                        message: errMsg,
+                        error: errMsg,
+                      });
+                    }
+                  } finally {
+                    if (runId === this.activeRunId) {
+                      this.isBusy = false;
+                    }
                   }
-                  const importRes = importMapZip(zipToInstall, paths);
-                  if (runId !== this.activeRunId) {
-                    return;
-                  }
-                  if (importRes.ok && importRes.map) {
-                    this.invokeInstalledCallback(onInstalled, importRes.map);
-                    this.setState({
-                      status: 'done',
-                      percent: 100,
-                      downloadedBytes: zipSize,
-                      totalBytes: zipSize,
-                      message: `${importRes.map.title} instalado automaticamente!`,
-                      installedMap: importRes.map,
-                    });
-                  } else {
-                    const errMsg = importRes.error || 'Falha ao instalar o mapa Shutoko.';
-                    this.setState({
-                      status: 'error',
-                      percent: 0,
-                      downloadedBytes: 0,
-                      totalBytes: 0,
-                      message: errMsg,
-                      error: errMsg,
-                    });
-                  }
-                } finally {
-                  if (runId === this.activeRunId) {
-                    this.isBusy = false;
-                  }
-                }
+                })();
               });
               return;
             }
@@ -2034,7 +2193,7 @@ export class ShutokoAutoInstaller extends EventEmitter {
           };
         }
 
-        const importRes = importMapZip(foundInDownloads.zipPath, paths);
+        const importRes = await importMapZip(foundInDownloads.zipPath, paths);
         if (importRes.ok && importRes.map) {
           this.invokeInstalledCallback(onInstalled, importRes.map);
           this.setState({
@@ -2087,7 +2246,7 @@ export class ShutokoAutoInstaller extends EventEmitter {
       }
 
       if (directSource) {
-        const dlDir = this.options.tempDir || path.join(os.tmpdir(), 'nohesi-map-dl');
+        const dlDir = this.options.tempDir || getPrivateMapDownloadsDir();
         fs.mkdirSync(dlDir, { recursive: true });
 
         let finalZipPath = path.join(dlDir, directSource.fileName);
@@ -2164,7 +2323,7 @@ export class ShutokoAutoInstaller extends EventEmitter {
             throw new DownloadCancelledError();
           }
 
-          const importRes = importMapZip(finalZipPath, paths);
+          const importRes = await importMapZip(finalZipPath, paths);
           if (importRes.ok && importRes.map) {
             this.invokeInstalledCallback(onInstalled, importRes.map);
             this.setState({

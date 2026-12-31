@@ -51,6 +51,7 @@ export const UpdateBanner: React.FC = () => {
 
   const [installing, setInstalling] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [startingDownload, setStartingDownload] = useState(false);
 
   useEffect(() => {
     if (updateState.status !== 'ready') {
@@ -58,6 +59,9 @@ export const UpdateBanner: React.FC = () => {
     }
     if (updateState.status !== 'error') {
       setRetrying(false);
+    }
+    if (updateState.status !== 'available') {
+      setStartingDownload(false);
     }
   }, [updateState.status]);
 
@@ -110,6 +114,16 @@ export const UpdateBanner: React.FC = () => {
     }
   };
 
+  const handleStartDownload = async () => {
+    if (startingDownload || isDownloading) return;
+    setStartingDownload(true);
+    try {
+      await downloadUpdate();
+    } finally {
+      setStartingDownload(false);
+    }
+  };
+
   const handleOpenManualFile = async () => {
     const filePath = updateState.downloadedFilePath?.trim();
     const openPathApi = window.nohesi?.util?.openPath;
@@ -136,7 +150,9 @@ export const UpdateBanner: React.FC = () => {
 
   return (
     <div
-      className={`relative shrink-0 border-b bg-[#0F1218] px-6 py-2.5 xl:px-8 ${
+      id="nohesi-update-banner"
+      tabIndex={-1}
+      className={`relative shrink-0 border-b bg-[#0D1117] px-6 py-2.5 outline-none xl:px-8 ${
         isError ? 'border-[#E11D48]/30' : 'border-white/[0.08]'
       }`}
     >
@@ -146,7 +162,7 @@ export const UpdateBanner: React.FC = () => {
             className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${
               isError
                 ? 'border-[#E11D48]/30 bg-[#E11D48]/10'
-                : 'border-white/[0.08] bg-[#141821]'
+                : 'border-white/[0.08] bg-[#131923]'
             }`}
           >
             {isDownloading ? (
@@ -166,7 +182,7 @@ export const UpdateBanner: React.FC = () => {
                     ? 'border-[#E11D48]/35 bg-[#E11D48]/10 text-[#E11D48]'
                     : isReady
                       ? 'border-[#10B981]/30 bg-[#10B981]/10 text-[#10B981]'
-                      : 'border-white/[0.12] bg-[#141821] text-[#F4F6F8]'
+                      : 'border-white/[0.12] bg-[#131923] text-[#F4F6F8]'
                 }`}
               >
                 <span
@@ -185,7 +201,7 @@ export const UpdateBanner: React.FC = () => {
                 </span>
               </span>
 
-              <span className="text-[11px] font-medium text-[#64748B]">
+              <span className="text-[11px] font-medium text-[#8292A8]">
                 {updateState.isPortable ? 'Versão Portátil' : 'Instalador Windows'}
               </span>
 
@@ -212,7 +228,7 @@ export const UpdateBanner: React.FC = () => {
                       : ''}
                   </span>
                 </div>
-                <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-[#141821]">
+                <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-[#131923]">
                   <div
                     className="h-full rounded-full bg-white transition-all duration-150"
                     style={{
@@ -246,11 +262,16 @@ export const UpdateBanner: React.FC = () => {
           {updateState.status === 'available' && (
             <button
               type="button"
-              onClick={() => downloadUpdate()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#FFFFFF] px-3.5 py-1.5 text-xs font-bold text-[#090B0E] transition-colors hover:bg-[#E2E8F0]"
+              disabled={startingDownload || isDownloading}
+              onClick={() => void handleStartDownload()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#FFFFFF] px-3.5 py-1.5 text-xs font-bold text-[#07090D] transition-colors hover:bg-[#E2E8F0] disabled:cursor-not-allowed disabled:opacity-55"
             >
-              <ArrowDownToLine className="h-3.5 w-3.5" />
-              <span>Descarregar Atualização</span>
+              {startingDownload ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <ArrowDownToLine className="h-3.5 w-3.5" />
+              )}
+              <span>{startingDownload ? 'A iniciar...' : 'Descarregar Atualização'}</span>
             </button>
           )}
 
@@ -258,7 +279,7 @@ export const UpdateBanner: React.FC = () => {
             <button
               type="button"
               disabled
-              className="inline-flex cursor-not-allowed items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141821] px-3.5 py-1.5 text-xs font-medium text-[#94A3B8]"
+              className="inline-flex cursor-not-allowed items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#131923] px-3.5 py-1.5 text-xs font-medium text-[#94A3B8]"
             >
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
               <span>A descarregar...</span>
@@ -273,8 +294,8 @@ export const UpdateBanner: React.FC = () => {
                 onClick={() => void handleInstallAndRestart()}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition-colors ${
                   installing
-                    ? 'cursor-not-allowed border border-white/[0.12] bg-[#141821] text-[#F4F6F8]'
-                    : 'bg-[#FFFFFF] text-[#090B0E] hover:bg-[#E2E8F0]'
+                    ? 'cursor-not-allowed border border-white/[0.12] bg-[#131923] text-[#F4F6F8]'
+                    : 'bg-[#FFFFFF] text-[#07090D] hover:bg-[#E2E8F0]'
                 }`}
               >
                 {installing ? (
@@ -295,7 +316,7 @@ export const UpdateBanner: React.FC = () => {
                   type="button"
                   onClick={() => void handleOpenManualFile()}
                   title="Se não reiniciar automaticamente, abre o ficheiro manualmente"
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#141821] px-3 py-1.5 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-white/[0.24] hover:bg-[#1A202C] hover:text-[#FFFFFF]"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#131923] px-3 py-1.5 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-white/[0.24] hover:bg-[#1A202C] hover:text-[#FFFFFF]"
                 >
                   <FolderOpen className="h-3.5 w-3.5" />
                   <span>Abrir Ficheiro</span>
@@ -312,8 +333,8 @@ export const UpdateBanner: React.FC = () => {
                 onClick={() => void handleRetryUpdate()}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition-colors ${
                   retrying
-                    ? 'cursor-not-allowed border border-white/[0.12] bg-[#141821] text-[#F4F6F8]'
-                    : 'bg-[#FFFFFF] text-[#090B0E] hover:bg-[#E2E8F0]'
+                    ? 'cursor-not-allowed border border-white/[0.12] bg-[#131923] text-[#F4F6F8]'
+                    : 'bg-[#FFFFFF] text-[#07090D] hover:bg-[#E2E8F0]'
                 }`}
               >
                 {retrying ? (
@@ -328,7 +349,7 @@ export const UpdateBanner: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void openExternalUrl(updateState.releaseUrl!)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#141821] px-3 py-1.5 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-white/[0.24] hover:bg-[#1A202C] hover:text-[#FFFFFF]"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#131923] px-3 py-1.5 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-white/[0.24] hover:bg-[#1A202C] hover:text-[#FFFFFF]"
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
                   <span>Baixar Manualmente</span>
@@ -342,7 +363,8 @@ export const UpdateBanner: React.FC = () => {
               type="button"
               onClick={() => dismissUpdateBanner()}
               title="Dispensar aviso"
-              className="flex h-7 w-7 items-center justify-center rounded-md border border-transparent text-[#64748B] transition-colors hover:border-white/[0.12] hover:bg-[#141821] hover:text-[#F4F6F8]"
+              aria-label="Dispensar aviso de atualização"
+              className="flex h-7 w-7 items-center justify-center rounded-md border border-transparent text-[#8292A8] transition-colors hover:border-white/[0.12] hover:bg-[#131923] hover:text-[#F4F6F8]"
             >
               <X className="h-3.5 w-3.5" />
             </button>

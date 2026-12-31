@@ -6,6 +6,7 @@ import type {
   HardwareInfo,
   PerfProfileId,
 } from '../../src/types/ipc';
+import { getSystemRoot, resolveSystem32Tool } from './detector';
 
 interface RawWmiGpu {
   name?: string;
@@ -45,7 +46,7 @@ const INTEGRATED_GPU_REGEX =
 const DISCRETE_GPU_REGEX =
   /nvidia|geforce|\brtx\b|\bgtx\b|quadro|titan|radeon\s+(rx|pro|vii|r9|r7|r5|hd)|firepro|intel\(r\)\s+arc|intel\s+arc/i;
 
-const POWERSHELL_TIMEOUT_MS = 4000;
+const POWERSHELL_TIMEOUT_MS = 10_000;
 
 let cachedHardwareInfo: HardwareInfo | null = null;
 let inFlightDetection: Promise<HardwareInfo> | null = null;
@@ -244,7 +245,7 @@ function buildPowerShellScript(): string {
     '  }',
     '}',
     '$regList = @()',
-    '$regPaths = Get-ChildItem -Path "HKLM:\\SYSTEM\\ControlSet001\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*"',
+    '$regPaths = Get-ChildItem -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*"',
     'foreach ($item in $regPaths) {',
     '  $props = Get-ItemProperty -Path $item.PSPath',
     '  if ($props -and $props.DriverDesc) {',
@@ -286,10 +287,12 @@ function queryWindowsHardware(): Promise<RawPowerShellHardware | null> {
 
   return new Promise((resolve) => {
     try {
+      const psExe = resolveSystem32Tool('powershell.exe');
       execFile(
-        'powershell.exe',
+        psExe,
         ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', buildPowerShellScript()],
         {
+          cwd: getSystemRoot(),
           timeout: POWERSHELL_TIMEOUT_MS,
           windowsHide: true,
           maxBuffer: 512 * 1024,
@@ -355,7 +358,7 @@ function normalizeDisplays(rawDisplays: RawDisplayScreen[]): DisplayMonitorInfo[
   return out;
 }
 
-async function runDetection(): Promise<HardwareInfo> {
+async function runDetection(): Promise<{ info: HardwareInfo; cacheable: boolean }> {
   const cpus = os.cpus();
   const cpuThreads = Math.max(1, cpus.length);
   const osCpuName = (cpus[0]?.model || 'CPU Desconhecido').trim().replace(/\s+/g, ' ');
@@ -366,10 +369,12 @@ async function runDetection(): Promise<HardwareInfo> {
   let gpuName = 'GPU Desconhecida';
   let gpuVramMB = 0;
   let displays: DisplayMonitorInfo[] = [];
+  let cacheable = process.platform !== 'win32';
 
   try {
     const raw = await queryWindowsHardware();
     if (raw) {
+      cacheable = true;
       if (typeof raw.cpuCores === 'number' && raw.cpuCores > 0 && raw.cpuCores <= cpuThreads) {
         cpuCores = Math.round(raw.cpuCores);
       }
@@ -390,23 +395,27 @@ async function runDetection(): Promise<HardwareInfo> {
       displays = normalizeDisplays(rawDisplays);
     }
   } catch {
-    // Never throw — fall back safely to OS CPU/RAM defaults
+    // Never throw — fall back safely to OS CPU/RAM defaults without poisoning cache
+    cacheable = false;
   }
 
   const classification = classifyHardware(cpuCores, ramGB, gpuVramMB, gpuName);
 
   return {
-    cpuName,
-    cpuCores,
-    cpuThreads,
-    ramGB,
-    gpuName,
-    gpuVramMB,
-    recommendedProfile: classification.recommendedProfile,
-    recommendedBackend: classification.recommendedBackend,
-    recommendedTrafficCap: classification.recommendedTrafficCap,
-    summary: buildSummary(gpuName, gpuVramMB, cpuCores, cpuThreads, ramGB),
-    displays,
+    cacheable,
+    info: {
+      cpuName,
+      cpuCores,
+      cpuThreads,
+      ramGB,
+      gpuName,
+      gpuVramMB,
+      recommendedProfile: classification.recommendedProfile,
+      recommendedBackend: classification.recommendedBackend,
+      recommendedTrafficCap: classification.recommendedTrafficCap,
+      summary: buildSummary(gpuName, gpuVramMB, cpuCores, cpuThreads, ramGB),
+      displays,
+    },
   };
 }
 
@@ -420,8 +429,10 @@ export async function detectHardware(forceRefresh = false): Promise<HardwareInfo
   }
 
   const promise = runDetection()
-    .then((info) => {
-      cachedHardwareInfo = info;
+    .then(({ info, cacheable }) => {
+      if (cacheable) {
+        cachedHardwareInfo = info;
+      }
       return info;
     })
     .finally(() => {

@@ -1,4 +1,4 @@
--- NoHesi OS v3.0 - BeamNG.drive Client GE Lua Backend
+-- NoHesi OS v4.3.0 - BeamNG.drive Client GE Lua Backend
 -- Powers the native Vue NoHesi Main Menu & Fullscreen In-Game Hub (F9),
 -- 1-Click BeamMP Direct Connect, Solo Highway Launcher, Quick Garage,
 -- Car Actions, Environment/Time Presets, and Auto NoHesi HUD Layout.
@@ -266,6 +266,7 @@ local S = {
   optionsReturnRoute = "",
   allowVanillaOptions = false,
   radialRegistered = false,
+  pendingRadialRegister = false,
   vehicleCatalogCache = nil,
   lastServerLoaded = false,
   lastServer = {
@@ -321,6 +322,50 @@ end
 
 local function isInMission()
   return getMissionFile() ~= ""
+end
+
+local function isUnicycleVehicle(veh)
+  if not veh or type(veh.getJBeamFilename) ~= "function" then
+    return false
+  end
+  local ok, jbeam = pcall(veh.getJBeamFilename, veh)
+  return ok and type(jbeam) == "string" and jbeam:lower() == "unicycle"
+end
+
+local function isVulkanActive()
+  if type(extensions) == "table" and type(rawget(extensions, "nohesi_perf")) == "table" then
+    local perf = rawget(extensions, "nohesi_perf")
+    if type(perf.isVulkanAdapter) == "function" then
+      local ok, isVk = pcall(perf.isVulkanAdapter)
+      if ok and isVk == true then
+        return true
+      end
+    end
+    if type(perf.getState) == "function" then
+      local ok, st = pcall(perf.getState, true)
+      if ok and type(st) == "table" and type(st.hardware) == "table" and type(st.hardware.adapterType) == "string" then
+        local low = st.hardware.adapterType:lower()
+        if low ~= "" and low ~= "unknown" then
+          return (low:find("vulkan", 1, true) ~= nil) or (low == "vk")
+        end
+      end
+    end
+  end
+  if Engine and Engine.Render and type(Engine.Render.getAdapterType) == "function" then
+    local ok, adapter = pcall(Engine.Render.getAdapterType)
+    if ok and type(adapter) == "string" and adapter ~= "" and adapter:lower() ~= "unknown" then
+      local low = adapter:lower()
+      return (low:find("vulkan", 1, true) ~= nil) or (low == "vk")
+    end
+  end
+  if type(settings) == "table" and type(settings.getValue) == "function" then
+    local ok, adapter = pcall(settings.getValue, "GraphicAdapterType")
+    if ok and type(adapter) == "string" and adapter ~= "" then
+      local low = adapter:lower()
+      return (low:find("vulkan", 1, true) ~= nil) or (low == "vk")
+    end
+  end
+  return false
 end
 
 local function getCurrentRouteName()
@@ -820,7 +865,34 @@ end
 function M.openVanillaMenu()
   S.useVanillaMenu = true
   S.pendingRedirectToMain = false
+  S.redirectRetries = 0
+  S.redirectDelay = 0
   clearPendingPlayNav()
+
+  if isInMission() then
+    local onUnloaded = function()
+      S.useVanillaMenu = true
+      clearMissionPauseRoute()
+      clearPendingPlayNav()
+      navigateRoute("menu", {})
+    end
+
+    if type(returnToMainMenu) == "function" then
+      local ok, err = pcall(returnToMainMenu, onUnloaded)
+      if ok then
+        return true
+      end
+      logWarn("returnToMainMenu() in openVanillaMenu failed: " .. tostring(err))
+    elseif type(endActiveGameMode) == "function" then
+      local ok, err = pcall(endActiveGameMode, onUnloaded)
+      if ok then
+        return true
+      end
+      logWarn("endActiveGameMode() in openVanillaMenu failed: " .. tostring(err))
+    end
+  end
+
+  clearMissionPauseRoute()
   return (navigateRoute("menu", {}))
 end
 
@@ -928,8 +1000,8 @@ end
 function M.openVanillaOptions()
   S.allowVanillaOptions = true
   if type(extensions) == "table" and extensions.ui_menuManager and type(extensions.ui_menuManager.MenuOpenModule) == "function" then
-    local ok = pcall(extensions.ui_menuManager.MenuOpenModule, "options")
-    if ok then
+    local ok, res = pcall(extensions.ui_menuManager.MenuOpenModule, "options")
+    if ok and res ~= false then
       return true
     end
   end
@@ -972,21 +1044,33 @@ function M.openBeamNGMenu(menuId)
 
   if id == "parts" then
     if mm and type(mm.MenuOpenModule) == "function" then
-      local ok = pcall(mm.MenuOpenModule, "vehicleconfig")
-      if ok then return true end
+      local ok, res = pcall(mm.MenuOpenModule, "vehicleconfig")
+      if ok and res ~= false then return true end
     end
     return (navigateRoute("menu.vehicleconfig.parts", {}))
   elseif id == "controls" then
     S.allowVanillaOptions = true
+    if isInMission() then
+      if navigateRoute("pause.options.category", { category = "controls" }) then
+        return true
+      end
+    else
+      if navigateRoute("options", { category = "controls" }) then
+        return true
+      end
+      if navigateRoute("options.category", { category = "controls" }) then
+        return true
+      end
+    end
     if mm and type(mm.MenuOpenModule) == "function" then
-      local ok = pcall(mm.MenuOpenModule, "options")
-      if ok then return true end
+      local ok, res = pcall(mm.MenuOpenModule, "options")
+      if ok and res ~= false then return true end
     end
     return (navigateRoute(isInMission() and "pause.options" or "options", {}))
   elseif id == "hudApps" then
     if mm and type(mm.MenuOpenModule) == "function" then
-      local ok = pcall(mm.MenuOpenModule, "appedit")
-      if ok then return true end
+      local ok, res = pcall(mm.MenuOpenModule, "appedit")
+      if ok and res ~= false then return true end
     end
     return (navigateRoute("pause.hudApps", {}))
   elseif id == "photomode" then
@@ -1360,7 +1444,7 @@ function M.getLevelCatalog()
     if type(lvl) == "table" and not lvl.isAuxiliary and not lvl.hidden then
       local levelName = trim(tostring(lvl.levelName or ""))
       if levelName == "" and type(lvl.fullfilename) == "string" then
-        levelName = trim(lvl.fullfilename:match("^/levels/([^/]+)/") or "")
+        levelName = trim(lvl.fullfilename:match("^/?levels/([^/]+)/") or "")
       end
 
       if levelName ~= "" and not seen[levelName:lower()] then
@@ -1973,7 +2057,7 @@ local function resolveGarageSpawnPose()
     end
   end
   if curLevel == "" then
-    curLevel = (getMissionFile():lower():match("^/levels/([^/]+)/") or "")
+    curLevel = (getMissionFile():lower():match("^/?levels/([^/]+)/") or "")
   end
 
   local fallbackOriginPos, fallbackOriginRot = nil, nil
@@ -2060,15 +2144,30 @@ function M.spawnVehicle(modelKey, configKey)
 
   local veh = (be and type(be.getPlayerVehicle) == "function") and be:getPlayerVehicle(0) or nil
   local canReplace = false
+  local isWalking = false
+  local walkPos, walkRot = nil, nil
 
   if veh then
-    canReplace = true
-    if type(MPVehicleGE) == "table" and type(MPVehicleGE.isOwn) == "function" then
-      local okId, vehId = pcall(function() return veh:getID() end)
-      if okId and vehId ~= nil then
-        local okOwn, own = pcall(MPVehicleGE.isOwn, vehId)
-        if okOwn and own == false then
-          canReplace = false
+    if isUnicycleVehicle(veh) then
+      isWalking = true
+      canReplace = false
+      local okP, rawP = pcall(function() return veh:getPosition() end)
+      local okR, rawR = pcall(function() return veh:getRotation() end)
+      if okP and rawP and type(vec3) == "function" then
+        walkPos = vec3(rawP) + vec3(0, 0, 0.35)
+        if okR and rawR and type(quat) == "function" then
+          walkRot = quat(rawR)
+        end
+      end
+    else
+      canReplace = true
+      if type(MPVehicleGE) == "table" and type(MPVehicleGE.isOwn) == "function" then
+        local okId, vehId = pcall(function() return veh:getID() end)
+        if okId and vehId ~= nil then
+          local okOwn, own = pcall(MPVehicleGE.isOwn, vehId)
+          if okOwn and own == false then
+            canReplace = false
+          end
         end
       end
     end
@@ -2084,7 +2183,30 @@ function M.spawnVehicle(modelKey, configKey)
     logWarn("core_vehicles.replaceVehicle failed: " .. errMsg)
     return { ok = false, error = errMsg }
   elseif type(cv.spawnNewVehicle) == "function" then
-    if not canReplace then
+    if isWalking then
+      local walkExt = gameplay_walk or (type(extensions) == "table" and extensions.gameplay_walk or nil)
+      if walkExt and type(walkExt.setWalkingMode) == "function" then
+        pcall(walkExt.setWalkingMode, false, nil, nil, true)
+      end
+      if walkPos ~= nil then
+        opts.pos = walkPos
+        if walkRot ~= nil then
+          opts.rot = walkRot
+          opts.keepOtherVehRotation = nil
+        end
+      else
+        local sPos, sRot = resolveGarageSpawnPose()
+        if sPos ~= nil then
+          opts.pos = sPos
+          if sRot ~= nil then
+            opts.rot = sRot
+            opts.keepOtherVehRotation = nil
+          end
+        end
+      end
+      opts.autoEnterVehicle = true
+      logInfo("Garage spawnNewVehicle '" .. model .. "' exiting walking mode.")
+    elseif not canReplace then
       local sPos, sRot = resolveGarageSpawnPose()
       if sPos ~= nil then
         opts.pos = sPos
@@ -2362,15 +2484,56 @@ local OPTION_SCHEMAS = {
   enableDragRaceInFreeroam = { kind = "boolean" },
   enableDriftInFreeroam = { kind = "boolean" },
   enableGasStationsInFreeroam = { kind = "boolean" },
-  minimapMode = { kind = "enum", values = { circle = true, square = true, off = true, north = true, rotated = true, dynamic = true, static = true } },
+  minimapMode = { kind = "enum", values = { circle = true, rect = true, square = true, off = true, north = true, rotated = true, dynamic = true, static = true } },
 }
 
+local VULKAN_BLOCKED_OPTION_KEYS = {
+  GraphicAntialiasType = true,
+  GraphicUpscalingQuality = true,
+  GraphicShadowsQuality = true,
+  GraphicMeshQuality = true,
+}
+
+local function extractGraphicModes(optKey)
+  local list = {}
+  local gfx = (type(extensions) == "table" and extensions.core_settings_graphic) or core_settings_graphic
+  if type(gfx) == "table" and type(gfx.buildOptionHelpers) == "function" then
+    local ok, opts = pcall(gfx.buildOptionHelpers)
+    if ok and type(opts) == "table" and type(opts[optKey]) == "table" and type(opts[optKey].getModes) == "function" then
+      local okM, modes = pcall(opts[optKey].getModes)
+      if okM and type(modes) == "table" and type(modes.keys) == "table" then
+        for i = 1, #modes.keys do
+          local k = modes.keys[i]
+          local v = (type(modes.values) == "table" and modes.values[i]) or tostring(k)
+          list[#list + 1] = { key = tostring(k), label = tostring(v) }
+        end
+      end
+    end
+  end
+  return list
+end
+
 local function parseValidDisplayDriver(raw)
-  local s = trim(stripControlChars(tostring(raw or ""))):gsub("\\", "/")
-  if s == "" or #s > 64 then
+  local s = trim(stripControlChars(tostring(raw or "")))
+  if s == "" or #s > 128 then
     return nil
   end
-  if s:match("^//%./DISPLAY%d+$") or s:match("^[%w%._/%-%s]+$") then
+  local liveDisplays = extractGraphicModes("GraphicDisplayDriver")
+  if #liveDisplays > 0 then
+    for i = 1, #liveDisplays do
+      if liveDisplays[i].key == s then
+        return liveDisplays[i].key
+      end
+    end
+    local sNorm = s:gsub("\\", "/"):lower()
+    for i = 1, #liveDisplays do
+      if liveDisplays[i].key:gsub("\\", "/"):lower() == sNorm then
+        return liveDisplays[i].key
+      end
+    end
+    return nil
+  end
+  if s:match("^[%w%._/\\%-%s%(%)%,%:]+$") then
     return s
   end
   return nil
@@ -2476,25 +2639,6 @@ local function safeGetFiniteNumberSetting(key, fallback, minVal, maxVal)
   return n
 end
 
-local function extractGraphicModes(optKey)
-  local list = {}
-  local gfx = (type(extensions) == "table" and extensions.core_settings_graphic) or core_settings_graphic
-  if type(gfx) == "table" and type(gfx.buildOptionHelpers) == "function" then
-    local ok, opts = pcall(gfx.buildOptionHelpers)
-    if ok and type(opts) == "table" and type(opts[optKey]) == "table" and type(opts[optKey].getModes) == "function" then
-      local okM, modes = pcall(opts[optKey].getModes)
-      if okM and type(modes) == "table" and type(modes.keys) == "table" then
-        for i = 1, #modes.keys do
-          local k = modes.keys[i]
-          local v = (type(modes.values) == "table" and modes.values[i]) or tostring(k)
-          list[#list + 1] = { key = tostring(k), label = tostring(v) }
-        end
-      end
-    end
-  end
-  return list
-end
-
 function M.getOptionsSnapshot()
   local displays = extractGraphicModes("GraphicDisplayDriver")
   local resolutions = extractGraphicModes("GraphicDisplayResolutions")
@@ -2506,8 +2650,28 @@ function M.getOptionsSnapshot()
   local rawRefl = tostring(safeGetSetting("GraphicDynReflectionQuality", "Low"))
   if rawRefl == "Off" then rawRefl = "Disabled" end
 
-  local rawDisplay = tostring(safeGetSetting("GraphicDisplayDriver", "")):gsub("\\", "/")
-  if rawDisplay == "" and #displays > 0 then
+  local rawDisplay = tostring(safeGetSetting("GraphicDisplayDriver", ""))
+  if rawDisplay ~= "" and #displays > 0 then
+    local matchedKey = nil
+    for i = 1, #displays do
+      if displays[i].key == rawDisplay then
+        matchedKey = displays[i].key
+        break
+      end
+    end
+    if not matchedKey then
+      local rawNorm = rawDisplay:gsub("\\", "/"):lower()
+      for i = 1, #displays do
+        if displays[i].key:gsub("\\", "/"):lower() == rawNorm then
+          matchedKey = displays[i].key
+          break
+        end
+      end
+    end
+    if matchedKey then
+      rawDisplay = matchedKey
+    end
+  elseif rawDisplay == "" and #displays > 0 then
     rawDisplay = displays[1].key
   end
 
@@ -2577,6 +2741,12 @@ function M.setOptionValue(key, value)
   local valid, normalizedVal, valErr = validateOptionValue(k, value)
   if not valid then
     return { ok = false, error = valErr }
+  end
+  if isInMission() and VULKAN_BLOCKED_OPTION_KEYS[k] and isVulkanActive() then
+    return {
+      ok = false,
+      error = "Em Vulkan, altera esta definição no Menu Principal para evitar crash na GPU.",
+    }
   end
   if type(settings) ~= "table" or type(settings.setValue) ~= "function" then
     return { ok = false, error = "API settings indisponível." }
@@ -2810,9 +2980,11 @@ function M.onAfterRouteChange(entry)
     return
   end
 
-  if toName == "nohesiOS" or toName == "play" then
+  if toName == "nohesiOS" or toName == "play" or toName == "pause" then
     S.allowVanillaOptions = false
-    clearPendingPlayNav()
+    if toName ~= "pause" then
+      clearPendingPlayNav()
+    end
   end
 
   if toName == "menu" then
@@ -2857,16 +3029,29 @@ function M.onClientStartMission()
   end
 end
 
-function M.onModActivated()
+local function invalidateVehicleCatalog(clearCoreCache)
   S.vehicleCatalogCache = nil
+  if clearCoreCache then
+    local cv = getCoreVehicles()
+    if cv and type(cv.clearCache) == "function" then
+      pcall(cv.clearCache)
+    end
+  end
+  if type(guihooks) == "table" and type(guihooks.trigger) == "function" then
+    pcall(guihooks.trigger, "NoHesiVehicleCatalogInvalidated", {})
+  end
+end
+
+function M.onModActivated()
+  invalidateVehicleCatalog(true)
 end
 
 function M.onModDeactivated()
-  S.vehicleCatalogCache = nil
+  invalidateVehicleCatalog(true)
 end
 
 function M.onClientEndMission()
-  S.vehicleCatalogCache = nil
+  invalidateVehicleCatalog(false)
   clearMissionPauseRoute()
   clearPendingPlayNav()
   S.pendingHudReapply = false
@@ -2905,6 +3090,15 @@ end
 
 function M.onUpdate(dtReal)
   local dt = (type(dtReal) == "number" and dtReal > 0) and math.min(dtReal, 0.25) or 0
+
+  -- 0. Lazy radial menu registration once core_quickAccess is already loaded (avoids slow boot load)
+  if S.pendingRadialRegister and not S.radialRegistered then
+    local qa = (type(extensions) == "table" and rawget(extensions, "core_quickAccess")) or rawget(_G, "core_quickAccess")
+    if type(qa) == "table" and type(qa.addEntry) == "function" then
+      S.pendingRadialRegister = false
+      registerNoHesiRadialEntries()
+    end
+  end
 
   -- 1. Deferred redirect to "nohesiMain" (race-free cooperative handoff + bounded poll retries)
   if S.pendingRedirectToMain then
@@ -3019,22 +3213,24 @@ function M.onUpdate(dtReal)
 end
 
 function M.onExtensionLoaded()
-  ensureLastServerLoaded()
-  registerNoHesiRadialEntries()
-  -- Support hot Lua reload (Ctrl+L) while Vue routes are already registered
-  if type(extensions) == "table"
-    and extensions.ui_router_routeManager
-    and type(extensions.ui_router_routeManager.getRoute) == "function"
-  then
-    local okRoute, routeDef = pcall(extensions.ui_router_routeManager.getRoute, "nohesiMain")
-    if okRoute and routeDef ~= nil then
-      S.vueRoutesReady = true
-      if isInMission() then
-        setPauseRoute("nohesiOS")
-      end
+  -- Defer core_quickAccess radial registration & last-server disk read so boot stays < 2ms
+  local qaAlreadyLoaded = (type(extensions) == "table" and rawget(extensions, "core_quickAccess") ~= nil)
+    or rawget(_G, "core_quickAccess") ~= nil
+  if qaAlreadyLoaded then
+    registerNoHesiRadialEntries()
+  else
+    S.pendingRadialRegister = true
+  end
+
+  -- Support hot Lua reload (Ctrl+L) while Vue routes are already registered without forcing lazy module loads
+  local rm = (type(extensions) == "table") and rawget(extensions, "ui_router_routeManager") or nil
+  if type(rm) == "table" and type(rm.RuntimeRoutes) == "table" and rm.RuntimeRoutes["nohesiMain"] ~= nil then
+    S.vueRoutesReady = true
+    if isInMission() then
+      setPauseRoute("nohesiOS")
     end
   end
-  logInfo("NoHesi OS v3.0.2 GE Lua backend loaded.")
+  logInfo("NoHesi OS v4.3.0 GE Lua backend loaded.")
   if type(guihooks) == "table" and type(guihooks.trigger) == "function" then
     pcall(guihooks.trigger, "NoHesiOsReady", {
       shouldAutoOpen = M.shouldAutoOpenNoHesiMain(),
@@ -3045,9 +3241,10 @@ end
 function M.onExtensionUnloaded()
   clearMissionPauseRoute()
   S.pendingRedirectToMain = false
+  S.pendingRadialRegister = false
   clearPendingPlayNav()
   S.pendingHudReapply = false
-  logInfo("NoHesi OS v3.0.2 GE Lua backend unloaded.")
+  logInfo("NoHesi OS v4.3.0 GE Lua backend unloaded.")
 end
 
 return M

@@ -1,4 +1,4 @@
--- NoHesi v4.2.0 - Shutoko C1 Infinite Loop Physical 3D Roadblocks & Custom Ramp Blocker
+-- NoHesi v4.3.0 - Shutoko C1 Infinite Loop Physical 3D Roadblocks & Custom Ramp Blocker
 -- BeamNG.drive v0.41 Client GE Lua Extension
 
 local M = {}
@@ -68,6 +68,7 @@ local cfg = {
 local rt = {
   spawnedCount = 0,
   blockedPoints = {},
+  lastSpawnedFingerprint = nil,
   pendingRebuild = false,
   rebuildDelay = 0,
   rebuildRetries = 0,
@@ -107,7 +108,22 @@ local function normalize2D(x, y)
 end
 
 local function isBeamMP()
-  return type(TriggerServerEvent) == "function" and type(AddEventHandler) == "function"
+  if type(TriggerServerEvent) ~= "function" or type(AddEventHandler) ~= "function" then
+    return false
+  end
+  if type(MPCoreNetwork) == "table" and type(MPCoreNetwork.isMPSession) == "function" then
+    local ok, inMp = pcall(MPCoreNetwork.isMPSession)
+    if ok and inMp ~= true then
+      return false
+    end
+  end
+  if type(MPGameNetwork) == "table" and type(MPGameNetwork.launcherConnected) == "function" then
+    local ok, connected = pcall(MPGameNetwork.launcherConnected)
+    if ok and connected == false then
+      return false
+    end
+  end
+  return true
 end
 
 local function isC1Level()
@@ -119,7 +135,38 @@ local function isC1Level()
     return false
   end
   local lower = string.lower(fn):gsub("\\", "/")
-  return (lower:find("/c1/", 1, true) ~= nil) or (lower:find("levels/c1", 1, true) ~= nil)
+  return lower:match("^/?levels/c1/") ~= nil
+end
+
+local function computeFingerprint()
+  if not isC1Level() then
+    return "non_c1"
+  end
+  local parts = {
+    "c1",
+    cfg.loopEnabled == true and "1" or "0",
+    tostring(#cfg.customBarriers),
+  }
+  for i = 1, #cfg.customBarriers do
+    local b = cfg.customBarriers[i]
+    parts[#parts + 1] = string.format(
+      "%s:%.2f,%.2f,%.2f,%.2f,%.3f,%.3f",
+      tostring(b.id or i),
+      tonumber(b.x) or 0,
+      tonumber(b.y) or 0,
+      tonumber(b.z) or 0,
+      tonumber(b.width) or C.CUSTOM_DEFAULT_WIDTH_M,
+      tonumber(b.hx) or 0,
+      tonumber(b.hy) or 1
+    )
+  end
+  return table.concat(parts, "|")
+end
+
+local function emitBarriersUpdated()
+  if type(guihooks) == "table" and type(guihooks.trigger) == "function" then
+    pcall(guihooks.trigger, "NoHesiBarriersUpdated", M.getState())
+  end
 end
 
 local function sanitizeBarrierEntry(raw, fallbackIdx)
@@ -256,6 +303,7 @@ local function destroyBarriers(shouldReloadCollision)
   local hadAny = (rt.spawnedCount > 0)
   rt.spawnedCount = 0
   rt.blockedPoints = {}
+  rt.lastSpawnedFingerprint = nil
 
   if scenetree and type(scenetree.findObject) == "function" then
     local okFind, grp = pcall(scenetree.findObject, C.GROUP_NAME)
@@ -281,13 +329,21 @@ local function createBarrierGroup()
   if not ok or not grp then
     return nil
   end
-  grp.canSave = false
-  local okReg = pcall(grp.registerObject, grp, C.GROUP_NAME)
-  if not okReg then
+  local okSave = pcall(function() grp.canSave = false end)
+  if not okSave then
     pcall(grp.delete, grp)
     return nil
   end
-  pcall(scenetree.MissionGroup.addObject, scenetree.MissionGroup, grp)
+  local okReg, resReg = pcall(grp.registerObject, grp, C.GROUP_NAME)
+  if not okReg or resReg == false then
+    pcall(grp.delete, grp)
+    return nil
+  end
+  local okAdd = pcall(scenetree.MissionGroup.addObject, scenetree.MissionGroup, grp)
+  if not okAdd then
+    pcall(grp.delete, grp)
+    return nil
+  end
   return grp
 end
 
@@ -300,23 +356,42 @@ local function spawnStaticShape(group, uniqueName, shapePath, px, py, pz, quat)
     return false
   end
 
-  obj.shapeName = shapePath
-  obj.collisionType = "Collision Mesh"
-  obj.canSave = false
+  local okSetup, setupErr = pcall(function()
+    if type(obj.setField) == "function" then
+      obj:setField("shapeName", 0, shapePath)
+      obj:setField("collisionType", 0, "Collision Mesh")
+    else
+      obj.shapeName = shapePath
+    end
+    obj.canSave = false
 
-  if quat and type(obj.setPosRot) == "function" then
-    pcall(obj.setPosRot, obj, px, py, pz, quat.x, quat.y, quat.z, quat.w)
-  elseif type(obj.setPosition) == "function" and type(vec3) == "function" then
-    pcall(obj.setPosition, obj, vec3(px, py, pz))
-  end
+    if quat and type(obj.setPosRot) == "function" then
+      obj:setPosRot(px, py, pz, quat.x, quat.y, quat.z, quat.w)
+    elseif type(obj.setPosition) == "function" and type(vec3) == "function" then
+      obj:setPosition(vec3(px, py, pz))
+    end
+  end)
 
-  local okReg = pcall(obj.registerObject, obj, uniqueName)
-  if not okReg then
+  if not okSetup then
+    logWarn("TSStatic field setup failed for " .. tostring(uniqueName) .. ": " .. tostring(setupErr))
     pcall(obj.delete, obj)
     return false
   end
 
-  pcall(group.addObject, group, obj)
+  local okReg, resReg = pcall(obj.registerObject, obj, uniqueName)
+  if not okReg or resReg == false then
+    logWarn("TSStatic registerObject failed for " .. tostring(uniqueName) .. ": " .. tostring(resReg))
+    pcall(obj.delete, obj)
+    return false
+  end
+
+  local okAdd, addErr = pcall(group.addObject, group, obj)
+  if not okAdd then
+    logWarn("TSStatic group:addObject failed for " .. tostring(uniqueName) .. ": " .. tostring(addErr))
+    pcall(obj.delete, obj)
+    return false
+  end
+
   return true
 end
 
@@ -367,18 +442,35 @@ local function spawnBarrierRow(group, b, rowIndex)
   return spawned
 end
 
-local function rebuildBarriers()
+local function rebuildBarriers(forceRebuild)
   if not rt.configLoaded then
     loadConfig()
+  end
+
+  local fp = computeFingerprint()
+  if not forceRebuild and rt.lastSpawnedFingerprint ~= nil and rt.lastSpawnedFingerprint == fp then
+    local intact = true
+    if rt.spawnedCount > 0 then
+      local okFind, existingGrp = false, nil
+      if scenetree and type(scenetree.findObject) == "function" then
+        okFind, existingGrp = pcall(scenetree.findObject, C.GROUP_NAME)
+      end
+      intact = (okFind and existingGrp ~= nil)
+    end
+    if intact then
+      return rt.spawnedCount
+    end
   end
 
   local hadPrev = (rt.spawnedCount > 0)
   destroyBarriers(false)
 
   if not isC1Level() then
+    rt.lastSpawnedFingerprint = fp
     if hadPrev then
       reloadPhysicsCollision()
     end
+    emitBarriersUpdated()
     return 0
   end
 
@@ -397,9 +489,11 @@ local function rebuildBarriers()
   end
 
   if #activeList == 0 then
+    rt.lastSpawnedFingerprint = fp
     if hadPrev then
       reloadPhysicsCollision()
     end
+    emitBarriersUpdated()
     return 0
   end
 
@@ -424,9 +518,11 @@ local function rebuildBarriers()
 
   rt.spawnedCount = totalSpawned
   rt.blockedPoints = pts
+  rt.lastSpawnedFingerprint = (totalSpawned > 0) and fp or nil
 
   -- Single collision rebuild after all TSStatic barriers are registered
   reloadPhysicsCollision()
+  emitBarriersUpdated()
 
   logInfo(string.format(
     "Rebuilt C1 barriers: loop=%s, rows=%d (official=%d, custom=%d), objects=%d",
@@ -479,34 +575,43 @@ function M.setLoopEnabled(v)
   if not rt.configLoaded then
     loadConfig()
   end
+  if not isC1Level() then
+    return { ok = false, error = "not_c1_level", enabled = (cfg.loopEnabled == true) }
+  end
   cfg.loopEnabled = (v == true)
-  saveConfig()
+  if not isBeamMP() then
+    saveConfig()
+  end
   rebuildBarriers()
   pushToServer()
-  return cfg.loopEnabled
+  emitBarriersUpdated()
+  return { ok = true, enabled = (cfg.loopEnabled == true) }
 end
 
 function M.addCustomBarrierAtPlayer(label)
   if not rt.configLoaded then
     loadConfig()
   end
+  if not isC1Level() then
+    return { ok = false, error = "not_c1_level" }
+  end
   if #cfg.customBarriers >= C.MAX_CUSTOM_BARRIERS then
     logWarn("Custom barrier limit reached (" .. tostring(C.MAX_CUSTOM_BARRIERS) .. ").")
-    return false, "max_barriers_reached"
+    return { ok = false, error = "max_barriers_reached" }
   end
 
   if not be or type(be.getPlayerVehicle) ~= "function" then
-    return false, "no_player_vehicle"
+    return { ok = false, error = "no_player_vehicle" }
   end
   local okVeh, veh = pcall(be.getPlayerVehicle, be, 0)
   if not okVeh or not veh then
-    return false, "no_player_vehicle"
+    return { ok = false, error = "no_player_vehicle" }
   end
 
   local okPos, pos = pcall(veh.getPosition, veh)
   local okDir, fwd = pcall(veh.getDirectionVector, veh)
   if not okPos or not pos or not okDir or not fwd then
-    return false, "invalid_vehicle_transform"
+    return { ok = false, error = "invalid_vehicle_transform" }
   end
 
   local hx, hy = normalize2D(fwd.x, fwd.y)
@@ -527,39 +632,54 @@ function M.addCustomBarrierAtPlayer(label)
   }, idx)
 
   if not entry then
-    return false, "invalid_entry"
+    return { ok = false, error = "invalid_entry" }
   end
 
   cfg.customBarriers[#cfg.customBarriers + 1] = entry
-  saveConfig()
+  if not isBeamMP() then
+    saveConfig()
+  end
   rebuildBarriers()
   pushToServer()
-  return true, entry
+  emitBarriersUpdated()
+  return { ok = true, barrier = entry, count = #cfg.customBarriers }
 end
 
 function M.removeLastCustomBarrier()
   if not rt.configLoaded then
     loadConfig()
   end
+  if not isC1Level() then
+    return { ok = false, error = "not_c1_level" }
+  end
   if #cfg.customBarriers == 0 then
-    return false
+    return { ok = false, error = "no_custom_barriers" }
   end
   table.remove(cfg.customBarriers)
-  saveConfig()
+  if not isBeamMP() then
+    saveConfig()
+  end
   rebuildBarriers()
   pushToServer()
-  return true
+  emitBarriersUpdated()
+  return { ok = true, count = #cfg.customBarriers }
 end
 
 function M.clearCustomBarriers()
   if not rt.configLoaded then
     loadConfig()
   end
+  if not isC1Level() then
+    return { ok = false, error = "not_c1_level" }
+  end
   cfg.customBarriers = {}
-  saveConfig()
+  if not isBeamMP() then
+    saveConfig()
+  end
   rebuildBarriers()
   pushToServer()
-  return true
+  emitBarriersUpdated()
+  return { ok = true, count = 0 }
 end
 
 function M.applyServerSync(payload)
@@ -586,18 +706,23 @@ function M.applyServerSync(payload)
     cfg.customBarriers = sanitizeCustomList(data.customBarriers)
   end
 
-  saveConfig()
+  -- Never overwrite user's Solo nohesi_c1_barriers.json with MP server sync state
+  if not isBeamMP() then
+    saveConfig()
+  end
+
   if scenetree and scenetree.MissionGroup then
     rt.pendingRebuild = false
     rebuildBarriers()
   else
     scheduleRebuild(C.MISSION_RETRY_DELAY_SEC)
   end
+  emitBarriersUpdated()
   return true
 end
 
 function M.rebuild()
-  return rebuildBarriers()
+  return rebuildBarriers(true)
 end
 
 -- ============================================================================
@@ -647,6 +772,7 @@ end
 function M.onClientEndMission()
   rt.pendingRebuild = false
   rt.rebuildDelay = 0
+  rt.configLoaded = false
   destroyBarriers(false)
 end
 
@@ -654,6 +780,7 @@ function M.onWorldReadyState(readyState)
   if readyState == 0 then
     rt.pendingRebuild = false
     rt.rebuildDelay = 0
+    rt.configLoaded = false
     destroyBarriers(false)
   elseif readyState == 2 then
     if not rt.configLoaded then
@@ -668,13 +795,13 @@ function M.onExtensionLoaded()
   if scenetree and scenetree.MissionGroup and isC1Level() then
     scheduleRebuild(C.MISSION_RETRY_DELAY_SEC)
   end
-  logInfo("NoHesi v4.2.0 C1 physical barrier extension loaded.")
+  logInfo("NoHesi v4.3.0 C1 physical barrier extension loaded.")
 end
 
 function M.onExtensionUnloaded()
   rt.pendingRebuild = false
   rt.rebuildDelay = 0
-  destroyBarriers(false)
+  destroyBarriers(isC1Level())
 end
 
 return M

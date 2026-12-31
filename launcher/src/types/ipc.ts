@@ -41,7 +41,9 @@ export type BonusEventKind =
   | 'close_call'
   | 'wrong_way'
   | 'thread_needle'
-  | 'speed_demon';
+  | 'speed_demon'
+  | 'speed_trap'
+  | 'tandem';
 
 export type TrafficAiStyle = 'realistic' | 'highway_flow' | 'aggressive';
 
@@ -484,6 +486,7 @@ export interface NoHesiAPI {
   };
   util: {
     copyText: (text: string) => Promise<void>;
+    readClipboard: () => Promise<string>;
     openExternal: (url: string) => Promise<ActionResult>;
     openPath: (targetPath: string) => Promise<ActionResult>;
   };

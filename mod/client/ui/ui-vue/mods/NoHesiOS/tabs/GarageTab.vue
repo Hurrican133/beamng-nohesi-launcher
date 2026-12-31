@@ -298,10 +298,14 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from "vue"
+import { computed, onMounted, onUnmounted, ref, watch } from "vue"
+import { useBridge } from "@/bridge"
 import { nohesiMain, nohesiOs, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
 
 const emit = defineEmits(["toast", "close"])
+
+const bridge = useBridge()
+const events = bridge?.events
 
 const FALLBACK_IMG = "/ui/images/appDefault.png"
 const INITIAL_VISIBLE_CARS = 12
@@ -377,6 +381,29 @@ const visibleConfigLimit = ref(INITIAL_VISIBLE_CONFIGS)
 const loadingConfigs = ref(false)
 const spawningVehicle = ref(false)
 const lightMode = ref(1)
+let isMounted = false
+let pendingInvalidatedReload = false
+
+function clearVehicleCache() {
+  if (typeof window !== "undefined") {
+    window.__nohesiVehicleCacheV2 = null
+  }
+  fallbackVehicleCache.loaded = false
+  fallbackVehicleCache.vehicles = []
+  fallbackVehicleCache.configs = Object.create(null)
+}
+
+function onVehicleCatalogInvalidated() {
+  clearVehicleCache()
+  vehiclesLoaded.value = false
+  closeCarDrawer()
+  if (!isMounted) return
+  if (loadingVehicles.value) {
+    pendingInvalidatedReload = true
+    return
+  }
+  loadVehicles(true, true)
+}
 
 function isHighwayCar(car) {
   if (!car) return false
@@ -478,7 +505,7 @@ function onImgError(event) {
   img.src = FALLBACK_IMG
 }
 
-async function loadVehicles(forceRefresh = false) {
+async function loadVehicles(forceRefresh = false, silent = false) {
   const cache = getVehicleCache()
   if (!forceRefresh && cache.loaded && cache.vehicles.length > 0) {
     vehicles.value = cache.vehicles
@@ -491,26 +518,34 @@ async function loadVehicles(forceRefresh = false) {
   try {
     const list = await nohesiOs.getVehicleCatalog(forceRefresh)
     const normalized = toLuaArray(list)
+    const activeCache = getVehicleCache()
     if (normalized.length > 0) {
-      cache.vehicles = normalized
-      cache.loaded = true
+      activeCache.vehicles = normalized
+      activeCache.loaded = true
+    } else if (forceRefresh) {
+      activeCache.vehicles = []
+      activeCache.loaded = false
     }
     if (forceRefresh) {
-      cache.configs = Object.create(null)
+      activeCache.configs = Object.create(null)
       closeCarDrawer()
     }
     vehicles.value = normalized
     vehiclesLoaded.value = normalized.length > 0
-    if (forceRefresh) {
+    if (forceRefresh && !silent) {
       emit("toast", { text: `Garagem atualizada (${normalized.length} veículos).`, kind: "info" })
     }
   } catch (err) {
-    if (!cache.loaded) vehicles.value = []
-    if (forceRefresh) {
+    if (!getVehicleCache().loaded) vehicles.value = []
+    if (forceRefresh && !silent) {
       emit("toast", { text: "Não foi possível atualizar a garagem.", kind: "error" })
     }
   } finally {
     loadingVehicles.value = false
+    if (pendingInvalidatedReload && isMounted) {
+      pendingInvalidatedReload = false
+      loadVehicles(true, true)
+    }
   }
 }
 
@@ -653,9 +688,18 @@ async function toggleHazards() {
 }
 
 onMounted(() => {
+  isMounted = true
+  events?.on?.("NoHesiVehicleCatalogInvalidated", onVehicleCatalogInvalidated)
   if (!vehiclesLoaded.value) {
     loadVehicles(false)
   }
+})
+
+onUnmounted(() => {
+  isMounted = false
+  pendingInvalidatedReload = false
+  events?.off?.("NoHesiVehicleCatalogInvalidated", onVehicleCatalogInvalidated)
+  setCEFTyping(false)
 })
 
 defineExpose({ handleBackspace })

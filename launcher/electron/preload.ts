@@ -201,6 +201,7 @@ const api: NoHesiAPI = {
   },
   util: {
     copyText: (text: string): Promise<void> => ipcRenderer.invoke('util:copyText', text),
+    readClipboard: (): Promise<string> => ipcRenderer.invoke('util:readClipboard'),
     openExternal: (url: string): Promise<ActionResult> =>
       ipcRenderer.invoke('util:openExternal', url),
     openPath: (targetPath: string): Promise<ActionResult> =>

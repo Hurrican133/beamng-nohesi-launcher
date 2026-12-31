@@ -193,6 +193,12 @@ function onNoHesiOsReady(payload) {
   maybeAutoOpenNoHesiMain()
 }
 
+function clearGlobalVehicleCache() {
+  if (typeof window !== "undefined") {
+    window.__nohesiVehicleCacheV2 = null
+  }
+}
+
 async function registerPauseMenuTab() {
   try {
     await lua.extensions.ui_pause_actions.registerModTab({
@@ -244,6 +250,7 @@ export async function onLoad() {
   events.on("MainMenuButtons", addNoHesiMainMenuButton)
   events.emit("BroadcastMainMenuButtons")
   events.on("NoHesiOsReady", onNoHesiOsReady)
+  events.on("NoHesiVehicleCatalogInvalidated", clearGlobalVehicleCache)
 
   const router = getRouter()
   if (router && typeof router.afterEach === "function") {
@@ -282,9 +289,11 @@ export async function onUnload() {
     removeAfterEach = null
   }
 
+  events.off("NoHesiVehicleCatalogInvalidated", clearGlobalVehicleCache)
   events.off("NoHesiOsReady", onNoHesiOsReady)
   events.off("MainMenuButtons", addNoHesiMainMenuButton)
   events.emit("BroadcastMainMenuButtons")
+  clearGlobalVehicleCache()
 
   await nohesiOs.onVueRoutesUnregistered().catch(() => {})
   await unregisterPauseMenuTab()

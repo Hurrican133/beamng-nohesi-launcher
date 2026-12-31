@@ -1,4 +1,4 @@
--- NoHesi v3.2.0 - Realistic Highway Traffic AI & Rules Engine (BeamNG.drive v0.41 Client GE Lua)
+-- NoHesi v4.3.0 - Realistic Highway Traffic AI & Rules Engine (BeamNG.drive v0.41 Client GE Lua)
 -- Features:
 --   * Curated modern highway fleet (Simple Traffic & Full-Detail) + optional modern Police patrols
 --   * Non-police post-crash road-rage neutralization (no random ramming/chasing)
@@ -180,6 +180,8 @@ local rt = {
   fastAccum = 0,
   slowAccum = 0,
   loopGuardTick = 0,
+  loopGuardActive = false,
+  loopBlockedPts = nil,
   tracked = {},
   recycleCooldowns = {},
   activeCount = 0,
@@ -253,6 +255,8 @@ local function resetTracking()
   rt.fastAccum = 0
   rt.slowAccum = 0
   rt.loopGuardTick = 0
+  rt.loopGuardActive = false
+  rt.loopBlockedPts = nil
   rt.tracked = {}
   rt.recycleCooldowns = {}
 end
@@ -922,7 +926,34 @@ end
 -- Rolling-Speed Ahead Respawn Recycling
 -- ============================================================================
 
-local function recycleVehicleAhead(vehId, tv, baseMps, playerPos, playerVelDir, playerSpeed, maxRecycleDist)
+local function isPosBlockedByLoop(pos, loopSouthGuard, blockedPts)
+  if not pos then
+    return false
+  end
+  local x, y, z = extractVecXYZ(pos)
+  if loopSouthGuard and y < C.C1_LOOP_MIN_Y then
+    return true
+  end
+  if type(blockedPts) == "table" then
+    for bIdx = 1, #blockedPts do
+      local bp = blockedPts[bIdx]
+      if type(bp) == "table" and type(bp.x) == "number" and type(bp.y) == "number" then
+        local dz = (type(bp.z) == "number") and math.abs(z - bp.z) or 0
+        if dz < C.C1_LOOP_BARRIER_Z_TOL_M then
+          local dx = x - bp.x
+          local dy = y - bp.y
+          local r = tonumber(bp.radius) or C.C1_LOOP_BARRIER_RADIUS_M
+          if (dx * dx + dy * dy) <= (r * r) then
+            return true
+          end
+        end
+      end
+    end
+  end
+  return false
+end
+
+local function recycleVehicleAhead(vehId, tv, baseMps, playerPos, playerVelDir, playerSpeed, maxRecycleDist, loopSouthGuard, blockedPts)
   local lastRec = rt.recycleCooldowns[vehId]
   if lastRec and (rt.simClock - lastRec) < C.RECYCLE_COOLDOWN_SEC then
     return false
@@ -978,6 +1009,9 @@ local function recycleVehicleAhead(vehId, tv, baseMps, playerPos, playerVelDir, 
   end
 
   local utils = gameplay_traffic_trafficUtils
+  local hasLoopFilter = (loopSouthGuard == true) or (type(blockedPts) == "table" and #blockedPts > 0)
+  local rejectedByLoop = false
+
   if startPosVec and searchDirVec
     and utils
     and type(utils.findSafeSpawnPoint) == "function"
@@ -986,73 +1020,86 @@ local function recycleVehicleAhead(vehId, tv, baseMps, playerPos, playerVelDir, 
     and type(gameplay_traffic.respawnVehicle) == "function"
     and type(quatFromDir) == "function"
   then
-    local okFind, spawnData = pcall(
-      utils.findSafeSpawnPoint,
-      startPosVec,
-      searchDirVec,
-      minDist,
-      spawnMaxDist,
-      targetDist,
-      { minDrivability = 0.5, pathRandomization = 0.25 }
-    )
-
-    if okFind and type(spawnData) == "table" and spawnData.pos then
-      -- On 2-way roads, align roadDir with searchDir so recycled cars flow away from the player
-      -- instead of spawning oncoming; one-way roads always obey link.inNode inside finalizeSpawnPoint.
-      local desiredRoadDir = 1
-      if spawnData.n1 and spawnData.n2 and type(map) == "table" and type(map.getMap) == "function" then
-        local okDir, roadDir = pcall(function()
-          local mapData = map.getMap()
-          local nodes = mapData and mapData.nodes
-          local n1 = nodes and nodes[spawnData.n1]
-          local n2 = nodes and nodes[spawnData.n2]
-          if n1 and n2 and n1.pos and n2.pos then
-            local seg = n2.pos - n1.pos
-            if seg and type(seg.dot) == "function" and seg:dot(searchDirVec) < 0 then
-              return -1
-            end
-          end
-          return 1
-        end)
-        if okDir and (roadDir == 1 or roadDir == -1) then
-          desiredRoadDir = roadDir
-        end
-      end
-
-      local okFin, newPos, newDir = pcall(
-        utils.finalizeSpawnPoint,
-        spawnData.pos,
-        spawnData.dir,
-        spawnData.n1,
-        spawnData.n2,
-        { legalDirection = true, roadDir = desiredRoadDir }
+    local maxAttempts = hasLoopFilter and 3 or 1
+    for attempt = 1, maxAttempts do
+      local randFactor = (attempt == 1) and 0.25 or ((attempt == 2) and 0.55 or 0.85)
+      local okFind, spawnData = pcall(
+        utils.findSafeSpawnPoint,
+        startPosVec,
+        searchDirVec,
+        minDist,
+        spawnMaxDist,
+        targetDist,
+        { minDrivability = 0.5, pathRandomization = randFactor }
       )
 
-      if okFin and newPos and newDir then
-        local normal = vec3(0, 0, 1)
-        if type(map) == "table" and type(map.surfaceNormal) == "function" then
-          local okN, n = pcall(map.surfaceNormal, newPos, 1)
-          if okN and n then
-            normal = n
+      if okFind and type(spawnData) == "table" and spawnData.pos then
+        -- On 2-way roads, align roadDir with searchDir so recycled cars flow away from the player
+        -- instead of spawning oncoming; one-way roads always obey link.inNode inside finalizeSpawnPoint.
+        local desiredRoadDir = 1
+        if spawnData.n1 and spawnData.n2 and type(map) == "table" and type(map.getMap) == "function" then
+          local okDir, roadDir = pcall(function()
+            local mapData = map.getMap()
+            local nodes = mapData and mapData.nodes
+            local n1 = nodes and nodes[spawnData.n1]
+            local n2 = nodes and nodes[spawnData.n2]
+            if n1 and n2 and n1.pos and n2.pos then
+              local seg = n2.pos - n1.pos
+              if seg and type(seg.dot) == "function" and seg:dot(searchDirVec) < 0 then
+                return -1
+              end
+            end
+            return 1
+          end)
+          if okDir and (roadDir == 1 or roadDir == -1) then
+            desiredRoadDir = roadDir
           end
         end
-        local okRot, newRot = pcall(quatFromDir, newDir, normal)
-        if okRot and newRot then
-          tv.respawnSpeed = rollingMps
-          local okResp, errResp = pcall(gameplay_traffic.respawnVehicle, vehId, newPos, newRot)
-          if okResp then
-            local tr = rt.tracked[vehId]
-            if tr then
-              tr.stuckTimer = 0
-              tr.laneChange = nil
-            end
-            return true
+
+        local okFin, newPos, newDir = pcall(
+          utils.finalizeSpawnPoint,
+          spawnData.pos,
+          spawnData.dir,
+          spawnData.n1,
+          spawnData.n2,
+          { legalDirection = true, roadDir = desiredRoadDir }
+        )
+
+        if okFin and newPos and newDir then
+          if hasLoopFilter and isPosBlockedByLoop(newPos, loopSouthGuard, blockedPts) then
+            rejectedByLoop = true
           else
-            logWarn("respawnVehicle(" .. tostring(vehId) .. ") failed: " .. tostring(errResp))
+            local normal = vec3(0, 0, 1)
+            if type(map) == "table" and type(map.surfaceNormal) == "function" then
+              local okN, n = pcall(map.surfaceNormal, newPos, 1)
+              if okN and n then
+                normal = n
+              end
+            end
+            local okRot, newRot = pcall(quatFromDir, newDir, normal)
+            if okRot and newRot then
+              tv.respawnSpeed = rollingMps
+              local okResp, errResp = pcall(gameplay_traffic.respawnVehicle, vehId, newPos, newRot)
+              if okResp then
+                local tr = rt.tracked[vehId]
+                if tr then
+                  tr.stuckTimer = 0
+                  tr.laneChange = nil
+                end
+                return true
+              else
+                logWarn("respawnVehicle(" .. tostring(vehId) .. ") failed: " .. tostring(errResp))
+              end
+            end
+            break
           end
         end
       end
     end
+  end
+
+  if rejectedByLoop and loopSouthGuard then
+    return false
   end
 
   -- Safe fallback if findSafeSpawnPoint/finalizeSpawnPoint unavailable or failed:
@@ -1138,13 +1185,15 @@ function M.applyTrafficVars(cfg)
   end
 
   local style = getStyleProfile(rt.lastCfg)
+  local varianceOn = (rt.lastCfg == nil) or (rt.lastCfg.smartTrafficVariance ~= false)
+  local baseMps = math.max(8.0, (tonumber(rt.lastCfg and rt.lastCfg.trafficSpeedKmh) or 110) / 3.6)
 
   -- CRITICAL: Always use aiMode = "traffic" (NEVER "random", which disables lane keeping & forward braking)
   local vars = {
     aiMode = "traffic",
     aiAware = "on",
     baseAggression = style.baseAgg,
-    speedLimit = -1,
+    speedLimit = varianceOn and -1 or baseMps,
     spawnValue = 1.6,
     spawnDirBias = -0.9,
     enableDynamicValues = false,
@@ -1322,7 +1371,7 @@ function M.spawnTraffic(cfg)
 
   local style = getStyleProfile(cfg)
   logInfo(string.format(
-    "Spawned NoHesi v3.2 traffic: active=%d, pool=%d (req=%d), style=%s, modern=%s, police=%s, simple=%s",
+    "Spawned NoHesi v4.3.0 traffic: active=%d, pool=%d (req=%d), style=%s, modern=%s, police=%s, simple=%s",
     effectiveCount,
     poolCount,
     requestedCount,
@@ -1494,23 +1543,30 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
 
   -- C1 Infinite Loop AI containment guard (~1.33 Hz, zero per-frame allocations)
   rt.loopGuardTick = (rt.loopGuardTick + 1) % C.C1_LOOP_GUARD_TICKS
-  local loopGuardActive = false
-  local loopBlockedPts = nil
-  if rt.loopGuardTick == 0 and type(extensions) == "table" and type(extensions.nohesi_barriers) == "table" then
-    local bExt = extensions.nohesi_barriers
-    if type(bExt.isLoopActive) == "function" then
-      local okAct, act = pcall(bExt.isLoopActive)
-      if okAct and act == true then
-        loopGuardActive = true
-        if type(bExt.getBlockedPoints) == "function" then
-          local okPts, pts = pcall(bExt.getBlockedPoints)
-          if okPts and type(pts) == "table" then
-            loopBlockedPts = pts
+  local loopGuardCheckNow = false
+  if rt.loopGuardTick == 0 then
+    rt.loopGuardActive = false
+    rt.loopBlockedPts = nil
+    if type(extensions) == "table" and type(extensions.nohesi_barriers) == "table" then
+      local bExt = extensions.nohesi_barriers
+      if type(bExt.isLoopActive) == "function" then
+        local okAct, act = pcall(bExt.isLoopActive)
+        if okAct and act == true then
+          rt.loopGuardActive = true
+          loopGuardCheckNow = true
+          if type(bExt.getBlockedPoints) == "function" then
+            local okPts, pts = pcall(bExt.getBlockedPoints)
+            if okPts and type(pts) == "table" then
+              rt.loopBlockedPts = pts
+            end
           end
         end
       end
     end
   end
+  local loopGuardActive = loopGuardCheckNow
+  local loopBlockedPts = rt.loopBlockedPts
+  local loopSouthGuardActive = rt.loopGuardActive and (py ~= nil and py >= (C.C1_LOOP_MIN_Y - 200.0))
 
   -- Cap recycling to at most 1 vehicle per tick (pick longest-stuck/wrecked or furthest-behind first)
   local bestRecycle = nil
@@ -1655,7 +1711,7 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
     -- Respects red lights, stop signs, and vehicles queued behind a lead car at a city signal!
     local queuedForRecycle = false
     if loopGuardActive then
-      local outOfLoop = (snap.py < C.C1_LOOP_MIN_Y)
+      local outOfLoop = loopSouthGuardActive and (snap.py < C.C1_LOOP_MIN_Y) or false
       if not outOfLoop and loopBlockedPts then
         for bIdx = 1, #loopBlockedPts do
           local bp = loopBlockedPts[bIdx]
@@ -1741,49 +1797,55 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
 
       -- Physical-Lane Speed Discipline (RHD Shutoko C1 + LHD WCUSA/Italy Auto-Aware)
       -- Includes +/-0.05 hysteresis around 0.34 / 0.66 lane boundaries to eliminate 1.5s IPC oscillation.
-      local targetMps = baseMps * style.midMult
-      if varianceOn and not policePursuit then
-        local laneTier = tr.laneTier or "mid"
-        if laneInfo.sameDirLanes <= 1 then
-          laneTier = "mid"
-        else
-          local lf = laneInfo.laneFrac
-          local h = C.LANE_HYSTERESIS
-          if laneTier == "outer" then
-            if lf > (0.66 + h) then
-              laneTier = "inner"
-            elseif lf > (0.34 + h) then
-              laneTier = "mid"
-            end
-          elseif laneTier == "inner" then
-            if lf < (0.34 - h) then
-              laneTier = "outer"
-            elseif lf < (0.66 - h) then
-              laneTier = "mid"
-            end
+      -- When smartTrafficVariance == false, still apply uniform cfg.trafficSpeedKmh!
+      local targetMps = baseMps * (varianceOn and style.midMult or 1.0)
+      if not policePursuit then
+        local tierAgg = style.baseAgg
+        if varianceOn then
+          local laneTier = tr.laneTier or "mid"
+          if laneInfo.sameDirLanes <= 1 then
+            laneTier = "mid"
           else
-            if lf < 0.34 then
-              laneTier = "outer"
-            elseif lf > 0.66 then
-              laneTier = "inner"
+            local lf = laneInfo.laneFrac
+            local h = C.LANE_HYSTERESIS
+            if laneTier == "outer" then
+              if lf > (0.66 + h) then
+                laneTier = "inner"
+              elseif lf > (0.34 + h) then
+                laneTier = "mid"
+              end
+            elseif laneTier == "inner" then
+              if lf < (0.34 - h) then
+                laneTier = "outer"
+              elseif lf < (0.66 - h) then
+                laneTier = "mid"
+              end
+            else
+              if lf < 0.34 then
+                laneTier = "outer"
+              elseif lf > 0.66 then
+                laneTier = "inner"
+              end
             end
           end
-        end
-        tr.laneTier = laneTier
+          tr.laneTier = laneTier
 
-        local tierMult, tierAgg
-        if laneTier == "outer" then
-          tierMult = style.outerMult
-          tierAgg = style.outerAgg
-        elseif laneTier == "inner" then
-          tierMult = style.innerMult
-          tierAgg = style.innerAgg
+          local tierMult
+          if laneTier == "outer" then
+            tierMult = style.outerMult
+            tierAgg = style.outerAgg
+          elseif laneTier == "inner" then
+            tierMult = style.innerMult
+            tierAgg = style.innerAgg
+          else
+            tierMult = style.midMult
+            tierAgg = style.midAgg
+          end
+
+          targetMps = math.max(6.0, baseMps * tierMult)
         else
-          tierMult = style.midMult
-          tierAgg = style.midAgg
+          targetMps = math.max(6.0, baseMps)
         end
-
-        targetMps = math.max(6.0, baseMps * tierMult)
 
         -- Cap speeds on 2-way city/rural streets so intersections stay realistic
         if (not laneInfo.isOneWay) or (laneInfo.roadSpeedLimit > 0 and laneInfo.roadSpeedLimit < 22.0) then
@@ -1920,7 +1982,17 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
   end
 
   if bestRecycle then
-    recycleVehicleAhead(bestRecycle.vehId, bestRecycle.tv, baseMps, playerPos, playerVelDir, playerSpeed, maxDist)
+    recycleVehicleAhead(
+      bestRecycle.vehId,
+      bestRecycle.tv,
+      baseMps,
+      playerPos,
+      playerVelDir,
+      playerSpeed,
+      maxDist,
+      loopSouthGuardActive,
+      rt.loopBlockedPts
+    )
   end
 
   -- Prune tracking tables for despawned traffic IDs
@@ -1962,7 +2034,7 @@ end
 
 function M.onExtensionLoaded()
   resetTracking()
-  logInfo("NoHesi v3.2.0 realistic highway traffic AI extension loaded.")
+  logInfo("NoHesi v4.3.0 realistic highway traffic AI extension loaded.")
 end
 
 function M.onWorldReadyState(readyState)

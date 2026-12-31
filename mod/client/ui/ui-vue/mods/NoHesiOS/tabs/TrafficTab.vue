@@ -277,15 +277,17 @@ async function toggleModernTrafficFleet() {
   }
   try {
     const res = await nohesiMain.setModernTrafficFleet(next)
-    if (res === false || res?.ok === false) {
+    if (res == null || res?.ok === false) {
       emit("patch-nohesi", { modernTrafficFleet: prev })
-      emit("toast", { text: "Não foi possível atualizar a Frota Moderna.", kind: "error" })
+      emit("toast", { text: res?.error || "Não foi possível atualizar a Frota Moderna.", kind: "error" })
       return
     }
+    const applied = Boolean(res?.enabled ?? (typeof res === "boolean" ? res : next))
+    emit("patch-nohesi", { modernTrafficFleet: applied })
     if (!wasActive) {
       emit("toast", {
-        text: next ? "Frota Moderna ativada" : "Frota Moderna desativada",
-        kind: next ? "success" : "info",
+        text: applied ? "Frota Moderna ativada" : "Frota Moderna desativada",
+        kind: applied ? "success" : "info",
       })
     }
   } catch (err) {
@@ -306,14 +308,16 @@ async function toggleTrafficSignalsAndLights() {
   emit("lock-field", { field: "trafficSignalsAndLights", locked: true })
   try {
     const res = await nohesiMain.setTrafficSignalsAndLights(next)
-    if (res === false || res?.ok === false) {
+    if (res == null || res?.ok === false) {
       emit("patch-nohesi", { trafficSignalsAndLights: prev })
-      emit("toast", { text: "Não foi possível atualizar Piscas & Luzes IA.", kind: "error" })
+      emit("toast", { text: res?.error || "Não foi possível atualizar Piscas & Luzes IA.", kind: "error" })
       return
     }
+    const applied = Boolean(res?.enabled ?? (typeof res === "boolean" ? res : next))
+    emit("patch-nohesi", { trafficSignalsAndLights: applied })
     emit("toast", {
-      text: next ? "Piscas & Luzes IA ativados" : "Piscas & Luzes IA desativados",
-      kind: next ? "success" : "info",
+      text: applied ? "Piscas & Luzes IA ativados" : "Piscas & Luzes IA desativados",
+      kind: applied ? "success" : "info",
     })
   } catch (err) {
     emit("patch-nohesi", { trafficSignalsAndLights: prev })
@@ -340,15 +344,17 @@ async function toggleTrafficPolice() {
   }
   try {
     const res = await nohesiMain.setTrafficPolice(next)
-    if (res === false || res?.ok === false) {
+    if (res == null || res?.ok === false) {
       emit("patch-nohesi", { trafficPoliceEnabled: prev })
-      emit("toast", { text: "Não foi possível atualizar a Polícia IA.", kind: "error" })
+      emit("toast", { text: res?.error || "Não foi possível atualizar a Polícia IA.", kind: "error" })
       return
     }
+    const applied = Boolean(res?.enabled ?? (typeof res === "boolean" ? res : next))
+    emit("patch-nohesi", { trafficPoliceEnabled: applied })
     if (!wasActive) {
       emit("toast", {
-        text: next ? "Polícia IA ativada" : "Polícia IA desativada",
-        kind: next ? "success" : "info",
+        text: applied ? "Polícia IA ativada" : "Polícia IA desativada",
+        kind: applied ? "success" : "info",
       })
     }
   } catch (err) {

@@ -1,6 +1,5 @@
-import { type ChildProcess, spawn, spawnSync } from 'child_process';
+import { type ChildProcess, execFile, spawn, spawnSync } from 'child_process';
 import fs from 'fs';
-import os from 'os';
 import path from 'path';
 import type {
   ActionResult,
@@ -12,8 +11,15 @@ import type {
 } from '../../src/types/ipc';
 import { normalizeLocalPerformance } from '../store';
 import { applyBeamngDisplayMonitor, applyPreLaunchPerfProfile } from './beamngPerfConfig';
+import {
+  getSystemRoot,
+  isWindowsProcessRunningAsync,
+  isWindowsProcessRunningSync,
+  resolveSystem32Tool,
+} from './detector';
 import { detectHardware } from './hardwareDetector';
-import { syncModAll } from './modSync';
+import { ensureAllNoHesiModsActiveInBeamngDb, syncModAll } from './modSync';
+import { getLocalLanIp } from './networkHelper';
 
 function getElectronModule(): typeof import('electron') | null {
   try {
@@ -41,39 +47,12 @@ const ALLOWED_EXTERNAL_HOSTS = new Set([
   'www.tailscale.com',
 ]);
 
-const VPN_ADAPTER_REGEX = /radmin|tailscale|zerotier|hamachi/i;
-
-function rankIpv4(ip: string, adapterName = ''): number {
-  if (VPN_ADAPTER_REGEX.test(adapterName)) return -1;
-  if (ip.startsWith('192.168.')) return 3;
-  if (ip.startsWith('10.')) return 2;
-  if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(ip)) return 1;
-  return 0;
-}
-
 /**
- * Returns the best non-internal LAN IPv4 address (preferring private RFC1918 ranges
- * on non-VPN adapters), falling back to `127.0.0.1`.
+ * Returns the best non-internal LAN IPv4 address (unified with `networkHelper.ts`),
+ * falling back to `127.0.0.1`.
  */
 export function getLanIp(): string {
-  const interfaces = os.networkInterfaces();
-  let bestIp = '';
-  let bestRank = -2;
-
-  for (const [adapterName, entries] of Object.entries(interfaces)) {
-    if (!entries) continue;
-    for (const iface of entries) {
-      if (iface.family !== 'IPv4' || iface.internal) continue;
-      if (iface.address.startsWith('169.254.')) continue; // Skip link-local APIPA
-      const rank = rankIpv4(iface.address, adapterName);
-      if (rank > bestRank) {
-        bestRank = rank;
-        bestIp = iface.address;
-      }
-    }
-  }
-
-  return bestIp || '127.0.0.1';
+  return getLocalLanIp();
 }
 
 /**
@@ -94,14 +73,23 @@ export function writeLocalPerfFile(
   const settingsDir = path.join(userDir, 'settings');
   const filePath = path.join(settingsDir, 'nohesi_local_perf.json');
   const payload = JSON.stringify(normalized, null, 2) + '\n';
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random()
+    .toString(16)
+    .slice(2, 8)}.tmp`;
 
   try {
     fs.mkdirSync(settingsDir, { recursive: true });
-    const tmpPath = `${filePath}.tmp`;
     fs.writeFileSync(tmpPath, payload, 'utf-8');
     fs.renameSync(tmpPath, filePath);
     return true;
   } catch {
+    try {
+      if (fs.existsSync(tmpPath)) {
+        fs.unlinkSync(tmpPath);
+      }
+    } catch {
+      // ignore temp cleanup failure
+    }
     try {
       fs.mkdirSync(settingsDir, { recursive: true });
       fs.writeFileSync(filePath, payload, 'utf-8');
@@ -140,10 +128,16 @@ const ALLOWED_PROCESS_NAMES: ReadonlySet<string> = new Set<ManagedProcessName>([
 ]);
 
 let pendingDirectGameTimer: NodeJS.Timeout | null = null;
+let isLaunching = false;
 
-function getSystem32ToolPath(toolName: 'tasklist.exe' | 'taskkill.exe'): string {
-  const systemRoot = (process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows').trim();
-  return path.join(systemRoot, 'System32', toolName);
+/**
+ * Cleans up any pending delayed BeamNG launch timers when the Electron app quits.
+ */
+export function cleanupGameLauncher(): void {
+  if (pendingDirectGameTimer) {
+    clearTimeout(pendingDirectGameTimer);
+    pendingDirectGameTimer = null;
+  }
 }
 
 /**
@@ -156,39 +150,19 @@ export function isProcessRunning(
   if (process.platform !== 'win32' || !ALLOWED_PROCESS_NAMES.has(imageName)) {
     return false;
   }
+  return isWindowsProcessRunningSync(imageName);
+}
 
-  try {
-    const tasklistPath = getSystem32ToolPath('tasklist.exe');
-    const result = spawnSync(
-      tasklistPath,
-      ['/FI', `IMAGENAME eq ${imageName}`, '/NH', '/FO', 'CSV'],
-      {
-        encoding: 'utf8',
-        windowsHide: true,
-        timeout: PROCESS_TOOL_TIMEOUT_MS,
-      }
-    );
-
-    if (result.error || result.status !== 0 || typeof result.stdout !== 'string') {
-      return false;
-    }
-
-    const targetLower = imageName.toLowerCase();
-    const lines = result.stdout
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean);
-
-    return lines.some((line) => {
-      if (!line.startsWith('"')) return false;
-      const closingQuoteIdx = line.indexOf('"', 1);
-      if (closingQuoteIdx === -1) return false;
-      const firstColumn = line.slice(1, closingQuoteIdx).trim().toLowerCase();
-      return firstColumn === targetLower;
-    });
-  } catch {
-    return false;
+/**
+ * Non-blocking async process check via `%SystemRoot%\System32\tasklist.exe`.
+ */
+export function isProcessRunningAsync(
+  imageName: 'BeamNG.drive.x64.exe' | 'BeamMP-Launcher.exe'
+): Promise<boolean> {
+  if (process.platform !== 'win32' || !ALLOWED_PROCESS_NAMES.has(imageName)) {
+    return Promise.resolve(false);
   }
+  return isWindowsProcessRunningAsync(imageName);
 }
 
 /**
@@ -201,8 +175,9 @@ export function killStaleBeamMPLaunchers(): void {
   }
 
   try {
-    const taskkillPath = getSystem32ToolPath('taskkill.exe');
+    const taskkillPath = resolveSystem32Tool('taskkill.exe');
     spawnSync(taskkillPath, ['/IM', 'BeamMP-Launcher.exe', '/T', '/F'], {
+      cwd: getSystemRoot(),
       windowsHide: true,
       stdio: 'ignore',
       timeout: PROCESS_TOOL_TIMEOUT_MS,
@@ -210,6 +185,29 @@ export function killStaleBeamMPLaunchers(): void {
   } catch {
     // Ignore errors (e.g. process already exited)
   }
+}
+
+export function killStaleBeamMPLaunchersAsync(): Promise<void> {
+  if (process.platform !== 'win32') {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    try {
+      const taskkillPath = resolveSystem32Tool('taskkill.exe');
+      execFile(
+        taskkillPath,
+        ['/IM', 'BeamMP-Launcher.exe', '/T', '/F'],
+        {
+          cwd: getSystemRoot(),
+          windowsHide: true,
+          timeout: PROCESS_TOOL_TIMEOUT_MS,
+        },
+        () => resolve()
+      );
+    } catch {
+      resolve();
+    }
+  });
 }
 
 /**
@@ -225,8 +223,9 @@ export function killProcessByPid(pid: number): void {
   }
 
   try {
-    const taskkillPath = getSystem32ToolPath('taskkill.exe');
+    const taskkillPath = resolveSystem32Tool('taskkill.exe');
     spawnSync(taskkillPath, ['/PID', String(pid), '/T', '/F'], {
+      cwd: getSystemRoot(),
       windowsHide: true,
       stdio: 'ignore',
       timeout: PROCESS_TOOL_TIMEOUT_MS,
@@ -236,9 +235,32 @@ export function killProcessByPid(pid: number): void {
   }
 }
 
+export function killProcessByPidAsync(pid: number): Promise<void> {
+  if (process.platform !== 'win32' || !Number.isInteger(pid) || pid <= 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    try {
+      const taskkillPath = resolveSystem32Tool('taskkill.exe');
+      execFile(
+        taskkillPath,
+        ['/PID', String(pid), '/T', '/F'],
+        {
+          cwd: getSystemRoot(),
+          windowsHide: true,
+          timeout: PROCESS_TOOL_TIMEOUT_MS,
+        },
+        () => resolve()
+      );
+    } catch {
+      resolve();
+    }
+  });
+}
+
 /**
- * Polls every 150ms until `imageName` is no longer running (or `maxWaitMs` elapses)
- * so its listening sockets (e.g. BeamMP TCP port 4444) are fully released.
+ * Polls asynchronously every 150ms until `imageName` is no longer running (or `maxWaitMs` elapses)
+ * so its listening sockets (e.g. BeamMP TCP port 4444) are fully released without stalling the main thread.
  */
 export async function waitForProcessToExit(
   imageName: 'BeamMP-Launcher.exe',
@@ -249,7 +271,7 @@ export async function waitForProcessToExit(
   }
 
   const deadline = Date.now() + Math.max(0, maxWaitMs);
-  while (isProcessRunning(imageName)) {
+  while (await isProcessRunningAsync(imageName)) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
       return;
@@ -272,68 +294,82 @@ export async function launchBeamMP(
   configOrExe: PersistedAppConfig | string,
   connectAddress?: string
 ): Promise<LaunchBeamMPResult> {
-  let copiedToClipboard = false;
-  const trimmedAddress = connectAddress?.trim();
-
-  if (trimmedAddress) {
-    try {
-      const electron = getElectronModule();
-      if (electron?.clipboard) {
-        electron.clipboard.writeText(trimmedAddress);
-        copiedToClipboard = true;
-      }
-    } catch {
-      copiedToClipboard = false;
-    }
-  }
-
-  const isConfig = typeof configOrExe !== 'string';
-  const exe = (
-    isConfig ? configOrExe.paths?.beammpLauncherExe || '' : configOrExe || ''
-  ).trim();
-  const beamngUserDir = isConfig ? (configOrExe.paths?.beamngUserDir || '').trim() : '';
-  const beamngInstallDir = isConfig ? (configOrExe.paths?.beamngInstallDir || '').trim() : '';
-  const localPerf = isConfig ? normalizeLocalPerformance(configOrExe.localPerformance) : null;
-
-  const hwInfo = isConfig ? await detectHardware() : null;
-
-  if (beamngUserDir && localPerf) {
-    writeLocalPerfFile(beamngUserDir, localPerf);
-    if (localPerf.preOptimizeBeforeLaunch !== false && hwInfo) {
-      applyPreLaunchPerfProfile(beamngUserDir, localPerf, hwInfo);
-    }
-    if (localPerf.displayMonitor) {
-      applyBeamngDisplayMonitor(beamngUserDir, localPerf.displayMonitor, hwInfo);
-    }
-  }
-
-  if (!exe || !fs.existsSync(exe)) {
+  if (isLaunching) {
     return {
       ok: false,
-      copiedToClipboard,
-      error:
-        'BeamMP-Launcher.exe não encontrado. Configura o caminho no separador Setup & Mod.',
+      copiedToClipboard: false,
+      error: 'O jogo já está a ser iniciado. Aguarda um momento.',
     };
   }
 
-  const directGameExe = beamngInstallDir
-    ? path.join(beamngInstallDir, 'Bin64', 'BeamNG.drive.x64.exe')
-    : '';
-  const gfxArgs =
-    localPerf && hwInfo ? resolveGfxLaunchArgs(localPerf.gfxBackend, hwInfo) : [];
-  const shouldLaunchDirectGfx = Boolean(
-    gfxArgs.length > 0 && directGameExe && fs.existsSync(directGameExe)
-  );
-
+  isLaunching = true;
+  let copiedToClipboard = false;
   try {
-    const beamngRunning = isProcessRunning('BeamNG.drive.x64.exe');
-    const beammpRunning = isProcessRunning('BeamMP-Launcher.exe');
+    const trimmedAddress = connectAddress?.trim();
+
+    if (trimmedAddress) {
+      try {
+        const electron = getElectronModule();
+        if (electron?.clipboard) {
+          electron.clipboard.writeText(trimmedAddress);
+          copiedToClipboard = true;
+        }
+      } catch {
+        copiedToClipboard = false;
+      }
+    }
+
+    const isConfig = typeof configOrExe !== 'string';
+    const exe = (
+      isConfig ? configOrExe.paths?.beammpLauncherExe || '' : configOrExe || ''
+    ).trim();
+    const beamngUserDir = isConfig ? (configOrExe.paths?.beamngUserDir || '').trim() : '';
+    const beamngInstallDir = isConfig ? (configOrExe.paths?.beamngInstallDir || '').trim() : '';
+    const localPerf = isConfig ? normalizeLocalPerformance(configOrExe.localPerformance) : null;
+
+    const hwInfo = isConfig ? await detectHardware() : null;
+
+    if (beamngUserDir && localPerf) {
+      writeLocalPerfFile(beamngUserDir, localPerf);
+      if (localPerf.preOptimizeBeforeLaunch !== false && hwInfo) {
+        applyPreLaunchPerfProfile(beamngUserDir, localPerf, hwInfo);
+      }
+      applyBeamngDisplayMonitor(beamngUserDir, localPerf.displayMonitor ?? '', hwInfo);
+    }
+
+    if (!exe || !fs.existsSync(exe)) {
+      return {
+        ok: false,
+        copiedToClipboard,
+        error:
+          'BeamMP-Launcher.exe não encontrado. Configura o caminho no separador Setup & Mod.',
+      };
+    }
+
+    if (path.basename(exe).toLowerCase() !== 'beammp-launcher.exe') {
+      return {
+        ok: false,
+        copiedToClipboard,
+        error: 'Caminho inválido: seleciona o executável oficial BeamMP-Launcher.exe.',
+      };
+    }
+
+    const directGameExe = beamngInstallDir
+      ? path.join(beamngInstallDir, 'Bin64', 'BeamNG.drive.x64.exe')
+      : '';
+    const gfxArgs =
+      localPerf && hwInfo ? resolveGfxLaunchArgs(localPerf.gfxBackend, hwInfo) : [];
+    const shouldLaunchDirectGfx = Boolean(
+      gfxArgs.length > 0 && directGameExe && fs.existsSync(directGameExe)
+    );
+
+    const [beamngRunning, beammpRunning] = await Promise.all([
+      isProcessRunningAsync('BeamNG.drive.x64.exe'),
+      isProcessRunningAsync('BeamMP-Launcher.exe'),
+    ]);
 
     if (beamngRunning) {
-      if (pendingDirectGameTimer) {
-        clearTimeout(pendingDirectGameTimer);
-        pendingDirectGameTimer = null;
-      }
+      cleanupGameLauncher();
 
       if (beammpRunning) {
         console.log(
@@ -356,16 +392,13 @@ export async function launchBeamMP(
       return { ok: true, copiedToClipboard };
     }
 
-    if (pendingDirectGameTimer) {
-      clearTimeout(pendingDirectGameTimer);
-      pendingDirectGameTimer = null;
-    }
+    cleanupGameLauncher();
 
     if (beammpRunning) {
       console.log(
         '[gameLauncher] Stale BeamMP-Launcher.exe detected with BeamNG closed; terminating before launch.'
       );
-      killStaleBeamMPLaunchers();
+      await killStaleBeamMPLaunchersAsync();
       await waitForProcessToExit('BeamMP-Launcher.exe', 2000);
     }
 
@@ -386,48 +419,63 @@ export async function launchBeamMP(
 
       pendingDirectGameTimer = setTimeout(() => {
         pendingDirectGameTimer = null;
-        if (isProcessRunning('BeamNG.drive.x64.exe')) {
-          return;
-        }
-        try {
-          const gameChild = spawn(directGameExe, gfxArgs, {
-            cwd: beamngInstallDir,
-            detached: true,
-            stdio: 'ignore',
-            windowsHide: false,
-          });
-          attachSpawnErrorHandler(gameChild, 'BeamNG.drive.x64.exe (direct GFX)');
-          gameChild.once('error', () => {
-            if (launcherPid && !launcherExited && !isProcessRunning('BeamNG.drive.x64.exe')) {
-              killProcessByPid(launcherPid);
-            }
-          });
-          gameChild.once('exit', () => {
-            if (!launcherPid || launcherExited) {
-              return;
-            }
-            const cleanupTimer = setTimeout(() => {
-              if (
-                !launcherExited &&
-                !isProcessRunning('BeamNG.drive.x64.exe') &&
-                isProcessRunning('BeamMP-Launcher.exe')
-              ) {
-                killProcessByPid(launcherPid);
-              }
-            }, 1500);
-            cleanupTimer.unref();
-          });
-          gameChild.unref();
-        } catch (err) {
-          console.error(
-            '[gameLauncher] Delayed BeamNG direct GFX spawn failed:',
-            err instanceof Error ? err.message : String(err)
-          );
-          if (launcherPid && !launcherExited && !isProcessRunning('BeamNG.drive.x64.exe')) {
-            killProcessByPid(launcherPid);
+        void (async () => {
+          if (await isProcessRunningAsync('BeamNG.drive.x64.exe')) {
+            return;
           }
-        }
+          try {
+            const gameChild = spawn(directGameExe, gfxArgs, {
+              cwd: beamngInstallDir,
+              detached: true,
+              stdio: 'ignore',
+              windowsHide: false,
+            });
+            attachSpawnErrorHandler(gameChild, 'BeamNG.drive.x64.exe (direct GFX)');
+            gameChild.once('error', () => {
+              void (async () => {
+                if (
+                  launcherPid &&
+                  !launcherExited &&
+                  !(await isProcessRunningAsync('BeamNG.drive.x64.exe'))
+                ) {
+                  await killProcessByPidAsync(launcherPid);
+                }
+              })();
+            });
+            gameChild.once('exit', () => {
+              if (!launcherPid || launcherExited) {
+                return;
+              }
+              const cleanupTimer = setTimeout(() => {
+                void (async () => {
+                  if (
+                    !launcherExited &&
+                    !(await isProcessRunningAsync('BeamNG.drive.x64.exe')) &&
+                    (await isProcessRunningAsync('BeamMP-Launcher.exe'))
+                  ) {
+                    await killProcessByPidAsync(launcherPid);
+                  }
+                })();
+              }, 1500);
+              cleanupTimer.unref();
+            });
+            gameChild.unref();
+          } catch (err) {
+            console.error(
+              '[gameLauncher] Delayed BeamNG direct GFX spawn failed:',
+              err instanceof Error ? err.message : String(err)
+            );
+            if (
+              launcherPid &&
+              !launcherExited &&
+              !(await isProcessRunningAsync('BeamNG.drive.x64.exe'))
+            ) {
+              await killProcessByPidAsync(launcherPid);
+            }
+          }
+        })();
       }, 1500);
+      pendingDirectGameTimer.unref();
 
       return { ok: true, copiedToClipboard };
     }
@@ -447,54 +495,76 @@ export async function launchBeamMP(
       copiedToClipboard,
       error: err instanceof Error ? err.message : String(err),
     };
+  } finally {
+    isLaunching = false;
   }
 }
 
 export async function launchSolo(config: PersistedAppConfig): Promise<ActionResult> {
-  const installDir = (config.paths.beamngInstallDir || '').trim();
-  if (!installDir || !fs.existsSync(installDir)) {
+  if (isLaunching) {
     return {
       ok: false,
-      error:
-        'Pasta de instalação do BeamNG.drive não encontrada. Configura o caminho em Setup & Mod.',
+      error: 'O jogo já está a ser iniciado. Aguarda um momento.',
     };
   }
 
-  const localPerf = normalizeLocalPerformance(config.localPerformance);
-  const hwInfo = await detectHardware();
-
-  if (config.paths.beamngUserDir) {
-    writeLocalPerfFile(config.paths.beamngUserDir, localPerf);
-    if (localPerf.preOptimizeBeforeLaunch !== false) {
-      applyPreLaunchPerfProfile(config.paths.beamngUserDir, localPerf, hwInfo);
-    }
-    if (localPerf.displayMonitor) {
-      applyBeamngDisplayMonitor(config.paths.beamngUserDir, localPerf.displayMonitor, hwInfo);
-    }
-  }
-
-  const exeCandidates = [
-    path.join(installDir, 'Bin64', 'BeamNG.drive.x64.exe'),
-    path.join(installDir, 'BeamNG.drive.exe'),
-  ];
-  const gameExe = exeCandidates.find((p) => fs.existsSync(p));
-  if (!gameExe) {
-    return {
-      ok: false,
-      error: `BeamNG.drive.exe não encontrado dentro de: ${installDir}`,
-    };
-  }
-
-  // Ensure NoHesi.zip is synced to BeamNG user mods folder before launching
-  const syncRes = syncModAll(config.paths, config.nohesiSettings);
-  if (!syncRes.ok) {
-    return {
-      ok: false,
-      error: syncRes.error || 'Falha ao sincronizar NoHesi.zip antes de iniciar o jogo.',
-    };
-  }
-
+  isLaunching = true;
   try {
+    if (await isProcessRunningAsync('BeamNG.drive.x64.exe')) {
+      return {
+        ok: false,
+        error:
+          'O BeamNG.drive já está aberto. Fecha a instância atual antes de iniciar o Modo Solo.',
+      };
+    }
+
+    const installDir = (config.paths.beamngInstallDir || '').trim();
+    if (!installDir || !fs.existsSync(installDir)) {
+      return {
+        ok: false,
+        error:
+          'Pasta de instalação do BeamNG.drive não encontrada. Configura o caminho em Setup & Mod.',
+      };
+    }
+
+    const localPerf = normalizeLocalPerformance(config.localPerformance);
+    const hwInfo = await detectHardware();
+
+    if (config.paths.beamngUserDir) {
+      writeLocalPerfFile(config.paths.beamngUserDir, localPerf);
+      if (localPerf.preOptimizeBeforeLaunch !== false) {
+        applyPreLaunchPerfProfile(config.paths.beamngUserDir, localPerf, hwInfo);
+      }
+      applyBeamngDisplayMonitor(config.paths.beamngUserDir, localPerf.displayMonitor ?? '', hwInfo);
+    }
+
+    const exeCandidates = [
+      path.join(installDir, 'Bin64', 'BeamNG.drive.x64.exe'),
+      path.join(installDir, 'BeamNG.drive.exe'),
+    ];
+    const gameExe = exeCandidates.find((p) => fs.existsSync(p));
+    if (!gameExe) {
+      return {
+        ok: false,
+        error: `BeamNG.drive.exe não encontrado dentro de: ${installDir}`,
+      };
+    }
+
+    // Ensure NoHesi.zip is synced to BeamNG user mods folder before launching
+    const syncRes = syncModAll(config.paths, config.nohesiSettings);
+    if (!syncRes.ok) {
+      return {
+        ok: false,
+        error: syncRes.error || 'Falha ao sincronizar NoHesi.zip antes de iniciar o jogo.',
+      };
+    }
+
+    // Re-enable NoHesi.zip + Shutoko C1 + ALL installed custom maps & Car Packs in mods/db.json
+    // so previous BeamMP sessions never leave C1 or JDM Car Packs disabled in Solo!
+    if (config.paths.beamngUserDir) {
+      ensureAllNoHesiModsActiveInBeamngDb(config.paths.beamngUserDir);
+    }
+
     const launchArgs = resolveGfxLaunchArgs(localPerf.gfxBackend, hwInfo);
     const child = spawn(gameExe, launchArgs, {
       cwd: installDir,
@@ -510,6 +580,8 @@ export async function launchSolo(config: PersistedAppConfig): Promise<ActionResu
       ok: false,
       error: err instanceof Error ? err.message : String(err),
     };
+  } finally {
+    isLaunching = false;
   }
 }
 

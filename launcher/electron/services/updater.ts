@@ -2,16 +2,20 @@ import { spawn } from 'child_process';
 import crypto from 'crypto';
 import { EventEmitter } from 'events';
 import fs from 'fs';
+import type http from 'http';
 import https from 'https';
 import os from 'os';
 import path from 'path';
 import type { ActionResult, SetUpdateRepoResult, UpdateState } from '../../src/types/ipc';
+import { resolveSystem32Tool } from './detector';
 
 const USER_AGENT = 'BeamNG-NoHesi-Launcher';
 const MAX_REDIRECTS = 10;
 const REQUEST_TIMEOUT_MS = 30_000;
 const MAX_TEXT_RESPONSE_BYTES = 2 * 1024 * 1024; // 2 MB
 const MIN_VALID_EXE_BYTES = 50 * 1024;
+const MAX_UPDATE_DOWNLOAD_BYTES = 512 * 1024 * 1024; // 512 MB hard cap
+const MAX_PORTABLE_LOG_BYTES = 512 * 1024; // 512 KB log rotation threshold
 const SLUG_RE = /^[A-Za-z0-9_.-]+$/;
 
 const ALLOWED_GITHUB_HOSTS = new Set([
@@ -430,6 +434,41 @@ function downloadFileWithRedirects(
       return;
     }
 
+    let settled = false;
+    let activeRes: http.IncomingMessage | null = null;
+    let fileStream: fs.WriteStream | null = null;
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      try {
+        activeRes?.destroy();
+      } catch {
+        // ignore
+      }
+      const stream = fileStream;
+      fileStream = null;
+      if (stream && !stream.closed) {
+        let rejected = false;
+        const done = () => {
+          if (rejected) return;
+          rejected = true;
+          clearTimeout(fallbackTimer);
+          reject(err);
+        };
+        const fallbackTimer = setTimeout(done, 1000);
+        fallbackTimer.unref();
+        stream.once('close', done);
+        try {
+          stream.destroy();
+        } catch {
+          done();
+        }
+      } else {
+        reject(err);
+      }
+    };
+
     const req = https.get(
       parsed,
       {
@@ -439,6 +478,7 @@ function downloadFileWithRedirects(
         timeout: REQUEST_TIMEOUT_MS,
       },
       (res) => {
+        activeRes = res;
         const status = res.statusCode ?? 0;
 
         if (status >= 300 && status < 400 && res.headers.location) {
@@ -447,7 +487,7 @@ function downloadFileWithRedirects(
           try {
             nextUrl = new URL(res.headers.location, parsed.toString()).toString();
           } catch {
-            reject(
+            fail(
               new Error('Cabeçalho de redirecionamento inválido recebido durante a transferência.')
             );
             return;
@@ -458,35 +498,56 @@ function downloadFileWithRedirects(
             fallbackTotalBytes,
             onChunk,
             redirectDepth + 1
-          ).then(resolve, reject);
+          ).then(
+            (result) => {
+              if (!settled) {
+                settled = true;
+                resolve(result);
+              }
+            },
+            (err) => {
+              fail(err instanceof Error ? err : new Error(String(err)));
+            }
+          );
           return;
         }
 
         if (status < 200 || status >= 300) {
           res.resume();
-          reject(new Error(`Falha ao transferir atualização (HTTP ${status}).`));
+          fail(new Error(`Falha ao transferir atualização (HTTP ${status}).`));
           return;
         }
 
         const headerLen = Number.parseInt(String(res.headers['content-length'] ?? '0'), 10);
+        if (Number.isFinite(headerLen) && headerLen > MAX_UPDATE_DOWNLOAD_BYTES) {
+          res.resume();
+          fail(
+            new Error(
+              'O ficheiro de atualização excede o limite máximo permitido de segurança (512 MB).'
+            )
+          );
+          return;
+        }
+
         const totalBytes =
           Number.isFinite(headerLen) && headerLen > 0 ? headerLen : fallbackTotalBytes;
 
         let downloadedBytes = 0;
-        let settled = false;
-        const fileStream = fs.createWriteStream(tmpDestPath);
-
-        const fail = (err: Error) => {
-          if (settled) return;
-          settled = true;
-          fileStream.destroy();
-          res.destroy();
-          reject(err);
-        };
+        const stream = fs.createWriteStream(tmpDestPath);
+        fileStream = stream;
 
         res.on('data', (chunk: Buffer) => {
           if (settled) return;
           downloadedBytes += chunk.length;
+          if (downloadedBytes > MAX_UPDATE_DOWNLOAD_BYTES) {
+            req.destroy();
+            fail(
+              new Error(
+                'Transferência cancelada: a atualização excedeu o limite máximo permitido (512 MB).'
+              )
+            );
+            return;
+          }
           onChunk(downloadedBytes, totalBytes);
         });
 
@@ -495,14 +556,15 @@ function downloadFileWithRedirects(
         });
 
         res.on('error', (err) => fail(new Error(`Erro durante a transferência: ${err.message}`)));
-        fileStream.on('error', (err) =>
+        stream.on('error', (err) =>
           fail(new Error(`Erro ao gravar ficheiro em disco: ${err.message}`))
         );
 
-        fileStream.on('finish', () => {
+        stream.on('finish', () => {
           if (settled) return;
           settled = true;
-          fileStream.close(() => {
+          fileStream = null;
+          stream.close(() => {
             resolve({
               downloadedBytes,
               expectedBytes: Number.isFinite(headerLen) && headerLen > 0 ? headerLen : 0,
@@ -510,7 +572,7 @@ function downloadFileWithRedirects(
           });
         });
 
-        res.pipe(fileStream);
+        res.pipe(stream);
       }
     );
 
@@ -518,7 +580,7 @@ function downloadFileWithRedirects(
       req.destroy(new Error('Tempo limite excedido durante a transferência da atualização.'));
     });
     req.on('error', (err) => {
-      reject(new Error(`Falha de rede durante a transferência: ${err.message}`));
+      fail(new Error(`Falha de rede durante a transferência: ${err.message}`));
     });
   });
 }
@@ -534,18 +596,11 @@ function safeUnlink(targetPath: string): void {
 }
 
 function resolvePowerShellExe(): string {
-  const systemRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
-  const absolutePs = path.join(
-    systemRoot,
-    'System32',
-    'WindowsPowerShell',
-    'v1.0',
-    'powershell.exe'
-  );
+  const absolutePs = resolveSystem32Tool('powershell.exe');
   if (fs.existsSync(absolutePs)) {
     return absolutePs;
   }
-  return 'powershell.exe';
+  return absolutePs;
 }
 
 const STRIPPED_CHILD_ENV_KEYS = new Set([
@@ -607,6 +662,7 @@ function spawnDetachedAndVerify(
 export interface PortableUpdateScriptOptions {
   parentPid?: number;
   logFilePath?: string;
+  expectedSha256?: string;
 }
 
 export function buildPortableUpdatePowerShellScript(
@@ -625,6 +681,8 @@ export function buildPortableUpdatePowerShellScript(
     typeof options?.parentPid === 'number' && Number.isFinite(options.parentPid) && options.parentPid > 0
       ? Math.floor(options.parentPid)
       : 0;
+  const rawSha = typeof options?.expectedSha256 === 'string' ? options.expectedSha256.trim().toLowerCase() : '';
+  const safeExpectedSha256 = /^[0-9a-f]{64}$/.test(rawSha) ? rawSha : '';
 
   const srcB64 = Buffer.from(sourceExe, 'utf8').toString('base64');
   const dstB64 = Buffer.from(targetExe, 'utf8').toString('base64');
@@ -635,6 +693,7 @@ export function buildPortableUpdatePowerShellScript(
     '$ErrorActionPreference = "Continue"',
     `$targetPid = ${safePid}`,
     `$parentPid = ${safeParentPid}`,
+    `$expectedSha256 = '${safeExpectedSha256}'`,
     `$src = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${srcB64}'))`,
     `$dst = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${dstB64}'))`,
     `$fallbackDst = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${fallbackDstB64}'))`,
@@ -648,11 +707,30 @@ export function buildPortableUpdatePowerShellScript(
     '    if ($logDir -and -not (Test-Path -LiteralPath $logDir)) {',
     '      New-Item -ItemType Directory -Path $logDir -Force | Out-Null',
     '    }',
+    `    if ((Test-Path -LiteralPath $logPath) -and ((Get-Item -LiteralPath $logPath).Length -gt ${MAX_PORTABLE_LOG_BYTES})) {`,
+    '      [System.IO.File]::WriteAllText($logPath, "", $utf8NoBom)',
+    '    }',
     '    $ts = [DateTime]::Now.ToString("yyyy-MM-dd HH:mm:ss.fff")',
     '    $line = "[$ts] $Message`r`n"',
     '    [System.IO.File]::AppendAllText($logPath, $line, $utf8NoBom)',
     '  } catch {',
     '    # Logging must never abort the update',
+    '  }',
+    '}',
+    '',
+    'function Test-ExeSha256 {',
+    '  param([string]$FilePath)',
+    '  if ([string]::IsNullOrWhiteSpace($expectedSha256)) { return $true }',
+    '  try {',
+    '    $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $FilePath -ErrorAction Stop).Hash.ToLowerInvariant()',
+    '    if ($actual -ne $expectedSha256) {',
+    '      Write-UpdateLog "FATAL: SHA-256 mismatch for $FilePath (expected $expectedSha256, got $actual)"',
+    '      return $false',
+    '    }',
+    '    return $true',
+    '  } catch {',
+    '    Write-UpdateLog "FATAL: SHA-256 check threw for ${FilePath}: $($_.Exception.Message)"',
+    '    return $false',
     '  }',
     '}',
     '',
@@ -760,33 +838,17 @@ export function buildPortableUpdatePowerShellScript(
     '    Write-UpdateLog "Launch attempt 2 failed: $($_.Exception.Message)"',
     '  }',
     '',
-    '  # Attempt 3: cmd.exe /d /c start "" /D "<dir>" "<exe>"',
-    '  try {',
-    '    $sysRoot = if ($env:SystemRoot) { $env:SystemRoot } else { "C:\\Windows" }',
-    '    $cmdExe = Join-Path $sysRoot "System32\\cmd.exe"',
-    '    if (-not (Test-Path -LiteralPath $cmdExe)) { $cmdExe = "cmd.exe" }',
-    '    Write-UpdateLog "Launch attempt 3 (cmd start): $ExePath (cwd: $launchDir)"',
-    `    $cmdArgs = '/d /c start "" /D "' + $launchDir + '" "' + $ExePath + '"'`,
-    '    $proc = Start-Process -FilePath $cmdExe -ArgumentList $cmdArgs -WorkingDirectory $launchDir -WindowStyle Hidden -PassThru -ErrorAction Stop',
-    '    if ($null -ne $proc) {',
-    '      Write-UpdateLog "Launch attempt 3 dispatched (cmd PID=$($proc.Id))"',
-    '      return $true',
-    '    }',
-    '  } catch {',
-    '    Write-UpdateLog "Launch attempt 3 failed: $($_.Exception.Message)"',
-    '  }',
-    '',
-    '  # Attempt 4: explorer.exe shell launch',
+    '  # Attempt 3: explorer.exe shell launch (avoids cmd.exe %VAR% expansion and drive-root quoting edge cases)',
     '  try {',
     '    $sysRoot = if ($env:SystemRoot) { $env:SystemRoot } else { "C:\\Windows" }',
     '    $explorerExe = Join-Path $sysRoot "explorer.exe"',
     '    if (-not (Test-Path -LiteralPath $explorerExe)) { $explorerExe = "explorer.exe" }',
-    '    Write-UpdateLog "Launch attempt 4 (explorer.exe): $ExePath"',
+    '    Write-UpdateLog "Launch attempt 3 (explorer.exe): $ExePath"',
     `    Start-Process -FilePath $explorerExe -ArgumentList ('"' + $ExePath + '"') -WorkingDirectory $launchDir -ErrorAction Stop`,
-    '    Write-UpdateLog "Launch attempt 4 dispatched"',
+    '    Write-UpdateLog "Launch attempt 3 dispatched"',
     '    return $true',
     '  } catch {',
-    '    Write-UpdateLog "Launch attempt 4 failed: $($_.Exception.Message)"',
+    '    Write-UpdateLog "Launch attempt 3 failed: $($_.Exception.Message)"',
     '  }',
     '',
     '  return $false',
@@ -856,30 +918,29 @@ export function buildPortableUpdatePowerShellScript(
     '}',
     'Write-UpdateLog "Electron main PID $targetPid wait complete"',
     '',
-    '# 2. Wait for remaining Electron child/renderer/GPU processes to exit so single-instance lock is 100% released',
-    '$tempNorm = Normalize-WinPath $env:TEMP',
-    '$matchInnerByPath = ($innerExeNorm -ne "" -and $innerExeNorm -ine $dstNorm -and (($tempNorm -ne "" -and $innerExeNorm.StartsWith($tempNorm, [System.StringComparison]::OrdinalIgnoreCase)) -or $innerExeNorm.ToLowerInvariant().Contains("\\temp\\")))',
-    'for ($i = 0; $i -lt 15; $i++) {',
-    '  $snap = Get-ProcessSnapshot',
-    '  $remainingChildren = @()',
-    '  foreach ($procInfo in $snap) {',
-    '    $procId = [int]$procInfo.ProcessId',
-    '    if ($procId -eq $PID) { continue }',
-    '    $isDirectChild = ([int]$procInfo.ParentProcessId -eq $targetPid)',
-    '    $exeNorm = Normalize-WinPath $procInfo.ExecutablePath',
-    '    $isSameTempExe = ($matchInnerByPath -and $exeNorm -ieq $innerExeNorm)',
-    '    if ($isDirectChild -or $isSameTempExe) {',
-    '      $remainingChildren += $procId',
+    '# 2. Wait ONLY for remaining Electron helper/renderer/GPU processes whose ExecutablePath matches $innerExeNorm.',
+    '# NEVER terminate unrelated child processes such as BeamNG.drive.x64.exe or BeamMP-Launcher.exe!',
+    'if ($innerExeNorm -ne "") {',
+    '  for ($i = 0; $i -lt 15; $i++) {',
+    '    $snap = Get-ProcessSnapshot',
+    '    $remainingChildren = @()',
+    '    foreach ($procInfo in $snap) {',
+    '      $procId = [int]$procInfo.ProcessId',
+    '      if ($procId -eq $PID -or $procId -eq $targetPid) { continue }',
+    '      $exeNorm = Normalize-WinPath $procInfo.ExecutablePath',
+    '      if ($exeNorm -and ($exeNorm -ieq $innerExeNorm)) {',
+    '        $remainingChildren += $procId',
+    '      }',
     '    }',
-    '  }',
-    '  if ($remainingChildren.Count -eq 0) { break }',
-    '  if ($i -eq 10) {',
-    '    Write-UpdateLog ("Force-stopping lingering Electron child PID(s): " + ($remainingChildren -join ", "))',
-    '    foreach ($childPid in $remainingChildren) {',
-    '      Stop-Process -Id $childPid -Force -ErrorAction SilentlyContinue',
+    '    if ($remainingChildren.Count -eq 0) { break }',
+    '    if ($i -eq 10) {',
+    '      Write-UpdateLog ("Force-stopping lingering Electron helper PID(s): " + ($remainingChildren -join ", "))',
+    '      foreach ($childPid in $remainingChildren) {',
+    '        Stop-Process -Id $childPid -Force -ErrorAction SilentlyContinue',
+    '      }',
     '    }',
+    '    Start-Sleep -Milliseconds 300',
     '  }',
-    '  Start-Sleep -Milliseconds 300',
     '}',
     '',
     '# 3. Wait for outer NSIS portable wrapper to finish cleaning %TEMP% and release file lock on $dst (max ~20s)',
@@ -919,8 +980,13 @@ export function buildPortableUpdatePowerShellScript(
     '  Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
     '  exit 1',
     '}',
+    'if (-not (Test-ExeSha256 -FilePath $src)) {',
+    '  Write-UpdateLog "FATAL: Aborting update because staged source failed SHA-256 verification."',
+    '  Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
+    '  exit 1',
+    '}',
     '$srcBytes = (Get-Item -LiteralPath $src -ErrorAction Stop).Length',
-    'Write-UpdateLog "Verified source exists ($srcBytes bytes)"',
+    'Write-UpdateLog "Verified source exists ($srcBytes bytes) and passed SHA-256 check"',
     '',
     '# 4. Try replacing the original portable .exe in-place',
     '$launchPath = $null',
@@ -966,20 +1032,24 @@ export function buildPortableUpdatePowerShellScript(
     '}',
     'Write-UpdateLog "Cleared inherited PORTABLE_EXECUTABLE_* environment variables"',
     '',
-    '# 7. Launch updated executable (keep $src intact until launch succeeds; fall back to $src if primary fails)',
+    '# 7. Re-verify SHA-256 right before launch and start updated executable',
     '$launched = $false',
     '$launchedFromSrc = $false',
     'if ($launchPath -and (Test-Path -LiteralPath $launchPath)) {',
-    '  $launched = Invoke-LaunchPortableExe -ExePath $launchPath',
-    '  if ($launched -and ($launchPath -ieq $src)) {',
-    '    $launchedFromSrc = $true',
+    '  if (Test-ExeSha256 -FilePath $launchPath) {',
+    '    $launched = Invoke-LaunchPortableExe -ExePath $launchPath',
+    '    if ($launched -and ($launchPath -ieq $src)) {',
+    '      $launchedFromSrc = $true',
+    '    }',
     '  }',
     '}',
     'if (-not $launched -and ($launchPath -ine $src) -and (Test-Path -LiteralPath $src)) {',
-    '  Write-UpdateLog "Primary launch failed for $launchPath; retrying directly from staged source: $src"',
-    '  $launched = Invoke-LaunchPortableExe -ExePath $src',
-    '  if ($launched) {',
-    '    $launchedFromSrc = $true',
+    '  if (Test-ExeSha256 -FilePath $src) {',
+    '    Write-UpdateLog "Primary launch failed for $launchPath; retrying directly from staged source: $src"',
+    '    $launched = Invoke-LaunchPortableExe -ExePath $src',
+    '    if ($launched) {',
+    '      $launchedFromSrc = $true',
+    '    }',
     '  }',
     '}',
     '',
@@ -1011,6 +1081,7 @@ export class AppUpdater extends EventEmitter {
   private activeCheckPromise: Promise<UpdateState> | null = null;
   private checksumAssetUrl: string | undefined;
   private downloadedFileSha256: string | undefined;
+  private repoGen = 0;
 
   constructor(initialConfiguredRepo = '') {
     super();
@@ -1034,6 +1105,42 @@ export class AppUpdater extends EventEmitter {
       totalBytes: 0,
       isPortable,
     };
+
+    this.pruneOldUpdateFiles();
+  }
+
+  private pruneOldUpdateFiles(): void {
+    try {
+      const updatesDir = getPrivateUpdatesDir();
+      if (!fs.existsSync(updatesDir)) return;
+      const now = Date.now();
+      const maxAgeMs = 24 * 60 * 60 * 1000;
+      const entries = fs.readdirSync(updatesDir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isFile()) continue;
+        const fullPath = path.join(updatesDir, entry.name);
+        const lower = entry.name.toLowerCase();
+        try {
+          const st = fs.statSync(fullPath);
+          if (lower === 'portable-update.log') {
+            if (st.size > MAX_PORTABLE_LOG_BYTES) {
+              fs.truncateSync(fullPath, 0);
+            }
+            continue;
+          }
+          if (
+            (lower.endsWith('.tmp') || lower.endsWith('.ps1') || lower.endsWith('.exe')) &&
+            now - st.mtimeMs > maxAgeMs
+          ) {
+            fs.unlinkSync(fullPath);
+          }
+        } catch {
+          // Ignore individual file errors during startup hygiene
+        }
+      }
+    } catch {
+      // Non-fatal startup hygiene
+    }
   }
 
   public getState(): UpdateState {
@@ -1054,9 +1161,19 @@ export class AppUpdater extends EventEmitter {
   }
 
   public setRepo(input: string): SetUpdateRepoResult {
+    if (this.isDownloading || this.isInstalling) {
+      return {
+        ok: false,
+        repo: this.state.repo,
+        error:
+          'Não é possível alterar o repositório de atualizações enquanto uma atualização está a transferir ou a instalar.',
+      };
+    }
+
     const trimmed = String(input ?? '').trim();
 
     if (!trimmed) {
+      this.repoGen += 1;
       this.configuredRepo = '';
       this.checksumAssetUrl = undefined;
       this.downloadedFileSha256 = undefined;
@@ -1089,6 +1206,7 @@ export class AppUpdater extends EventEmitter {
       };
     }
 
+    this.repoGen += 1;
     this.configuredRepo = normalized;
     this.checksumAssetUrl = undefined;
     this.downloadedFileSha256 = undefined;
@@ -1273,11 +1391,26 @@ export class AppUpdater extends EventEmitter {
       return { ok: false, error: 'Nenhuma atualização disponível para transferir.' };
     }
 
+    // Snapshot checksum URL & repo generation so concurrent state mutations cannot bypass SHA-256 verification
+    const checksumUrl = this.checksumAssetUrl;
+    const startRepoGen = this.repoGen;
+    const targetRepo = this.state.repo;
+    const isOfficialRepo =
+      Boolean(this.defaultRepo) &&
+      targetRepo.toLowerCase() === this.defaultRepo.toLowerCase();
+
+    if (isOfficialRepo && !checksumUrl) {
+      const errMsg =
+        'A release oficial não inclui o manifesto SHA256SUMS.txt — atualização bloqueada por segurança.';
+      this.updateState({ status: 'error', error: errMsg });
+      return { ok: false, error: errMsg };
+    }
+
     this.isDownloading = true;
     const updatesDir = getPrivateUpdatesDir();
     const safeAssetName = sanitizeUpdateAssetName(assetName);
     const finalPath = path.join(updatesDir, safeAssetName);
-    const tmpPath = `${finalPath}.tmp`;
+    const tmpPath = `${finalPath}.${process.pid}.${Date.now()}.tmp`;
 
     try {
       fs.mkdirSync(updatesDir, { recursive: true });
@@ -1316,6 +1449,10 @@ export class AppUpdater extends EventEmitter {
         }
       );
 
+      if (this.repoGen !== startRepoGen) {
+        throw new Error('O repositório de atualizações mudou durante a transferência.');
+      }
+
       if (downloadedBytes < MIN_VALID_EXE_BYTES) {
         throw new Error('O ficheiro de atualização transferido parece incompleto ou corrompido.');
       }
@@ -1327,8 +1464,8 @@ export class AppUpdater extends EventEmitter {
 
       const actualSha256 = await computeFileSha256(tmpPath);
 
-      if (this.checksumAssetUrl) {
-        const manifestText = await fetchText(this.checksumAssetUrl, 'text/plain');
+      if (checksumUrl) {
+        const manifestText = await fetchText(checksumUrl, 'text/plain');
         const checksums = parseSha256Sums(manifestText);
         const expectedSha256 =
           checksums.get(path.basename(assetName).toLowerCase()) ||
@@ -1344,6 +1481,10 @@ export class AppUpdater extends EventEmitter {
             `Falha na verificação de integridade SHA-256 da atualização! O ficheiro pode estar corrompido ou adulterado (esperado ${expectedSha256.slice(0, 12)}..., obtido ${actualSha256.slice(0, 12)}...).`
           );
         }
+      }
+
+      if (this.repoGen !== startRepoGen) {
+        throw new Error('O repositório de atualizações mudou durante a transferência.');
       }
 
       safeUnlink(finalPath);
@@ -1435,6 +1576,7 @@ export class AppUpdater extends EventEmitter {
           {
             parentPid: process.ppid,
             logFilePath,
+            expectedSha256: this.downloadedFileSha256,
           }
         );
 
@@ -1453,23 +1595,11 @@ export class AppUpdater extends EventEmitter {
         ];
 
         const psExe = resolvePowerShellExe();
-        try {
-          await spawnDetachedAndVerify(psExe, psArgs, {
-            cwd: updatesDir,
-            env: cleanEnv,
-            windowsHide: true,
-          });
-        } catch (primaryErr) {
-          if (psExe !== 'powershell.exe') {
-            await spawnDetachedAndVerify('powershell.exe', psArgs, {
-              cwd: updatesDir,
-              env: cleanEnv,
-              windowsHide: true,
-            });
-          } else {
-            throw primaryErr;
-          }
-        }
+        await spawnDetachedAndVerify(psExe, psArgs, {
+          cwd: updatesDir,
+          env: cleanEnv,
+          windowsHide: true,
+        });
       } else {
         const installerCwd = fs.existsSync(updatesDir) ? updatesDir : path.dirname(filePath);
         await spawnDetachedAndVerify(filePath, [], {

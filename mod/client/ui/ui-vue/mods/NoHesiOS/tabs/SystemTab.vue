@@ -225,6 +225,7 @@
             <span v-if="duelState.active" class="nh-duel-timer nh-num">
               {{ formatDuelTimer(duelState.remainingSec) }}
             </span>
+            <span v-else-if="!nohesi.isMultiplayer" class="nh-duel-solo-tag">Apenas Multiplayer</span>
             <span v-else class="nh-duel-idle">Pronto</span>
           </div>
 
@@ -244,17 +245,32 @@
           </div>
 
           <div v-else class="nh-duel-idle-row">
-            <span v-if="duelState.winnerName" class="nh-duel-last nh-num">
+            <span v-if="!nohesi.isMultiplayer" class="nh-duel-last">
+              Apenas Multiplayer — entra numa sala BeamMP para lançar duelos cronometrados.
+            </span>
+            <span v-else-if="duelState.winnerName" class="nh-duel-last nh-num">
               Último vencedor: <strong>{{ duelState.winnerName }}</strong> ({{ formatNumber(duelState.winnerScore) }} pts)
             </span>
             <span v-else class="nh-duel-last">
               Lança um duelo cronometrado de pontos com todos na sala.
             </span>
             <div class="nh-duel-actions">
-              <button type="button" class="nh-primary-btn nh-duel-btn" @click="startDuel(2)">
+              <button
+                type="button"
+                class="nh-primary-btn nh-duel-btn"
+                :disabled="!nohesi.isMultiplayer"
+                :title="!nohesi.isMultiplayer ? 'Apenas Multiplayer' : 'Iniciar duelo de 2 minutos'"
+                @click="startDuel(2)"
+              >
                 Iniciar 2 min
               </button>
-              <button type="button" class="nh-secondary-btn nh-duel-btn" @click="startDuel(5)">
+              <button
+                type="button"
+                class="nh-secondary-btn nh-duel-btn"
+                :disabled="!nohesi.isMultiplayer"
+                :title="!nohesi.isMultiplayer ? 'Apenas Multiplayer' : 'Iniciar duelo de 5 minutos'"
+                @click="startDuel(5)"
+              >
                 Iniciar 5 min
               </button>
             </div>
@@ -290,7 +306,7 @@
               <tr
                 v-for="(row, idx) in topLeaderboard"
                 :key="`${row.name || idx}-${idx}`"
-                :class="{ 'is-top': idx === 0, 'is-local': !!row.isLocal }"
+                :class="{ 'is-top': idx === 0, 'is-local': isLocalLeaderboardRow(row) }"
               >
                 <td class="col-rank nh-num">{{ idx + 1 }}</td>
                 <td class="col-name">{{ row.name || row.playerName || "Piloto" }}</td>
@@ -475,6 +491,28 @@ const vramStatusClass = computed(() => {
 
 const topLeaderboard = computed(() => toLuaArray(props.nohesi.leaderboard).slice(0, 5))
 
+const localPlayerName = computed(() => {
+  const direct = String(props.nohesi?.playerName || props.nohesi?.localPlayerName || "").trim()
+  if (direct) return direct
+  const players = toLuaArray(props.nohesi?.onlinePlayers)
+  const me = players.find(p => p && p.isLocal && (p.name || p.playerName))
+  return me ? String(me.name || me.playerName).trim() : ""
+})
+
+function isLocalLeaderboardRow(row) {
+  if (!row || typeof row !== "object") return false
+  if (row.isLocal) return true
+  const rowName = String(row.name || row.playerName || "").trim()
+  const localName = localPlayerName.value
+  if (rowName && localName && rowName.toLowerCase() === localName.toLowerCase()) {
+    return true
+  }
+  if (!props.nohesi?.isMultiplayer && topLeaderboard.value.length === 1) {
+    return true
+  }
+  return false
+}
+
 const duelState = computed(() => {
   const d = props.nohesi?.duel || {}
   return {
@@ -625,16 +663,19 @@ async function loadMirrorState() {
 
 async function toggleMirror() {
   const prev = mirror.value.enabled
-  mirror.value.enabled = !prev
+  const next = !prev
+  mirror.value.enabled = next
   try {
-    const res = await nohesiMirror.setEnabled(mirror.value.enabled)
-    if (res === false || res?.ok === false) {
+    const res = await nohesiMirror.setEnabled(next)
+    if (res == null || res?.ok === false) {
       mirror.value.enabled = prev
-      emit("toast", { text: "Não foi possível alternar o retrovisor 3D.", kind: "error" })
+      emit("toast", { text: res?.error || "Não foi possível alternar o retrovisor 3D.", kind: "error" })
       return
     }
+    const applied = Boolean(res?.enabled ?? (typeof res === "boolean" ? res : next))
+    mirror.value.enabled = applied
     emit("toast", {
-      text: mirror.value.enabled ? "Retrovisor Virtual 3D ativado." : "Retrovisor Virtual 3D desligado.",
+      text: applied ? "Retrovisor Virtual 3D ativado." : "Retrovisor Virtual 3D desligado.",
       kind: "info",
     })
   } catch (err) {
@@ -696,6 +737,10 @@ async function setMirrorPosition(posId, label) {
 
 // Duel Actions
 async function startDuel(minutes) {
+  if (!props.nohesi?.isMultiplayer) {
+    emit("toast", { text: "Apenas Multiplayer: entra numa sala BeamMP para iniciar duelos.", kind: "warn" })
+    return
+  }
   try {
     const res = await nohesiMain.startDuel(minutes)
     if (res === false || res?.ok === false) {
@@ -1031,9 +1076,14 @@ onMounted(() => {
   transition: color 0.1s ease, border-color 0.1s ease;
 }
 
-.nh-primary-btn:hover {
+.nh-primary-btn:hover:not(:disabled) {
   background: #e2e8f0;
   border-color: #e2e8f0;
+}
+
+.nh-primary-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
 }
 
 .nh-secondary-btn {
@@ -1048,9 +1098,14 @@ onMounted(() => {
   transition: border-color 0.1s ease, color 0.1s ease;
 }
 
-.nh-secondary-btn:hover {
+.nh-secondary-btn:hover:not(:disabled) {
   border-color: rgba(255, 255, 255, 0.34);
   background: #1b222d;
+}
+
+.nh-secondary-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
 }
 
 .nh-danger-btn {
@@ -1119,6 +1174,19 @@ onMounted(() => {
   font-size: 11px;
   font-weight: 700;
   color: #64748b;
+}
+
+.nh-duel-solo-tag {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #94a3b8;
+  white-space: nowrap;
 }
 
 .nh-duel-live-row,
@@ -1220,7 +1288,11 @@ onMounted(() => {
 .nh-lb-table tr.is-local td {
   color: #ffffff;
   font-weight: 600;
-  background: rgba(255, 255, 255, 0.03);
+  background: rgba(255, 255, 255, 0.055);
+}
+
+.nh-lb-table tr.is-local td:first-child {
+  border-left: 2px solid #e11d48;
 }
 
 .nh-lb-table .col-name {

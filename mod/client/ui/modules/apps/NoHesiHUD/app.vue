@@ -155,7 +155,12 @@
         </div>
       </div>
 
-      <div v-else-if="ui.drawer === 'menu'" key="menu" class="nhp-drawer">
+      <div
+        v-else-if="ui.drawer === 'menu'"
+        key="menu"
+        class="nhp-drawer nhp-drawer-menu"
+        :class="{ 'has-spawn-menu': ui.spawnMenuOpen }"
+      >
         <div class="nhp-menu-grid">
           <div class="nhp-menu-row">
             <span class="nhp-row-tag">PRESET</span>
@@ -364,6 +369,12 @@ function playSfx(kind) {
     } else if (kind === "close_call" || kind === "thread_needle") {
       scheduleTone(ctx, "sine", 988, 988, t0, 0.065, 0.68)
       scheduleTone(ctx, "sine", 1480, 1480, t0 + 0.038, 0.075, 0.72)
+    } else if (kind === "wrong_way") {
+      scheduleTone(ctx, "triangle", 740, 1110, t0, 0.065, 0.68)
+      scheduleTone(ctx, "sine", 1480, 1660, t0 + 0.045, 0.08, 0.72)
+    } else if (kind === "speed_demon") {
+      scheduleTone(ctx, "sawtooth", 523, 1046, t0, 0.08, 0.42, 1800)
+      scheduleTone(ctx, "sine", 1318, 1568, t0 + 0.05, 0.09, 0.68)
     } else if (kind === "speed_trap" || kind === "tandem") {
       scheduleTone(ctx, "triangle", 1046, 1046, t0, 0.048, 0.62)
       scheduleTone(ctx, "triangle", 1318, 1318, t0 + 0.062, 0.058, 0.68)
@@ -411,6 +422,7 @@ let displayedBestScore = 0
 let lastRenderedBest = -1
 
 let lastMultiplier = 1.0
+let hasInitializedMult = false
 
 let comboRatio = 0
 let comboTarget = 0
@@ -434,6 +446,7 @@ let toastSpringActive = false
 
 const state = reactive({
   active: true,
+  simPaused: false,
   multiplier: 1.0,
   speedKmh: 0,
   minScoreSpeedKmh: 80,
@@ -845,8 +858,10 @@ function onNoHesiUpdate(data) {
   if (!data || typeof data !== "object") return
 
   const isActive = data.active !== false
+  const isSimPaused = !!data.simPaused
   state.active = isActive
-  isHudPaused = !isActive
+  state.simPaused = isSimPaused
+  isHudPaused = !isActive || isSimPaused
 
   // Score rolling target + instant snap on reset/crash + GPU micro-punch on gain
   const nextScore = Math.max(0, Math.floor(Number(data.score) || 0))
@@ -885,7 +900,7 @@ function onNoHesiUpdate(data) {
   // Multiplier badge + GPU spring punch whenever multiplier climbs + tier_up SFX at x5.0 / x10.0
   const nextMult = Number.isFinite(Number(data.multiplier)) ? Number(data.multiplier) : 1.0
   let playedTierUp = false
-  if (nextMult > lastMultiplier + 0.04) {
+  if (hasInitializedMult && nextMult > lastMultiplier + 0.04) {
     multScale = Math.max(multScale, 1.16)
     multScaleVel = Math.max(multScaleVel, 0.35)
     multSpringActive = true
@@ -894,6 +909,7 @@ function onNoHesiUpdate(data) {
       playedTierUp = true
     }
   }
+  hasInitializedMult = true
   lastMultiplier = nextMult
   state.multiplier = nextMult
 
@@ -1013,7 +1029,16 @@ function onNoHesiUpdate(data) {
       const evKind = String(data.lastEvent.kind || "")
       if (evKind === "crash") {
         playSfx("crash")
-      } else if (!playedTierUp && (evKind === "near_miss" || evKind === "close_call" || evKind === "thread_needle" || evKind === "speed_trap" || evKind === "tandem")) {
+      } else if (
+        !playedTierUp &&
+        (evKind === "near_miss" ||
+          evKind === "close_call" ||
+          evKind === "thread_needle" ||
+          evKind === "wrong_way" ||
+          evKind === "speed_demon" ||
+          evKind === "speed_trap" ||
+          evKind === "tandem")
+      ) {
         playSfx(evKind)
       }
     }
@@ -1033,6 +1058,7 @@ onMounted(() => {
 onUnmounted(() => {
   events.off("NoHesiUpdate", onNoHesiUpdate)
   window.removeEventListener("click", onOutsideClick)
+  hasInitializedMult = false
   if (rafId) {
     cancelAnimationFrame(rafId)
     rafId = 0
@@ -1597,17 +1623,39 @@ onUnmounted(() => {
 
 /* Carbon Minimalista Drawers (GPU-composited entrance/exit) */
 .nhp-drawer {
+  position: relative;
   width: 100%;
   max-width: 480px;
   box-sizing: border-box;
-  margin-top: 38px;
-  padding: 9px 12px;
+  margin-top: 32px;
+  padding: 7px 10px;
   border-radius: 8px;
   pointer-events: auto;
   background: rgba(9, 11, 14, 0.94);
   border: 1px solid rgba(255, 255, 255, 0.12);
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 128px;
+  overflow-y: auto;
+  overflow-x: hidden;
   will-change: transform, opacity;
+}
+
+.nhp-drawer.has-spawn-menu {
+  overflow: visible;
+}
+
+.nhp-drawer::-webkit-scrollbar {
+  width: 4px;
+}
+
+.nhp-drawer::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.nhp-drawer::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
 }
 
 .nhp-drawer-tr-enter-active {
@@ -1699,7 +1747,7 @@ onUnmounted(() => {
 .nhp-menu-grid {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .nhp-menu-row {
@@ -1846,8 +1894,9 @@ onUnmounted(() => {
   position: absolute;
   left: 0;
   right: 0;
-  top: calc(100% + 4px);
-  max-height: 150px;
+  bottom: calc(100% + 4px);
+  top: auto;
+  max-height: 118px;
   overflow-y: auto;
   padding: 3px;
   border-radius: 5px;
@@ -1857,6 +1906,19 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 2px;
   z-index: 90;
+}
+
+.nhp-spawn-menu::-webkit-scrollbar {
+  width: 4px;
+}
+
+.nhp-spawn-menu::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.nhp-spawn-menu::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
 }
 
 .nhp-spawn-opt {

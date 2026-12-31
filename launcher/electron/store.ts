@@ -104,6 +104,8 @@ const VALID_PRESET_IDS: ReadonlySet<GameplayPresetId | 'custom'> = new Set([
 
 const AUTHKEY_ENC_PREFIX = 'enc:';
 const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F]/g;
+const VALID_LEVEL_INFO_PATH_RE = /^\/levels\/[A-Za-z0-9_-]+\/info\.json$/;
+const VALID_MAP_ID_RE = /^[A-Za-z0-9_-]+$/;
 
 function getElectronModule(): typeof import('electron') | null {
   try {
@@ -308,27 +310,80 @@ function encryptAuthKeyForDisk(plaintext: string): string {
       const encrypted = electron.safeStorage.encryptString(key);
       return `${AUTHKEY_ENC_PREFIX}${encrypted.toString('base64')}`;
     }
-  } catch {
-    // Fall back to plaintext when Electron safeStorage is unavailable
+    if (electron) {
+      console.warn(
+        '[store] Electron safeStorage encryption is unavailable; AuthKey will be saved without OS keystore encryption.'
+      );
+    }
+  } catch (err) {
+    console.warn(
+      '[store] safeStorage.encryptString failed; falling back:',
+      err instanceof Error ? err.message : String(err)
+    );
   }
   return key;
 }
 
-function decryptAuthKeyFromDisk(stored: unknown): string {
-  if (typeof stored !== 'string' || !stored) return '';
+function decryptAuthKeyFromDisk(stored: unknown): {
+  value: string;
+  failedEncrypted: string | null;
+} {
+  if (typeof stored !== 'string' || !stored) {
+    return { value: '', failedEncrypted: null };
+  }
   if (stored.startsWith(AUTHKEY_ENC_PREFIX)) {
     try {
       const electron = getElectronModule();
       if (electron?.safeStorage?.isEncryptionAvailable?.()) {
         const buf = Buffer.from(stored.slice(AUTHKEY_ENC_PREFIX.length), 'base64');
-        return electron.safeStorage.decryptString(buf);
+        return {
+          value: electron.safeStorage.decryptString(buf),
+          failedEncrypted: null,
+        };
       }
-    } catch {
-      return '';
+      console.warn(
+        '[store] safeStorage encryption unavailable while loading encrypted AuthKey; preserving encrypted value on disk.'
+      );
+    } catch (err) {
+      console.warn(
+        '[store] Failed to decrypt stored AuthKey (transient OS keystore error); preserving raw encrypted key:',
+        err instanceof Error ? err.message : String(err)
+      );
     }
-    return '';
+    return { value: '', failedEncrypted: stored };
   }
-  return stored;
+  return { value: stored, failedEncrypted: null };
+}
+
+function sanitizeRecentServers(raw: unknown): RecentServer[] {
+  if (!Array.isArray(raw)) return [];
+  const out: RecentServer[] = [];
+  for (const s of raw) {
+    if (!s || typeof s !== 'object') continue;
+    const item = s as Partial<RecentServer>;
+    if (typeof item.address !== 'string') continue;
+    const address = item.address.replace(CONTROL_CHARS_RE, '').trim().slice(0, 128);
+    if (!address) continue;
+    const rawName = typeof item.name === 'string' ? item.name : address;
+    const name = rawName.replace(CONTROL_CHARS_RE, '').trim().slice(0, 80) || address;
+    const lastUsedAtRaw = Number(item.lastUsedAt);
+    const lastUsedAt = Number.isFinite(lastUsedAtRaw) && lastUsedAtRaw > 0 ? lastUsedAtRaw : Date.now();
+    const rawId =
+      typeof item.id === 'string' && item.id.trim()
+        ? item.id
+        : `${address}-${lastUsedAt}`;
+    const id = rawId.replace(CONTROL_CHARS_RE, '').trim().slice(0, 128) || `${address}-${lastUsedAt}`;
+
+    out.push({
+      id,
+      name,
+      address,
+      lastUsedAt,
+      favorite: Boolean(item.favorite),
+    });
+    if (out.length >= 25) break;
+  }
+  return out;
 }
 
 export function normalizeLocalPerformance(
@@ -426,21 +481,30 @@ export function createDefaultConfig(): PersistedAppConfig {
 }
 
 export function resolveMapPathFromSettings(settings: NoHesiSettings, fallbackMap?: string): string {
+  const safeFallback =
+    typeof fallbackMap === 'string' && VALID_LEVEL_INFO_PATH_RE.test(fallbackMap.trim())
+      ? fallbackMap.trim()
+      : '/levels/west_coast_usa/info.json';
+
   if (settings.mapId === 'custom') {
     const custom = (settings.customMapPath || '').trim();
-    if (custom) {
+    if (custom && VALID_LEVEL_INFO_PATH_RE.test(custom)) {
       return custom;
     }
-    return fallbackMap || '/levels/west_coast_usa/info.json';
+    return safeFallback;
   }
+
   const cleanId = (settings.mapId || 'west_coast_usa').trim();
   if (!cleanId) {
-    return fallbackMap || '/levels/west_coast_usa/info.json';
+    return safeFallback;
   }
-  if (cleanId.startsWith('/levels/')) {
+  if (VALID_LEVEL_INFO_PATH_RE.test(cleanId)) {
     return cleanId;
   }
-  return `/levels/${cleanId}/info.json`;
+  if (VALID_MAP_ID_RE.test(cleanId)) {
+    return `/levels/${cleanId}/info.json`;
+  }
+  return safeFallback;
 }
 
 function getConfigFilePath(): string {
@@ -515,17 +579,7 @@ function mergeConfig(raw: Partial<PersistedAppConfig> | null | undefined): Persi
     beammpServerExe: sanitizeLocalPath((rawPaths as Partial<AppPaths>).beammpServerExe),
   };
 
-  const recentServers: RecentServer[] = Array.isArray(raw.recentServers)
-    ? raw.recentServers
-        .filter((s): s is RecentServer => Boolean(s && typeof s.address === 'string'))
-        .map((s) => ({
-          id: String(s.id || `${s.address}-${s.lastUsedAt || Date.now()}`),
-          name: String(s.name || s.address),
-          address: String(s.address).trim(),
-          lastUsedAt: Number(s.lastUsedAt || Date.now()),
-          favorite: Boolean(s.favorite),
-        }))
-    : [];
+  const recentServers = sanitizeRecentServers(raw.recentServers);
 
   return {
     paths: mergedPaths,
@@ -543,6 +597,7 @@ function mergeConfig(raw: Partial<PersistedAppConfig> | null | undefined): Persi
 export class ConfigStore {
   private filePath: string;
   private cache: PersistedAppConfig | null = null;
+  private preservedEncryptedAuthKey: string | null = null;
 
   constructor(customFilePath?: string) {
     this.filePath = customFilePath || getConfigFilePath();
@@ -562,9 +617,11 @@ export class ConfigStore {
             ? parsed.serverConfig.authKey
             : '';
         if (parsed?.serverConfig && rawStoredAuthKey) {
+          const dec = decryptAuthKeyFromDisk(rawStoredAuthKey);
+          this.preservedEncryptedAuthKey = dec.failedEncrypted;
           parsed.serverConfig = {
             ...parsed.serverConfig,
-            authKey: decryptAuthKeyFromDisk(rawStoredAuthKey),
+            authKey: dec.value,
           };
         }
         this.cache = mergeConfig(parsed);
@@ -596,31 +653,56 @@ export class ConfigStore {
   }
 
   private writeConfigToDisk(normalized: PersistedAppConfig): void {
+    const authKeyForDisk =
+      !normalized.serverConfig.authKey && this.preservedEncryptedAuthKey
+        ? this.preservedEncryptedAuthKey
+        : encryptAuthKeyForDisk(normalized.serverConfig.authKey);
+
     const diskPayload: PersistedAppConfig = {
       ...normalized,
       serverConfig: {
         ...normalized.serverConfig,
-        authKey: encryptAuthKeyForDisk(normalized.serverConfig.authKey),
+        authKey: authKeyForDisk,
       },
     };
     const serialized = JSON.stringify(diskPayload, null, 2) + '\n';
+    const dir = path.dirname(this.filePath);
+    const tmpPath = `${this.filePath}.${process.pid}.${Date.now()}.${Math.random()
+      .toString(16)
+      .slice(2, 8)}.tmp`;
+
     try {
-      const dir = path.dirname(this.filePath);
       fs.mkdirSync(dir, { recursive: true });
-      const tmpPath = `${this.filePath}.tmp`;
       fs.writeFileSync(tmpPath, serialized, 'utf-8');
       fs.renameSync(tmpPath, this.filePath);
-    } catch {
+    } catch (renameErr) {
       try {
-        fs.writeFileSync(this.filePath, serialized, 'utf-8');
+        if (fs.existsSync(tmpPath)) {
+          fs.unlinkSync(tmpPath);
+        }
       } catch {
-        // Ignore write error in restricted environments; in-memory cache remains updated
+        // ignore temp cleanup failure
+      }
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(this.filePath, serialized, 'utf-8');
+      } catch (directErr) {
+        console.error(
+          '[store] Failed to persist config file:',
+          directErr instanceof Error ? directErr.message : String(directErr),
+          '(rename error:',
+          renameErr instanceof Error ? renameErr.message : String(renameErr),
+          ')'
+        );
       }
     }
   }
 
   public save(config: PersistedAppConfig): PersistedAppConfig {
     const normalized = mergeConfig(config);
+    if (normalized.serverConfig.authKey) {
+      this.preservedEncryptedAuthKey = null;
+    }
     this.cache = normalized;
     this.writeConfigToDisk(normalized);
     return normalized;
@@ -685,7 +767,7 @@ export class ConfigStore {
     const current = this.get();
     return this.save({
       ...current,
-      recentServers: servers.slice(0, 25),
+      recentServers: sanitizeRecentServers(servers),
     });
   }
 
