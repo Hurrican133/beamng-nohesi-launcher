@@ -482,7 +482,7 @@ function clearScoreRetryTimers() {
   scoreRetryTimers = []
 }
 
-function applyContainerPercentLayout(el, layout) {
+function applyContainerPercentLayout(el, layout, anchorTop = false) {
   if (!el || !el.style) return
   el.style.position = "absolute"
   el.style.left = `${layout.x}%`
@@ -492,8 +492,14 @@ function applyContainerPercentLayout(el, layout) {
   el.style.margin = "0"
   el.style.overflow = "visible"
   el.style.zIndex = "25"
-  el.style.transformOrigin = "center center"
-  el.style.transform = `translate3d(-50%, -50%, 0) scale(${layout.scale})`
+  if (anchorTop) {
+    el.style.height = "auto"
+    el.style.transformOrigin = "top center"
+    el.style.transform = `translate3d(-50%, 0, 0) scale(${layout.scale})`
+  } else {
+    el.style.transformOrigin = "center center"
+    el.style.transform = `translate3d(-50%, -50%, 0) scale(${layout.scale})`
+  }
 }
 
 function applyScoreOuterLayout(layout) {
@@ -502,7 +508,7 @@ function applyScoreOuterLayout(layout) {
   const l = layout || hudLayout.value
   const host = findAppHost(root, true)
   if (!host || !host.style) {
-    root.style.transformOrigin = "center center"
+    root.style.transformOrigin = "top center"
     root.style.transform = `scale(${l.scale})`
     return
   }
@@ -511,7 +517,7 @@ function applyScoreOuterLayout(layout) {
     if (node.style) node.style.overflow = "visible"
     node = node.parentElement
   }
-  applyContainerPercentLayout(host, l)
+  applyContainerPercentLayout(host, l, true)
   lastAppliedScoreSig = `${l.x}|${l.y}|${l.scale}`
 }
 

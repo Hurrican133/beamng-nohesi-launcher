@@ -87,11 +87,11 @@ local BSM_DANGER_DIST = 4.5
 
 -- Normalized screen percentage bounds (0..100% viewport) + 50%..200% scale:
 -- Left wing mirror strictly limited to left half (2..48%), Right wing to right half (52..98%), Center full screen (2..98%).
-local LAYOUT_VERSION = 3
+local LAYOUT_VERSION = 4
 local LAYOUT_BOUNDS = {
-  left   = { minX = 2,  maxX = 48, minY = 2, maxY = 96, minScale = 0.50, maxScale = 2.00, defX = 10, defY = 8  },
-  center = { minX = 2,  maxX = 98, minY = 2, maxY = 96, minScale = 0.50, maxScale = 2.00, defX = 50, defY = 8  },
-  right  = { minX = 52, maxX = 98, minY = 2, maxY = 96, minScale = 0.50, maxScale = 2.00, defX = 90, defY = 8  },
+  left   = { minX = 2,  maxX = 48, minY = 2, maxY = 96, minScale = 0.50, maxScale = 2.00, defX = 6,  defY = 2  },
+  center = { minX = 2,  maxX = 98, minY = 2, maxY = 96, minScale = 0.50, maxScale = 2.00, defX = 50, defY = 2  },
+  right  = { minX = 52, maxX = 98, minY = 2, maxY = 96, minScale = 0.50, maxScale = 2.00, defX = 94, defY = 2  },
 }
 
 local DEFAULT_CFG = {
@@ -103,9 +103,9 @@ local DEFAULT_CFG = {
   fov = 80,
   position = "top_center",
   layout = {
-    left = { x = 10, y = 8, scale = 1.0 },
-    center = { x = 50, y = 8, scale = 1.0 },
-    right = { x = 90, y = 8, scale = 1.0 },
+    left = { x = 6, y = 2, scale = 1.0 },
+    center = { x = 50, y = 2, scale = 1.0 },
+    right = { x = 94, y = 2, scale = 1.0 },
   },
 }
 
@@ -118,9 +118,9 @@ local cfg = {
   fov = DEFAULT_CFG.fov,
   position = DEFAULT_CFG.position,
   layout = {
-    left = { x = 10, y = 8, scale = 1.0 },
-    center = { x = 50, y = 8, scale = 1.0 },
-    right = { x = 90, y = 8, scale = 1.0 },
+    left = { x = 6, y = 2, scale = 1.0 },
+    center = { x = 50, y = 2, scale = 1.0 },
+    right = { x = 94, y = 2, scale = 1.0 },
   },
 }
 
@@ -888,7 +888,7 @@ local function drawMirrorOverlays(includeSides)
   local rightY = vpY + math.max(50, math.ceil(44 * cefScale) + 6)
 
   local layout = cfg.layout or makeDefaultLayout()
-  local centerLayout = layout.center or { x = 50, y = 8, scale = 1.0 }
+  local centerLayout = layout.center or { x = 50, y = 2, scale = 1.0 }
   local edgePad = 10
 
   -- Center Mirror: free full-screen positioning (2..98% X, 2..96% Y) + 50%..200% scale
@@ -903,9 +903,9 @@ local function drawMirrorOverlays(includeSides)
   local cMaxX = math.max(cMinX, vpX + vpW - centerWinW - edgePad)
   local cMinY = vpY + edgePad
   local cMaxY = math.max(cMinY, vpY + vpH - centerWinH - edgePad)
-  local cTx = clamp(((tonumber(centerLayout.x) or 50) - 2.0) / 96.0, 0.0, 1.0)
-  local cTy = clamp(((tonumber(centerLayout.y) or 8) - 2.0) / 94.0, 0.0, 1.0)
-  local centerX = math.floor(cMinX + cTx * (cMaxX - cMinX) + 0.5)
+  local cRawX = vpX + math.floor((vpW * ((tonumber(centerLayout.x) or 50) / 100.0)) - (centerWinW * 0.5) + 0.5)
+  local cTy = clamp(((tonumber(centerLayout.y) or 2) - 2.0) / 94.0, 0.0, 1.0)
+  local centerX = clamp(cRawX, cMinX, cMaxX)
   local centerY = math.floor(cMinY + cTy * (cMaxY - cMinY) + 0.5)
 
   drawMirrorWindow(im, utils, flags, views.center, centerX, centerY, dispW, dispH, pad, nil, nil)
@@ -919,7 +919,7 @@ local function drawMirrorOverlays(includeSides)
     local baseSideH = math.min(120, math.floor(104 * scale * sizeMult + 0.5))
     local halfW = math.floor(vpW * 0.5)
 
-    local leftLayout = layout.left or { x = 10, y = 8, scale = 1.0 }
+    local leftLayout = layout.left or { x = 6, y = 2, scale = 1.0 }
     local leftH = math.max(36, math.floor(baseSideH * (tonumber(leftLayout.scale) or 1.0) + 0.5))
     local leftW = math.floor(leftH * 2.0 + 0.5)
     local leftWinW = leftW + pad * 2
@@ -928,13 +928,13 @@ local function drawMirrorOverlays(includeSides)
     local leftMaxX = math.max(leftMinX, vpX + halfW - leftWinW - 4)
     local leftMinY = vpY + edgePad
     local leftMaxY = math.max(leftMinY, vpY + vpH - leftWinH - edgePad)
-    local lTx = clamp(((tonumber(leftLayout.x) or 10) - 2.0) / 46.0, 0.0, 1.0)
-    local lTy = clamp(((tonumber(leftLayout.y) or 8) - 2.0) / 94.0, 0.0, 1.0)
-    local leftX = math.floor(leftMinX + lTx * (leftMaxX - leftMinX) + 0.5)
+    local lRawX = vpX + math.floor((vpW * ((tonumber(leftLayout.x) or 6) / 100.0)) - (leftWinW * 0.5) + 0.5)
+    local lTy = clamp(((tonumber(leftLayout.y) or 2) - 2.0) / 94.0, 0.0, 1.0)
+    local leftX = clamp(lRawX, leftMinX, leftMaxX)
     local leftY = math.floor(leftMinY + lTy * (leftMaxY - leftMinY) + 0.5)
     drawMirrorWindow(im, utils, flags, views.left, leftX, leftY, leftW, leftH, pad, "left", leftDist)
 
-    local rightLayout = layout.right or { x = 90, y = 8, scale = 1.0 }
+    local rightLayout = layout.right or { x = 94, y = 2, scale = 1.0 }
     local rightH = math.max(36, math.floor(baseSideH * (tonumber(rightLayout.scale) or 1.0) + 0.5))
     local rightW = math.floor(rightH * 2.0 + 0.5)
     local rightWinW = rightW + pad * 2
@@ -943,9 +943,9 @@ local function drawMirrorOverlays(includeSides)
     local rightMaxX = math.max(rightMinX, vpX + vpW - rightWinW - edgePad)
     local rightMinY = vpY + edgePad
     local rightMaxY = math.max(rightMinY, vpY + vpH - rightWinH - edgePad)
-    local rTx = clamp(((tonumber(rightLayout.x) or 90) - 52.0) / 46.0, 0.0, 1.0)
-    local rTy = clamp(((tonumber(rightLayout.y) or 8) - 2.0) / 94.0, 0.0, 1.0)
-    local rightX = math.floor(rightMinX + rTx * (rightMaxX - rightMinX) + 0.5)
+    local rRawX = vpX + math.floor((vpW * ((tonumber(rightLayout.x) or 94) / 100.0)) - (rightWinW * 0.5) + 0.5)
+    local rTy = clamp(((tonumber(rightLayout.y) or 2) - 2.0) / 94.0, 0.0, 1.0)
+    local rightX = clamp(rRawX, rightMinX, rightMaxX)
     local rightPosY = math.floor(rightMinY + rTy * (rightMaxY - rightMinY) + 0.5)
     drawMirrorWindow(im, utils, flags, views.right, rightX, rightPosY, rightW, rightH, pad, "right", rightDist)
   end

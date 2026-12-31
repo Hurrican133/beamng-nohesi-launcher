@@ -520,8 +520,8 @@ const ALL_ELEMENTS = [
     yMax: 96,
     scaleMin: 0.5,
     scaleMax: 2.0,
-    defX: 10,
-    defY: 8,
+    defX: 6,
+    defY: 2,
     defScale: 1.0,
   },
   {
@@ -536,7 +536,7 @@ const ALL_ELEMENTS = [
     scaleMin: 0.5,
     scaleMax: 2.0,
     defX: 50,
-    defY: 8,
+    defY: 2,
     defScale: 1.0,
   },
   {
@@ -550,8 +550,8 @@ const ALL_ELEMENTS = [
     yMax: 96,
     scaleMin: 0.5,
     scaleMax: 2.0,
-    defX: 90,
-    defY: 8,
+    defX: 94,
+    defY: 2,
     defScale: 1.0,
   },
 ]
@@ -719,10 +719,14 @@ function getPreviewWidgetStyle(id) {
   const y = clamp(Number(w?.y ?? meta.defY), meta.yMin, meta.yMax)
   const rawSc = clamp(Number(w?.scale ?? 1.0), meta.scaleMin, meta.scaleMax)
   const pvSc = rawSc <= 1.0 ? rawSc : 1.0 + (rawSc - 1.0) * 0.45
+  const anchorTop = meta.kind === "mirror" || id === "score"
   return {
     left: `${x}%`,
     top: `${y}%`,
-    transform: `translate3d(-50%, -50%, 0) scale(${pvSc.toFixed(3)})`,
+    transformOrigin: anchorTop ? "top center" : "center center",
+    transform: anchorTop
+      ? `translate3d(-50%, 0, 0) scale(${pvSc.toFixed(3)})`
+      : `translate3d(-50%, -50%, 0) scale(${pvSc.toFixed(3)})`,
   }
 }
 
