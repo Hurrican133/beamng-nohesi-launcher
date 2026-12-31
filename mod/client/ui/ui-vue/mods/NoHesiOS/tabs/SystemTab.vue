@@ -11,7 +11,10 @@
             </div>
             <div class="nh-fps-readout nh-num" :class="fpsColorClass">
               <strong>{{ nohesi.perf.fps || "--" }} FPS</strong>
-              <span>{{ nohesi.perf.boostTier > 0 ? `Boost N${nohesi.perf.boostTier}` : resolvedProfileLabel }}</span>
+              <span class="nh-fps-sub" :class="{ 'is-boost': nohesi.perf.boostTier > 0 }">
+                <span v-if="nohesi.perf.boostTier > 0" class="nh-live-dot is-amber" aria-hidden="true" />
+                <span>{{ nohesi.perf.boostTier > 0 ? `Boost N${nohesi.perf.boostTier}` : resolvedProfileLabel }}</span>
+              </span>
             </div>
           </div>
 
@@ -35,6 +38,12 @@
               </span>
             </div>
             <div class="nh-cap-row" role="radiogroup" aria-label="Perfil de Performance">
+              <span
+                class="nh-seg-pill"
+                :class="{ 'is-hidden': perfProfileIndex < 0 }"
+                :style="{ transform: `translate3d(${Math.max(0, perfProfileIndex) * 100}%, 0, 0)` }"
+                aria-hidden="true"
+              />
               <button
                 v-for="prof in PERF_PROFILES"
                 :key="prof.id"
@@ -54,6 +63,12 @@
           <div class="nh-setting-block">
             <span class="nh-field-label">ALVO FPS</span>
             <div class="nh-cap-row" role="radiogroup" aria-label="Alvo FPS">
+              <span
+                class="nh-seg-pill"
+                :class="{ 'is-hidden': targetFpsIndex < 0 }"
+                :style="{ transform: `translate3d(${Math.max(0, targetFpsIndex) * 100}%, 0, 0)` }"
+                aria-hidden="true"
+              />
               <button
                 v-for="fpsOpt in TARGET_FPS_OPTIONS"
                 :key="fpsOpt"
@@ -77,12 +92,17 @@
             </div>
             <button
               type="button"
+              role="switch"
+              :aria-checked="nohesi.perf.adaptiveFpsEnabled"
               class="nh-toggle-pill"
               :class="{ 'is-on': nohesi.perf.adaptiveFpsEnabled }"
               @click="toggleAdaptiveFps"
             >
               <span class="nh-toggle-dot" aria-hidden="true" />
               <span>{{ nohesi.perf.adaptiveFpsEnabled ? "Ativo" : "Desligado" }}</span>
+              <span class="nh-switch-track" :class="{ 'is-on': nohesi.perf.adaptiveFpsEnabled }" aria-hidden="true">
+                <span class="nh-switch-thumb" />
+              </span>
             </button>
           </div>
 
@@ -97,6 +117,12 @@
               </span>
             </div>
             <div class="nh-cap-row">
+              <span
+                class="nh-seg-pill"
+                :class="{ 'is-hidden': trafficCapIndex < 0 }"
+                :style="{ transform: `translate3d(${Math.max(0, trafficCapIndex) * 100}%, 0, 0)` }"
+                aria-hidden="true"
+              />
               <button
                 v-for="cap in TRAFFIC_CAPS"
                 :key="cap.val"
@@ -127,9 +153,15 @@
               <span class="nh-kicker">VISÃO TRASEIRA · GPU RENDER</span>
               <h3>Retrovisores Virtuais 3D</h3>
             </div>
-            <span class="nh-shortcut-pill" title="Alternar modo em jogo">
-              Atalho em jogo: <kbd>Alt + M</kbd>
-            </span>
+            <div class="nh-mirror-head-right">
+              <span class="nh-mirror-status" :class="mirror.mode !== 'off' ? 'is-live' : 'is-off'">
+                <span class="nh-live-dot" :class="{ 'is-idle': mirror.mode === 'off' }" aria-hidden="true" />
+                <span>{{ mirror.mode !== 'off' ? "ATIVO" : "OFF" }}</span>
+              </span>
+              <span class="nh-shortcut-pill" title="Alternar modo em jogo">
+                <kbd>Alt + M</kbd>
+              </span>
+            </div>
           </div>
 
           <div class="nh-mirror-controls">
@@ -139,6 +171,12 @@
                 <span class="nh-field-hint">{{ mirrorModeHint }}</span>
               </div>
               <div class="nh-seg3-row" role="radiogroup" aria-label="Modo dos Retrovisores Virtuais 3D">
+                <span
+                  class="nh-seg-pill"
+                  :class="{ 'is-off': mirror.mode === 'off', 'is-hidden': mirrorModeIndex < 0 }"
+                  :style="{ transform: `translate3d(${Math.max(0, mirrorModeIndex) * 100}%, 0, 0)` }"
+                  aria-hidden="true"
+                />
                 <button
                   v-for="m in MIRROR_MODES"
                   :key="m.id"
@@ -158,6 +196,12 @@
             <div class="nh-setting-block" :class="{ 'is-dimmed': mirror.mode === 'off' }">
               <span class="nh-field-label">QUALIDADE</span>
               <div class="nh-seg3-row">
+                <span
+                  class="nh-seg-pill"
+                  :class="{ 'is-hidden': mirrorQualityIndex < 0 }"
+                  :style="{ transform: `translate3d(${Math.max(0, mirrorQualityIndex) * 100}%, 0, 0)` }"
+                  aria-hidden="true"
+                />
                 <button
                   v-for="q in MIRROR_QUALITIES"
                   :key="q.id"
@@ -178,6 +222,12 @@
               <div class="nh-setting-block">
                 <span class="nh-field-label">FOV</span>
                 <div class="nh-seg3-row">
+                  <span
+                    class="nh-seg-pill"
+                    :class="{ 'is-hidden': mirrorFovIndex < 0 }"
+                    :style="{ transform: `translate3d(${Math.max(0, mirrorFovIndex) * 100}%, 0, 0)` }"
+                    aria-hidden="true"
+                  />
                   <button
                     v-for="fov in MIRROR_FOVS"
                     :key="fov"
@@ -194,6 +244,12 @@
               <div v-if="mirror.mode === 'center'" class="nh-setting-block">
                 <span class="nh-field-label">POSIÇÃO (CENTRAL)</span>
                 <div class="nh-seg3-row">
+                  <span
+                    class="nh-seg-pill"
+                    :class="{ 'is-hidden': mirrorPositionIndex < 0 }"
+                    :style="{ transform: `translate3d(${Math.max(0, mirrorPositionIndex) * 100}%, 0, 0)` }"
+                    aria-hidden="true"
+                  />
                   <button
                     v-for="pos in MIRROR_POSITIONS"
                     :key="pos.id"
@@ -240,7 +296,8 @@
               <h3>Desafio Rápido da Sala</h3>
             </div>
             <span v-if="duelState.active" class="nh-duel-timer nh-num">
-              {{ formatDuelTimer(duelState.remainingSec) }}
+              <span class="nh-live-dot is-crimson" aria-hidden="true" />
+              <span>{{ formatDuelTimer(duelState.remainingSec) }}</span>
             </span>
             <span v-else-if="!nohesi.isMultiplayer" class="nh-duel-solo-tag">Apenas Multiplayer</span>
             <span v-else class="nh-duel-idle">Pronto</span>
@@ -428,6 +485,34 @@ const mirrorModeHint = computed(() => {
   if (mirror.value.mode === "center") return "Apenas espelho superior"
   return "Desativado (0% GPU)"
 })
+
+const perfProfileIndex = computed(() =>
+  PERF_PROFILES.findIndex(p => p.id === props.nohesi.perf.perfProfile),
+)
+
+const targetFpsIndex = computed(() =>
+  TARGET_FPS_OPTIONS.indexOf(Number(props.nohesi.perf.targetFps)),
+)
+
+const trafficCapIndex = computed(() =>
+  TRAFFIC_CAPS.findIndex(c => c.val === props.nohesi.perf.localMaxTraffic),
+)
+
+const mirrorModeIndex = computed(() =>
+  MIRROR_MODES.findIndex(m => m.id === mirror.value.mode),
+)
+
+const mirrorQualityIndex = computed(() =>
+  MIRROR_QUALITIES.findIndex(q => q.id === mirror.value.quality),
+)
+
+const mirrorFovIndex = computed(() =>
+  MIRROR_FOVS.indexOf(Number(mirror.value.fov)),
+)
+
+const mirrorPositionIndex = computed(() =>
+  MIRROR_POSITIONS.findIndex(p => p.id === mirror.value.position),
+)
 
 function normalizeMirrorMode(modeVal, enabledVal) {
   const raw = typeof modeVal === "string" ? modeVal.trim().toLowerCase() : ""
@@ -907,7 +992,8 @@ onMounted(() => {
   text-align: right;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  align-items: flex-end;
+  gap: 2px;
 }
 
 .nh-fps-readout strong {
@@ -916,9 +1002,73 @@ onMounted(() => {
   color: #f4f6f8;
 }
 
-.nh-fps-readout span {
+.nh-fps-sub {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 10.5px;
+  font-weight: 600;
   color: #64748b;
+}
+
+.nh-fps-sub.is-boost {
+  color: #fbbf24;
+}
+
+.nh-live-dot {
+  position: relative;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #10b981;
+  flex-shrink: 0;
+}
+
+.nh-live-dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: #10b981;
+  opacity: 0.55;
+  transform: scale(1);
+  animation: nh-sys-dot-ping 2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  pointer-events: none;
+}
+
+.nh-live-dot.is-amber {
+  background: #f59e0b;
+}
+
+.nh-live-dot.is-amber::after {
+  background: #f59e0b;
+}
+
+.nh-live-dot.is-crimson {
+  background: #e11d48;
+}
+
+.nh-live-dot.is-crimson::after {
+  background: #e11d48;
+}
+
+.nh-live-dot.is-idle {
+  background: #64748b;
+}
+
+.nh-live-dot.is-idle::after {
+  display: none;
+}
+
+@keyframes nh-sys-dot-ping {
+  0% {
+    transform: scale(1);
+    opacity: 0.6;
+  }
+  75%, 100% {
+    transform: scale(2.35);
+    opacity: 0;
+  }
 }
 
 .nh-fps-readout.fps-good strong {
@@ -1028,46 +1178,91 @@ onMounted(() => {
   color: #94a3b8;
 }
 
-.nh-cap-row {
+.nh-cap-row,
+.nh-seg3-row {
+  position: relative;
   display: grid;
+  padding: 3px;
+  border-radius: 7px;
+  background: #0d1118;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-sizing: border-box;
+}
+
+.nh-cap-row {
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
 }
 
 .nh-seg3-row {
-  display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
+}
+
+.nh-seg-pill {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  border-radius: 5px;
+  background: #ffffff;
+  border: 1px solid #ffffff;
+  box-sizing: border-box;
+  pointer-events: none;
+  z-index: 0;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.18s ease, border-color 0.18s ease, opacity 0.14s ease;
+}
+
+.nh-cap-row .nh-seg-pill {
+  width: calc((100% - 6px) / 4);
+}
+
+.nh-seg3-row .nh-seg-pill {
+  width: calc((100% - 6px) / 3);
+}
+
+.nh-seg-pill.is-off {
+  background: rgba(225, 29, 72, 0.2);
+  border-color: rgba(225, 29, 72, 0.58);
+}
+
+.nh-seg-pill.is-hidden {
+  opacity: 0;
 }
 
 .nh-cap-btn {
-  height: 32px;
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  background: #0f131b;
+  position: relative;
+  z-index: 1;
+  height: 27px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
   color: #94a3b8;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  transition: border-color 0.1s ease, color 0.1s ease;
+  transform: translate3d(0, 0, 0);
+  transition: color 0.16s ease, transform 0.1s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.nh-cap-btn:hover {
-  border-color: rgba(255, 255, 255, 0.3);
+.nh-cap-btn:hover:not(:disabled):not(.is-active) {
   color: #f4f6f8;
 }
 
+.nh-cap-btn:active:not(:disabled) {
+  transform: scale(0.96);
+  transition-duration: 0.07s;
+}
+
 .nh-cap-btn.is-active {
-  background: #ffffff;
-  border-color: #ffffff;
   color: #090b0e;
+  font-weight: 700;
 }
 
 .nh-toggle-pill {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 6px 12px;
+  gap: 8px;
+  padding: 6px 11px;
   border-radius: 7px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   background: #171d28;
@@ -1076,7 +1271,8 @@ onMounted(() => {
   font-weight: 600;
   cursor: pointer;
   flex-shrink: 0;
-  transition: border-color 0.1s ease, color 0.1s ease;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.11s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease;
 }
 
 .nh-toggle-pill:hover {
@@ -1084,21 +1280,75 @@ onMounted(() => {
   color: #ffffff;
 }
 
+.nh-toggle-pill:active {
+  transform: scale(0.97);
+  transition-duration: 0.07s;
+}
+
 .nh-toggle-pill.is-on {
   border-color: rgba(16, 185, 129, 0.48);
-  background: #152224;
+  background: #142221;
   color: #ffffff;
 }
 
 .nh-toggle-dot {
+  position: relative;
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: #64748b;
+  flex-shrink: 0;
+  transition: background-color 0.16s ease;
 }
 
 .nh-toggle-pill.is-on .nh-toggle-dot {
   background: #10b981;
+}
+
+.nh-toggle-pill.is-on .nh-toggle-dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: #10b981;
+  opacity: 0.55;
+  transform: scale(1);
+  animation: nh-sys-dot-ping 2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  pointer-events: none;
+}
+
+.nh-switch-track {
+  position: relative;
+  width: 28px;
+  height: 15px;
+  border-radius: 999px;
+  background: #0d1118;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-sizing: border-box;
+  flex-shrink: 0;
+  transition: background-color 0.18s ease, border-color 0.18s ease;
+}
+
+.nh-switch-track.is-on {
+  background: #10b981;
+  border-color: #10b981;
+}
+
+.nh-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #94a3b8;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.18s ease;
+}
+
+.nh-switch-track.is-on .nh-switch-thumb {
+  transform: translate3d(13px, 0, 0);
+  background: #ffffff;
 }
 
 .nh-system-actions {
@@ -1133,6 +1383,34 @@ onMounted(() => {
   grid-template-columns: minmax(0, 1fr);
 }
 
+.nh-mirror-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.nh-mirror-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #0d1016;
+  color: #94a3b8;
+  transition: border-color 0.18s ease, background-color 0.18s ease, color 0.18s ease;
+}
+
+.nh-mirror-status.is-live {
+  border-color: rgba(16, 185, 129, 0.42);
+  background: rgba(16, 185, 129, 0.12);
+  color: #34d399;
+}
+
 .nh-shortcut-pill {
   display: inline-flex;
   align-items: center;
@@ -1160,8 +1438,6 @@ onMounted(() => {
 }
 
 .nh-cap-btn.is-off-active {
-  background: rgba(225, 29, 72, 0.18);
-  border-color: rgba(225, 29, 72, 0.55);
   color: #fda4af;
 }
 
@@ -1174,12 +1450,18 @@ onMounted(() => {
   font-size: 12px;
   font-weight: 700;
   cursor: pointer;
-  transition: color 0.1s ease, border-color 0.1s ease;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.11s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .nh-primary-btn:hover:not(:disabled) {
   background: #e2e8f0;
   border-color: #e2e8f0;
+}
+
+.nh-primary-btn:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: 0.07s;
 }
 
 .nh-primary-btn:disabled {
@@ -1196,12 +1478,18 @@ onMounted(() => {
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  transition: border-color 0.1s ease, color 0.1s ease;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.11s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
 }
 
 .nh-secondary-btn:hover:not(:disabled) {
   border-color: rgba(255, 255, 255, 0.34);
   background: #1b222d;
+}
+
+.nh-secondary-btn:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: 0.07s;
 }
 
 .nh-secondary-btn:disabled {
@@ -1218,13 +1506,19 @@ onMounted(() => {
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  transition: border-color 0.1s ease, color 0.1s ease;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.11s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
 }
 
 .nh-danger-btn:hover {
   border-color: #e11d48;
   background: rgba(225, 29, 72, 0.2);
   color: #ffffff;
+}
+
+.nh-danger-btn:active {
+  transform: scale(0.97);
+  transition-duration: 0.07s;
 }
 
 .nh-stats-row {
@@ -1241,6 +1535,12 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.nh-stat-tile:hover {
+  border-color: rgba(255, 255, 255, 0.22);
+  background: #161b26;
 }
 
 .nh-stat-tile span {
@@ -1262,9 +1562,12 @@ onMounted(() => {
 }
 
 .nh-duel-timer {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   font-size: 15px;
   font-weight: 800;
-  padding: 3px 9px;
+  padding: 3px 10px;
   border-radius: 5px;
   background: rgba(225, 29, 72, 0.18);
   border: 1px solid rgba(225, 29, 72, 0.5);
@@ -1365,6 +1668,16 @@ onMounted(() => {
   padding: 8px 7px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.05);
   color: #cbd5e1;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.nh-lb-table tbody tr:hover td {
+  background: rgba(255, 255, 255, 0.045);
+  color: #f8fafc;
+}
+
+.nh-lb-table tbody tr.is-local:hover td {
+  background: rgba(255, 255, 255, 0.085);
 }
 
 .nh-lb-table tr:last-child td {
@@ -1409,6 +1722,7 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  padding-right: 2px;
 }
 
 .nh-trap-row {
@@ -1420,6 +1734,14 @@ onMounted(() => {
   border-radius: 7px;
   background: #0d1016;
   border: 1px solid rgba(255, 255, 255, 0.06);
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.nh-trap-row:hover {
+  border-color: rgba(16, 185, 129, 0.3);
+  background: #121721;
+  transform: translate3d(2px, 0, 0);
 }
 
 .nh-trap-copy {

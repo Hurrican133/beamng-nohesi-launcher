@@ -19,6 +19,9 @@
       >
         <span class="nh-toggle-dot" aria-hidden="true" />
         <span>Sincronizar com a Sala (Host): {{ syncWithRoom ? "ON" : "OFF" }}</span>
+        <span class="nh-switch-track" :class="{ 'is-on': syncWithRoom }" aria-hidden="true">
+          <span class="nh-switch-thumb" />
+        </span>
       </button>
     </div>
 
@@ -31,7 +34,9 @@
         :class="['env-' + preset.id, { 'is-active': activeEnvPreset === preset.id }]"
         @click="applyEnvPreset(preset)"
       >
-        <div class="nh-env-swatch" aria-hidden="true" />
+        <div class="nh-env-swatch-wrap" aria-hidden="true">
+          <div class="nh-env-swatch" />
+        </div>
         <div class="nh-env-body">
           <div class="nh-env-top">
             <span class="nh-env-clock nh-num">{{ preset.clock }}</span>
@@ -52,12 +57,17 @@
 
         <button
           type="button"
+          role="switch"
+          :aria-checked="localPlay"
           class="nh-toggle-pill"
           :class="{ 'is-on': localPlay }"
           @click="toggleTimePlay"
         >
           <span class="nh-toggle-dot" aria-hidden="true" />
           <span>Tempo Dinâmico: {{ localPlay ? "Ativo" : "Pausado" }}</span>
+          <span class="nh-switch-track" :class="{ 'is-on': localPlay }" aria-hidden="true">
+            <span class="nh-switch-thumb" />
+          </span>
         </button>
       </div>
 
@@ -353,7 +363,7 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 13px;
+  padding: 7px 12px;
   border-radius: 7px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   background: #171d28;
@@ -362,7 +372,8 @@ onUnmounted(() => {
   font-weight: 600;
   cursor: pointer;
   flex-shrink: 0;
-  transition: border-color 0.1s ease, color 0.1s ease;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.11s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease;
 }
 
 .nh-sync-pill:hover,
@@ -371,18 +382,27 @@ onUnmounted(() => {
   color: #ffffff;
 }
 
+.nh-sync-pill:active,
+.nh-toggle-pill:active {
+  transform: scale(0.97);
+  transition-duration: 0.07s;
+}
+
 .nh-sync-pill.is-on,
 .nh-toggle-pill.is-on {
   border-color: rgba(16, 185, 129, 0.48);
-  background: #152224;
+  background: #142221;
   color: #ffffff;
 }
 
 .nh-toggle-dot {
+  position: relative;
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: #64748b;
+  flex-shrink: 0;
+  transition: background-color 0.16s ease;
 }
 
 .nh-sync-pill.is-on .nh-toggle-dot,
@@ -390,13 +410,73 @@ onUnmounted(() => {
   background: #10b981;
 }
 
+.nh-sync-pill.is-on .nh-toggle-dot::after,
+.nh-toggle-pill.is-on .nh-toggle-dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: #10b981;
+  opacity: 0.55;
+  transform: scale(1);
+  animation: nh-env-dot-ping 2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  pointer-events: none;
+}
+
+@keyframes nh-env-dot-ping {
+  0% {
+    transform: scale(1);
+    opacity: 0.6;
+  }
+  75%, 100% {
+    transform: scale(2.35);
+    opacity: 0;
+  }
+}
+
+.nh-switch-track {
+  position: relative;
+  width: 30px;
+  height: 16px;
+  border-radius: 999px;
+  background: #0d1118;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-sizing: border-box;
+  flex-shrink: 0;
+  transition: background-color 0.18s ease, border-color 0.18s ease;
+}
+
+.nh-switch-track.is-on {
+  background: #10b981;
+  border-color: #10b981;
+}
+
+.nh-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #94a3b8;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.18s ease;
+}
+
+.nh-switch-track.is-on .nh-switch-thumb {
+  transform: translate3d(14px, 0, 0);
+  background: #ffffff;
+}
+
 .nh-env-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
+  padding-top: 2px;
 }
 
 .nh-env-card {
+  position: relative;
   padding: 0;
   text-align: left;
   border-radius: 9px;
@@ -407,23 +487,69 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   cursor: pointer;
-  transition: border-color 0.1s ease;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.18s ease, background-color 0.16s ease;
+}
+
+.nh-env-card::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2.5px;
+  background: #e11d48;
+  transform: scaleX(0);
+  transform-origin: left center;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 2;
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
 }
 
 .nh-env-card:hover {
-  border-color: rgba(255, 255, 255, 0.3);
+  border-color: rgba(255, 255, 255, 0.32);
   background: #171d28;
+  transform: translate3d(0, -2px, 0);
+}
+
+.nh-env-card:hover::after {
+  transform: scaleX(0.35);
+  opacity: 0.72;
+}
+
+.nh-env-card:active {
+  transform: translate3d(0, 0, 0) scale(0.98);
+  transition-duration: 0.08s;
 }
 
 .nh-env-card.is-active {
-  border-color: #ffffff;
+  border-color: rgba(225, 29, 72, 0.78);
   background: #181f2c;
 }
 
-.nh-env-swatch {
+.nh-env-card.is-active::after {
+  transform: scaleX(1);
+  opacity: 1;
+}
+
+.nh-env-swatch-wrap {
   height: 44px;
   width: 100%;
+  overflow: hidden;
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.nh-env-swatch {
+  height: 100%;
+  width: 100%;
+  transform: scale(1);
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nh-env-card:hover .nh-env-swatch,
+.nh-env-card.is-active .nh-env-swatch {
+  transform: scale(1.06);
 }
 
 .env-midnight .nh-env-swatch {
@@ -539,6 +665,17 @@ onUnmounted(() => {
   background: #ffffff;
   border: 2px solid #0d1015;
   cursor: pointer;
+  transform: scale(1);
+  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.14s ease;
+}
+
+.nh-time-slider:hover::-webkit-slider-thumb {
+  transform: scale(1.15);
+}
+
+.nh-time-slider:active::-webkit-slider-thumb {
+  transform: scale(1.22);
+  background: #e11d48;
 }
 
 .nh-time-marks {

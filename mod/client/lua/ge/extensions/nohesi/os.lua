@@ -248,6 +248,9 @@ local C = {
     ["beammp-login"] = "menu.beammp.login",
     ["beammp-direct"] = "menu.beammp.direct",
   },
+  MAP_ROUTE = "nohesiBigMap",
+  MAP_GRID_CELL_M = 100.0,
+  MAP_ENTITIES_INTERVAL = 0.25,
 }
 
 local S = {
@@ -265,6 +268,11 @@ local S = {
   pauseRouteActive = false,
   optionsReturnRoute = "",
   allowVanillaOptions = false,
+  allowVanillaBigMap = false,
+  wrappedBigMap = nil,
+  mapGeometryCache = nil,
+  mapEdgeGrid = nil,
+  mapEntitiesAccum = 0,
   radialRegistered = false,
   pendingRadialRegister = false,
   vehicleCatalogCache = nil,
@@ -991,7 +999,7 @@ function M.closeOptions()
   end
   if isInMission() and (target == "nohesiMain" or target == "menu") then
     target = "nohesiOS"
-  elseif not isInMission() and (target == "nohesiOS" or target == "play" or target == "pause") then
+  elseif not isInMission() and (target == "nohesiOS" or target == "play" or target == "pause" or target == C.MAP_ROUTE) then
     target = "nohesiMain"
   end
   return (navigateRoute(target, {}))
@@ -1026,6 +1034,7 @@ local BEAMNG_MENU_ALLOWLIST = {
   photomode = true,
   replay = true,
   bigmap = true,
+  vanillaBigmap = true,
   mods = true,
   options = true,
   vanillaOptions = true,
@@ -1078,12 +1087,12 @@ function M.openBeamNGMenu(menuId)
   elseif id == "replay" then
     return (navigateRoute("pause.replay", {}))
   elseif id == "bigmap" then
-    local bm = freeroam_bigMapMode or (type(extensions) == "table" and extensions.freeroam_bigMapMode or nil)
-    if bm and type(bm.enterBigMap) == "function" then
-      local ok = pcall(bm.enterBigMap)
-      if ok then return true end
+    if S.vueRoutesReady and isInMission() then
+      return M.openMap()
     end
-    return (navigateRoute("bigmap", {}))
+    return M.openVanillaBigMap()
+  elseif id == "vanillaBigmap" then
+    return M.openVanillaBigMap()
   elseif id == "mods" then
     local okLocal = navigateRoute("menu.mods.local", {})
     if okLocal then return true end
@@ -2949,6 +2958,1295 @@ local function registerNoHesiRadialEntries()
 end
 
 -- ============================================================================
+-- 9. Interactive Vector Map (nohesiBigMap), BigMap Interception, Teleport & GPS
+-- ============================================================================
+
+local MapSys = {}
+
+function MapSys.round1(v)
+  if not isFinite(v) then return 0 end
+  return math.floor(v * 10 + 0.5) / 10
+end
+
+function MapSys.round2(v)
+  if not isFinite(v) then return 0 end
+  return math.floor(v * 100 + 0.5) / 100
+end
+
+function MapSys.round3(v)
+  if not isFinite(v) then return 0 end
+  return math.floor(v * 1000 + 0.5) / 1000
+end
+
+function MapSys.getCurrentLevelId()
+  if type(getCurrentLevelIdentifier) == "function" then
+    local ok, lvl = pcall(getCurrentLevelIdentifier)
+    if ok and type(lvl) == "string" and lvl ~= "" then
+      return lvl:lower()
+    end
+  end
+  local mf = getMissionFile()
+  if mf ~= "" then
+    local extracted = mf:gsub("\\", "/"):match("^/?levels/([^/]+)/")
+    if extracted and extracted ~= "" then
+      return extracted:lower()
+    end
+  end
+  return ""
+end
+
+function MapSys.resolveLevelTitle(levelId)
+  local lid = tostring(levelId or "")
+  local cl = getCoreLevels()
+  if cl and type(cl.getList) == "function" and lid ~= "" then
+    local ok, rawList = pcall(cl.getList)
+    if ok and type(rawList) == "table" then
+      for _, lvl in pairs(rawList) do
+        if type(lvl) == "table" then
+          local ln = trim(tostring(lvl.levelName or "")):lower()
+          if ln == "" and type(lvl.fullfilename) == "string" then
+            ln = (lvl.fullfilename:gsub("\\", "/"):match("^/?levels/([^/]+)/") or ""):lower()
+          end
+          if ln == lid then
+            local title = resolveTranslatedText(lvl.title, prettifySlug(lid))
+            if title ~= "" then
+              return title
+            end
+            break
+          end
+        end
+      end
+    end
+  end
+  return lid ~= "" and prettifySlug(lid) or "Mapa"
+end
+
+function MapSys.isC1Level(levelId)
+  if levelId == "c1" then
+    return true
+  end
+  if type(extensions) == "table"
+    and type(rawget(extensions, "nohesi_barriers")) == "table"
+    and type(extensions.nohesi_barriers.isC1Level) == "function"
+  then
+    local ok, res = pcall(extensions.nohesi_barriers.isC1Level)
+    if ok and res == true then
+      return true
+    end
+  end
+  return false
+end
+
+function MapSys.getBigMapMode()
+  local bm = rawget(_G, "freeroam_bigMapMode")
+  if type(bm) == "table" then
+    return bm
+  end
+  if type(extensions) == "table" then
+    local ext = rawget(extensions, "freeroam_bigMapMode")
+    if type(ext) == "table" then
+      return ext
+    end
+  end
+  return nil
+end
+
+function MapSys.wrapBigMapMode()
+  local bm = MapSys.getBigMapMode()
+  if type(bm) ~= "table" then
+    return false
+  end
+  if bm._nohesiWrapped == true and S.wrappedBigMap == bm then
+    return true
+  end
+
+  local origToggle = bm._nohesiOrigToggleBigMap or bm.toggleBigMap
+  local origEnter = bm._nohesiOrigEnterBigMap or bm.enterBigMap
+  if type(origToggle) ~= "function" or type(origEnter) ~= "function" then
+    return false
+  end
+
+  bm._nohesiOrigToggleBigMap = origToggle
+  bm._nohesiOrigEnterBigMap = origEnter
+  bm._nohesiWrapped = true
+  S.wrappedBigMap = bm
+
+  bm.toggleBigMap = function(...)
+    local isActive = false
+    if type(bm.bigMapActive) == "function" then
+      local okA, resA = pcall(bm.bigMapActive)
+      isActive = (okA and resA == true)
+    end
+    local isTrans = false
+    if not isActive and type(bm.isTransitionActive) == "function" then
+      local okT, resT = pcall(bm.isTransitionActive)
+      isTrans = (okT and resT == true)
+    end
+    if isActive or isTrans then
+      return origToggle(...)
+    end
+
+    if S.vueRoutesReady and isInMission() then
+      local route = getCurrentRouteName()
+      if route == "play" or route == "nohesiOS" or route == "pause" or route == C.MAP_ROUTE then
+        return M.toggleMap()
+      end
+    end
+    return origToggle(...)
+  end
+
+  bm.enterBigMap = function(options, ...)
+    if S.allowVanillaBigMap then
+      return origEnter(options, ...)
+    end
+    if type(options) == "table" then
+      if options.mode == "taxi" or options.missionId ~= nil or options.autoSelectPoiId ~= nil then
+        return origEnter(options, ...)
+      end
+    end
+    local career = rawget(_G, "career_career") or (type(extensions) == "table" and rawget(extensions, "career_career") or nil)
+    if type(career) == "table" and type(career.isActive) == "function" then
+      local okC, isCareer = pcall(career.isActive)
+      if okC and isCareer == true then
+        return origEnter(options, ...)
+      end
+    end
+    if S.vueRoutesReady and isInMission() then
+      return M.openMap()
+    end
+    return origEnter(options, ...)
+  end
+
+  logInfo("Wrapped freeroam_bigMapMode for instant zero-lag NoHesi Interactive Map.")
+  return true
+end
+
+function MapSys.unwrapBigMapMode()
+  local bm = S.wrappedBigMap or MapSys.getBigMapMode()
+  if type(bm) == "table" and bm._nohesiWrapped then
+    if type(bm._nohesiOrigToggleBigMap) == "function" then
+      bm.toggleBigMap = bm._nohesiOrigToggleBigMap
+    end
+    if type(bm._nohesiOrigEnterBigMap) == "function" then
+      bm.enterBigMap = bm._nohesiOrigEnterBigMap
+    end
+    bm._nohesiOrigToggleBigMap = nil
+    bm._nohesiOrigEnterBigMap = nil
+    bm._nohesiWrapped = nil
+  end
+  S.wrappedBigMap = nil
+end
+
+function MapSys.invalidateCache()
+  S.mapGeometryCache = nil
+  S.mapEdgeGrid = nil
+end
+
+function MapSys.simplifyPolyline2D(xs, ys, tol)
+  local n = #xs
+  if n == 0 then
+    return {}
+  end
+  if n <= 2 then
+    local out = {}
+    for i = 1, n do
+      out[#out + 1] = math.floor(xs[i] + 0.5)
+      out[#out + 1] = math.floor(ys[i] + 0.5)
+    end
+    return out
+  end
+
+  local tolSq = tol * tol
+  local keep = {}
+  keep[1] = true
+  keep[n] = true
+
+  local stackA = { 1 }
+  local stackB = { n }
+  local sp = 1
+
+  while sp > 0 do
+    local i1 = stackA[sp]
+    local i2 = stackB[sp]
+    sp = sp - 1
+
+    if i2 > i1 + 1 then
+      local ax, ay = xs[i1], ys[i1]
+      local bx, by = xs[i2], ys[i2]
+      local dx = bx - ax
+      local dy = by - ay
+      local segLenSq = dx * dx + dy * dy
+
+      local maxDistSq = -1
+      local maxIdx = -1
+
+      if segLenSq < 1e-6 then
+        for i = i1 + 1, i2 - 1 do
+          local ex = xs[i] - ax
+          local ey = ys[i] - ay
+          local dSq = ex * ex + ey * ey
+          if dSq > maxDistSq then
+            maxDistSq = dSq
+            maxIdx = i
+          end
+        end
+      else
+        local invLenSq = 1.0 / segLenSq
+        for i = i1 + 1, i2 - 1 do
+          local px = xs[i]
+          local py = ys[i]
+          local t = ((px - ax) * dx + (py - ay) * dy) * invLenSq
+          if t < 0 then t = 0 elseif t > 1 then t = 1 end
+          local ex = px - (ax + t * dx)
+          local ey = py - (ay + t * dy)
+          local dSq = ex * ex + ey * ey
+          if dSq > maxDistSq then
+            maxDistSq = dSq
+            maxIdx = i
+          end
+        end
+      end
+
+      if maxIdx > 0 and maxDistSq > tolSq then
+        keep[maxIdx] = true
+        sp = sp + 1
+        stackA[sp] = i1
+        stackB[sp] = maxIdx
+        sp = sp + 1
+        stackA[sp] = maxIdx
+        stackB[sp] = i2
+      end
+    end
+  end
+
+  local out = {}
+  local lastX, lastY = nil, nil
+  for i = 1, n do
+    if keep[i] then
+      local rx = math.floor(xs[i] + 0.5)
+      local ry = math.floor(ys[i] + 0.5)
+      if i == 1 or i == n or rx ~= lastX or ry ~= lastY then
+        out[#out + 1] = rx
+        out[#out + 1] = ry
+        lastX, lastY = rx, ry
+      end
+    end
+  end
+  return out
+end
+
+function MapSys.getPlayerOrCamPosition()
+  if be and type(be.getPlayerVehicle) == "function" then
+    local okV, veh = pcall(be.getPlayerVehicle, be, 0)
+    if okV and veh and type(veh.getPosition) == "function" then
+      local okP, pos = pcall(veh.getPosition, veh)
+      if okP and pos and isFinite(tonumber(pos.x)) and isFinite(tonumber(pos.y)) then
+        return tonumber(pos.x), tonumber(pos.y), tonumber(pos.z) or 0
+      end
+    end
+  end
+  local camExt = rawget(_G, "core_camera") or (type(extensions) == "table" and rawget(extensions, "core_camera") or nil)
+  if type(camExt) == "table" and type(camExt.getPosition) == "function" then
+    local okC, pos = pcall(camExt.getPosition)
+    if okC and pos and isFinite(tonumber(pos.x)) and isFinite(tonumber(pos.y)) then
+      return tonumber(pos.x), tonumber(pos.y), tonumber(pos.z) or 0
+    end
+  end
+  return nil, nil, nil
+end
+
+function MapSys.buildGeometryAndGrid()
+  local levelId = MapSys.getCurrentLevelId()
+  local levelTitle = MapSys.resolveLevelTitle(levelId)
+  local isC1 = MapSys.isC1Level(levelId)
+
+  local mapExt = rawget(_G, "map") or (type(extensions) == "table" and rawget(extensions, "map") or nil)
+  local nodes = nil
+  if type(mapExt) == "table" and type(mapExt.getMap) == "function" then
+    local okM, mapData = pcall(mapExt.getMap)
+    if okM and type(mapData) == "table" and type(mapData.nodes) == "table" then
+      nodes = mapData.nodes
+    end
+  end
+
+  if not nodes or next(nodes) == nil then
+    local px, py = MapSys.getPlayerOrCamPosition()
+    local cx = px or 0
+    local cy = py or 0
+    return {
+      levelId = levelId,
+      levelTitle = levelTitle,
+      isC1 = isC1,
+      bounds = { minX = math.floor(cx - 500), maxX = math.floor(cx + 500), minY = math.floor(cy - 500), maxY = math.floor(cy + 500) },
+      polylines = {},
+    }, false
+  end
+
+  local cellSize = C.MAP_GRID_CELL_M
+  local invCell = 1.0 / cellSize
+  local cells = {}
+  local edges = {}
+  local edgeU = {}
+  local edgeV = {}
+  local edgeStyle = {}
+  local adj = {}
+  local seenPairs = {}
+
+  local minX, maxX = math.huge, -math.huge
+  local minY, maxY = math.huge, -math.huge
+  local minZ, maxZ = math.huge, -math.huge
+
+  for nid, node in pairs(nodes) do
+    if type(node) == "table" and type(node.links) == "table" then
+      for lid, link in pairs(node.links) do
+        if type(link) == "table" and link.hiddenInNavi ~= true then
+          local driv = tonumber(link.drivability)
+          if driv == nil or driv > 0 then
+            driv = driv or 1.0
+            local inId = (link.inNode ~= nil) and link.inNode or lid
+            local outId = (link.outNode ~= nil) and link.outNode or nid
+            if inId ~= outId then
+              local sa = tostring(inId)
+              local sb = tostring(outId)
+              local pairKey = (sa < sb) and (sa .. "\0" .. sb) or (sb .. "\0" .. sa)
+              if not seenPairs[pairKey] then
+                seenPairs[pairKey] = true
+
+                local inNodeObj = nodes[inId]
+                local outNodeObj = nodes[outId]
+                local p1 = link.inPos or (type(inNodeObj) == "table" and inNodeObj.pos or nil)
+                local p2 = link.outPos or (type(outNodeObj) == "table" and outNodeObj.pos or nil)
+                if p1 and p2 then
+                  local x1, y1, z1 = tonumber(p1.x), tonumber(p1.y), tonumber(p1.z)
+                  local x2, y2, z2 = tonumber(p2.x), tonumber(p2.y), tonumber(p2.z)
+                  if isFinite(x1) and isFinite(y1) and isFinite(z1)
+                    and isFinite(x2) and isFinite(y2) and isFinite(z2)
+                  then
+                    local dx = x2 - x1
+                    local dy = y2 - y1
+                    local lenSq = dx * dx + dy * dy
+                    if lenSq > 1e-4 then
+                      local invLen = 1.0 / math.sqrt(lenSq)
+                      local r1 = tonumber(link.inRadius)
+                      if not isFinite(r1) or r1 <= 0 then
+                        r1 = type(inNodeObj) == "table" and tonumber(inNodeObj.radius) or 3.5
+                      end
+                      if not isFinite(r1) or r1 <= 0 then r1 = 3.5 end
+                      local r2 = tonumber(link.outRadius)
+                      if not isFinite(r2) or r2 <= 0 then
+                        r2 = type(outNodeObj) == "table" and tonumber(outNodeObj.radius) or 3.5
+                      end
+                      if not isFinite(r2) or r2 <= 0 then r2 = 3.5 end
+                      local widthM = r1 + r2
+                      if widthM < 2.0 then widthM = 2.0 elseif widthM > 40.0 then widthM = 40.0 end
+
+                      local oneWay = (link.oneWay == true or link.oneWay == 1)
+                      local paved = (driv >= 0.5)
+                      local wTier
+                      if widthM < 5.5 then
+                        wTier = 1
+                      elseif widthM < 9.5 then
+                        wTier = 2
+                      elseif widthM < 15.0 then
+                        wTier = 3
+                      else
+                        wTier = 4
+                      end
+                      local styleKey = (oneWay and 100 or 0) + (paved and 10 or 0) + wTier
+
+                      local eIdx = #edges + 1
+                      edges[eIdx] = {
+                        x1 = x1, y1 = y1, z1 = z1,
+                        x2 = x2, y2 = y2, z2 = z2,
+                        dx = dx, dy = dy, lenSq = lenSq,
+                        dirX = dx * invLen, dirY = dy * invLen,
+                        oneWay = oneWay,
+                        paved = paved,
+                        widthM = widthM,
+                      }
+                      edgeU[eIdx] = inId
+                      edgeV[eIdx] = outId
+                      edgeStyle[eIdx] = styleKey
+
+                      local au = adj[inId]
+                      if not au then au = {}; adj[inId] = au end
+                      au[#au + 1] = eIdx
+
+                      local av = adj[outId]
+                      if not av then av = {}; adj[outId] = av end
+                      av[#av + 1] = eIdx
+
+                      local eMinX = (x1 < x2) and x1 or x2
+                      local eMaxX = (x1 > x2) and x1 or x2
+                      local eMinY = (y1 < y2) and y1 or y2
+                      local eMaxY = (y1 > y2) and y1 or y2
+                      local eMinZ = (z1 < z2) and z1 or z2
+                      local eMaxZ = (z1 > z2) and z1 or z2
+
+                      if eMinX < minX then minX = eMinX end
+                      if eMaxX > maxX then maxX = eMaxX end
+                      if eMinY < minY then minY = eMinY end
+                      if eMaxY > maxY then maxY = eMaxY end
+                      if eMinZ < minZ then minZ = eMinZ end
+                      if eMaxZ > maxZ then maxZ = eMaxZ end
+
+                      local cx1 = math.floor(eMinX * invCell)
+                      local cx2 = math.floor(eMaxX * invCell)
+                      local cy1 = math.floor(eMinY * invCell)
+                      local cy2 = math.floor(eMaxY * invCell)
+                      for cx = cx1, cx2 do
+                        local col = cells[cx]
+                        if not col then col = {}; cells[cx] = col end
+                        for cy = cy1, cy2 do
+                          local bucket = col[cy]
+                          if not bucket then bucket = {}; col[cy] = bucket end
+                          bucket[#bucket + 1] = eIdx
+                        end
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  if #edges == 0 then
+    local px, py = MapSys.getPlayerOrCamPosition()
+    local cx = px or 0
+    local cy = py or 0
+    return {
+      levelId = levelId,
+      levelTitle = levelTitle,
+      isC1 = isC1,
+      bounds = { minX = math.floor(cx - 500), maxX = math.floor(cx + 500), minY = math.floor(cy - 500), maxY = math.floor(cy + 500) },
+      polylines = {},
+    }, false
+  end
+
+  local function isChainNode(nodeId)
+    local inc = adj[nodeId]
+    return inc ~= nil and #inc == 2 and edgeStyle[inc[1]] == edgeStyle[inc[2]]
+  end
+
+  local visited = {}
+  local rawChains = {}
+  local totalRawVerts = 0
+
+  local function traceChain(startNode, startEdge)
+    local e0 = edges[startEdge]
+    local xs = {}
+    local ys = {}
+    local curNode = startNode
+    local curEdge = startEdge
+    local sumW = 0
+    local segCount = 0
+
+    if curNode == edgeU[curEdge] then
+      xs[1], ys[1] = e0.x1, e0.y1
+    else
+      xs[1], ys[1] = e0.x2, e0.y2
+    end
+
+    while curEdge ~= nil and not visited[curEdge] do
+      visited[curEdge] = true
+      local e = edges[curEdge]
+      sumW = sumW + e.widthM
+      segCount = segCount + 1
+
+      local nextNode
+      if curNode == edgeU[curEdge] then
+        nextNode = edgeV[curEdge]
+        xs[#xs + 1] = e.x2
+        ys[#ys + 1] = e.y2
+      else
+        nextNode = edgeU[curEdge]
+        xs[#xs + 1] = e.x1
+        ys[#ys + 1] = e.y1
+      end
+
+      if not isChainNode(nextNode) then
+        break
+      end
+      local inc = adj[nextNode]
+      local nextEdge = (inc[1] == curEdge) and inc[2] or inc[1]
+      curNode = nextNode
+      curEdge = nextEdge
+    end
+
+    if #xs >= 2 then
+      totalRawVerts = totalRawVerts + #xs
+      rawChains[#rawChains + 1] = {
+        xs = xs,
+        ys = ys,
+        widthM = MapSys.round1(sumW / math.max(1, segCount)),
+        oneWay = e0.oneWay,
+        paved = e0.paved,
+      }
+    end
+  end
+
+  -- Pass 1: Trace all chains starting from junctions, endpoints, and style transitions
+  for nid, inc in pairs(adj) do
+    if not isChainNode(nid) then
+      for i = 1, #inc do
+        local eIdx = inc[i]
+        if not visited[eIdx] then
+          traceChain(nid, eIdx)
+        end
+      end
+    end
+  end
+
+  -- Pass 2: Trace closed degree-2 road loops (e.g., highway rings / roundabouts)
+  for eIdx = 1, #edges do
+    if not visited[eIdx] then
+      traceChain(edgeU[eIdx], eIdx)
+    end
+  end
+
+  local dpTol = (isC1 or totalRawVerts < 3000) and 8.0 or 12.0
+  local polylines = {}
+  for i = 1, #rawChains do
+    local ch = rawChains[i]
+    local pts = MapSys.simplifyPolyline2D(ch.xs, ch.ys, dpTol)
+    if #pts >= 4 then
+      polylines[#polylines + 1] = {
+        widthM = ch.widthM,
+        oneWay = ch.oneWay,
+        paved = ch.paved,
+        pts = pts,
+      }
+    end
+  end
+
+  local geo = {
+    levelId = levelId,
+    levelTitle = levelTitle,
+    isC1 = isC1,
+    bounds = {
+      minX = math.floor(minX),
+      maxX = math.ceil(maxX),
+      minY = math.floor(minY),
+      maxY = math.ceil(maxY),
+    },
+    polylines = polylines,
+  }
+
+  S.mapGeometryCache = geo
+  S.mapEdgeGrid = {
+    cellSize = cellSize,
+    invCell = invCell,
+    cells = cells,
+    edges = edges,
+    minZ = minZ,
+    maxZ = maxZ,
+  }
+
+  logInfo(string.format(
+    "Built vector map cache for '%s' (%d edges -> %d polylines, tol=%.0fm).",
+    tostring(levelId),
+    #edges,
+    #polylines,
+    dpTol
+  ))
+  return geo, true
+end
+
+function MapSys.snapMapPointToRoad(worldX, worldY, hintZ)
+  if not S.mapEdgeGrid then
+    M.getMapGeometry()
+  end
+
+  local refZ = nil
+  local hz = tonumber(hintZ)
+  if isFinite(hz) then
+    refZ = hz
+  else
+    local _, _, pz = MapSys.getPlayerOrCamPosition()
+    if isFinite(pz) then
+      refZ = pz
+    end
+  end
+
+  local grid = S.mapEdgeGrid
+  local matched = nil
+
+  if type(grid) == "table" and type(grid.cells) == "table" and type(grid.edges) == "table" then
+    local cells = grid.cells
+    local edges = grid.edges
+    local invCell = grid.invCell
+
+    local function searchRadius(radiusM)
+      local radSq = radiusM * radiusM
+      local cx1 = math.floor((worldX - radiusM) * invCell)
+      local cx2 = math.floor((worldX + radiusM) * invCell)
+      local cy1 = math.floor((worldY - radiusM) * invCell)
+      local cy2 = math.floor((worldY + radiusM) * invCell)
+
+      local seen = {}
+      local hits = {}
+      local minDistSq = math.huge
+      local closestHit = nil
+
+      for cx = cx1, cx2 do
+        local col = cells[cx]
+        if col then
+          for cy = cy1, cy2 do
+            local bucket = col[cy]
+            if bucket then
+              for i = 1, #bucket do
+                local eIdx = bucket[i]
+                if not seen[eIdx] then
+                  seen[eIdx] = true
+                  local e = edges[eIdx]
+                  local t = ((worldX - e.x1) * e.dx + (worldY - e.y1) * e.dy) / e.lenSq
+                  if t < 0 then t = 0 elseif t > 1 then t = 1 end
+                  local px = e.x1 + e.dx * t
+                  local py = e.y1 + e.dy * t
+                  local ex = worldX - px
+                  local ey = worldY - py
+                  local dSq = ex * ex + ey * ey
+                  if dSq <= radSq then
+                    local pz = e.z1 + (e.z2 - e.z1) * t
+                    local h = {
+                      x = px,
+                      y = py,
+                      z = pz,
+                      dirX = e.dirX,
+                      dirY = e.dirY,
+                      distSq = dSq,
+                    }
+                    hits[#hits + 1] = h
+                    if dSq < minDistSq then
+                      minDistSq = dSq
+                      closestHit = h
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+
+      if not closestHit then
+        return nil
+      end
+      if #hits == 1 then
+        return closestHit
+      end
+
+      -- Multi-deck disambiguation: inspect edges within 15m XY of the closest projection
+      local xyLim = math.min(radiusM, math.max(15.0, math.sqrt(minDistSq) + 15.0))
+      local xyLimSq = xyLim * xyLim
+      local hasMultiDeck = false
+      for i = 1, #hits do
+        local h = hits[i]
+        if h.distSq <= xyLimSq and math.abs(h.z - closestHit.z) >= 4.0 then
+          hasMultiDeck = true
+          break
+        end
+      end
+      if not hasMultiDeck then
+        return closestHit
+      end
+
+      local best = nil
+      for i = 1, #hits do
+        local h = hits[i]
+        if h.distSq <= xyLimSq then
+          if not best then
+            best = h
+          elseif refZ ~= nil then
+            local dzH = math.abs(h.z - refZ)
+            local dzB = math.abs(best.z - refZ)
+            if math.abs(dzH - dzB) < 2.5 then
+              if h.distSq < best.distSq then
+                best = h
+              end
+            elseif dzH < dzB then
+              best = h
+            end
+          else
+            if math.abs(h.z - best.z) < 2.5 then
+              if h.distSq < best.distSq then
+                best = h
+              end
+            elseif h.z > best.z then
+              best = h
+            end
+          end
+        end
+      end
+      return best or closestHit
+    end
+
+    matched = searchRadius(60.0) or searchRadius(250.0)
+  end
+
+  if matched then
+    local hitZ = matched.z
+    if be and type(be.getSurfaceHeightBelow) == "function" and type(vec3) == "function" then
+      local okS, sz = pcall(be.getSurfaceHeightBelow, be, vec3(matched.x, matched.y, matched.z + 3.0))
+      if okS and isFinite(sz) and math.abs(sz - matched.z) <= 6.0 then
+        hitZ = sz
+      end
+    end
+    return matched.x, matched.y, hitZ, matched.dirX, matched.dirY, true
+  end
+
+  -- Off-road fallback (no navgraph edge within 250m)
+  local topZ = (type(grid) == "table" and isFinite(grid.maxZ) and (grid.maxZ + 200.0))
+    or (refZ and (refZ + 200.0))
+    or 1500.0
+  local hitZ = nil
+
+  if type(castRayStatic) == "function" and type(vec3) == "function" then
+    local okRay, dist = pcall(castRayStatic, vec3(worldX, worldY, topZ), vec3(0, 0, -1), 2500)
+    if okRay and isFinite(dist) and dist > 0 and dist < 2499 then
+      hitZ = topZ - dist
+    end
+  end
+  if not isFinite(hitZ) and be and type(be.getSurfaceHeightBelow) == "function" and type(vec3) == "function" then
+    local okS, sz = pcall(be.getSurfaceHeightBelow, be, vec3(worldX, worldY, topZ))
+    if okS and isFinite(sz) and sz > -1e4 then
+      hitZ = sz
+    end
+  end
+  if not isFinite(hitZ) then
+    local ct = rawget(_G, "core_terrain") or (type(extensions) == "table" and rawget(extensions, "core_terrain") or nil)
+    if type(ct) == "table" and type(ct.getTerrainHeight) == "function" and type(vec3) == "function" then
+      local okT, tz = pcall(ct.getTerrainHeight, vec3(worldX, worldY, 0))
+      if okT and isFinite(tz) and tz > -1e4 then
+        hitZ = tz
+      end
+    end
+  end
+  if not isFinite(hitZ) then
+    hitZ = refZ or 0
+  end
+
+  return worldX, worldY, hitZ, 0, 1, false
+end
+
+function M.openMap()
+  if not isInMission() then
+    return false
+  end
+  S.allowVanillaBigMap = false
+  S.allowVanillaOptions = false
+  clearPendingPlayNav()
+  S.mapEntitiesAccum = 0
+  return (navigateRoute(C.MAP_ROUTE, {}))
+end
+
+function M.closeMap()
+  if not isInMission() then
+    return false
+  end
+  S.mapEntitiesAccum = 0
+  if getCurrentRouteName() == C.MAP_ROUTE then
+    return (navigateRoute("play", {}))
+  end
+  return true
+end
+
+function M.toggleMap()
+  if not isInMission() then
+    return false
+  end
+  if getCurrentRouteName() == C.MAP_ROUTE then
+    return M.closeMap()
+  end
+  return M.openMap()
+end
+
+function M.openVanillaBigMap()
+  if not isInMission() then
+    return false
+  end
+  S.allowVanillaBigMap = true
+  local bm = MapSys.getBigMapMode()
+  if not bm and type(extensions) == "table" and type(extensions.load) == "function" then
+    pcall(extensions.load, "freeroam_bigMapMode")
+    bm = MapSys.getBigMapMode()
+  end
+  if type(bm) == "table" then
+    local enterFn = bm._nohesiOrigEnterBigMap or bm.enterBigMap
+    if type(enterFn) == "function" then
+      local ok, err = pcall(enterFn, { ignoreUiStateChange = false })
+      if ok then
+        return true
+      end
+      logWarn("openVanillaBigMap enterBigMap failed: " .. tostring(err))
+    end
+  end
+  S.allowVanillaBigMap = false
+  return (navigateRoute("bigmap", {}))
+end
+
+function M.onDeactivateBigMapCallback()
+  S.allowVanillaBigMap = false
+end
+
+function M.onNavgraphReloaded()
+  MapSys.invalidateCache()
+end
+
+function M.getMapGeometry()
+  local curLevel = MapSys.getCurrentLevelId()
+  if type(S.mapGeometryCache) == "table" and S.mapGeometryCache.levelId == curLevel then
+    return S.mapGeometryCache
+  end
+  local geo = MapSys.buildGeometryAndGrid()
+  return geo
+end
+
+function M.getMapEntities()
+  local player = nil
+  local localPid = -1
+  if be and type(be.getPlayerVehicleID) == "function" then
+    local okId, pid = pcall(be.getPlayerVehicleID, be, 0)
+    if okId and type(pid) == "number" then
+      localPid = pid
+    end
+  end
+
+  if be and type(be.getPlayerVehicle) == "function" then
+    local okV, veh = pcall(be.getPlayerVehicle, be, 0)
+    if okV and veh then
+      local okP, pos = pcall(veh.getPosition, veh)
+      if okP and pos and isFinite(tonumber(pos.x)) and isFinite(tonumber(pos.y)) then
+        local yawRad = 0
+        if type(veh.getDirectionVector) == "function" then
+          local okD, dir = pcall(veh.getDirectionVector, veh)
+          if okD and dir and isFinite(tonumber(dir.x)) and isFinite(tonumber(dir.y)) then
+            yawRad = math.atan2(tonumber(dir.y), tonumber(dir.x))
+          end
+        end
+        local spdKmh = 0
+        if type(veh.getVelocity) == "function" then
+          local okVel, vel = pcall(veh.getVelocity, veh)
+          if okVel and vel then
+            local vx, vy, vz = tonumber(vel.x) or 0, tonumber(vel.y) or 0, tonumber(vel.z) or 0
+            spdKmh = math.floor(math.sqrt(vx * vx + vy * vy + vz * vz) * 3.6 + 0.5)
+          end
+        end
+        player = {
+          x = MapSys.round2(tonumber(pos.x)),
+          y = MapSys.round2(tonumber(pos.y)),
+          z = MapSys.round2(tonumber(pos.z) or 0),
+          yawRad = MapSys.round3(yawRad),
+          speedKmh = spdKmh,
+        }
+      end
+    end
+  end
+
+  if not player then
+    local camExt = rawget(_G, "core_camera") or (type(extensions) == "table" and rawget(extensions, "core_camera") or nil)
+    if type(camExt) == "table" and type(camExt.getPosition) == "function" then
+      local okC, pos = pcall(camExt.getPosition)
+      if okC and pos and isFinite(tonumber(pos.x)) and isFinite(tonumber(pos.y)) then
+        local yawRad = 0
+        if type(camExt.getForward) == "function" then
+          local okF, fwd = pcall(camExt.getForward)
+          if okF and fwd and isFinite(tonumber(fwd.x)) and isFinite(tonumber(fwd.y)) then
+            yawRad = math.atan2(tonumber(fwd.y), tonumber(fwd.x))
+          end
+        end
+        player = {
+          x = MapSys.round2(tonumber(pos.x)),
+          y = MapSys.round2(tonumber(pos.y)),
+          z = MapSys.round2(tonumber(pos.z) or 0),
+          yawRad = MapSys.round3(yawRad),
+          speedKmh = 0,
+        }
+      end
+    end
+  end
+
+  local isMultiplayer = false
+  local mainExt = (type(extensions) == "table") and rawget(extensions, "nohesi_main") or nil
+  if type(mainExt) == "table" and type(mainExt.getState) == "function" then
+    local okSt, st = pcall(mainExt.getState)
+    if okSt and type(st) == "table" and st.isMultiplayer == true then
+      isMultiplayer = true
+    end
+  end
+  if not isMultiplayer then
+    local mpNet = getBeamMPNet()
+    if mpNet and type(mpNet.isMPSession) == "function" then
+      local okMp, resMp = pcall(mpNet.isMPSession)
+      if okMp and resMp == true then
+        isMultiplayer = true
+      end
+    end
+  end
+
+  local mapExt = rawget(_G, "map") or (type(extensions) == "table" and rawget(extensions, "map") or nil)
+  local mapObjs = (type(mapExt) == "table" and type(mapExt.objects) == "table") and mapExt.objects or nil
+
+  local friends = {}
+  if isMultiplayer and type(MPVehicleGE) == "table" and type(MPVehicleGE.getVehicles) == "function" then
+    local okMpV, mpVehs = pcall(MPVehicleGE.getVehicles)
+    if okMpV and type(mpVehs) == "table" then
+      local seenFriends = {}
+      for _, vData in pairs(mpVehs) do
+        if type(vData) == "table" then
+          local gId = tonumber(vData.gameVehicleID)
+          if gId and gId >= 0 and gId ~= localPid and not seenFriends[gId] then
+            local isOwn = false
+            if type(MPVehicleGE.isOwn) == "function" then
+              local okOwn, own = pcall(MPVehicleGE.isOwn, gId)
+              if okOwn and own == true then
+                isOwn = true
+              end
+            end
+            if not isOwn then
+              seenFriends[gId] = true
+              local vehObj = nil
+              if be and type(be.getObjectByID) == "function" then
+                local okObj, rawObj = pcall(be.getObjectByID, be, gId)
+                if okObj and rawObj then
+                  vehObj = rawObj
+                end
+              end
+              if not (vehObj and isUnicycleVehicle(vehObj)) then
+                local mObj = mapObjs and mapObjs[gId] or nil
+                local fx, fy, fz = nil, nil, nil
+                local yawRad = 0
+                local spdKmh = 0
+
+                if mObj and mObj.pos then
+                  fx = tonumber(mObj.pos.x)
+                  fy = tonumber(mObj.pos.y)
+                  fz = tonumber(mObj.pos.z)
+                  if mObj.dirVec and isFinite(tonumber(mObj.dirVec.x)) and isFinite(tonumber(mObj.dirVec.y)) then
+                    yawRad = math.atan2(tonumber(mObj.dirVec.y), tonumber(mObj.dirVec.x))
+                  end
+                  if mObj.vel then
+                    local vx, vy, vz = tonumber(mObj.vel.x) or 0, tonumber(mObj.vel.y) or 0, tonumber(mObj.vel.z) or 0
+                    spdKmh = math.floor(math.sqrt(vx * vx + vy * vy + vz * vz) * 3.6 + 0.5)
+                  end
+                elseif vehObj and type(vehObj.getPosition) == "function" then
+                  local okP, pos = pcall(vehObj.getPosition, vehObj)
+                  if okP and pos then
+                    fx, fy, fz = tonumber(pos.x), tonumber(pos.y), tonumber(pos.z)
+                  end
+                  if type(vehObj.getDirectionVector) == "function" then
+                    local okD, dir = pcall(vehObj.getDirectionVector, vehObj)
+                    if okD and dir and isFinite(tonumber(dir.x)) and isFinite(tonumber(dir.y)) then
+                      yawRad = math.atan2(tonumber(dir.y), tonumber(dir.x))
+                    end
+                  end
+                  if type(vehObj.getVelocity) == "function" then
+                    local okVel, vel = pcall(vehObj.getVelocity, vehObj)
+                    if okVel and vel then
+                      local vx, vy, vz = tonumber(vel.x) or 0, tonumber(vel.y) or 0, tonumber(vel.z) or 0
+                      spdKmh = math.floor(math.sqrt(vx * vx + vy * vy + vz * vz) * 3.6 + 0.5)
+                    end
+                  end
+                end
+
+                if isFinite(fx) and isFinite(fy) then
+                  local pName = (type(vData.ownerName) == "string" and vData.ownerName ~= "")
+                    and vData.ownerName
+                    or ("Jogador #" .. tostring(gId))
+                  friends[#friends + 1] = {
+                    vehId = gId,
+                    name = pName,
+                    x = MapSys.round2(fx),
+                    y = MapSys.round2(fy),
+                    z = MapSys.round2(isFinite(fz) and fz or 0),
+                    yawRad = MapSys.round3(yawRad),
+                    speedKmh = spdKmh,
+                    model = type(vData.jbeam) == "string" and vData.jbeam or "",
+                  }
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  local traffic = {}
+  local gt = rawget(_G, "gameplay_traffic") or (type(extensions) == "table" and rawget(extensions, "gameplay_traffic") or nil)
+  if type(gt) == "table" and type(gt.getTrafficList) == "function" and mapObjs then
+    local okTr, tList = pcall(gt.getTrafficList)
+    if okTr and type(tList) == "table" then
+      for i = 1, #tList do
+        local tid = tList[i]
+        local tObj = mapObjs[tid]
+        if tObj and tObj.pos then
+          local tx, ty, tz = tonumber(tObj.pos.x), tonumber(tObj.pos.y), tonumber(tObj.pos.z)
+          if isFinite(tx) and isFinite(ty) then
+            traffic[#traffic + 1] = MapSys.round1(tx)
+            traffic[#traffic + 1] = MapSys.round1(ty)
+            traffic[#traffic + 1] = MapSys.round1(isFinite(tz) and tz or 0)
+          end
+        end
+      end
+    end
+  end
+
+  local spawns = {}
+  if type(mainExt) == "table" and type(mainExt.getMapSpawnZones) == "function" then
+    local okSp, spList = pcall(mainExt.getMapSpawnZones)
+    if okSp and type(spList) == "table" then
+      spawns = spList
+    end
+  end
+
+  local speedTraps = {}
+  if type(mainExt) == "table" and type(mainExt.getMapSpeedTraps) == "function" then
+    local okSt, stList = pcall(mainExt.getMapSpeedTraps)
+    if okSt and type(stList) == "table" then
+      speedTraps = stList
+    end
+  end
+
+  local barriers = {}
+  local levelId = MapSys.getCurrentLevelId()
+  local isC1 = MapSys.isC1Level(levelId)
+  local loopEnabled = false
+  local barExt = (type(extensions) == "table") and rawget(extensions, "nohesi_barriers") or nil
+  if type(barExt) == "table" then
+    if type(barExt.getMapBarriers) == "function" then
+      local okB, bList = pcall(barExt.getMapBarriers)
+      if okB and type(bList) == "table" then
+        barriers = bList
+      end
+    end
+    if type(barExt.isLoopActive) == "function" then
+      local okL, lActive = pcall(barExt.isLoopActive)
+      if okL and lActive == true then
+        loopEnabled = true
+      end
+    end
+  end
+
+  local gpsTarget = nil
+  local gpsPathLength = 0
+  local gm = rawget(_G, "core_groundMarkers") or (type(extensions) == "table" and rawget(extensions, "core_groundMarkers") or nil)
+  if type(gm) == "table" and type(gm.currentlyHasTarget) == "function" then
+    local okHas, hasTarget = pcall(gm.currentlyHasTarget)
+    if okHas and hasTarget == true then
+      if type(gm.getTargetPos) == "function" then
+        local okTp, tp = pcall(gm.getTargetPos)
+        if okTp and tp and isFinite(tonumber(tp.x)) and isFinite(tonumber(tp.y)) then
+          gpsTarget = {
+            x = MapSys.round2(tonumber(tp.x)),
+            y = MapSys.round2(tonumber(tp.y)),
+            z = MapSys.round2(tonumber(tp.z) or 0),
+          }
+        end
+      end
+      if type(gm.getPathLength) == "function" then
+        local okLen, pLen = pcall(gm.getPathLength)
+        if okLen and isFinite(tonumber(pLen)) then
+          gpsPathLength = MapSys.round1(tonumber(pLen))
+        end
+      end
+    end
+  end
+
+  return {
+    player = player,
+    friends = friends,
+    traffic = traffic,
+    spawns = spawns,
+    speedTraps = speedTraps,
+    barriers = barriers,
+    gpsTarget = gpsTarget,
+    gpsPathLength = gpsPathLength,
+    isC1 = isC1,
+    loopEnabled = loopEnabled,
+    isMultiplayer = isMultiplayer,
+  }
+end
+
+function M.teleportToWorldPos(worldX, worldY, hintZ)
+  if not isInMission() then
+    return { ok = false, error = "Nenhuma sessão ativa." }
+  end
+  local wx = tonumber(worldX)
+  local wy = tonumber(worldY)
+  if not isFinite(wx) or not isFinite(wy) then
+    return { ok = false, error = "Coordenadas inválidas." }
+  end
+  if type(vec3) ~= "function" or type(quat) ~= "function" then
+    return { ok = false, error = "Matemática vetorial indisponível." }
+  end
+
+  local snapX, snapY, hitZ, dirX, dirY = MapSys.snapMapPointToRoad(wx, wy, hintZ)
+  local targetPos = vec3(snapX, snapY, hitZ + 0.4)
+  local targetRot = quat(0, 0, 0, 1)
+  if type(quatFromDir) == "function" then
+    local okQ, q = pcall(quatFromDir, vec3(dirX, dirY, 0), vec3(0, 0, 1))
+    if okQ and q then
+      targetRot = q
+    end
+  end
+
+  local veh = (be and type(be.getPlayerVehicle) == "function") and be:getPlayerVehicle(0) or nil
+  local canTeleportExisting = false
+  local isWalking = false
+
+  if veh then
+    if isUnicycleVehicle(veh) then
+      isWalking = true
+    else
+      canTeleportExisting = true
+      if type(MPVehicleGE) == "table" and type(MPVehicleGE.isOwn) == "function" then
+        local okId, vehId = pcall(function() return veh:getID() end)
+        if okId and vehId ~= nil then
+          local okOwn, own = pcall(MPVehicleGE.isOwn, vehId)
+          if okOwn and own == false then
+            canTeleportExisting = false
+          end
+        end
+      end
+    end
+  end
+
+  if canTeleportExisting then
+    local spMod = rawget(_G, "spawn") or (type(extensions) == "table" and extensions.spawn or nil)
+    if not spMod or type(spMod.safeTeleport) ~= "function" then
+      return { ok = false, error = "spawn.safeTeleport indisponível." }
+    end
+    local okTp, errTp = pcall(spMod.safeTeleport, veh, targetPos, targetRot, false, nil, true, true, true)
+    if not okTp then
+      logWarn("teleportToWorldPos safeTeleport failed: " .. tostring(errTp))
+      return { ok = false, error = tostring(errTp) }
+    end
+  else
+    if isWalking then
+      local walkExt = rawget(_G, "gameplay_walk") or (type(extensions) == "table" and rawget(extensions, "gameplay_walk") or nil)
+      if type(walkExt) == "table" and type(walkExt.setWalkingMode) == "function" then
+        pcall(walkExt.setWalkingMode, false, nil, nil, true)
+      end
+    end
+    local cv = getCoreVehicles()
+    if not cv or type(cv.spawnNewVehicle) ~= "function" then
+      return { ok = false, error = "core_vehicles.spawnNewVehicle indisponível." }
+    end
+
+    local model = "etkc"
+    local configKey = nil
+    local mainExt = (type(extensions) == "table") and rawget(extensions, "nohesi_main") or nil
+    if type(mainExt) == "table" and type(mainExt.getConfig) == "function" then
+      local okCfg, mainCfg = pcall(mainExt.getConfig)
+      if okCfg and type(mainCfg) == "table" then
+        local m = trim(tostring(mainCfg.starterVehicleModel or ""))
+        if m ~= "" then
+          model = m
+        end
+        local c = trim(tostring(mainCfg.starterVehicleConfig or ""))
+        if c ~= "" then
+          configKey = c
+        end
+      end
+    end
+
+    local opts = {
+      config = configKey,
+      pos = targetPos,
+      rot = targetRot,
+      autoEnterVehicle = true,
+    }
+    local okSp, resSp = pcall(cv.spawnNewVehicle, model, opts)
+    if not (okSp and resSp) and model ~= "etkc" then
+      opts.config = nil
+      okSp, resSp = pcall(cv.spawnNewVehicle, "etkc", opts)
+    end
+    if not (okSp and resSp) then
+      logWarn("teleportToWorldPos spawnNewVehicle failed: " .. tostring(resSp))
+      return { ok = false, error = tostring(resSp) }
+    end
+    notifyStarterApplied()
+  end
+
+  local mainExt = (type(extensions) == "table") and rawget(extensions, "nohesi_main") or nil
+  if type(mainExt) == "table" and type(mainExt.clearCrashCooldownForTeleport) == "function" then
+    pcall(mainExt.clearCrashCooldownForTeleport)
+  end
+
+  M.closeMap()
+  return {
+    ok = true,
+    x = MapSys.round2(snapX),
+    y = MapSys.round2(snapY),
+    z = MapSys.round2(hitZ),
+  }
+end
+
+function M.teleportToSpawn(zoneId)
+  local mainExt = (type(extensions) == "table") and rawget(extensions, "nohesi_main") or nil
+  if type(mainExt) == "table" and type(mainExt.teleportToSpawn) == "function" then
+    local ok, res = pcall(mainExt.teleportToSpawn, zoneId)
+    if ok then
+      return res
+    end
+  end
+  return false
+end
+
+function M.setGpsTarget(worldX, worldY, hintZ)
+  if not isInMission() then
+    return { ok = false, error = "Nenhuma sessão ativa." }
+  end
+  local wx = tonumber(worldX)
+  local wy = tonumber(worldY)
+  if not isFinite(wx) or not isFinite(wy) then
+    return { ok = false, error = "Coordenadas inválidas." }
+  end
+  if type(vec3) ~= "function" then
+    return { ok = false, error = "vec3 indisponível." }
+  end
+
+  local snapX, snapY, hitZ = MapSys.snapMapPointToRoad(wx, wy, hintZ)
+  local gm = rawget(_G, "core_groundMarkers") or (type(extensions) == "table" and rawget(extensions, "core_groundMarkers") or nil)
+  if not gm and type(extensions) == "table" and type(extensions.load) == "function" then
+    pcall(extensions.load, "core_groundMarkers")
+    gm = rawget(_G, "core_groundMarkers") or rawget(extensions, "core_groundMarkers")
+  end
+  if type(gm) ~= "table" or type(gm.setPath) ~= "function" then
+    return { ok = false, error = "core_groundMarkers indisponível." }
+  end
+
+  local okSet, errSet = pcall(gm.setPath, vec3(snapX, snapY, hitZ), {
+    clearPathOnReachingTarget = true,
+    async = true,
+  })
+  if not okSet then
+    logWarn("core_groundMarkers.setPath failed: " .. tostring(errSet))
+    return { ok = false, error = tostring(errSet) }
+  end
+
+  return {
+    ok = true,
+    x = MapSys.round2(snapX),
+    y = MapSys.round2(snapY),
+    z = MapSys.round2(hitZ),
+  }
+end
+
+function M.clearGpsTarget()
+  local gm = rawget(_G, "core_groundMarkers") or (type(extensions) == "table" and rawget(extensions, "core_groundMarkers") or nil)
+  if type(gm) == "table" and type(gm.setPath) == "function" then
+    pcall(gm.setPath, nil)
+  end
+  return { ok = true }
+end
+
+-- ============================================================================
 -- Lifecycle Hooks (Router, Mission, GameState & Deferred Update Loop)
 -- ============================================================================
 
@@ -2971,17 +4269,26 @@ function M.onAfterRouteChange(entry)
     fromName = entry.origin.route
   end
 
+  if fromName == "bigmap" and toName ~= "bigmap" then
+    S.allowVanillaBigMap = false
+  end
+
   if toName == "nohesiMain" then
     S.useVanillaMenu = false
     S.allowVanillaOptions = false
+    S.allowVanillaBigMap = false
     S.pendingRedirectToMain = false
     S.redirectRetries = 0
     S.redirectDelay = 0
     return
   end
 
-  if toName == "nohesiOS" or toName == "play" or toName == "pause" then
+  if toName == "nohesiOS" or toName == "play" or toName == "pause" or toName == C.MAP_ROUTE then
     S.allowVanillaOptions = false
+    if toName == C.MAP_ROUTE then
+      S.allowVanillaBigMap = false
+      S.mapEntitiesAccum = 0
+    end
     if toName ~= "pause" then
       clearPendingPlayNav()
     end
@@ -3019,10 +4326,14 @@ end
 
 function M.onClientStartMission()
   S.useVanillaMenu = false
+  S.allowVanillaBigMap = false
   S.pendingRedirectToMain = false
   S.redirectRetries = 0
   S.redirectDelay = 0
   S.userOverrodeHudLayout = false
+  S.mapEntitiesAccum = 0
+  MapSys.invalidateCache()
+  MapSys.wrapBigMapMode()
 
   if S.vueRoutesReady then
     setPauseRoute("nohesiOS")
@@ -3052,8 +4363,11 @@ end
 
 function M.onClientEndMission()
   invalidateVehicleCatalog(false)
+  MapSys.invalidateCache()
   clearMissionPauseRoute()
   clearPendingPlayNav()
+  S.allowVanillaBigMap = false
+  S.mapEntitiesAccum = 0
   S.pendingHudReapply = false
   S.hudReapplyDelay = 0
 end
@@ -3070,6 +4384,7 @@ end
 function M.onWorldReadyState(readyState)
   if readyState == 2 then
     S.useVanillaMenu = false
+    S.allowVanillaBigMap = false
     S.pendingRedirectToMain = false
     S.redirectRetries = 0
     S.redirectDelay = 0
@@ -3078,11 +4393,15 @@ function M.onWorldReadyState(readyState)
     if S.vueRoutesReady then
       setPauseRoute("nohesiOS")
     end
+    MapSys.wrapBigMapMode()
     ensureGameplayRoute()
     registerNoHesiRadialEntries()
   elseif readyState == 0 then
+    MapSys.invalidateCache()
     clearMissionPauseRoute()
     clearPendingPlayNav()
+    S.allowVanillaBigMap = false
+    S.mapEntitiesAccum = 0
     S.pendingHudReapply = false
     S.hudReapplyDelay = 0
   end
@@ -3098,6 +4417,24 @@ function M.onUpdate(dtReal)
       S.pendingRadialRegister = false
       registerNoHesiRadialEntries()
     end
+  end
+
+  -- 0b. Lazy freeroam_bigMapMode wrap if loaded after mission start
+  if S.wrappedBigMap == nil and isInMission() then
+    MapSys.wrapBigMapMode()
+  end
+
+  -- 0c. 4 Hz Interactive Vector Map live entities push (STRICTLY gated on nohesiBigMap route: zero overhead while driving!)
+  if S.vueRoutesReady and isInMission() and getCurrentRouteName() == C.MAP_ROUTE then
+    S.mapEntitiesAccum = S.mapEntitiesAccum + dt
+    if S.mapEntitiesAccum >= C.MAP_ENTITIES_INTERVAL then
+      S.mapEntitiesAccum = 0
+      if type(guihooks) == "table" and type(guihooks.trigger) == "function" then
+        pcall(guihooks.trigger, "NoHesiMapEntities", M.getMapEntities())
+      end
+    end
+  elseif S.mapEntitiesAccum ~= 0 then
+    S.mapEntitiesAccum = 0
   end
 
   -- 1. Deferred redirect to "nohesiMain" (race-free cooperative handoff + bounded poll retries)
@@ -3180,7 +4517,7 @@ function M.onUpdate(dtReal)
         S.playNavDelay = math.max(0, S.playNavDelay - dt)
       else
         local route = getCurrentRouteName()
-        if route == "play" or route == "nohesiOS" then
+        if route == "play" or route == "nohesiOS" or route == C.MAP_ROUTE then
           clearPendingPlayNav()
         elseif isStuckMenuRoute(route) then
           if S.playNavRetries < 16
@@ -3230,6 +4567,7 @@ function M.onExtensionLoaded()
       setPauseRoute("nohesiOS")
     end
   end
+  MapSys.wrapBigMapMode()
   logInfo("NoHesi OS v4.3.0 GE Lua backend loaded.")
   if type(guihooks) == "table" and type(guihooks.trigger) == "function" then
     pcall(guihooks.trigger, "NoHesiOsReady", {
@@ -3239,7 +4577,11 @@ function M.onExtensionLoaded()
 end
 
 function M.onExtensionUnloaded()
+  MapSys.unwrapBigMapMode()
+  MapSys.invalidateCache()
   clearMissionPauseRoute()
+  S.allowVanillaBigMap = false
+  S.mapEntitiesAccum = 0
   S.pendingRedirectToMain = false
   S.pendingRadialRegister = false
   clearPendingPlayNav()

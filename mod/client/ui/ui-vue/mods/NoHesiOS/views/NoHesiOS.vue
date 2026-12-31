@@ -11,10 +11,11 @@
 
           <span class="nh-header-sep" aria-hidden="true" />
 
-          <nav class="nh-tabs" aria-label="Navegação NoHesi OS">
+          <nav ref="tabsNavRef" class="nh-tabs" aria-label="Navegação NoHesi OS">
             <button
               v-for="tab in TABS"
               :key="tab.id"
+              :ref="el => setTabBtnRef(tab.id, el)"
               type="button"
               class="nh-tab-btn"
               :class="{ 'is-active': activeTab === tab.id }"
@@ -22,10 +23,42 @@
             >
               <span>{{ tab.label }}</span>
             </button>
+            <span
+              class="nh-tab-indicator"
+              :class="{ 'is-visible': tabIndicator.visible, 'is-animated': tabIndicator.animated }"
+              :style="tabIndicatorStyle"
+              aria-hidden="true"
+            />
           </nav>
         </div>
 
         <div class="nh-header-right">
+          <button
+            type="button"
+            class="nh-map-btn"
+            title="Abrir Mapa Interativo NoHesi OS (240 FPS)"
+            @click="openInteractiveMap"
+          >
+            <svg
+              class="nh-map-icon"
+              viewBox="0 0 20 20"
+              width="14"
+              height="14"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.75"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <polygon points="2.5 5 7.5 3 12.5 5 17.5 3 17.5 15 12.5 17 7.5 15 2.5 17" />
+              <line x1="7.5" y1="3" x2="7.5" y2="15" />
+              <line x1="12.5" y1="5" x2="12.5" y2="17" />
+            </svg>
+            <span>Mapa</span>
+            <kbd>M</kbd>
+          </button>
+
           <button type="button" class="nh-resume-btn" @click="closeHub">
             <span>Retomar</span>
             <kbd>ESC</kbd>
@@ -35,48 +68,57 @@
 
       <!-- Main Body Stage (only active tab mounted via v-if) -->
       <main class="nh-stage">
-        <GarageTab
-          v-if="activeTab === 'garage'"
-          ref="garageTabRef"
-          @toast="onTabToast"
-          @close="closeHub"
-        />
-        <TrafficTab
-          v-else-if="activeTab === 'traffic'"
-          :nohesi="nohesi"
-          @toast="onTabToast"
-          @patch-nohesi="patchNoHesi"
-          @lock-field="setFieldLock"
-        />
-        <EnvironmentTab
-          v-else-if="activeTab === 'environment'"
-          :env="env"
-          :is-multiplayer="nohesi.isMultiplayer"
-          @toast="onTabToast"
-          @update-env="updateEnv"
-        />
-        <SpawnsTab
-          v-else-if="activeTab === 'spawns'"
-          :nohesi="nohesi"
-          @toast="onTabToast"
-          @close="closeHub"
-        />
-        <BeamNGTab
-          v-else-if="activeTab === 'beamng'"
-          @toast="onTabToast"
-        />
-        <SystemTab
-          v-else-if="activeTab === 'system'"
-          :nohesi="nohesi"
-          @toast="onTabToast"
-          @patch-nohesi="patchNoHesi"
-          @lock-field="setFieldLock"
-        />
+        <Transition name="nh-tab-fade" mode="out-in">
+          <GarageTab
+            v-if="activeTab === 'garage'"
+            key="garage"
+            ref="garageTabRef"
+            @toast="onTabToast"
+            @close="closeHub"
+          />
+          <TrafficTab
+            v-else-if="activeTab === 'traffic'"
+            key="traffic"
+            :nohesi="nohesi"
+            @toast="onTabToast"
+            @patch-nohesi="patchNoHesi"
+            @lock-field="setFieldLock"
+          />
+          <EnvironmentTab
+            v-else-if="activeTab === 'environment'"
+            key="environment"
+            :env="env"
+            :is-multiplayer="nohesi.isMultiplayer"
+            @toast="onTabToast"
+            @update-env="updateEnv"
+          />
+          <SpawnsTab
+            v-else-if="activeTab === 'spawns'"
+            key="spawns"
+            :nohesi="nohesi"
+            @toast="onTabToast"
+            @close="closeHub"
+          />
+          <BeamNGTab
+            v-else-if="activeTab === 'beamng'"
+            key="beamng"
+            @toast="onTabToast"
+          />
+          <SystemTab
+            v-else-if="activeTab === 'system'"
+            key="system"
+            :nohesi="nohesi"
+            @toast="onTabToast"
+            @patch-nohesi="patchNoHesi"
+            @lock-field="setFieldLock"
+          />
+        </Transition>
       </main>
 
       <!-- Minimalist Footer (44px) -->
       <footer class="nh-footer">
         <div class="nh-footer-status nh-num">
+          <span class="nh-live-dot" aria-hidden="true" />
           <span>{{ nohesi.perf.fps || "--" }} FPS</span>
           <span class="nh-dot-sep">·</span>
           <span>Tráfego: {{ nohesi.trafficActive ? nohesi.trafficCount : "OFF" }}</span>
@@ -107,17 +149,19 @@
       </footer>
 
       <!-- Subtle Action Toast -->
-      <div v-if="toast.visible" class="nh-toast" :class="'toast-' + toast.kind" role="status">
-        {{ toast.text }}
-      </div>
+      <Transition name="nh-toast-pop">
+        <div v-if="toast.visible" class="nh-toast" :class="'toast-' + toast.kind" role="status">
+          {{ toast.text }}
+        </div>
+      </Transition>
     </div>
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from "vue"
+import { computed, nextTick, onMounted, onUnmounted, ref } from "vue"
 import { useBridge } from "@/bridge"
-import { nohesiOs, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
+import { nohesiMap, nohesiOs, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
 import GarageTab from "../tabs/GarageTab.vue"
 import TrafficTab from "../tabs/TrafficTab.vue"
 import EnvironmentTab from "../tabs/EnvironmentTab.vue"
@@ -148,6 +192,50 @@ const PRESET_LABELS = {
 
 const activeTab = ref("garage")
 const garageTabRef = ref(null)
+const tabsNavRef = ref(null)
+const tabBtnRefs = new Map()
+const tabIndicator = ref({ x: 0, w: 0, visible: false, animated: false })
+let tabIndicatorRaf = null
+
+const tabIndicatorStyle = computed(() => ({
+  transform: `translate3d(${tabIndicator.value.x}px, 0, 0) scaleX(${tabIndicator.value.w})`,
+}))
+
+function setTabBtnRef(tabId, el) {
+  if (el) {
+    tabBtnRefs.set(tabId, el)
+  } else {
+    tabBtnRefs.delete(tabId)
+  }
+}
+
+function updateTabIndicator(enableTransition = true) {
+  const btn = tabBtnRefs.get(activeTab.value)
+  if (!btn) return
+  const x = btn.offsetLeft
+  const w = btn.offsetWidth
+  if (w <= 0) return
+  tabIndicator.value = {
+    x,
+    w,
+    visible: true,
+    animated: enableTransition && tabIndicator.value.visible,
+  }
+}
+
+function scheduleTabIndicator(enableTransition = true) {
+  if (tabIndicatorRaf !== null) {
+    cancelAnimationFrame(tabIndicatorRaf)
+  }
+  tabIndicatorRaf = requestAnimationFrame(() => {
+    tabIndicatorRaf = null
+    updateTabIndicator(enableTransition)
+  })
+}
+
+function onWindowResize() {
+  scheduleTabIndicator(false)
+}
 
 // Live NoHesi state (paused while browsing static tabs)
 const nohesi = ref({
@@ -408,9 +496,19 @@ function onNoHesiUpdate(data) {
 function selectTab(tabId) {
   setCEFTyping(false)
   activeTab.value = tabId
+  nextTick(() => updateTabIndicator(true))
   if (!STATIC_TABS.has(tabId) && latestRawPayload) {
     lastNoHesiUpdateAt = Date.now()
     applyNoHesiPayload(latestRawPayload, { forceLists: true })
+  }
+}
+
+async function openInteractiveMap() {
+  setCEFTyping(false)
+  try {
+    await nohesiMap.open()
+  } catch (err) {
+    showToast("Não foi possível abrir o Mapa Interativo.", "error")
   }
 }
 
@@ -498,12 +596,23 @@ function onKeyDown(event) {
 onMounted(() => {
   events.on("NoHesiUpdate", onNoHesiUpdate)
   window.addEventListener("keydown", onKeyDown)
+  window.addEventListener("resize", onWindowResize)
+  nextTick(() => {
+    updateTabIndicator(false)
+    scheduleTabIndicator(false)
+  })
   loadSnapshot()
 })
 
 onUnmounted(() => {
   events.off("NoHesiUpdate", onNoHesiUpdate)
   window.removeEventListener("keydown", onKeyDown)
+  window.removeEventListener("resize", onWindowResize)
+  if (tabIndicatorRaf !== null) {
+    cancelAnimationFrame(tabIndicatorRaf)
+    tabIndicatorRaf = null
+  }
+  tabBtnRefs.clear()
   setCEFTyping(false)
   if (toastTimer) {
     clearTimeout(toastTimer)
@@ -529,6 +638,7 @@ onUnmounted(() => {
   pointer-events: all;
   user-select: none;
   box-sizing: border-box;
+  animation: nh-scrim-in 140ms ease-out both;
 }
 
 .nh-scrim * {
@@ -547,6 +657,27 @@ onUnmounted(() => {
   overflow: hidden;
   color: #f4f6f8;
   font-family: "Segoe UI", "Inter", Roboto, Arial, sans-serif;
+  animation: nh-shell-in 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes nh-scrim-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes nh-shell-in {
+  from {
+    opacity: 0;
+    transform: scale(0.985) translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .nh-num {
@@ -602,6 +733,7 @@ onUnmounted(() => {
 }
 
 .nh-tabs {
+  position: relative;
   display: flex;
   align-items: stretch;
   gap: 4px;
@@ -620,23 +752,90 @@ onUnmounted(() => {
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  border-bottom: 2px solid transparent;
-  transition: color 0.1s ease, border-color 0.1s ease;
+  transition: color 140ms ease, transform 110ms ease;
 }
 
 .nh-tab-btn:hover {
   color: #f4f6f8;
 }
 
+.nh-tab-btn:active {
+  transform: scale(0.97);
+}
+
 .nh-tab-btn.is-active {
   color: #ffffff;
-  border-bottom-color: #e11d48;
+}
+
+.nh-tab-indicator {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 1px;
+  height: 2px;
+  background: #e11d48;
+  transform-origin: 0 50%;
+  pointer-events: none;
+  opacity: 0;
+  will-change: transform;
+}
+
+.nh-tab-indicator.is-visible {
+  opacity: 1;
+}
+
+.nh-tab-indicator.is-animated {
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease;
 }
 
 .nh-header-right {
   display: flex;
   align-items: center;
+  gap: 8px;
   flex-shrink: 0;
+}
+
+.nh-map-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #141922;
+  color: #f4f6f8;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 110ms ease;
+}
+
+.nh-map-btn:hover {
+  background: #1a212e;
+  border-color: rgba(225, 29, 72, 0.65);
+  color: #ffffff;
+}
+
+.nh-map-btn:active {
+  transform: scale(0.97);
+}
+
+.nh-map-icon {
+  color: #e11d48;
+  flex-shrink: 0;
+}
+
+.nh-map-btn kbd {
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.09);
+  color: #cbd5e1;
 }
 
 .nh-resume-btn {
@@ -652,12 +851,16 @@ onUnmounted(() => {
   font-weight: 700;
   letter-spacing: 0.02em;
   cursor: pointer;
-  transition: color 0.1s ease, border-color 0.1s ease;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 110ms ease;
 }
 
 .nh-resume-btn:hover {
   background: #e2e8f0;
   border-color: #e2e8f0;
+}
+
+.nh-resume-btn:active {
+  transform: scale(0.97);
 }
 
 .nh-resume-btn kbd {
@@ -678,6 +881,25 @@ onUnmounted(() => {
   flex-direction: column;
   overflow: hidden;
   padding: 16px 20px 14px;
+}
+
+/* Tab Stage Cross-Glide Transition (144 FPS GPU-composited) */
+.nh-tab-fade-enter-active {
+  transition: opacity 130ms cubic-bezier(0.22, 1, 0.36, 1), transform 130ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nh-tab-fade-leave-active {
+  transition: opacity 100ms ease-in, transform 100ms ease-in;
+}
+
+.nh-tab-fade-enter-from {
+  opacity: 0;
+  transform: translate3d(0, 5px, 0);
+}
+
+.nh-tab-fade-leave-to {
+  opacity: 0;
+  transform: translate3d(0, -4px, 0);
 }
 
 .nh-footer {
@@ -703,6 +925,41 @@ onUnmounted(() => {
   text-overflow: ellipsis;
 }
 
+.nh-live-dot {
+  position: relative;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #10b981;
+  flex-shrink: 0;
+}
+
+.nh-live-dot::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  background: #10b981;
+  opacity: 0;
+  pointer-events: none;
+  animation: nh-pulse-dot 2.1s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes nh-pulse-dot {
+  0% {
+    opacity: 0.55;
+    transform: scale(0.55);
+  }
+  70% {
+    opacity: 0;
+    transform: scale(1.65);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.65);
+  }
+}
+
 .nh-dot-sep {
   color: #334155;
 }
@@ -723,7 +980,7 @@ onUnmounted(() => {
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: border-color 0.1s ease, color 0.1s ease;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease, transform 110ms ease;
 }
 
 .nh-foot-btn:hover {
@@ -732,11 +989,15 @@ onUnmounted(() => {
   color: #f4f6f8;
 }
 
+.nh-foot-btn:active {
+  transform: scale(0.97);
+}
+
 .nh-toast {
   position: absolute;
   left: 50%;
   bottom: 56px;
-  transform: translateX(-50%);
+  transform: translate3d(-50%, 0, 0);
   padding: 8px 14px;
   border-radius: 7px;
   background: #151a22;
@@ -746,6 +1007,20 @@ onUnmounted(() => {
   font-size: 12px;
   font-weight: 600;
   pointer-events: none;
+}
+
+.nh-toast-pop-enter-active {
+  transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1), transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nh-toast-pop-leave-active {
+  transition: opacity 120ms ease-in, transform 120ms ease-in;
+}
+
+.nh-toast-pop-enter-from,
+.nh-toast-pop-leave-to {
+  opacity: 0;
+  transform: translate3d(-50%, 10px, 0) scale(0.96);
 }
 
 .nh-toast.toast-success {

@@ -79,21 +79,22 @@
 
       <!-- Content Stage -->
       <main class="nho-stage">
-        <div v-if="loading" class="nho-empty">A carregar definições do BeamNG...</div>
+        <Transition name="opt-fade" mode="out-in">
+          <div v-if="loading" key="loading" class="nho-empty">A carregar definições do BeamNG...</div>
 
-        <div v-else-if="isSearching && totalSearchMatches === 0" class="nho-empty-search">
-          <p class="nho-empty-title">
-            Nenhuma definição encontrada para <strong class="nho-white">"{{ searchQuery.trim() }}"</strong>
-          </p>
-          <p class="nho-empty-sub">
-            Tenta termos como FPS, resolução, VSync, sombras, motor, minimapa, ABS, retrovisores ou BeamMP.
-          </p>
-          <button type="button" class="nho-ghost-btn" @click="clearSearch">
-            Limpar pesquisa
-          </button>
-        </div>
+          <div v-else-if="isSearching && totalSearchMatches === 0" key="empty-search" class="nho-empty-search">
+            <p class="nho-empty-title">
+              Nenhuma definição encontrada para <strong class="nho-white">"{{ searchQuery.trim() }}"</strong>
+            </p>
+            <p class="nho-empty-sub">
+              Tenta termos como FPS, resolução, VSync, sombras, motor, minimapa, ABS, retrovisores ou BeamMP.
+            </p>
+            <button type="button" class="nho-ghost-btn" @click="clearSearch">
+              Limpar pesquisa
+            </button>
+          </div>
 
-        <div v-else class="nho-content-col">
+          <div v-else :key="stageTransitionKey" class="nho-content-col">
           <!-- ==================== TAB 1: ECRÃ & GRÁFICOS ==================== -->
           <section v-if="showTabSection('display')" class="nho-section">
             <div v-if="isSearching" class="nho-search-cat-banner">
@@ -167,20 +168,22 @@
                         @click="resMenuOpen = !resMenuOpen"
                       >
                         <span class="nho-num">{{ formatRes(form.GraphicDisplayResolutions) }}</span>
-                        <span class="nho-caret">▾</span>
+                        <span class="nho-caret" :class="{ 'is-open': resMenuOpen }">▾</span>
                       </button>
-                      <div v-if="resMenuOpen && resolutionList.length > 0" class="nho-dropdown-menu">
-                        <button
-                          v-for="r in resolutionList"
-                          :key="r.key"
-                          type="button"
-                          class="nho-dropdown-opt nho-num"
-                          :class="{ 'is-active': form.GraphicDisplayResolutions === r.key }"
-                          @click="form.GraphicDisplayResolutions = r.key; resMenuOpen = false"
-                        >
-                          {{ formatRes(r.key) }}
-                        </button>
-                      </div>
+                      <Transition name="nho-drop-fade">
+                        <div v-if="resMenuOpen && resolutionList.length > 0" class="nho-dropdown-menu">
+                          <button
+                            v-for="r in resolutionList"
+                            :key="r.key"
+                            type="button"
+                            class="nho-dropdown-opt nho-num"
+                            :class="{ 'is-active': form.GraphicDisplayResolutions === r.key }"
+                            @click="form.GraphicDisplayResolutions = r.key; resMenuOpen = false"
+                          >
+                            {{ formatRes(r.key) }}
+                          </button>
+                        </div>
+                      </Transition>
                     </div>
                   </div>
                 </div>
@@ -389,7 +392,8 @@
                 </div>
               </div>
 
-              <div v-if="isSearching || advancedOpen.display" class="nho-group-body nho-adv-body">
+              <Transition name="nho-adv-reveal">
+                <div v-if="isSearching || advancedOpen.display" class="nho-group-body nho-adv-body">
                 <div v-if="isRowVisible('shadows')" class="nho-row">
                   <div class="nho-row-copy">
                     <strong>Sombras</strong>
@@ -555,6 +559,7 @@
                   </div>
                 </div>
               </div>
+              </Transition>
 
               <div
                 v-if="isVulkanInMission && isSearching && !showGroup('display', 'perf') && (isRowVisible('shadows') || isRowVisible('mesh'))"
@@ -641,7 +646,8 @@
                 </div>
               </div>
 
-              <div v-if="isSearching || advancedOpen.audio" class="nho-group-body nho-adv-body">
+              <Transition name="nho-adv-reveal">
+                <div v-if="isSearching || advancedOpen.audio" class="nho-group-body nho-adv-body">
                 <div
                   v-for="item in visibleAdvancedAudioSliders"
                   :key="item.key"
@@ -687,6 +693,7 @@
                   </div>
                 </div>
               </div>
+              </Transition>
             </div>
           </section>
 
@@ -834,7 +841,8 @@
                 </div>
               </div>
 
-              <div v-if="isSearching || advancedOpen.gameplay" class="nho-group-body nho-adv-body">
+              <Transition name="nho-adv-reveal">
+                <div v-if="isSearching || advancedOpen.gameplay" class="nho-group-body nho-adv-body">
                 <div v-if="isRowVisible('minimap')" class="nho-row">
                   <div class="nho-row-copy">
                     <strong>Estilo do Minimapa</strong>
@@ -938,6 +946,7 @@
                   </div>
                 </div>
               </div>
+              </Transition>
             </div>
           </section>
 
@@ -957,12 +966,22 @@
               </div>
 
               <div class="nho-group-body">
-                <div v-for="k in visibleKeybinds" :key="k.keys" class="nho-row nho-row-compact">
+                <div
+                  v-for="k in visibleKeybinds"
+                  :key="Array.isArray(k.keys) ? k.keys.join('+') : k.keys"
+                  class="nho-row nho-row-compact"
+                >
                   <div class="nho-row-copy">
                     <strong>{{ k.label }}</strong>
                   </div>
-                  <div class="nho-row-control">
-                    <kbd class="nho-kbd">{{ k.keys }}</kbd>
+                  <div class="nho-row-control nho-kbd-group">
+                    <kbd
+                      v-for="cap in (Array.isArray(k.keys) ? k.keys : [k.keys])"
+                      :key="cap"
+                      class="nho-kbd"
+                    >
+                      {{ cap }}
+                    </kbd>
                   </div>
                 </div>
               </div>
@@ -1063,14 +1082,17 @@
               </div>
             </div>
           </section>
-        </div>
+          </div>
+        </Transition>
       </main>
 
       <!-- Footer -->
       <footer class="nho-footer">
         <div class="nho-footer-status">
-          <span v-if="statusMsg" class="nho-toast" :class="'is-' + statusKind" role="status">{{ statusMsg }}</span>
-          <span v-else class="nho-hint">Todas as alterações são guardadas automaticamente no BeamNG.</span>
+          <Transition name="nho-toast-fade" mode="out-in">
+            <span v-if="statusMsg" :key="statusMsg" class="nho-toast" :class="'is-' + statusKind" role="status">{{ statusMsg }}</span>
+            <span v-else key="hint" class="nho-hint">Todas as alterações são guardadas automaticamente no BeamNG.</span>
+          </Transition>
         </div>
 
         <div class="nho-footer-actions">
@@ -1208,6 +1230,11 @@ const KEYBINDS = [
     label: "Abrir / Fechar NoHesi OS",
     keys: "ESC / F9",
     keywords: "menu hub pause pausa nohesi f9 esc abrir fechar",
+  },
+  {
+    keys: ["M"],
+    label: "Abrir Mapa Interativo NoHesi OS (240 FPS)",
+    keywords: "mapa interativo bigmap gps teleporte 240 fps navegacao tecla m",
   },
   {
     label: "Alternar Retrovisores Virtuais (3 Espelhos / Só Central / Off)",
@@ -1405,6 +1432,7 @@ const beammp = reactive({
 
 const normalizedQuery = computed(() => normalizeSearchText(searchQuery.value))
 const isSearching = computed(() => normalizedQuery.value.length > 0)
+const stageTransitionKey = computed(() => (isSearching.value ? "search" : activeTab.value))
 
 function isSettingAvailable(id) {
   if (id === "monitor") return displayList.value.length > 0
@@ -1445,7 +1473,8 @@ const visibleKeybinds = computed(() => {
   if (!isSearching.value) return KEYBINDS
   const tokens = normalizedQuery.value.split(/\s+/).filter(Boolean)
   return KEYBINDS.filter(k => {
-    const hay = normalizeSearchText(`${k.label} ${k.keys} ${k.keywords}`)
+    const keysText = Array.isArray(k.keys) ? k.keys.join(" ") : String(k.keys || "")
+    const hay = normalizeSearchText(`${k.label} ${keysText} ${k.keywords || ""}`)
     return tokens.every(tok => hay.includes(tok))
   })
 })
@@ -1839,6 +1868,18 @@ onUnmounted(() => {
   border: 1px solid rgba(255, 255, 255, 0.1);
   background: #0c0f14;
   overflow: hidden;
+  animation: nho-shell-in 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes nho-shell-in {
+  from {
+    opacity: 0;
+    transform: scale(0.985) translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 /* ==================== Header ==================== */
@@ -1914,12 +1955,16 @@ onUnmounted(() => {
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease;
+  transition: color 130ms ease, background-color 130ms ease, border-color 130ms ease, transform 100ms ease;
 }
 
 .nho-tab:hover {
   color: #f4f6f8;
   background: rgba(255, 255, 255, 0.04);
+}
+
+.nho-tab:active {
+  transform: scale(0.97);
 }
 
 .nho-tab.is-active {
@@ -1942,12 +1987,17 @@ onUnmounted(() => {
   align-items: center;
   gap: 8px;
   cursor: pointer;
+  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease, transform 100ms ease;
 }
 
 .nho-close-btn:hover {
   background: #ffffff;
   border-color: #ffffff;
   color: #090b0e;
+}
+
+.nho-close-btn:active {
+  transform: scale(0.97);
 }
 
 .nho-close-btn kbd {
@@ -2041,11 +2091,16 @@ onUnmounted(() => {
   font-weight: 600;
   cursor: pointer;
   flex-shrink: 0;
+  transition: border-color 130ms ease, color 130ms ease, transform 100ms ease;
 }
 
 .nho-search-clear:hover {
   border-color: rgba(255, 255, 255, 0.35);
   color: #ffffff;
+}
+
+.nho-search-clear:active {
+  transform: scale(0.96);
 }
 
 /* ==================== Stage & Clean 1-Column Layout ==================== */
@@ -2054,6 +2109,25 @@ onUnmounted(() => {
   min-height: 0;
   overflow-y: auto;
   padding: 20px 24px 28px;
+}
+
+/* GPU Category Switch Transition */
+.opt-fade-enter-active {
+  transition: opacity 140ms cubic-bezier(0.22, 1, 0.36, 1), transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.opt-fade-leave-active {
+  transition: opacity 100ms ease-in, transform 100ms ease-in;
+}
+
+.opt-fade-enter-from {
+  opacity: 0;
+  transform: translate3d(0, 6px, 0);
+}
+
+.opt-fade-leave-to {
+  opacity: 0;
+  transform: translate3d(0, -4px, 0);
 }
 
 .nho-stage::-webkit-scrollbar {
@@ -2185,6 +2259,11 @@ onUnmounted(() => {
   padding: 13px 16px;
   min-height: 54px;
   border-top: 1px solid rgba(255, 255, 255, 0.06);
+  transition: background-color 130ms ease;
+}
+
+.nho-row:hover {
+  background-color: rgba(255, 255, 255, 0.024);
 }
 
 .nho-group-body > .nho-row:first-child {
@@ -2320,15 +2399,30 @@ onUnmounted(() => {
   display: inline-block;
   font-size: 12px;
   color: #94a3b8;
-  transition: transform 140ms ease;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), color 140ms ease;
 }
 
 .nho-adv-chevron.is-open {
   transform: rotate(180deg);
+  color: #e11d48;
 }
 
 .nho-adv-body {
   border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.nho-adv-reveal-enter-active {
+  transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1), transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nho-adv-reveal-leave-active {
+  transition: opacity 110ms ease-in, transform 110ms ease-in;
+}
+
+.nho-adv-reveal-enter-from,
+.nho-adv-reveal-leave-to {
+  opacity: 0;
+  transform: translate3d(0, -6px, 0);
 }
 
 .nho-adv-search-head {
@@ -2374,10 +2468,15 @@ onUnmounted(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   cursor: pointer;
+  transition: background-color 130ms ease, color 130ms ease, transform 100ms ease;
 }
 
 .nho-seg-btn:hover {
   color: #f4f6f8;
+}
+
+.nho-seg-btn:active {
+  transform: scale(0.97);
 }
 
 .nho-seg-btn.is-active {
@@ -2404,11 +2503,16 @@ onUnmounted(() => {
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
+  transition: border-color 130ms ease, background-color 130ms ease, color 130ms ease, transform 100ms ease;
 }
 
 .nho-pill:hover {
   border-color: rgba(255, 255, 255, 0.3);
   color: #ffffff;
+}
+
+.nho-pill:active {
+  transform: scale(0.96);
 }
 
 .nho-pill.is-active {
@@ -2444,7 +2548,14 @@ onUnmounted(() => {
 }
 
 .nho-caret {
+  display: inline-block;
   color: #94a3b8;
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), color 130ms ease;
+}
+
+.nho-caret.is-open {
+  transform: rotate(180deg);
+  color: #ffffff;
 }
 
 .nho-dropdown-menu {
@@ -2462,6 +2573,20 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 2px;
   z-index: 40;
+}
+
+.nho-drop-fade-enter-active {
+  transition: opacity 130ms cubic-bezier(0.22, 1, 0.36, 1), transform 130ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nho-drop-fade-leave-active {
+  transition: opacity 100ms ease-in, transform 100ms ease-in;
+}
+
+.nho-drop-fade-enter-from,
+.nho-drop-fade-leave-to {
+  opacity: 0;
+  transform: translate3d(0, -5px, 0) scale(0.98);
 }
 
 .nho-dropdown-opt {
@@ -2512,12 +2637,12 @@ onUnmounted(() => {
   height: 16px;
   border-radius: 50%;
   background: #ffffff;
-  transform: translateX(0);
-  transition: transform 140ms ease;
+  transform: translate3d(0, 0, 0);
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .nho-switch.is-on .nho-switch-thumb {
-  transform: translateX(18px);
+  transform: translate3d(18px, 0, 0);
 }
 
 .nho-slider-ctrl {
@@ -2556,10 +2681,15 @@ onUnmounted(() => {
   letter-spacing: 0.02em;
   white-space: nowrap;
   cursor: pointer;
+  transition: background-color 130ms ease, opacity 130ms ease, transform 100ms ease;
 }
 
 .nho-primary-btn:hover:not(:disabled) {
   background: #e2e8f0;
+}
+
+.nho-primary-btn:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .nho-primary-btn:disabled {
@@ -2579,11 +2709,20 @@ onUnmounted(() => {
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
+  transition: border-color 130ms ease, background-color 130ms ease, transform 100ms ease;
 }
 
 .nho-ghost-btn:hover {
   border-color: rgba(255, 255, 255, 0.4);
   background: #1a202c;
+}
+
+.nho-ghost-btn:active {
+  transform: scale(0.97);
+}
+
+.nho-kbd-group {
+  gap: 6px;
 }
 
 .nho-kbd {
@@ -2616,6 +2755,7 @@ onUnmounted(() => {
 }
 
 .nho-dot {
+  position: relative;
   width: 7px;
   height: 7px;
   border-radius: 50%;
@@ -2625,6 +2765,32 @@ onUnmounted(() => {
 
 .nho-dot.is-on {
   background: #22c55e;
+}
+
+.nho-dot.is-on::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  background: #22c55e;
+  opacity: 0;
+  pointer-events: none;
+  animation: nho-pulse-dot 2.1s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes nho-pulse-dot {
+  0% {
+    opacity: 0.55;
+    transform: scale(0.55);
+  }
+  70% {
+    opacity: 0;
+    transform: scale(1.65);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.65);
+  }
 }
 
 .nho-vulkan-bar {
@@ -2665,9 +2831,28 @@ onUnmounted(() => {
 }
 
 .nho-toast {
+  display: inline-block;
   font-size: 12px;
   font-weight: 600;
   color: #ffffff;
+}
+
+.nho-toast-fade-enter-active {
+  transition: opacity 140ms cubic-bezier(0.22, 1, 0.36, 1), transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nho-toast-fade-leave-active {
+  transition: opacity 90ms ease-in, transform 90ms ease-in;
+}
+
+.nho-toast-fade-enter-from {
+  opacity: 0;
+  transform: translate3d(0, 4px, 0);
+}
+
+.nho-toast-fade-leave-to {
+  opacity: 0;
+  transform: translate3d(0, -3px, 0);
 }
 
 .nho-toast.is-error {
@@ -2708,11 +2893,16 @@ onUnmounted(() => {
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
+  transition: border-color 130ms ease, background-color 130ms ease, color 130ms ease, transform 100ms ease;
 }
 
 .nho-foot-btn:hover {
   border-color: rgba(255, 255, 255, 0.35);
   color: #ffffff;
+}
+
+.nho-foot-btn:active {
+  transform: scale(0.97);
 }
 
 .nho-foot-btn.is-strong {

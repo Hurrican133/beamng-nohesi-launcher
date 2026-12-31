@@ -28,9 +28,18 @@
 
         <!-- Primary & System Navigation -->
         <nav class="nh-nav" aria-label="Menu Principal">
+          <span
+            class="nh-nav-pill"
+            :class="{ 'is-visible': navPill.visible, 'is-animated': navPill.animated }"
+            :style="navPillStyle"
+            aria-hidden="true"
+          />
+
           <button
+            ref="onlineNavRef"
             type="button"
             class="nh-nav-item nh-nav-primary"
+            style="--nav-idx: 0"
             :class="{ 'is-active': activeSection === 'online' }"
             @click="setSection('online')"
           >
@@ -44,8 +53,10 @@
           </button>
 
           <button
+            ref="soloNavRef"
             type="button"
             class="nh-nav-item nh-nav-primary"
+            style="--nav-idx: 1"
             :class="{ 'is-active': activeSection === 'solo' }"
             @click="setSection('solo')"
           >
@@ -57,6 +68,7 @@
           <button
             type="button"
             class="nh-nav-item nh-nav-secondary"
+            style="--nav-idx: 2"
             @click="openBeamMP('menu.beammp.servers')"
           >
             <span class="nh-nav-label">Servidores BeamMP</span>
@@ -68,6 +80,7 @@
           <button
             type="button"
             class="nh-nav-item nh-nav-secondary"
+            style="--nav-idx: 3"
             @click="openOptions"
           >
             <span class="nh-nav-label">Opções</span>
@@ -79,6 +92,7 @@
           <button
             type="button"
             class="nh-nav-item nh-nav-secondary"
+            style="--nav-idx: 4"
             @click="openVanillaMenu"
           >
             <span class="nh-nav-label">Menu Clássico</span>
@@ -109,8 +123,9 @@
 
       <!-- Right Focused Stage -->
       <main class="nh-stage">
-        <!-- SOLO SECTION -->
-        <section v-if="activeSection === 'solo'" class="nh-panel">
+        <Transition name="nh-panel-glide" mode="out-in">
+          <!-- SOLO SECTION -->
+          <section v-if="activeSection === 'solo'" key="solo" class="nh-panel">
           <header class="nh-panel-head">
             <div class="nh-panel-title-wrap">
               <span class="nh-micro-label">JOGAR SOLO</span>
@@ -292,27 +307,29 @@
                     </svg>
                   </button>
 
-                  <div
-                    v-if="spawnMenuOpen && currentSpawns.length > 0"
-                    class="nh-dropdown-menu"
-                    role="listbox"
-                    aria-label="Lista de pontos de spawn"
-                  >
-                    <button
-                      v-for="(sp, idx) in currentSpawns"
-                      :key="sp.objectname"
-                      type="button"
-                      role="option"
-                      class="nh-dropdown-option"
-                      :class="{ 'is-selected': selectedSpawn === sp.objectname }"
-                      :aria-selected="selectedSpawn === sp.objectname ? 'true' : 'false'"
-                      @click="chooseSpawn(sp.objectname)"
+                  <Transition name="nh-drop-pop">
+                    <div
+                      v-if="spawnMenuOpen && currentSpawns.length > 0"
+                      class="nh-dropdown-menu"
+                      role="listbox"
+                      aria-label="Lista de pontos de spawn"
                     >
-                      <span class="nh-dropdown-opt-idx">{{ String(idx + 1).padStart(2, "0") }}</span>
-                      <span class="nh-dropdown-opt-label">{{ sp.title || sp.objectname }}</span>
-                      <span v-if="selectedSpawn === sp.objectname" class="nh-dropdown-opt-check">ATIVO</span>
-                    </button>
-                  </div>
+                      <button
+                        v-for="(sp, idx) in currentSpawns"
+                        :key="sp.objectname"
+                        type="button"
+                        role="option"
+                        class="nh-dropdown-option"
+                        :class="{ 'is-selected': selectedSpawn === sp.objectname }"
+                        :aria-selected="selectedSpawn === sp.objectname ? 'true' : 'false'"
+                        @click="chooseSpawn(sp.objectname)"
+                      >
+                        <span class="nh-dropdown-opt-idx">{{ String(idx + 1).padStart(2, "0") }}</span>
+                        <span class="nh-dropdown-opt-label">{{ sp.title || sp.objectname }}</span>
+                        <span v-if="selectedSpawn === sp.objectname" class="nh-dropdown-opt-check">ATIVO</span>
+                      </button>
+                    </div>
+                  </Transition>
                 </div>
 
                 <button
@@ -369,8 +386,8 @@
           </button>
         </section>
 
-        <!-- ONLINE / BEAMMP SECTION -->
-        <section v-else class="nh-panel">
+          <!-- ONLINE / BEAMMP SECTION -->
+          <section v-else key="online" class="nh-panel">
           <header class="nh-panel-head">
             <div class="nh-panel-title-wrap">
               <span class="nh-micro-label">MULTIPLAYER · BEAMMP</span>
@@ -511,13 +528,14 @@
             </button>
           </div>
         </section>
+        </Transition>
       </main>
     </div>
   </div>
 </template>
 
 <script setup>
-import { computed, inject, onMounted, onUnmounted, ref } from "vue"
+import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from "vue"
 import { useBridge } from "@/bridge"
 import { nohesiOs, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
 
@@ -542,6 +560,48 @@ const mainBg = inject("mainBackground", null)
 const bgImageVisible = ref(true)
 const activeSection = ref("solo")
 let userSwitchedSection = false
+
+// Sliding crimson left indicator pill state
+const NAV_PILL_HEIGHT = 24
+const onlineNavRef = ref(null)
+const soloNavRef = ref(null)
+const navPill = ref({ y: 0, visible: false, animated: false })
+let navPillRaf = null
+
+const navPillStyle = computed(() => ({
+  transform: `translate3d(0, ${navPill.value.y}px, 0)`,
+}))
+
+function updateNavPill(enableTransition = true) {
+  const btn = activeSection.value === "online" ? onlineNavRef.value : soloNavRef.value
+  if (!btn) return
+  const h = btn.offsetHeight
+  if (h <= 0) return
+  const y = Math.round(btn.offsetTop + (h - NAV_PILL_HEIGHT) / 2)
+  navPill.value = {
+    y,
+    visible: true,
+    animated: enableTransition && navPill.value.visible,
+  }
+}
+
+function scheduleNavPill(enableTransition = true) {
+  if (navPillRaf !== null) {
+    cancelAnimationFrame(navPillRaf)
+  }
+  navPillRaf = requestAnimationFrame(() => {
+    navPillRaf = null
+    updateNavPill(enableTransition)
+  })
+}
+
+function onWindowResize() {
+  scheduleNavPill(false)
+}
+
+watch(activeSection, () => {
+  nextTick(() => updateNavPill(true))
+})
 
 // BeamMP bridge events & API
 const bridge = useBridge()
@@ -1420,10 +1480,15 @@ function onKeyDown(event) {
 onMounted(() => {
   mainBg?.value?.pause?.()
   window.addEventListener("keydown", onKeyDown)
+  window.addEventListener("resize", onWindowResize)
   events?.on?.("LoadingInfo", onBeamMPLoadingInfo)
   events?.on?.("onBeamMPDownloadSecurityPrompt", onBeamMPDownloadSecurityPrompt)
   events?.on?.("onBeamMPServerJoined", onBeamMPServerJoined)
   events?.on?.("onBeamMPLauncherConnectionLost", onBeamMPLauncherConnectionLost)
+  nextTick(() => {
+    updateNavPill(false)
+    scheduleNavPill(false)
+  })
   loadInitialData()
 })
 
@@ -1432,6 +1497,11 @@ onUnmounted(() => {
   clearJoinTimers()
   mainBg?.value?.play?.()
   window.removeEventListener("keydown", onKeyDown)
+  window.removeEventListener("resize", onWindowResize)
+  if (navPillRaf !== null) {
+    cancelAnimationFrame(navPillRaf)
+    navPillRaf = null
+  }
   events?.off?.("LoadingInfo", onBeamMPLoadingInfo)
   events?.off?.("onBeamMPDownloadSecurityPrompt", onBeamMPDownloadSecurityPrompt)
   events?.off?.("onBeamMPServerJoined", onBeamMPServerJoined)
@@ -1526,6 +1596,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 14px;
+  animation: nh-nav-enter 200ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 .nh-brand-bar {
@@ -1560,9 +1631,43 @@ onUnmounted(() => {
 
 /* Editorial Nav Stack */
 .nh-nav {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.nh-nav-pill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 3px;
+  height: 24px;
+  border-radius: 999px;
+  background-color: #e11d48;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  will-change: transform;
+}
+
+.nh-nav-pill.is-visible {
+  opacity: 1;
+}
+
+.nh-nav-pill.is-animated {
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease;
+}
+
+@keyframes nh-nav-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(-8px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
 }
 
 .nh-nav-item {
@@ -1575,8 +1680,7 @@ onUnmounted(() => {
   padding: 13px 16px 13px 18px;
   margin: 0;
   border: 0;
-  border-left: 2px solid transparent;
-  border-radius: 0 6px 6px 0;
+  border-radius: 6px;
   background-color: transparent;
   color: #94a3b8;
   font-family: inherit;
@@ -1585,13 +1689,18 @@ onUnmounted(() => {
   letter-spacing: 0.01em;
   text-align: left;
   cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease, transform 140ms ease;
+  animation: nh-nav-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--nav-idx, 0) * 35ms) backwards;
+  transition: background-color 140ms ease, color 140ms ease, transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .nh-nav-item:hover {
   color: #f4f6f8;
   background-color: rgba(255, 255, 255, 0.04);
-  transform: translateX(3px);
+  transform: translate3d(3px, 0, 0);
+}
+
+.nh-nav-item:active {
+  transform: translate3d(1px, 0, 0) scale(0.985);
 }
 
 .nh-nav-item:focus-visible {
@@ -1599,12 +1708,23 @@ onUnmounted(() => {
   outline-offset: 2px;
 }
 
+.nh-nav-label {
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 .nh-nav-primary.is-active {
-  border-left-color: #e11d48;
   background-color: rgba(255, 255, 255, 0.055);
   color: #ffffff;
   font-weight: 600;
-  transform: translateX(0);
+  transform: translate3d(0, 0, 0);
+}
+
+.nh-nav-primary.is-active:hover {
+  transform: translate3d(0, 0, 0);
+}
+
+.nh-nav-primary.is-active:hover .nh-nav-label {
+  transform: translate3d(3px, 0, 0);
 }
 
 .nh-nav-secondary {
@@ -1617,15 +1737,16 @@ onUnmounted(() => {
 .nh-nav-chevron {
   opacity: 0.35;
   flex-shrink: 0;
-  transition: opacity 140ms ease, transform 140ms ease;
+  transition: opacity 140ms ease, transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .nh-nav-secondary:hover .nh-nav-chevron {
   opacity: 0.85;
-  transform: translateX(2px);
+  transform: translate3d(3px, 0, 0);
 }
 
 .nh-mp-dot {
+  position: relative;
   width: 7px;
   height: 7px;
   border-radius: 50%;
@@ -1636,6 +1757,32 @@ onUnmounted(() => {
 
 .nh-mp-dot.is-online {
   background-color: #10b981;
+}
+
+.nh-mp-dot.is-online::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  background-color: #10b981;
+  opacity: 0;
+  pointer-events: none;
+  animation: nh-mm-pulse-dot 2.1s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes nh-mm-pulse-dot {
+  0% {
+    opacity: 0.55;
+    transform: scale(0.55);
+  }
+  70% {
+    opacity: 0;
+    transform: scale(1.65);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.65);
+  }
 }
 
 .nh-nav-divider {
@@ -1651,6 +1798,7 @@ onUnmounted(() => {
   gap: 12px;
   padding-top: 16px;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
+  animation: nh-nav-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) 175ms backwards;
 }
 
 .nh-quit-btn {
@@ -1667,11 +1815,15 @@ onUnmounted(() => {
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: color 140ms ease, background-color 140ms ease;
+  transition: color 140ms ease, background-color 140ms ease, transform 110ms ease;
 }
 
 .nh-quit-btn:hover {
   color: #f4f6f8;
+}
+
+.nh-quit-btn:active {
+  transform: scale(0.97);
 }
 
 .nh-quit-btn.is-confirming {
@@ -1707,6 +1859,25 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 18px;
+}
+
+/* Smooth GPU Panel Transition between Online & Solo */
+.nh-panel-glide-enter-active {
+  transition: opacity 150ms cubic-bezier(0.22, 1, 0.36, 1), transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nh-panel-glide-leave-active {
+  transition: opacity 110ms ease-in, transform 110ms ease-in;
+}
+
+.nh-panel-glide-enter-from {
+  opacity: 0;
+  transform: translate3d(0, 8px, 0) scale(0.992);
+}
+
+.nh-panel-glide-leave-to {
+  opacity: 0;
+  transform: translate3d(0, -6px, 0) scale(0.994);
 }
 
 .nh-panel::-webkit-scrollbar,
@@ -1769,13 +1940,17 @@ onUnmounted(() => {
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease, transform 110ms ease;
 }
 
 .nh-text-link:hover {
   border-color: rgba(255, 255, 255, 0.24);
   background-color: #151a22;
   color: #f4f6f8;
+}
+
+.nh-text-link:active {
+  transform: scale(0.97);
 }
 
 /* Solo Hero Preview */
@@ -1857,12 +2032,17 @@ onUnmounted(() => {
   text-align: left;
   cursor: pointer;
   contain: layout style paint;
-  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .nh-strip-card:hover {
   border-color: rgba(255, 255, 255, 0.28);
   color: #f4f6f8;
+  transform: translate3d(0, -2px, 0);
+}
+
+.nh-strip-card:active {
+  transform: translate3d(0, 0, 0) scale(0.98);
 }
 
 .nh-strip-card.is-selected {
@@ -1883,6 +2063,11 @@ onUnmounted(() => {
   height: 100%;
   object-fit: cover;
   display: block;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nh-strip-card:hover .nh-strip-thumb img {
+  transform: scale(1.04);
 }
 
 .nh-strip-title {
@@ -1988,12 +2173,17 @@ onUnmounted(() => {
   text-align: left;
   cursor: pointer;
   contain: layout style paint;
-  transition: border-color 140ms ease, background-color 140ms ease;
+  transition: border-color 140ms ease, background-color 140ms ease, transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .nh-picker-row:hover {
   border-color: rgba(255, 255, 255, 0.24);
   background-color: #151a22;
+  transform: translate3d(0, -2px, 0);
+}
+
+.nh-picker-row:active {
+  transform: translate3d(0, 0, 0) scale(0.99);
 }
 
 .nh-picker-row.is-selected {
@@ -2105,13 +2295,17 @@ onUnmounted(() => {
   justify-content: center;
   flex-shrink: 0;
   cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease, transform 110ms ease;
 }
 
 .nh-spawn-step:hover:not(:disabled) {
   border-color: rgba(255, 255, 255, 0.28);
   background-color: #151a22;
   color: #ffffff;
+}
+
+.nh-spawn-step:active:not(:disabled) {
+  transform: scale(0.96);
 }
 
 .nh-spawn-step:disabled {
@@ -2197,6 +2391,20 @@ onUnmounted(() => {
   z-index: 60;
 }
 
+.nh-drop-pop-enter-active {
+  transition: opacity 130ms cubic-bezier(0.22, 1, 0.36, 1), transform 130ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nh-drop-pop-leave-active {
+  transition: opacity 100ms ease-in, transform 100ms ease-in;
+}
+
+.nh-drop-pop-enter-from,
+.nh-drop-pop-leave-to {
+  opacity: 0;
+  transform: translate3d(0, 6px, 0) scale(0.98);
+}
+
 .nh-dropdown-option {
   width: 100%;
   min-height: 36px;
@@ -2278,13 +2486,17 @@ onUnmounted(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease, transform 110ms ease;
 }
 
 .nh-car-pill:hover {
   border-color: rgba(255, 255, 255, 0.24);
   background-color: #151a22;
   color: #f4f6f8;
+}
+
+.nh-car-pill:active {
+  transform: scale(0.97);
 }
 
 .nh-car-pill.is-active {
@@ -2310,10 +2522,12 @@ onUnmounted(() => {
 }
 
 .nh-status-dot {
+  position: relative;
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background-color: #64748b;
+  flex-shrink: 0;
 }
 
 .nh-status-tag.is-ready {
@@ -2322,6 +2536,17 @@ onUnmounted(() => {
 
 .nh-status-tag.is-ready .nh-status-dot {
   background-color: #10b981;
+}
+
+.nh-status-tag.is-ready .nh-status-dot::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  background-color: #10b981;
+  opacity: 0;
+  pointer-events: none;
+  animation: nh-mm-pulse-dot 2.1s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }
 
 .nh-status-tag.is-warn .nh-status-dot {
@@ -2412,12 +2637,16 @@ onUnmounted(() => {
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease, transform 110ms ease;
 }
 
 .nh-paste-btn:hover {
   border-color: rgba(255, 255, 255, 0.28);
   background-color: #1c222d;
+}
+
+.nh-paste-btn:active {
+  transform: scale(0.97);
 }
 
 /* Inline Feedback Banner */
@@ -2529,7 +2758,7 @@ onUnmounted(() => {
 }
 
 .nh-cta:active:not(:disabled) {
-  transform: translateY(1px);
+  transform: scale(0.98);
 }
 
 .nh-cta:disabled {
@@ -2575,13 +2804,17 @@ onUnmounted(() => {
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease, transform 110ms ease;
 }
 
 .nh-sub-btn:hover {
   border-color: rgba(255, 255, 255, 0.24);
   background-color: #151a22;
   color: #f4f6f8;
+}
+
+.nh-sub-btn:active {
+  transform: scale(0.98);
 }
 
 /* Compact Viewport Safety (1080p / 720p) */

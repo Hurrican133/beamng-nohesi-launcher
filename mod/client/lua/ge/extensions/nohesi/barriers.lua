@@ -567,6 +567,54 @@ function M.getBlockedPoints()
   return rt.blockedPoints
 end
 
+function M.getMapBarriers()
+  if not rt.configLoaded then
+    loadConfig()
+  end
+  if not isC1Level() then
+    return {}
+  end
+
+  local out = {}
+  if cfg.loopEnabled == true then
+    for i = 1, #OFFICIAL_BARRIERS do
+      local b = OFFICIAL_BARRIERS[i]
+      local hx, hy = normalize2D(b.hx, b.hy)
+      out[#out + 1] = {
+        id = b.id,
+        label = b.label,
+        x = roundN(tonumber(b.x) or 0, 2),
+        y = roundN(tonumber(b.y) or 0, 2),
+        z = roundN(tonumber(b.z) or 0, 2),
+        width = roundN(tonumber(b.width) or C.CUSTOM_DEFAULT_WIDTH_M, 2),
+        hx = roundN(hx, 3),
+        hy = roundN(hy, 3),
+        isCustom = false,
+      }
+    end
+  end
+
+  for i = 1, #cfg.customBarriers do
+    local b = cfg.customBarriers[i]
+    if type(b) == "table" then
+      local hx, hy = normalize2D(b.hx, b.hy)
+      out[#out + 1] = {
+        id = tostring(b.id or ("custom_" .. tostring(i))),
+        label = tostring(b.label or ("Rampa #" .. tostring(i))),
+        x = roundN(tonumber(b.x) or 0, 2),
+        y = roundN(tonumber(b.y) or 0, 2),
+        z = roundN(tonumber(b.z) or 0, 2),
+        width = roundN(tonumber(b.width) or C.CUSTOM_DEFAULT_WIDTH_M, 2),
+        hx = roundN(hx, 3),
+        hy = roundN(hy, 3),
+        isCustom = true,
+      }
+    end
+  end
+
+  return out
+end
+
 function M.getState()
   if not rt.configLoaded then
     loadConfig()

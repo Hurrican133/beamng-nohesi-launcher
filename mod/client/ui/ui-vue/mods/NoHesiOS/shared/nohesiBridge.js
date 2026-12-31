@@ -188,6 +188,7 @@ export const nohesiOs = {
   setTimeHour: (hour24, play = false) => callNoHesiOs("setTimeHour", hour24, Boolean(play)),
   applyNoHesiLayout: () => callNoHesiOs("applyNoHesiLayout"),
   getHubSnapshot: () => callNoHesiOs("getHubSnapshot"),
+  teleportToSpawn: zoneId => callNoHesiMain("teleportToSpawn", zoneId),
 }
 
 export const nohesiMain = {
@@ -239,4 +240,22 @@ export const nohesiBarriers = {
     callLuaExtension("nohesi_barriers", "addCustomBarrierAtPlayer", [String(label || "")], HEAVY_TIMEOUT_MS),
   removeLastCustomBarrier: () => callNoHesiBarriers("removeLastCustomBarrier"),
   clearCustomBarriers: () => callNoHesiBarriers("clearCustomBarriers"),
+}
+
+export const nohesiMap = {
+  getGeometry: () => callLuaExtension("nohesi_os", "getMapGeometry", [], HEAVY_TIMEOUT_MS),
+  getEntities: () => callNoHesiOs("getMapEntities"),
+  open: () => callNoHesiOs("openMap"),
+  close: () => callNoHesiOs("closeMap"),
+  openVanillaBigMap: () => callNoHesiOs("openVanillaBigMap"),
+  teleportToWorldPos: (x, y, hintZ) =>
+    callLuaExtension(
+      "nohesi_os",
+      "teleportToWorldPos",
+      [Number(x), Number(y), hintZ != null ? Number(hintZ) : null],
+      HEAVY_TIMEOUT_MS,
+    ),
+  setGpsTarget: (x, y, hintZ) =>
+    callNoHesiOs("setGpsTarget", Number(x), Number(y), hintZ != null ? Number(hintZ) : null),
+  clearGpsTarget: () => callNoHesiOs("clearGpsTarget"),
 }

@@ -1,254 +1,277 @@
 <template>
   <section class="nh-panel nh-garage-panel">
-    <!-- VIEW A: CAR MODELS CATALOG -->
-    <template v-if="!selectedCar">
-      <div class="nh-garage-toolbar">
-        <div class="nh-search-wrap">
-          <svg
-            class="nh-search-icon"
-            viewBox="0 0 24 24"
-            width="14"
-            height="14"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            aria-hidden="true"
-          >
-            <circle cx="11" cy="11" r="7" />
-            <line x1="20" y1="20" x2="16.2" y2="16.2" />
-          </svg>
-          <input
-            v-model="garageSearch"
-            type="text"
-            placeholder="Pesquisar modelo ou marca..."
-            autocomplete="off"
-            spellcheck="false"
-            @focus="setCEFTyping(true)"
-            @blur="setCEFTyping(false)"
-          />
+    <Transition name="nh-showroom-tr" mode="out-in">
+      <!-- VIEW A: CAR MODELS CATALOG -->
+      <div v-if="!selectedCar" key="catalog" class="nh-garage-view">
+        <div class="nh-garage-toolbar">
+          <div class="nh-search-wrap">
+            <svg
+              class="nh-search-icon"
+              viewBox="0 0 24 24"
+              width="14"
+              height="14"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              aria-hidden="true"
+            >
+              <circle cx="11" cy="11" r="7" />
+              <line x1="20" y1="20" x2="16.2" y2="16.2" />
+            </svg>
+            <input
+              v-model="garageSearch"
+              type="text"
+              placeholder="Pesquisar modelo ou marca..."
+              autocomplete="off"
+              spellcheck="false"
+              @focus="setCEFTyping(true)"
+              @blur="setCEFTyping(false)"
+            />
+            <button
+              v-if="garageSearch"
+              type="button"
+              class="nh-search-clear"
+              aria-label="Limpar pesquisa"
+              @click="garageSearch = ''"
+            >
+              ×
+            </button>
+          </div>
+
+          <div class="nh-filter-group" role="tablist" aria-label="Filtros da garagem">
+            <button
+              v-for="cat in GARAGE_CATEGORIES"
+              :key="cat.id"
+              type="button"
+              class="nh-filter-pill"
+              :class="{ 'is-active': garageCategory === cat.id }"
+              @click="setGarageCategory(cat.id)"
+            >
+              {{ cat.label }}
+            </button>
+          </div>
+
           <button
-            v-if="garageSearch"
             type="button"
-            class="nh-search-clear"
-            aria-label="Limpar pesquisa"
-            @click="garageSearch = ''"
+            class="nh-refresh-btn"
+            :disabled="loadingVehicles"
+            title="Atualizar lista de veículos"
+            @click="loadVehicles(true)"
           >
-            ×
+            {{ loadingVehicles ? "A atualizar..." : "Atualizar" }}
           </button>
         </div>
 
-        <div class="nh-filter-group" role="tablist" aria-label="Filtros da garagem">
-          <button
-            v-for="cat in GARAGE_CATEGORIES"
-            :key="cat.id"
-            type="button"
-            class="nh-filter-pill"
-            :class="{ 'is-active': garageCategory === cat.id }"
-            @click="setGarageCategory(cat.id)"
-          >
-            {{ cat.label }}
-          </button>
-        </div>
+        <div class="nh-garage-scroll">
+          <div v-if="loadingVehicles && vehicles.length === 0" class="nh-empty-box">
+            A carregar catálogo de veículos...
+          </div>
 
-        <button
-          type="button"
-          class="nh-refresh-btn"
-          :disabled="loadingVehicles"
-          title="Atualizar lista de veículos"
-          @click="loadVehicles(true)"
-        >
-          {{ loadingVehicles ? "A atualizar..." : "Atualizar" }}
-        </button>
-      </div>
+          <div v-else-if="filteredVehicles.length === 0" class="nh-empty-box">
+            <template v-if="garageCategory === 'mods' && !garageSearch.trim()">
+              Nenhum mod de carro instalado ainda. No Launcher NoHesi, clica em 'Instalar Japan Pack' (ecrã inicial ou Definições → Mapas &amp; Carro) e reinicia o jogo/sala.
+            </template>
+            <template v-else>
+              Nenhum veículo encontrado para este filtro.
+            </template>
+          </div>
 
-      <div class="nh-garage-scroll">
-        <div v-if="loadingVehicles && vehicles.length === 0" class="nh-empty-box">
-          A carregar catálogo de veículos...
-        </div>
-
-        <div v-else-if="filteredVehicles.length === 0" class="nh-empty-box">
-          <template v-if="garageCategory === 'mods' && !garageSearch.trim()">
-            Nenhum mod de carro instalado ainda. No Launcher NoHesi, clica em 'Instalar Japan Pack' (ecrã inicial ou Definições → Mapas &amp; Carro) e reinicia o jogo/sala.
-          </template>
           <template v-else>
-            Nenhum veículo encontrado para este filtro.
+            <div class="nh-car-grid">
+              <button
+                v-for="car in displayedVehicles"
+                :key="car.key"
+                type="button"
+                class="nh-car-card"
+                @click="openCarConfigs(car)"
+              >
+                <div class="nh-car-thumb">
+                  <img
+                    :src="car.preview || FALLBACK_IMG"
+                    :alt="car.name"
+                    loading="lazy"
+                    decoding="async"
+                    @error="onImgError"
+                  />
+                </div>
+                <div class="nh-car-meta">
+                  <span class="nh-car-brand">
+                    {{ car.brand || "BeamNG" }}{{ car.isMod ? " · Mod" : "" }}
+                  </span>
+                  <strong class="nh-car-name">{{ car.name }}</strong>
+                </div>
+              </button>
+            </div>
+
+            <div v-if="remainingVehiclesCount > 0" class="nh-load-more-wrap">
+              <button type="button" class="nh-load-more-btn" @click="showMoreVehicles">
+                Mostrar mais veículos (+{{ remainingVehiclesCount }})
+              </button>
+            </div>
           </template>
         </div>
-
-        <template v-else>
-          <div class="nh-car-grid">
-            <button
-              v-for="car in displayedVehicles"
-              :key="car.key"
-              type="button"
-              class="nh-car-card"
-              @click="openCarConfigs(car)"
-            >
-              <div class="nh-car-thumb">
-                <img
-                  :src="car.preview || FALLBACK_IMG"
-                  :alt="car.name"
-                  loading="lazy"
-                  decoding="async"
-                  @error="onImgError"
-                />
-              </div>
-              <div class="nh-car-meta">
-                <span class="nh-car-brand">
-                  {{ car.brand || "BeamNG" }}{{ car.isMod ? " · Mod" : "" }}
-                </span>
-                <strong class="nh-car-name">{{ car.name }}</strong>
-              </div>
-            </button>
-          </div>
-
-          <div v-if="remainingVehiclesCount > 0" class="nh-load-more-wrap">
-            <button type="button" class="nh-load-more-btn" @click="showMoreVehicles">
-              Mostrar mais veículos (+{{ remainingVehiclesCount }})
-            </button>
-          </div>
-        </template>
       </div>
-    </template>
 
-    <!-- VIEW B: DEDICATED MODEL VARIANTS SHOWROOM (FULL-WIDTH) -->
-    <template v-else>
-      <div class="nh-showroom-bar">
-        <div class="nh-showroom-left">
-          <button
-            type="button"
-            class="nh-back-btn"
-            title="Voltar ao catálogo de modelos (Backspace)"
-            @click="closeCarDrawer"
-          >
-            <span aria-hidden="true">←</span>
-            <span>Voltar</span>
-          </button>
+      <!-- VIEW B: DEDICATED MODEL VARIANTS SHOWROOM (FULL-WIDTH) -->
+      <div v-else key="showroom" class="nh-garage-view">
+        <div class="nh-showroom-bar">
+          <div class="nh-showroom-left">
+            <button
+              type="button"
+              class="nh-back-btn"
+              title="Voltar ao catálogo de modelos (Backspace)"
+              @click="closeCarDrawer"
+            >
+              <span class="nh-back-arrow" aria-hidden="true">←</span>
+              <span>Voltar</span>
+            </button>
 
-          <span class="nh-showroom-sep" aria-hidden="true" />
+            <span class="nh-showroom-sep" aria-hidden="true" />
 
-          <div class="nh-showroom-identity">
-            <span class="nh-showroom-brand">
-              {{ selectedCar.brand || "Veículo" }}{{ selectedCar.isMod ? " · Mod" : "" }}
+            <div class="nh-showroom-identity">
+              <span class="nh-showroom-brand">
+                {{ selectedCar.brand || "Veículo" }}{{ selectedCar.isMod ? " · Mod" : "" }}
+              </span>
+              <h2 class="nh-showroom-name" :title="selectedCar.name">
+                {{ selectedCar.name }}
+              </h2>
+            </div>
+
+            <span class="nh-variant-count nh-num" title="Variantes visíveis / total">
+              {{ loadingConfigs ? "..." : `${filteredConfigs.length} / ${carConfigs.length}` }}
             </span>
-            <h2 class="nh-showroom-name" :title="selectedCar.name">
-              {{ selectedCar.name }}
-            </h2>
+
+            <div
+              v-if="showroomPowerSummary"
+              :key="`${selectedCar.key}-${showroomPowerSummary.max}`"
+              class="nh-showroom-power"
+              :title="`Potência das variantes: ${showroomPowerSummary.label}`"
+            >
+              <span class="nh-showroom-power-label nh-num">{{ showroomPowerSummary.label }}</span>
+              <span class="nh-power-track nh-power-track-head" aria-hidden="true">
+                <span
+                  class="nh-power-fill"
+                  :style="{ '--nh-pwr': showroomPowerSummary.ratio }"
+                />
+              </span>
+            </div>
           </div>
 
-          <span class="nh-variant-count nh-num" title="Variantes visíveis / total">
-            {{ loadingConfigs ? "..." : `${filteredConfigs.length} / ${carConfigs.length}` }}
-          </span>
-        </div>
+          <div class="nh-search-wrap nh-variant-search">
+            <svg
+              class="nh-search-icon"
+              viewBox="0 0 24 24"
+              width="14"
+              height="14"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              aria-hidden="true"
+            >
+              <circle cx="11" cy="11" r="7" />
+              <line x1="20" y1="20" x2="16.2" y2="16.2" />
+            </svg>
+            <input
+              v-model="variantSearch"
+              type="text"
+              placeholder="Pesquisar variante (ex: Drift, Race, GT, Manual)..."
+              autocomplete="off"
+              spellcheck="false"
+              @focus="setCEFTyping(true)"
+              @blur="setCEFTyping(false)"
+            />
+            <button
+              v-if="variantSearch"
+              type="button"
+              class="nh-search-clear"
+              aria-label="Limpar pesquisa de variantes"
+              @click="variantSearch = ''"
+            >
+              ×
+            </button>
+          </div>
 
-        <div class="nh-search-wrap nh-variant-search">
-          <svg
-            class="nh-search-icon"
-            viewBox="0 0 24 24"
-            width="14"
-            height="14"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            aria-hidden="true"
-          >
-            <circle cx="11" cy="11" r="7" />
-            <line x1="20" y1="20" x2="16.2" y2="16.2" />
-          </svg>
-          <input
-            v-model="variantSearch"
-            type="text"
-            placeholder="Pesquisar variante (ex: Drift, Race, GT, Manual)..."
-            autocomplete="off"
-            spellcheck="false"
-            @focus="setCEFTyping(true)"
-            @blur="setCEFTyping(false)"
-          />
           <button
-            v-if="variantSearch"
             type="button"
-            class="nh-search-clear"
-            aria-label="Limpar pesquisa de variantes"
-            @click="variantSearch = ''"
+            class="nh-primary-btn nh-showroom-cta"
+            :disabled="spawningVehicle"
+            @click="spawnVehicle(selectedCar.key, selectedCar.defaultPc || '')"
           >
-            ×
+            {{ spawningVehicle ? "A carregar..." : "Conduzir Padrão" }}
           </button>
         </div>
 
-        <button
-          type="button"
-          class="nh-primary-btn nh-showroom-cta"
-          :disabled="spawningVehicle"
-          @click="spawnVehicle(selectedCar.key, selectedCar.defaultPc || '')"
-        >
-          {{ spawningVehicle ? "A carregar..." : "Conduzir Padrão" }}
-        </button>
-      </div>
+        <div class="nh-variant-scroll">
+          <div v-if="loadingConfigs" class="nh-empty-box">
+            A carregar variantes de {{ selectedCar.name }}...
+          </div>
 
-      <div class="nh-variant-scroll">
-        <div v-if="loadingConfigs" class="nh-empty-box">
-          A carregar variantes de {{ selectedCar.name }}...
-        </div>
+          <div v-else-if="carConfigs.length === 0" class="nh-empty-box">
+            Sem variantes adicionais. Usa "Conduzir Padrão" acima para entrar na estrada.
+          </div>
 
-        <div v-else-if="carConfigs.length === 0" class="nh-empty-box">
-          Sem variantes adicionais. Usa "Conduzir Padrão" acima para entrar na estrada.
-        </div>
+          <div v-else-if="filteredConfigs.length === 0" class="nh-empty-box">
+            Nenhuma variante encontrada para "{{ variantSearch.trim() }}".
+          </div>
 
-        <div v-else-if="filteredConfigs.length === 0" class="nh-empty-box">
-          Nenhuma variante encontrada para "{{ variantSearch.trim() }}".
-        </div>
+          <template v-else>
+            <div class="nh-variant-grid">
+              <button
+                v-for="item in displayedConfigItems"
+                :key="item.cfg.key"
+                type="button"
+                class="nh-variant-card"
+                :disabled="spawningVehicle"
+                @click="spawnVehicle(selectedCar.key, item.cfg.key)"
+              >
+                <div class="nh-variant-thumb">
+                  <img
+                    :src="item.cfg.preview || selectedCar.preview || FALLBACK_IMG"
+                    :alt="item.cfg.name"
+                    loading="lazy"
+                    decoding="async"
+                    @error="onImgError"
+                  />
 
-        <template v-else>
-          <div class="nh-variant-grid">
-            <button
-              v-for="item in displayedConfigItems"
-              :key="item.cfg.key"
-              type="button"
-              class="nh-variant-card"
-              :disabled="spawningVehicle"
-              @click="spawnVehicle(selectedCar.key, item.cfg.key)"
-            >
-              <div class="nh-variant-thumb">
-                <img
-                  :src="item.cfg.preview || selectedCar.preview || FALLBACK_IMG"
-                  :alt="item.cfg.name"
-                  loading="lazy"
-                  decoding="async"
-                  @error="onImgError"
-                />
+                  <div
+                    v-if="item.cfg.isDefault || item.isCustom || item.isPolice"
+                    class="nh-variant-badges"
+                    aria-hidden="true"
+                  >
+                    <span v-if="item.cfg.isDefault" class="nh-vbadge is-default">PADRÃO</span>
+                    <span v-if="item.isCustom" class="nh-vbadge is-custom">CUSTOM</span>
+                    <span v-if="item.isPolice" class="nh-vbadge is-police">POLÍCIA</span>
+                  </div>
 
-                <div
-                  v-if="item.cfg.isDefault || item.isCustom || item.isPolice"
-                  class="nh-variant-badges"
-                  aria-hidden="true"
-                >
-                  <span v-if="item.cfg.isDefault" class="nh-vbadge is-default">PADRÃO</span>
-                  <span v-if="item.isCustom" class="nh-vbadge is-custom">CUSTOM</span>
-                  <span v-if="item.isPolice" class="nh-vbadge is-police">POLÍCIA</span>
+                  <span class="nh-variant-hover-pill" aria-hidden="true">Conduzir</span>
                 </div>
 
-                <span class="nh-variant-hover-pill" aria-hidden="true">Conduzir</span>
-              </div>
+                <div class="nh-variant-meta">
+                  <strong class="nh-variant-name" :title="item.cfg.name">
+                    {{ item.cfg.name }}
+                  </strong>
+                  <span v-if="item.specs" class="nh-variant-specs nh-num" :title="item.specs">
+                    {{ item.specs }}
+                  </span>
+                  <span v-if="item.power > 0" class="nh-power-track" aria-hidden="true">
+                    <span
+                      class="nh-power-fill"
+                      :style="{ '--nh-pwr': item.powerRatio }"
+                    />
+                  </span>
+                </div>
+              </button>
+            </div>
 
-              <div class="nh-variant-meta">
-                <strong class="nh-variant-name" :title="item.cfg.name">
-                  {{ item.cfg.name }}
-                </strong>
-                <span v-if="item.specs" class="nh-variant-specs nh-num" :title="item.specs">
-                  {{ item.specs }}
-                </span>
-              </div>
-            </button>
-          </div>
-
-          <div v-if="remainingConfigsCount > 0" class="nh-load-more-wrap">
-            <button type="button" class="nh-load-more-btn" @click="showMoreConfigs">
-              Mostrar mais variantes (+{{ remainingConfigsCount }})
-            </button>
-          </div>
-        </template>
+            <div v-if="remainingConfigsCount > 0" class="nh-load-more-wrap">
+              <button type="button" class="nh-load-more-btn" @click="showMoreConfigs">
+                Mostrar mais variantes (+{{ remainingConfigsCount }})
+              </button>
+            </div>
+          </template>
+        </div>
       </div>
-    </template>
+    </Transition>
 
     <!-- Slim Bottom Quick Action Bar -->
     <div class="nh-garage-dock">
@@ -464,14 +487,48 @@ const filteredConfigs = computed(() => {
   })
 })
 
-const displayedConfigItems = computed(() =>
-  filteredConfigs.value.slice(0, visibleConfigLimit.value).map(cfg => ({
-    cfg,
-    specs: formatVariantSpecs(cfg),
-    isCustom: isCustomConfig(cfg),
-    isPolice: isPoliceConfig(cfg),
-  })),
-)
+const showroomPowerBounds = computed(() => {
+  let min = Infinity
+  let max = 0
+  for (let i = 0; i < carConfigs.value.length; i++) {
+    const p = Number(carConfigs.value[i]?.power)
+    if (Number.isFinite(p) && p > 0) {
+      if (p < min) min = p
+      if (p > max) max = p
+    }
+  }
+  return {
+    min: Number.isFinite(min) ? Math.round(min) : 0,
+    max: Math.round(max),
+  }
+})
+
+const showroomPowerScale = computed(() => Math.max(550, showroomPowerBounds.value.max || 0))
+
+const showroomPowerSummary = computed(() => {
+  const { min, max } = showroomPowerBounds.value
+  if (max <= 0) return null
+  const label = min > 0 && min !== max ? `${min}–${max} cv` : `${max} cv`
+  const ratio = Math.min(1, Math.max(0.14, max / Math.max(1000, max)))
+  return { min, max, label, ratio: Number(ratio.toFixed(3)) }
+})
+
+const displayedConfigItems = computed(() => {
+  const scale = showroomPowerScale.value
+  return filteredConfigs.value.slice(0, visibleConfigLimit.value).map(cfg => {
+    const rawPower = Number(cfg?.power)
+    const power = Number.isFinite(rawPower) && rawPower > 0 ? Math.round(rawPower) : 0
+    const powerRatio = power > 0 ? Number(Math.min(1, Math.max(0.1, power / scale)).toFixed(3)) : 0
+    return {
+      cfg,
+      specs: formatVariantSpecs(cfg),
+      power,
+      powerRatio,
+      isCustom: isCustomConfig(cfg),
+      isPolice: isPoliceConfig(cfg),
+    }
+  })
+})
 
 const remainingConfigsCount = computed(() =>
   Math.max(0, filteredConfigs.value.length - displayedConfigItems.value.length),
@@ -714,6 +771,30 @@ defineExpose({ handleBackspace })
   gap: 12px;
 }
 
+.nh-garage-view {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.nh-showroom-tr-enter-active,
+.nh-showroom-tr-leave-active {
+  transition: opacity 0.14s cubic-bezier(0.22, 1, 0.36, 1), transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nh-showroom-tr-enter-from {
+  opacity: 0;
+  transform: translate3d(0, 8px, 0) scale(0.992);
+}
+
+.nh-showroom-tr-leave-to {
+  opacity: 0;
+  transform: translate3d(0, -6px, 0) scale(0.992);
+}
+
 .nh-num {
   font-variant-numeric: tabular-nums;
 }
@@ -734,12 +815,18 @@ defineExpose({ handleBackspace })
   justify-content: center;
   white-space: nowrap;
   flex-shrink: 0;
-  transition: color 0.1s ease, border-color 0.1s ease;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.12s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .nh-primary-btn:hover:not(:disabled) {
   background: #e2e8f0;
   border-color: #e2e8f0;
+}
+
+.nh-primary-btn:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: 0.07s;
 }
 
 .nh-primary-btn:disabled {
@@ -803,11 +890,16 @@ defineExpose({ handleBackspace })
   font-size: 15px;
   line-height: 1;
   cursor: pointer;
+  transition: color 0.12s ease, background-color 0.12s ease, transform 0.1s ease;
 }
 
 .nh-search-clear:hover {
   color: #ffffff;
   background: rgba(255, 255, 255, 0.08);
+}
+
+.nh-search-clear:active {
+  transform: scale(0.92);
 }
 
 .nh-filter-group {
@@ -830,11 +922,15 @@ defineExpose({ handleBackspace })
   padding: 5px 11px;
   border-radius: 5px;
   cursor: pointer;
-  transition: color 0.1s ease;
+  transition: color 0.14s ease, background-color 0.14s ease, transform 0.1s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .nh-filter-pill:hover {
   color: #f4f6f8;
+}
+
+.nh-filter-pill:active {
+  transform: scale(0.97);
 }
 
 .nh-filter-pill.is-active {
@@ -853,13 +949,17 @@ defineExpose({ handleBackspace })
   font-weight: 600;
   cursor: pointer;
   flex-shrink: 0;
-  transition: border-color 0.1s ease, color 0.1s ease;
+  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease, transform 0.1s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .nh-refresh-btn:hover:not(:disabled) {
   border-color: rgba(255, 255, 255, 0.28);
   color: #f4f6f8;
   background: #181e29;
+}
+
+.nh-refresh-btn:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .nh-refresh-btn:disabled {
@@ -873,7 +973,7 @@ defineExpose({ handleBackspace })
   min-height: 0;
   min-width: 0;
   overflow-y: auto;
-  padding-right: 4px;
+  padding: 2px 4px 2px 0;
 }
 
 .nh-car-grid,
@@ -885,6 +985,7 @@ defineExpose({ handleBackspace })
 
 .nh-car-card,
 .nh-variant-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   padding: 0;
@@ -897,15 +998,46 @@ defineExpose({ handleBackspace })
   contain: layout style paint;
   content-visibility: auto;
   contain-intrinsic-size: 240px 180px;
-  transition: border-color 0.1s ease;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.nh-car-card::after,
+.nh-variant-card::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: #e11d48;
+  transform: scaleX(0);
+  transform-origin: left center;
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease;
 }
 
 .nh-car-card:hover,
 .nh-variant-card:hover:not(:disabled),
 .nh-variant-card:focus-visible {
   border-color: rgba(255, 255, 255, 0.36);
-  background: #161b26;
+  background: #161c27;
+  transform: translate3d(0, -2px, 0);
   outline: none;
+}
+
+.nh-car-card:hover::after,
+.nh-variant-card:hover:not(:disabled)::after,
+.nh-variant-card:focus-visible::after {
+  transform: scaleX(1);
+  opacity: 1;
+}
+
+.nh-car-card:active,
+.nh-variant-card:active:not(:disabled) {
+  transform: translate3d(0, 0, 0) scale(0.97);
+  transition-duration: 0.08s;
 }
 
 .nh-variant-card:disabled {
@@ -928,6 +1060,14 @@ defineExpose({ handleBackspace })
   height: 100%;
   object-fit: cover;
   display: block;
+  transform: scale(1);
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nh-car-card:hover .nh-car-thumb img,
+.nh-variant-card:hover:not(:disabled) .nh-variant-thumb img,
+.nh-variant-card:focus-visible .nh-variant-thumb img {
+  transform: scale(1.04);
 }
 
 .nh-car-meta,
@@ -975,12 +1115,16 @@ defineExpose({ handleBackspace })
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  transition: border-color 0.1s ease;
+  transition: border-color 0.14s ease, background-color 0.14s ease, transform 0.1s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .nh-load-more-btn:hover {
   border-color: rgba(255, 255, 255, 0.36);
   background: #181e29;
+}
+
+.nh-load-more-btn:active {
+  transform: scale(0.97);
 }
 
 .nh-showroom-bar {
@@ -1000,7 +1144,7 @@ defineExpose({ handleBackspace })
   gap: 10px;
   min-width: 0;
   flex: 0 1 auto;
-  max-width: 44%;
+  max-width: 52%;
 }
 
 .nh-back-btn {
@@ -1017,13 +1161,27 @@ defineExpose({ handleBackspace })
   gap: 6px;
   cursor: pointer;
   flex-shrink: 0;
-  transition: border-color 0.1s ease, color 0.1s ease;
+  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease, transform 0.1s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nh-back-arrow {
+  display: inline-block;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .nh-back-btn:hover {
   border-color: rgba(255, 255, 255, 0.36);
   background: #181e29;
   color: #ffffff;
+}
+
+.nh-back-btn:hover .nh-back-arrow {
+  transform: translate3d(-3px, 0, 0);
+}
+
+.nh-back-btn:active {
+  transform: scale(0.97);
 }
 
 .nh-showroom-sep {
@@ -1061,6 +1219,68 @@ defineExpose({ handleBackspace })
   font-size: 11px;
   font-weight: 700;
   flex-shrink: 0;
+}
+
+.nh-showroom-power {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 82px;
+  flex-shrink: 0;
+  padding: 4px 8px;
+  border-radius: 5px;
+  background: #111620;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.nh-showroom-power-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #e2e8f0;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.nh-power-track {
+  display: block;
+  width: 100%;
+  height: 3px;
+  margin-top: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.nh-power-track-head {
+  margin-top: 0;
+}
+
+.nh-power-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background: #e11d48;
+  transform-origin: left center;
+  transform: scaleX(var(--nh-pwr, 0.5));
+  opacity: 0.88;
+  animation: nh-power-glide 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+  transition: opacity 0.16s ease;
+}
+
+.nh-variant-card:hover:not(:disabled) .nh-power-fill {
+  opacity: 1;
+}
+
+@keyframes nh-power-glide {
+  from {
+    transform: scaleX(0);
+    opacity: 0.3;
+  }
+  to {
+    transform: scaleX(var(--nh-pwr, 0.5));
+    opacity: 0.88;
+  }
 }
 
 .nh-variant-search {
@@ -1117,12 +1337,15 @@ defineExpose({ handleBackspace })
   background: #ffffff;
   color: #090b0e;
   opacity: 0;
+  transform: translate3d(0, -4px, 0);
   pointer-events: none;
+  transition: opacity 0.16s ease, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .nh-variant-card:hover:not(:disabled) .nh-variant-hover-pill,
 .nh-variant-card:focus-visible .nh-variant-hover-pill {
   opacity: 1;
+  transform: translate3d(0, 0, 0);
 }
 
 .nh-variant-name {
@@ -1182,13 +1405,17 @@ defineExpose({ handleBackspace })
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  transition: border-color 0.1s ease, color 0.1s ease;
+  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease, transform 0.1s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .nh-dock-btn:hover {
   border-color: rgba(255, 255, 255, 0.34);
   background: #1a212d;
   color: #ffffff;
+}
+
+.nh-dock-btn:active {
+  transform: scale(0.97);
 }
 
 .nh-lights-control {
@@ -1223,11 +1450,15 @@ defineExpose({ handleBackspace })
   padding: 4px 10px;
   border-radius: 4px;
   cursor: pointer;
-  transition: color 0.1s ease;
+  transition: color 0.14s ease, background-color 0.14s ease, transform 0.1s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .nh-seg-btn:hover {
   color: #f4f6f8;
+}
+
+.nh-seg-btn:active {
+  transform: scale(0.96);
 }
 
 .nh-seg-btn.is-active {

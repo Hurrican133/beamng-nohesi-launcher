@@ -3257,6 +3257,103 @@ function M.getActiveSpawnTransform(zoneId)
   return targetPos, targetRot, zone
 end
 
+function M.getMapSpawnZones()
+  if isInMission() and (#state.spawnZones == 0 or #rt.discoveredNativeSpawns == 0) then
+    discoverNativeSpawnSpheres()
+    rebuildSpawnZonesList()
+  end
+
+  local activeId = cfg.activeSpawnZoneId or "default"
+  local out = {}
+  local originFallback = nil
+
+  for i = 1, #state.spawnZones do
+    local z = state.spawnZones[i]
+    if type(z) == "table" and type(z.id) == "string" and z.id ~= "" then
+      local basePos = resolveZoneTransform(z)
+      if basePos then
+        local px = tonumber(basePos.x)
+        local py = tonumber(basePos.y)
+        local pz = tonumber(basePos.z)
+        if isFinite(px) and isFinite(py) and isFinite(pz) then
+          local entry = {
+            id = z.id,
+            name = tostring(z.name or z.id),
+            x = round2(px),
+            y = round2(py),
+            z = round2(pz),
+            isActive = (z.id == activeId),
+            custom = (z.custom == true),
+          }
+          local isOrigin = (math.abs(px) < 1.0 and math.abs(py) < 1.0 and math.abs(pz) < 1.0)
+          if not isOrigin then
+            out[#out + 1] = entry
+          elseif not originFallback then
+            originFallback = entry
+          end
+        end
+      end
+    end
+  end
+
+  if #out == 0 and originFallback then
+    out[1] = originFallback
+  end
+  return out
+end
+
+function M.getMapSpeedTraps()
+  local lvl = getCurrentLevelName()
+  local traps = SPEED_TRAPS_BY_MAP[lvl]
+  if type(traps) ~= "table" or #traps == 0 then
+    return {}
+  end
+
+  local recById = {}
+  if type(state.speedTraps) == "table" then
+    for i = 1, #state.speedTraps do
+      local st = state.speedTraps[i]
+      if type(st) == "table" and type(st.trapId) == "string" and st.trapId ~= "" then
+        recById[st.trapId] = st
+      end
+    end
+  end
+
+  local out = {}
+  for i = 1, #traps do
+    local trap = traps[i]
+    if type(trap) == "table" and type(trap.pos) == "table" then
+      local tx = tonumber(trap.pos.x)
+      local ty = tonumber(trap.pos.y)
+      local tz = tonumber(trap.pos.z)
+      if isFinite(tx) and isFinite(ty) and isFinite(tz) then
+        local rec = recById[trap.id]
+        out[#out + 1] = {
+          id = tostring(trap.id or ("trap_" .. tostring(i))),
+          name = tostring(trap.name or trap.id or "Radar"),
+          x = round2(tx),
+          y = round2(ty),
+          z = round2(tz),
+          recordKmh = rec and math.floor(tonumber(rec.speedKmh) or 0) or 0,
+          recordHolder = rec and tostring(rec.holder or "") or "",
+        }
+      end
+    end
+  end
+  return out
+end
+
+function M.clearCrashCooldownForTeleport()
+  rt.lastCrashTime = rt.simTime
+  local pid = (be and type(be.getPlayerVehicleID) == "function") and be:getPlayerVehicleID(0) or -1
+  if pid and pid >= 0 and type(map) == "table" and type(map.objects) == "table" and map.objects[pid] then
+    rt.prevDamage = tonumber(map.objects[pid].damage) or 0
+  else
+    rt.prevDamage = 0
+  end
+  return true
+end
+
 function M.markStarterApplied()
   rt.starterAppliedForLevel = true
   rt.starterPending = false

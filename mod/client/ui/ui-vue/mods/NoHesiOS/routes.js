@@ -1,12 +1,15 @@
 import NoHesiMainMenu from "./views/NoHesiMainMenu.vue"
 import NoHesiOS from "./views/NoHesiOS.vue"
 import NoHesiOptions from "./views/NoHesiOptions.vue"
+import NoHesiMap from "./views/NoHesiMap.vue"
 import {
   ROUTE_SOURCE_ID,
   NOHESI_MAIN_ROUTE,
   NOHESI_HUB_ROUTE,
   NOHESI_OPTIONS_ROUTE,
 } from "./shared/constants.js"
+
+export const NOHESI_MAP_ROUTE = "nohesiBigMap"
 
 export { ROUTE_SOURCE_ID, NOHESI_MAIN_ROUTE, NOHESI_HUB_ROUTE, NOHESI_OPTIONS_ROUTE }
 
@@ -52,6 +55,21 @@ export const routeRecords = [
       uiNav: false,
       luaRoute: {
         title: "Opções NoHesi OS",
+      },
+    },
+  },
+  {
+    path: "/nohesi-map",
+    name: NOHESI_MAP_ROUTE,
+    component: NoHesiMap,
+    meta: {
+      infoBar: { visible: false, showSysInfo: false },
+      topBar: { visible: false },
+      uiApps: { shown: false },
+      uiNav: false,
+      luaRoute: {
+        title: "NoHesi Map",
+        backTarget: "play",
       },
     },
   },

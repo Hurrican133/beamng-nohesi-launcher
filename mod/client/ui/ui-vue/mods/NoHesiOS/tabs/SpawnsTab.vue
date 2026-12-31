@@ -1,9 +1,38 @@
 <template>
   <section class="nh-panel nh-spawns-panel">
-    <div class="nh-section-head">
-      <span class="nh-kicker">ZONA DE TELEPORTE</span>
-      <h2>Spawns &amp; Pontos de Encontro</h2>
-      <p>Teleporta-te instantaneamente para qualquer zona ou guarda a tua posição atual.</p>
+    <div class="nh-spawns-header">
+      <div class="nh-section-head">
+        <span class="nh-kicker">ZONA DE TELEPORTE</span>
+        <h2>Spawns &amp; Pontos de Encontro</h2>
+        <p>Teleporta-te instantaneamente para qualquer zona ou guarda a tua posição atual.</p>
+      </div>
+
+      <button
+        type="button"
+        class="nh-map-shortcut-btn"
+        :disabled="openingMap"
+        title="Abrir Mapa Interativo NoHesi OS (Tecla M)"
+        @click="openInteractiveMap"
+      >
+        <svg
+          class="nh-map-icon"
+          viewBox="0 0 24 24"
+          width="14"
+          height="14"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6" />
+          <line x1="8" y1="2" x2="8" y2="18" />
+          <line x1="16" y1="6" x2="16" y2="22" />
+        </svg>
+        <span>Abrir Mapa Interativo</span>
+        <kbd>M</kbd>
+      </button>
     </div>
 
     <!-- Loop Infinito Shutoko C1 Barriers Card -->
@@ -17,20 +46,28 @@
           class="nh-c1-pill nh-num"
           :class="barriers.loopEnabled ? 'is-active' : 'is-off'"
         >
-          {{ barriers.loopEnabled ? `ATIVO · ${barriers.officialCount || 3} SAÍDAS BLOQUEADAS` : "DESATIVADO" }}
+          <span v-if="barriers.loopEnabled" class="nh-live-dot" aria-hidden="true" />
+          <span>{{ barriers.loopEnabled ? `ATIVO · ${barriers.officialCount || 3} SAÍDAS BLOQUEADAS` : "DESATIVADO" }}</span>
         </span>
       </div>
 
       <div class="nh-c1-controls">
         <button
           type="button"
+          role="switch"
+          :aria-checked="barriers.loopEnabled"
           class="nh-c1-toggle-btn"
           :class="{ 'is-on': barriers.loopEnabled }"
           :disabled="barrierBusy"
           @click="toggleLoopBarriers"
         >
           <span>Loop Infinito C1 + Tatsumi</span>
-          <span class="nh-c1-toggle-state">{{ barriers.loopEnabled ? "ON" : "OFF" }}</span>
+          <span class="nh-c1-switch-wrap">
+            <span class="nh-c1-toggle-state">{{ barriers.loopEnabled ? "ON" : "OFF" }}</span>
+            <span class="nh-switch-track" :class="{ 'is-on': barriers.loopEnabled }" aria-hidden="true">
+              <span class="nh-switch-thumb" />
+            </span>
+          </span>
         </button>
 
         <div class="nh-c1-actions">
@@ -73,7 +110,10 @@
           <span class="nh-kicker">MULTIPLAYER · CONVÓIO DIRETO</span>
           <h3>Jogadores na Sala (Teleporte Direto)</h3>
         </div>
-        <span class="nh-friends-badge nh-num">{{ otherPlayers.length }} online</span>
+        <span class="nh-friends-badge nh-num">
+          <span class="nh-live-dot" aria-hidden="true" />
+          <span>{{ otherPlayers.length }} online</span>
+        </span>
       </div>
 
       <div class="nh-friends-list">
@@ -145,7 +185,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from "vue"
 import { useBridge } from "@/bridge"
-import { nohesiBarriers, nohesiMain, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
+import { nohesiBarriers, nohesiMain, nohesiMap, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
 
 const props = defineProps({
   nohesi: { type: Object, required: true },
@@ -158,6 +198,7 @@ const events = bridge?.events
 
 const newSpawnName = ref("")
 const teleportingFriendId = ref(null)
+const openingMap = ref(false)
 const barrierBusy = ref(false)
 const barriers = ref({
   isC1: false,
@@ -320,6 +361,25 @@ const displaySpawnZones = computed(() => {
   return [{ id: "default", name: "Spawn Padrão da Autoestrada" }]
 })
 
+async function openInteractiveMap() {
+  if (openingMap.value) return
+  setCEFTyping(false)
+  openingMap.value = true
+  try {
+    const res = await nohesiMap.open()
+    if (res === false || res?.ok === false) {
+      emit("toast", {
+        text: res?.error || "Não foi possível abrir o Mapa Interativo.",
+        kind: "error",
+      })
+    }
+  } catch (err) {
+    emit("toast", { text: "Não foi possível abrir o Mapa Interativo.", kind: "error" })
+  } finally {
+    openingMap.value = false
+  }
+}
+
 async function teleportToFriend(player) {
   if (!player || teleportingFriendId.value !== null) return
   teleportingFriendId.value = player.vehId
@@ -392,11 +452,104 @@ async function saveCurrentSpawn() {
   font-variant-numeric: tabular-nums;
 }
 
+.nh-spawns-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
 .nh-section-head {
   display: flex;
   flex-direction: column;
   gap: 3px;
   flex-shrink: 0;
+}
+
+.nh-map-shortcut-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 13px;
+  border-radius: 7px;
+  border: 1px solid rgba(225, 29, 72, 0.55);
+  background: rgba(225, 29, 72, 0.14);
+  color: #f8fafc;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.15s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease;
+}
+
+.nh-map-shortcut-btn:hover:not(:disabled) {
+  border-color: #e11d48;
+  background: rgba(225, 29, 72, 0.25);
+  color: #ffffff;
+  transform: translate3d(0, -1px, 0);
+}
+
+.nh-map-shortcut-btn:active:not(:disabled) {
+  transform: translate3d(0, 0, 0) scale(0.97);
+  transition-duration: 0.07s;
+}
+
+.nh-map-shortcut-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.nh-map-icon {
+  color: #fb7185;
+  flex-shrink: 0;
+}
+
+.nh-map-shortcut-btn kbd {
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 800;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: rgba(9, 11, 14, 0.65);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+
+.nh-live-dot {
+  position: relative;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #10b981;
+  flex-shrink: 0;
+}
+
+.nh-live-dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: #10b981;
+  opacity: 0.55;
+  transform: scale(1);
+  animation: nh-spawns-dot-ping 2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  pointer-events: none;
+}
+
+@keyframes nh-spawns-dot-ping {
+  0% {
+    transform: scale(1);
+    opacity: 0.6;
+  }
+  75%, 100% {
+    transform: scale(2.35);
+    opacity: 0;
+  }
 }
 
 .nh-kicker {
@@ -456,10 +609,13 @@ async function saveCurrentSpawn() {
 }
 
 .nh-c1-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   font-size: 10.5px;
   font-weight: 700;
   letter-spacing: 0.06em;
-  padding: 3px 8px;
+  padding: 3px 9px;
   border-radius: 4px;
   text-transform: uppercase;
   white-space: nowrap;
@@ -497,12 +653,18 @@ async function saveCurrentSpawn() {
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: border-color 0.1s ease, background-color 0.1s ease;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.1s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.14s ease, background-color 0.14s ease;
 }
 
 .nh-c1-toggle-btn:hover:not(:disabled) {
   border-color: rgba(255, 255, 255, 0.24);
   background: #141923;
+}
+
+.nh-c1-toggle-btn:active:not(:disabled) {
+  transform: scale(0.99);
+  transition-duration: 0.07s;
 }
 
 .nh-c1-toggle-btn.is-on {
@@ -514,21 +676,57 @@ async function saveCurrentSpawn() {
   cursor: default;
 }
 
+.nh-c1-switch-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 .nh-c1-toggle-state {
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.08em;
-  padding: 2px 7px;
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.1);
   color: #94a3b8;
+  transition: color 0.16s ease;
 }
 
 .nh-c1-toggle-btn.is-on .nh-c1-toggle-state {
-  background: rgba(16, 185, 129, 0.16);
-  border-color: rgba(16, 185, 129, 0.4);
   color: #34d399;
+}
+
+.nh-switch-track {
+  position: relative;
+  width: 30px;
+  height: 16px;
+  border-radius: 999px;
+  background: #1a212e;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-sizing: border-box;
+  flex-shrink: 0;
+  transition: background-color 0.18s ease, border-color 0.18s ease;
+}
+
+.nh-switch-track.is-on {
+  background: #10b981;
+  border-color: #10b981;
+}
+
+.nh-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #94a3b8;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.18s ease;
+}
+
+.nh-switch-track.is-on .nh-switch-thumb {
+  transform: translate3d(14px, 0, 0);
+  background: #ffffff;
 }
 
 .nh-c1-actions {
@@ -590,9 +788,12 @@ async function saveCurrentSpawn() {
 }
 
 .nh-friends-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   font-size: 10.5px;
   font-weight: 700;
-  padding: 2px 8px;
+  padding: 3px 9px;
   border-radius: 4px;
   background: rgba(16, 185, 129, 0.14);
   border: 1px solid rgba(16, 185, 129, 0.4);
@@ -605,7 +806,8 @@ async function saveCurrentSpawn() {
   gap: 6px;
   max-height: 164px;
   overflow-y: auto;
-  padding-right: 2px;
+  overflow-x: hidden;
+  padding-right: 4px;
 }
 
 .nh-friend-row {
@@ -617,6 +819,14 @@ async function saveCurrentSpawn() {
   border-radius: 7px;
   background: #0d1016;
   border: 1px solid rgba(255, 255, 255, 0.07);
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.nh-friend-row:hover {
+  border-color: rgba(16, 185, 129, 0.34);
+  background: #121721;
+  transform: translate3d(2px, 0, 0);
 }
 
 .nh-friend-copy {
@@ -682,10 +892,11 @@ async function saveCurrentSpawn() {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding-right: 4px;
+  padding-right: 6px;
 }
 
 .nh-spawn-row {
@@ -698,12 +909,15 @@ async function saveCurrentSpawn() {
   background: #131720;
   border: 1px solid rgba(255, 255, 255, 0.07);
   border-left: 2px solid transparent;
-  transition: border-color 0.1s ease;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s ease, background-color 0.16s ease;
 }
 
 .nh-spawn-row:hover {
-  border-color: rgba(255, 255, 255, 0.22);
-  background: #171c27;
+  border-color: rgba(255, 255, 255, 0.24);
+  border-left-color: #e11d48;
+  background: #171d29;
+  transform: translate3d(3px, 0, 0);
 }
 
 .nh-spawn-row.is-active {
@@ -738,12 +952,18 @@ async function saveCurrentSpawn() {
   font-size: 12.5px;
   font-weight: 700;
   cursor: pointer;
-  transition: color 0.1s ease, border-color 0.1s ease;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.11s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .nh-primary-btn:hover:not(:disabled) {
   background: #e2e8f0;
   border-color: #e2e8f0;
+}
+
+.nh-primary-btn:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: 0.07s;
 }
 
 .nh-primary-btn:disabled {
@@ -761,12 +981,18 @@ async function saveCurrentSpawn() {
   font-weight: 600;
   cursor: pointer;
   flex-shrink: 0;
-  transition: border-color 0.1s ease, color 0.1s ease;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.11s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
 }
 
-.nh-secondary-btn:hover {
+.nh-secondary-btn:hover:not(:disabled) {
   border-color: rgba(255, 255, 255, 0.34);
   background: #1b222d;
+}
+
+.nh-secondary-btn:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: 0.07s;
 }
 
 .nh-spawn-list::-webkit-scrollbar,

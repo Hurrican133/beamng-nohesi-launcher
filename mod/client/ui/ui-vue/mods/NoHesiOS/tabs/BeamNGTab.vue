@@ -68,9 +68,16 @@ const BEAMNG_MENUS = [
   },
   {
     id: "bigmap",
-    tag: "NAVEGAÇÃO",
-    title: "Mapa & GPS",
-    desc: "Mapa completo da autoestrada, pontos de interesse e rotas.",
+    tag: "NAVEGAÇÃO · M",
+    title: "Mapa Interativo NoHesi",
+    desc: "Mapa vetorial instantâneo (M) com teleporte 1 clique, GPS, radares e amigos ao vivo.",
+    accent: true,
+  },
+  {
+    id: "vanillaBigmap",
+    tag: "CLÁSSICO",
+    title: "Mapa 3D Clássico",
+    desc: "Mapa aéreo 3D nativo do BeamNG.drive com câmara livre e pontos de interesse originais.",
   },
   {
     id: "mods",
@@ -176,9 +183,12 @@ async function openMenu(item) {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 11px;
+  padding-top: 2px;
 }
 
 .nh-bng-card {
+  position: relative;
+  overflow: hidden;
   text-align: left;
   padding: 14px 15px;
   border-radius: 9px;
@@ -190,17 +200,48 @@ async function openMenu(item) {
   flex-direction: column;
   gap: 6px;
   cursor: pointer;
-  transition: border-color 0.1s ease, color 0.1s ease;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease;
+}
+
+.nh-bng-card::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 2.5px;
+  border-radius: 0 2px 2px 0;
+  background: #e11d48;
+  transform: scaleY(0);
+  transform-origin: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease;
 }
 
 .nh-bng-card.is-accent {
   border-top-color: rgba(225, 29, 72, 0.65);
 }
 
-.nh-bng-card:hover:not(:disabled) {
+.nh-bng-card:hover:not(:disabled),
+.nh-bng-card:focus-visible {
   border-color: rgba(255, 255, 255, 0.34);
   border-top-color: #e11d48;
   background: #171d29;
+  transform: translate3d(0, -2px, 0);
+  outline: none;
+}
+
+.nh-bng-card:hover:not(:disabled)::before,
+.nh-bng-card:focus-visible::before {
+  transform: scaleY(1);
+  opacity: 1;
+}
+
+.nh-bng-card:active:not(:disabled) {
+  transform: translate3d(0, 0, 0) scale(0.98);
+  transition-duration: 0.08s;
 }
 
 .nh-bng-card:disabled {
@@ -221,16 +262,26 @@ async function openMenu(item) {
   letter-spacing: 0.12em;
   color: #64748b;
   text-transform: uppercase;
+  transition: color 0.16s ease;
+}
+
+.nh-bng-card:hover:not(:disabled) .nh-bng-tag {
+  color: #94a3b8;
 }
 
 .nh-bng-arrow {
   font-size: 13px;
   font-weight: 700;
   color: #64748b;
+  display: inline-block;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), color 0.16s ease;
 }
 
-.nh-bng-card:hover .nh-bng-arrow {
+.nh-bng-card:hover:not(:disabled) .nh-bng-arrow,
+.nh-bng-card:focus-visible .nh-bng-arrow {
   color: #ffffff;
+  transform: translate3d(4px, 0, 0);
 }
 
 .nh-bng-card h3 {

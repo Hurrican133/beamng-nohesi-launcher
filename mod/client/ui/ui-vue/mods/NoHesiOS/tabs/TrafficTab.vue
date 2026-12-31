@@ -1,9 +1,18 @@
 <template>
   <section class="nh-panel nh-scroll-panel">
-    <div class="nh-section-head">
-      <span class="nh-kicker">TRÁFEGO DA AUTOESTRADA</span>
-      <h2>Presets &amp; Controlo de Fluxo</h2>
-      <p>Ajusta a densidade e velocidade do tráfego local. Em Multiplayer, as definições aplicam-se localmente na tua sessão.</p>
+    <div class="nh-traffic-header">
+      <div class="nh-section-head">
+        <span class="nh-kicker">TRÁFEGO DA AUTOESTRADA</span>
+        <h2>Presets &amp; Controlo de Fluxo</h2>
+        <p>Ajusta a densidade e velocidade do tráfego local. Em Multiplayer, as definições aplicam-se localmente na tua sessão.</p>
+      </div>
+
+      <span class="nh-traffic-status-pill nh-num" :class="{ 'is-live': nohesi.trafficActive }">
+        <span class="nh-live-dot" :class="{ 'is-live': nohesi.trafficActive }" aria-hidden="true" />
+        <span>
+          {{ nohesi.trafficActive ? `Tráfego Ativo · ${nohesi.trafficCount} carros` : "Tráfego Inativo" }}
+        </span>
+      </span>
     </div>
 
     <div class="nh-preset-grid">
@@ -36,7 +45,10 @@
           <button type="button" class="nh-step-btn" @click="adjustTrafficCount(-1)">-1</button>
           <div class="nh-step-readout nh-num">
             <strong>{{ nohesi.configuredTrafficCount }}</strong>
-            <span>ativos: {{ nohesi.trafficCount }}</span>
+            <span class="nh-step-live-sub">
+              <span v-if="nohesi.trafficActive" class="nh-live-dot is-live is-mini" aria-hidden="true" />
+              <span>ativos: {{ nohesi.trafficCount }}</span>
+            </span>
           </div>
           <button type="button" class="nh-step-btn" @click="adjustTrafficCount(1)">+1</button>
           <button type="button" class="nh-step-btn" @click="adjustTrafficCount(2)">+2</button>
@@ -101,8 +113,11 @@
         >
           <div class="nh-ai-toggle-top">
             <strong>Frota Moderna</strong>
-            <span class="nh-ai-state-pill" :class="{ 'is-on': nohesi.modernTrafficFleet }">
-              {{ nohesi.modernTrafficFleet ? "ON" : "OFF" }}
+            <span class="nh-switch-wrap">
+              <span class="nh-ai-state-text">{{ nohesi.modernTrafficFleet ? "ON" : "OFF" }}</span>
+              <span class="nh-switch-track" :class="{ 'is-on': nohesi.modernTrafficFleet }" aria-hidden="true">
+                <span class="nh-switch-thumb" />
+              </span>
             </span>
           </div>
           <p>Carros modernos de autoestrada (sem clássicos dos anos 60)</p>
@@ -118,8 +133,11 @@
         >
           <div class="nh-ai-toggle-top">
             <strong>Piscas &amp; Luzes IA</strong>
-            <span class="nh-ai-state-pill" :class="{ 'is-on': nohesi.trafficSignalsAndLights }">
-              {{ nohesi.trafficSignalsAndLights ? "ON" : "OFF" }}
+            <span class="nh-switch-wrap">
+              <span class="nh-ai-state-text">{{ nohesi.trafficSignalsAndLights ? "ON" : "OFF" }}</span>
+              <span class="nh-switch-track" :class="{ 'is-on': nohesi.trafficSignalsAndLights }" aria-hidden="true">
+                <span class="nh-switch-thumb" />
+              </span>
             </span>
           </div>
           <p>Piscas, 4 piscas em travagem/acidente e faróis automáticos</p>
@@ -136,8 +154,11 @@
         >
           <div class="nh-ai-toggle-top">
             <strong>Polícia IA</strong>
-            <span class="nh-ai-state-pill" :class="{ 'is-on': nohesi.trafficPoliceEnabled }">
-              {{ nohesi.trafficPoliceEnabled ? "ON" : "OFF" }}
+            <span class="nh-switch-wrap">
+              <span class="nh-ai-state-text">{{ nohesi.trafficPoliceEnabled ? "ON" : "OFF" }}</span>
+              <span class="nh-switch-track is-police" :class="{ 'is-on': nohesi.trafficPoliceEnabled }" aria-hidden="true">
+                <span class="nh-switch-thumb" />
+              </span>
             </span>
           </div>
           <p>Patrulhas modernas e perseguições opcionais</p>
@@ -440,10 +461,81 @@ async function resetRun() {
   font-variant-numeric: tabular-nums;
 }
 
+.nh-traffic-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
 .nh-section-head {
   display: flex;
   flex-direction: column;
   gap: 3px;
+}
+
+.nh-traffic-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #131720;
+  color: #94a3b8;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  flex-shrink: 0;
+  transition: border-color 0.18s ease, background-color 0.18s ease, color 0.18s ease;
+}
+
+.nh-traffic-status-pill.is-live {
+  border-color: rgba(16, 185, 129, 0.42);
+  background: #12211e;
+  color: #d1fae5;
+}
+
+.nh-live-dot {
+  position: relative;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #64748b;
+  flex-shrink: 0;
+}
+
+.nh-live-dot.is-mini {
+  width: 6px;
+  height: 6px;
+}
+
+.nh-live-dot.is-live {
+  background: #10b981;
+}
+
+.nh-live-dot.is-live::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: #10b981;
+  opacity: 0.55;
+  transform: scale(1);
+  animation: nh-dot-ping 2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  pointer-events: none;
+}
+
+@keyframes nh-dot-ping {
+  0% {
+    transform: scale(1);
+    opacity: 0.6;
+  }
+  75%, 100% {
+    transform: scale(2.35);
+    opacity: 0;
+  }
 }
 
 .nh-kicker {
@@ -491,32 +583,65 @@ async function resetRun() {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
+  padding-top: 2px;
 }
 
 .nh-preset-card {
+  position: relative;
+  overflow: hidden;
   text-align: left;
   padding: 15px 15px 14px;
   border-radius: 9px;
   background: #131720;
   border: 1px solid rgba(255, 255, 255, 0.08);
-  border-top: 2px solid transparent;
   color: #f4f6f8;
   display: flex;
   flex-direction: column;
   gap: 8px;
   cursor: pointer;
-  transition: border-color 0.1s ease;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.nh-preset-card::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: #e11d48;
+  transform: scaleX(0);
+  transform-origin: left center;
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
 }
 
 .nh-preset-card:hover {
   border-color: rgba(255, 255, 255, 0.28);
   background: #171c27;
+  transform: translate3d(0, -2px, 0);
+}
+
+.nh-preset-card:hover::before {
+  transform: scaleX(0.35);
+  opacity: 0.72;
+}
+
+.nh-preset-card:active {
+  transform: translate3d(0, 0, 0) scale(0.98);
+  transition-duration: 0.08s;
 }
 
 .nh-preset-card.is-active {
   border-color: rgba(255, 255, 255, 0.82);
-  border-top-color: #e11d48;
   background: #171d29;
+}
+
+.nh-preset-card.is-active::before {
+  transform: scaleX(1);
+  opacity: 1;
 }
 
 .nh-preset-top {
@@ -591,7 +716,8 @@ async function resetRun() {
   font-size: 12.5px;
   font-weight: 700;
   cursor: pointer;
-  transition: border-color 0.1s ease, color 0.1s ease;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.1s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
 }
 
 .nh-step-btn:hover {
@@ -600,12 +726,24 @@ async function resetRun() {
   color: #ffffff;
 }
 
+.nh-step-btn:active {
+  transform: scale(0.94);
+  transition-duration: 0.07s;
+}
+
 .nh-step-readout {
   flex: 1;
   text-align: center;
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 1px;
+}
+
+.nh-step-live-sub {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
 .nh-step-readout strong {
@@ -689,12 +827,16 @@ async function resetRun() {
   flex-direction: column;
   gap: 2px;
   cursor: pointer;
-  transition: color 0.1s ease, border-color 0.1s ease;
+  transition: color 0.14s ease, border-color 0.14s ease, background-color 0.14s ease, transform 0.1s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .nh-ai-seg-btn:hover {
   background: #141821;
   color: #ffffff;
+}
+
+.nh-ai-seg-btn:active {
+  transform: scale(0.98);
 }
 
 .nh-ai-seg-btn.is-active {
@@ -738,12 +880,19 @@ async function resetRun() {
   color: #f4f6f8;
   text-align: left;
   cursor: pointer;
-  transition: border-color 0.1s ease;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s ease, background-color 0.16s ease;
 }
 
 .nh-ai-toggle-card:hover:not(:disabled) {
   border-color: rgba(255, 255, 255, 0.28);
   background: #141821;
+  transform: translate3d(0, -1px, 0);
+}
+
+.nh-ai-toggle-card:active:not(:disabled) {
+  transform: translate3d(0, 0, 0) scale(0.98);
+  transition-duration: 0.07s;
 }
 
 .nh-ai-toggle-card.is-on {
@@ -774,22 +923,62 @@ async function resetRun() {
   color: #f4f6f8;
 }
 
-.nh-ai-state-pill {
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.1em;
-  padding: 2px 7px;
-  border-radius: 4px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: #151a24;
-  color: #64748b;
+.nh-switch-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   flex-shrink: 0;
 }
 
-.nh-ai-state-pill.is-on {
+.nh-ai-state-text {
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: #64748b;
+  transition: color 0.16s ease;
+}
+
+.nh-ai-toggle-card.is-on .nh-ai-state-text {
+  color: #e2e8f0;
+}
+
+.nh-switch-track {
+  position: relative;
+  width: 34px;
+  height: 18px;
+  border-radius: 999px;
+  background: #1a212e;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-sizing: border-box;
+  flex-shrink: 0;
+  transition: background-color 0.18s ease, border-color 0.18s ease;
+}
+
+.nh-switch-track.is-on {
+  background: #10b981;
+  border-color: #10b981;
+}
+
+.nh-switch-track.is-police.is-on {
+  background: #e11d48;
+  border-color: #e11d48;
+}
+
+.nh-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #94a3b8;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.18s ease;
+}
+
+.nh-switch-track.is-on .nh-switch-thumb {
+  transform: translate3d(16px, 0, 0);
   background: #ffffff;
-  border-color: #ffffff;
-  color: #090b0e;
 }
 
 .nh-ai-toggle-card p {
@@ -814,12 +1003,18 @@ async function resetRun() {
   font-size: 12.5px;
   font-weight: 700;
   cursor: pointer;
-  transition: color 0.1s ease, border-color 0.1s ease;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.11s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .nh-primary-btn:hover {
   background: #e2e8f0;
   border-color: #e2e8f0;
+}
+
+.nh-primary-btn:active {
+  transform: scale(0.97);
+  transition-duration: 0.07s;
 }
 
 .nh-secondary-btn {
@@ -831,12 +1026,18 @@ async function resetRun() {
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: border-color 0.1s ease, color 0.1s ease;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.11s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
 }
 
 .nh-secondary-btn:hover {
   border-color: rgba(255, 255, 255, 0.34);
   background: #1b222d;
+}
+
+.nh-secondary-btn:active {
+  transform: scale(0.97);
+  transition-duration: 0.07s;
 }
 
 .nh-danger-btn {
@@ -848,13 +1049,19 @@ async function resetRun() {
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: border-color 0.1s ease, color 0.1s ease;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.11s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
 }
 
 .nh-danger-btn:hover {
   border-color: #e11d48;
   background: rgba(225, 29, 72, 0.2);
   color: #ffffff;
+}
+
+.nh-danger-btn:active {
+  transform: scale(0.97);
+  transition-duration: 0.07s;
 }
 
 .nh-scroll-panel::-webkit-scrollbar {
