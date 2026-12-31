@@ -1,5 +1,7 @@
 load("nohesi_perf")
 setExtensionUnloadMode("nohesi_perf", "manual")
+load("nohesi_traffic_director")
+setExtensionUnloadMode("nohesi_traffic_director", "manual")
 load("nohesi_traffic")
 setExtensionUnloadMode("nohesi_traffic", "manual")
 load("nohesi_barriers")

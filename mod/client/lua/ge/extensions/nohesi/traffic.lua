@@ -1,14 +1,12 @@
--- NoHesi v4.3.1 - Realistic Highway Traffic AI & Rules Engine (BeamNG.drive v0.41 Client GE Lua)
+-- NoHesi v4.4.0 - Hybrid Highway Slot Director & Traffic AI Engine (BeamNG.drive v0.41 Client GE Lua)
 -- Features:
+--   * 20 Hz Highway Slot Traffic Director integration (nohesi_traffic_director -> ai.setSlotTrafficTarget)
+--   * Zero-pop rolling forward-path same-deck wave recycling (strict respawn + same-tick thruster velocity)
+--   * Competing BeamNG auto-respawner suppression on one-way expressways (Shutoko C1 + WCUSA/Italy freeways)
+--   * Hardened fallback traffic AI for 2-way city streets & active police pursuits (high corner aggression, zero wall-scrape)
+--   * Civilian pullOver & road-rage neutralization (tv.role.lockAction = true) + instant post-respawn re-apply
 --   * Curated modern highway fleet (Simple Traffic & Full-Detail) + optional modern Police patrols
---   * Non-police post-crash road-rage neutralization (no random ramming/chasing)
---   * Two-tier supervisor loop (0.25s safety/corridor/signals/hazards + 1.5s lanes/lights/recycle)
---   * RHD (Shutoko C1) + LHD (WCUSA/Italy) physical-lane speed discipline
---   * Predictive anti-ramming corridor lock against high-speed closing player
---   * Signaled intentional lane changes (1.3s pre-blinker + clearance re-check abort)
---   * 4 Piscas / hazard lights on hard braking, highway stops, or crashes (strict boolean API)
---   * Automatic headlights/taillights for night, dusk/dawn, rain, fog, and 25m tunnels
---   * Fast anti-jam crash/stuck clearing (~4.2s) respecting traffic signals + rolling-speed ahead respawn
+--   * 4 Piscas / hazard lights + automatic headlights/taillights for night, dusk/dawn, rain & fog
 
 local M = {}
 
@@ -19,9 +17,14 @@ local C = {
   SLOW_INTERVAL_SEC = 1.50,
 
   RECYCLE_COOLDOWN_SEC = 5.0,
+  HIGHWAY_RECYCLE_COOLDOWN_SEC = 1.8,
+  HIGHWAY_MAX_RECYCLES_PER_TICK = 2,
   STUCK_SPEED_MPS = 1.5,
   STUCK_CLEAR_SEC = 4.2,
+  HIGHWAY_STALL_SPEED_MPS = 2.0,
+  HIGHWAY_STALL_CLEAR_SEC = 2.5,
   CRASH_CLEAR_DAMAGE = 150.0,
+  HIGHWAY_CRASH_DAMAGE = 120.0,
   HAZARD_DAMAGE_THRESHOLD = 80.0,
   HAZARD_HARD_DECEL_MPS2 = 4.5,
   HAZARD_PREV_SPEED_MPS = 15.0,
@@ -30,8 +33,14 @@ local C = {
   HAZARD_HOLD_SEC = 2.5,
 
   BASE_BEHIND_DIST_M = 120.0,
+  HIGHWAY_BEHIND_DIST_M = 48.0,
   BASE_MAX_DIST_M = 380.0,
+  HIGHWAY_MAX_DIST_2D_M = 560.0,
+  HIGHWAY_WRONG_DECK_DZ_M = 10.0,
+  HIGHWAY_EXTREME_DZ_M = 16.0,
+  HIGHWAY_WRONG_DECK_NEAR_2D_M = 180.0,
   FAST_BEHIND_STUCK_M = -45.0,
+  OFF_HIGHWAY_DEBOUNCE_SEC = 2.5,
 
   LANE_CHANGE_BLINK_SEC = 1.3,
   LANE_CHANGE_FINISH_SEC = 2.2,
@@ -40,7 +49,7 @@ local C = {
   CORRIDOR_CLOSING_MPS = 12.0,
   CORRIDOR_ADJ_MIN_LAT_M = 1.8,
   CORRIDOR_ADJ_MAX_LAT_M = 5.8,
-  CORRIDOR_LOCK_AWARENESS = 0.05,
+  CORRIDOR_LOCK_AWARENESS = 0.0,
 
   DUSK_TOD_MARGIN = 0.04,
   FOG_LIGHT_THRESHOLD = 0.0055,
@@ -53,39 +62,53 @@ local C = {
   C1_LOOP_GUARD_TICKS = 3, -- 3 * 0.25s = 0.75s (~1.33 Hz)
 }
 
+local DEFAULT_TRAFFIC_CFG = {
+  trafficSpeedKmh = 110,
+  trafficAiStyle = "highway_flow",
+  trafficSignalsAndLights = true,
+  smartTrafficVariance = true,
+  smartTrafficRecycle = true,
+}
+
 local STYLE_PROFILES = {
   realistic = {
     id = "realistic",
-    baseAgg = 0.30,
-    outerMult = 0.78, outerAgg = 0.26,
-    midMult   = 0.95, midAgg   = 0.32,
-    innerMult = 1.12, innerAgg = 0.38,
-    awareness = 0.10,
-    turnForce = 1.25,
+    baseAgg = 0.65,
+    outerMult = 0.80, outerAgg = 0.62,
+    midMult   = 0.96, midAgg   = 0.65,
+    innerMult = 1.12, innerAgg = 0.68,
+    awareness = 0.0,
+    turnForce = 0.08,
+    springDispLim = 0.015,
+    staticFrictionMult = 1.05,
     lookAhead = 0.72,
     laneChangeChance = 0.08,
   },
   highway_flow = {
     id = "highway_flow",
-    baseAgg = 0.36,
-    outerMult = 0.82, outerAgg = 0.30,
-    midMult   = 1.02, midAgg   = 0.37,
-    innerMult = 1.22, innerAgg = 0.44,
-    awareness = 0.12,
-    turnForce = 1.35,
+    baseAgg = 0.69,
+    outerMult = 0.84, outerAgg = 0.65,
+    midMult   = 1.02, midAgg   = 0.69,
+    innerMult = 1.20, innerAgg = 0.73,
+    awareness = 0.0,
+    turnForce = 0.08,
+    springDispLim = 0.015,
+    staticFrictionMult = 1.05,
     lookAhead = 0.65,
-    laneChangeChance = 0.16,
+    laneChangeChance = 0.14,
   },
   aggressive = {
     id = "aggressive",
-    baseAgg = 0.42,
-    outerMult = 0.88, outerAgg = 0.36,
-    midMult   = 1.10, midAgg   = 0.43,
-    innerMult = 1.30, innerAgg = 0.50,
-    awareness = 0.14,
-    turnForce = 1.45,
+    baseAgg = 0.73,
+    outerMult = 0.88, outerAgg = 0.69,
+    midMult   = 1.10, midAgg   = 0.73,
+    innerMult = 1.28, innerAgg = 0.76,
+    awareness = 0.0,
+    turnForce = 0.08,
+    springDispLim = 0.015,
+    staticFrictionMult = 1.05,
     lookAhead = 0.60,
-    laneChangeChance = 0.28,
+    laneChangeChance = 0.22,
   },
 }
 
@@ -181,8 +204,18 @@ local rt = {
   fastAccum = 0,
   slowAccum = 0,
   loopGuardTick = 0,
+  loopGuardInitialized = false,
   loopGuardActive = false,
   loopBlockedPts = nil,
+  highwayMode = false,
+  stockRespawnDisabled = false,
+  offHighwaySec = 0,
+  hasSlotDirected = false,
+  dirGraphEnsured = false,
+  envLightsValid = false,
+  envIsNight = false,
+  envIsDuskOrDawn = false,
+  envIsRainOrFog = false,
   tracked = {},
   recycleCooldowns = {},
   activeCount = 0,
@@ -190,6 +223,16 @@ local rt = {
   varsNeedReapply = false,
   lastCfg = nil,
   scratchPlayerVelDir = { x = 0, y = 1 },
+  scratchCheckPos = nil,
+  scratchCheckDir = nil,
+  dirPlayerSnap = { x = 0, y = 0, z = 0, fx = 0, fy = 1, fz = 0, speedMps = 0 },
+  dirAiList = {},
+  dirAiPool = {},
+  wavePlayerSnap = { x = 0, y = 0, z = 0, fx = 0, fy = 1, fz = 0, speedMps = 0 },
+  waveAiSnapshots = {},
+  waveAiSnapPool = {},
+  waveFilteredSnaps = {},
+  recycleCandidates = {},
 }
 
 -- ============================================================================
@@ -219,6 +262,51 @@ local function getPerfExt()
     return extensions.nohesi_perf
   end
   return nil
+end
+
+local function getDirectorExt()
+  if type(extensions) == "table" and type(extensions.nohesi_traffic_director) == "table" then
+    return extensions.nohesi_traffic_director
+  end
+  if type(nohesi_traffic_director) == "table" then
+    return nohesi_traffic_director
+  end
+  return nil
+end
+
+local function resetDirector()
+  rt.dirGraphEnsured = false
+  rt.hasSlotDirected = false
+  local dir = getDirectorExt()
+  if dir and type(dir.reset) == "function" then
+    pcall(dir.reset)
+  end
+end
+
+local function ensureDirectorGraph(dir)
+  if not dir or type(dir.ensureGraph) ~= "function" then
+    return false
+  end
+  local ok, res = pcall(dir.ensureGraph)
+  if ok and res ~= false then
+    rt.dirGraphEnsured = true
+    return true
+  end
+  return false
+end
+
+local function isVehicleSlotDirected(dir, vehId)
+  if dir and type(dir.isSlotDirected) == "function" then
+    local ok, directed = pcall(dir.isSlotDirected, vehId)
+    return ok and directed == true
+  end
+  return false
+end
+
+local function releaseDirectorSlot(dir, vehId)
+  if dir and type(dir.releaseSlot) == "function" then
+    pcall(dir.releaseSlot, vehId)
+  end
 end
 
 local function getStyleProfile(cfg)
@@ -256,8 +344,14 @@ local function resetTracking()
   rt.fastAccum = 0
   rt.slowAccum = 0
   rt.loopGuardTick = 0
+  rt.loopGuardInitialized = false
   rt.loopGuardActive = false
   rt.loopBlockedPts = nil
+  rt.highwayMode = false
+  rt.offHighwaySec = 0
+  rt.hasSlotDirected = false
+  rt.dirGraphEnsured = false
+  rt.envLightsValid = false
   rt.tracked = {}
   rt.recycleCooldowns = {}
 end
@@ -311,6 +405,14 @@ local function normalize2D(x, y)
   return 0, 1
 end
 
+local function normalize3D(x, y, z)
+  local len = math.sqrt(x * x + y * y + z * z)
+  if len > 0.0001 then
+    return x / len, y / len, z / len
+  end
+  return 0, 1, 0
+end
+
 local function isMapRightHandDrive()
   if type(map) == "table" and type(map.getRoadRules) == "function" then
     local ok, rules = pcall(map.getRoadRules)
@@ -340,6 +442,111 @@ local function isPoliceActivePursuit(tv, isPolice)
   end
   local st = tv.role.state
   return (st == "chase" or st == "follow" or st == "flee" or st == "roadblock" or st == "pullOver")
+end
+
+local function refreshLoopGuardState()
+  rt.loopGuardInitialized = true
+  rt.loopGuardActive = false
+  rt.loopBlockedPts = nil
+  if type(extensions) == "table" and type(extensions.nohesi_barriers) == "table" then
+    local bExt = extensions.nohesi_barriers
+    if type(bExt.isLoopActive) == "function" then
+      local okAct, act = pcall(bExt.isLoopActive)
+      if okAct and act == true then
+        rt.loopGuardActive = true
+        if type(bExt.getBlockedPoints) == "function" then
+          local okPts, pts = pcall(bExt.getBlockedPoints)
+          if okPts and type(pts) == "table" then
+            rt.loopBlockedPts = pts
+          end
+        end
+      end
+    end
+  end
+end
+
+local function setStockRespawnMode(disableStock, trafficData)
+  local wantDisabled = (disableStock == true)
+  local changed = (rt.stockRespawnDisabled ~= wantDisabled)
+
+  if changed then
+    if gameplay_traffic and type(gameplay_traffic.setTrafficVars) == "function" then
+      -- Pass ONLY enableRespawn so gameplay_traffic.setTrafficVars NEVER touches aiMode / aiParameters!
+      pcall(gameplay_traffic.setTrafficVars, { enableRespawn = not wantDisabled })
+    end
+    rt.stockRespawnDisabled = wantDisabled
+  end
+
+  if type(trafficData) == "table" then
+    for vehId, tv in pairs(trafficData) do
+      if type(vehId) == "number" and type(tv) == "table" and tv.isAi then
+        local isPol = (getRoleName(tv) == "police")
+        if wantDisabled then
+          if not isPol then
+            tv.enableRespawn = false
+          end
+        else
+          tv.enableRespawn = true
+          if changed then
+            local tr = rt.tracked[vehId]
+            if tr then
+              tr.lastTargetMps = nil
+              tr.lastStyleId = nil
+              tr.needsReapplyAfterUnlock = true
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+local function makeScratchVec(slotKey, x, y, z)
+  local v = rt[slotKey]
+  if not v then
+    if type(vec3) == "function" then
+      v = vec3(x, y, z)
+    else
+      v = { x = x, y = y, z = z }
+    end
+    rt[slotKey] = v
+  else
+    v.x = x
+    v.y = y
+    v.z = z
+  end
+  return v
+end
+
+local function updateHighwayModeState(dir, px, py, pz, pFx, pFy, pFz, dt, trafficData)
+  if not dir or type(dir.isHighwayOneWay) ~= "function" or not px then
+    rt.highwayMode = false
+    rt.offHighwaySec = 0
+    if rt.stockRespawnDisabled then
+      setStockRespawnMode(false, trafficData)
+    end
+    return false
+  end
+
+  local checkPos = makeScratchVec("scratchCheckPos", px, py, pz)
+  local checkDir = makeScratchVec("scratchCheckDir", pFx, pFy, pFz)
+  local okHw, onHighway = pcall(dir.isHighwayOneWay, checkPos, checkDir)
+  if okHw and onHighway == true then
+    rt.offHighwaySec = 0
+    rt.highwayMode = true
+    setStockRespawnMode(true, trafficData)
+  elseif rt.highwayMode then
+    rt.offHighwaySec = rt.offHighwaySec + (dt or 0)
+    if rt.offHighwaySec >= C.OFF_HIGHWAY_DEBOUNCE_SEC then
+      rt.highwayMode = false
+      rt.offHighwaySec = 0
+      setStockRespawnMode(false, trafficData)
+    end
+  elseif rt.stockRespawnDisabled then
+    setStockRespawnMode(false, trafficData)
+  end
+
+  return rt.highwayMode
 end
 
 -- ============================================================================
@@ -852,40 +1059,135 @@ local function isQueuedAtCitySignal(vehId, laneInfo, aiSnap)
 end
 
 -- ============================================================================
--- Road-Rage Neutralization & Per-Respawn Vehicle Init
+-- Road-Rage & PullOver Neutralization + Hardened Fallback AI Init
 -- ============================================================================
 
-local function neutralizeRoadRage(tv, veh, style, isPolice)
+local function computeFallbackSpeedAndAgg(tr, style, laneInfo, baseMps, varianceOn)
+  local tierAgg = style.baseAgg
+  local targetMps = baseMps * (varianceOn and style.midMult or 1.0)
+
+  if varianceOn and laneInfo then
+    local laneTier = (tr and tr.laneTier) or "mid"
+    if laneInfo.sameDirLanes <= 1 then
+      laneTier = "mid"
+    else
+      local lf = laneInfo.laneFrac
+      local h = C.LANE_HYSTERESIS
+      if laneTier == "outer" then
+        if lf > (0.66 + h) then
+          laneTier = "inner"
+        elseif lf > (0.34 + h) then
+          laneTier = "mid"
+        end
+      elseif laneTier == "inner" then
+        if lf < (0.34 - h) then
+          laneTier = "outer"
+        elseif lf < (0.66 - h) then
+          laneTier = "mid"
+        end
+      else
+        if lf < 0.34 then
+          laneTier = "outer"
+        elseif lf > 0.66 then
+          laneTier = "inner"
+        end
+      end
+    end
+    if tr then
+      tr.laneTier = laneTier
+    end
+
+    local tierMult
+    if laneTier == "outer" then
+      tierMult = style.outerMult
+      tierAgg = style.outerAgg
+    elseif laneTier == "inner" then
+      tierMult = style.innerMult
+      tierAgg = style.innerAgg
+    else
+      tierMult = style.midMult
+      tierAgg = style.midAgg
+    end
+    targetMps = math.max(6.0, baseMps * tierMult)
+  else
+    targetMps = math.max(6.0, baseMps)
+  end
+
+  if laneInfo and ((not laneInfo.isOneWay) or (laneInfo.roadSpeedLimit > 0 and laneInfo.roadSpeedLimit < 22.0)) then
+    local cityLimit = (laneInfo.roadSpeedLimit > 0) and laneInfo.roadSpeedLimit or 16.0
+    targetMps = math.max(6.0, math.min(targetMps, cityLimit * 1.15))
+  end
+
+  return targetMps, tierAgg
+end
+
+local function buildFallbackParamsCmd(style, awarenessOverride)
+  local aw = (type(awarenessOverride) == "number") and awarenessOverride or style.awareness
+  return string.format(
+    'ai.setParameters({ awarenessForceCoef = %.3f, turnForceCoef = %.3f, springForceIntegratorDispLim = %.3f, staticFrictionCoefMult = %.3f, lookAheadKv = %.3f, trafficWaitTime = 1.5, enableElectrics = true })',
+    aw,
+    style.turnForce,
+    style.springDispLim or 0.015,
+    style.staticFrictionMult or 1.05,
+    style.lookAhead
+  )
+end
+
+local function neutralizeRoadRage(tv, veh, style, isPolice, slotDirected)
   if isPolice or type(tv) ~= "table" or type(tv.role) ~= "table" then
     return
   end
 
-  if type(tv.role.driver) == "table" then
-    tv.role.driver.damageAction = "stop"
-    tv.role.driver.collisionThreshold = math.huge
+  local role = tv.role
+  if type(role.driver) == "table" then
+    role.driver.damageAction = "stop"
+    role.driver.collisionThreshold = math.huge
+    role.driver.enableAskInsurance = false
   end
 
-  local rState = tv.role.state
-  if rState == "follow" or rState == "flee" or rState == "chase" then
-    if type(tv.role.resetAction) == "function" then
-      pcall(tv.role.resetAction, tv.role)
+  local rState = role.state
+  local rAction = role.actionName
+  local hasPullOverFlag = (type(role.flags) == "table" and (role.flags.pullOver ~= nil or role.flags.askInsurance ~= nil))
+  local badRole = (rState == "follow" or rState == "flee" or rState == "chase" or rState == "pullOver")
+    or (rAction == "pullOver" or rAction == "followPostCrash" or rAction == "fleePostCrash" or rAction == "askInsurance")
+    or hasPullOverFlag
+
+  if badRole then
+    if type(tv.queuedFuncs) == "table" then
+      tv.queuedFuncs.laneChange = nil
+      tv.queuedFuncs.setStopPoint = nil
     end
-    tv.role.state = "none"
-    if type(tv.setAiMode) == "function" then
-      pcall(tv.setAiMode, tv, "traffic")
-    end
-    if veh then
-      queueVehLua(veh, string.format(
-        'ai.driveInLane("on"); ai.setAvoidCars("on"); ai.setParameters({ awarenessForceCoef = %.3f, turnForceCoef = %.3f, springForceIntegratorDispLim = 0.06, lookAheadKv = %.3f, trafficWaitTime = 1.5, enableElectrics = true })',
-        style.awareness,
-        style.turnForce,
-        style.lookAhead
-      ))
+    if slotDirected then
+      if type(role.flags) == "table" then
+        role.flags.pullOver = nil
+        role.flags.askInsurance = nil
+        role.flags.crashActive = nil
+      end
+      role.state = "none"
+      role.actionName = "none"
+      role.targetId = nil
+      role.actionTimer = 0
+    else
+      role.lockAction = false
+      if type(role.resetAction) == "function" then
+        pcall(role.resetAction, role)
+      end
+      role.state = "none"
+      role.actionName = "none"
+      if type(tv.setAiMode) == "function" then
+        pcall(tv.setAiMode, tv, "traffic")
+      end
+      if veh then
+        queueVehLua(veh, 'ai.driveInLane("on"); ai.setAvoidCars("on"); ai.setTractionModel(2); ' .. buildFallbackParamsCmd(style))
+      end
     end
   end
+
+  -- Permanently lock civilian traffic roles so witnessing a scrape NEVER triggers 20s pullOver!
+  role.lockAction = true
 end
 
-local function initTrackedVehicle(vehId, tv, veh, style, isPolice, curSpeed)
+local function initTrackedVehicle(vehId, tv, veh, style, isPolice, curSpeed, laneInfo, baseMps, varianceOn, slotDirected)
   local respawnCount = tonumber(tv.respawnCount) or 0
   local tr = {
     respawnCount = respawnCount,
@@ -902,29 +1204,102 @@ local function initTrackedVehicle(vehId, tv, veh, style, isPolice, curSpeed)
     corridorLocked = false,
     laneChange = nil,
     laneChangeCooldown = 2.5 + math.random() * 3.5,
+    needsReapplyAfterUnlock = false,
+    wasSlotDirected = (slotDirected == true),
   }
   rt.tracked[vehId] = tr
+
+  if not isPolice and rt.highwayMode then
+    tv.enableRespawn = false
+  end
 
   if type(tv.respawn) == "table" then
     tv.respawn.spawnValue = math.max(tonumber(tv.respawn.spawnValue) or 1.6, 1.4)
     tv.respawn.spawnDirBias = -0.9
   end
 
-  neutralizeRoadRage(tv, veh, style, isPolice)
+  neutralizeRoadRage(tv, veh, style, isPolice, slotDirected)
 
+  if slotDirected then
+    queueVehLua(veh, 'electrics.set_warn_signal(false)')
+    return tr
+  end
+
+  local policePursuit = isPoliceActivePursuit(tv, isPolice)
+  if policePursuit then
+    queueVehLua(veh, 'electrics.stop_turn_signal(); electrics.set_warn_signal(false)')
+    return tr
+  end
+
+  local targetMps, tierAgg = computeFallbackSpeedAndAgg(tr, style, laneInfo, baseMps or 30.0, varianceOn ~= false)
   local initCmd = string.format(
-    'electrics.stop_turn_signal(); electrics.set_warn_signal(false); ai.driveInLane("on"); ai.setAvoidCars("on"); ai.setParameters({ awarenessForceCoef = %.3f, turnForceCoef = %.3f, springForceIntegratorDispLim = 0.06, lookAheadKv = %.3f, trafficWaitTime = 1.5, enableElectrics = true })',
-    style.awareness,
-    style.turnForce,
-    style.lookAhead
+    'electrics.stop_turn_signal(); electrics.set_warn_signal(false); ai.driveInLane("on"); ai.setAvoidCars("on"); ai.setTractionModel(2); ai.setSpeedMode("limit"); ai.setSpeed(%.2f); ai.setAggression(%.2f); %s',
+    targetMps,
+    tierAgg,
+    buildFallbackParamsCmd(style)
   )
   queueVehLua(veh, initCmd)
+  tr.lastTargetMps = targetMps
+  tr.lastTargetAgg = tierAgg
 
   return tr
 end
 
 -- ============================================================================
--- Rolling-Speed Ahead Respawn Recycling
+-- Environment Visibility Helper (Night / Dusk-Dawn / Rain / Fog)
+-- ============================================================================
+
+local function evaluateWorldLightNeeds()
+  local isNight = false
+  local isDuskOrDawn = false
+  local isRainOrFog = false
+
+  if core_environment then
+    if type(core_environment.getLightState) == "function" then
+      local okLs, ls = pcall(core_environment.getLightState)
+      if okLs and type(ls) == "table" then
+        isNight = (ls.isNight == true) or (ls.nightLightsActive == true)
+        if not isNight
+          and type(ls.time) == "number"
+          and type(ls.nightStart) == "number"
+          and type(ls.nightEnd) == "number"
+        then
+          local t = ls.time
+          local dStart = math.abs(t - ls.nightStart)
+          dStart = math.min(dStart, 1.0 - dStart)
+          local dEnd = math.abs(t - ls.nightEnd)
+          dEnd = math.min(dEnd, 1.0 - dEnd)
+          if dStart <= C.DUSK_TOD_MARGIN or dEnd <= C.DUSK_TOD_MARGIN then
+            isDuskOrDawn = true
+          end
+        end
+      end
+    end
+
+    if type(core_environment.getPrecipitation) == "function" then
+      local okP, precip = pcall(core_environment.getPrecipitation)
+      if okP and type(precip) == "number" and precip > 0 then
+        isRainOrFog = true
+      end
+    end
+
+    if not isRainOrFog and type(core_environment.getFogDensity) == "function" then
+      local okF, fog = pcall(core_environment.getFogDensity)
+      if okF and type(fog) == "number" and fog > C.FOG_LIGHT_THRESHOLD then
+        isRainOrFog = true
+      end
+    end
+  end
+
+  rt.envIsNight = isNight
+  rt.envIsDuskOrDawn = isDuskOrDawn
+  rt.envIsRainOrFog = isRainOrFog
+  rt.envLightsValid = true
+  return isNight, isDuskOrDawn, isRainOrFog
+end
+
+-- ============================================================================
+-- Zero-Pop Rolling Forward-Path Same-Deck Wave Recycling
 -- ============================================================================
 
 local function isPosBlockedByLoop(pos, dir, loopSouthGuard, blockedPts)
@@ -971,24 +1346,201 @@ local function isPosBlockedByLoop(pos, dir, loopSouthGuard, blockedPts)
   return false
 end
 
-local function recycleVehicleAhead(vehId, tv, baseMps, playerPos, playerVelDir, playerSpeed, maxRecycleDist, loopSouthGuard, blockedPts)
+local function toVec3OrNil(v, defX, defY, defZ)
+  if type(vec3) ~= "function" then
+    return v
+  end
+  if v == nil then
+    if defX ~= nil then
+      return vec3(defX, defY, defZ)
+    end
+    return nil
+  end
+  if type(v.length) == "function" then
+    return v
+  end
+  return vec3(tonumber(v.x) or defX or 0, tonumber(v.y) or defY or 0, tonumber(v.z) or defZ or 0)
+end
+
+local function recycleVehicleAhead(vehId, tv, isPolice, baseMps, playerPos, playerVelDir, playerSpeed, maxRecycleDist, loopSouthGuard, blockedPts, cfg, dir, wavePlayerSnap, waveAiSnapshots, signalsOn, style)
+  local cooldownSec = rt.highwayMode and C.HIGHWAY_RECYCLE_COOLDOWN_SEC or C.RECYCLE_COOLDOWN_SEC
   local lastRec = rt.recycleCooldowns[vehId]
-  if lastRec and (rt.simClock - lastRec) < C.RECYCLE_COOLDOWN_SEC then
-    return false
+  if lastRec and (rt.simClock - lastRec) < cooldownSec then
+    return false, nil
   end
 
-  if not be or type(be.getObjectByID) ~= "function" or be:getObjectByID(vehId) == nil then
-    return false
+  local veh = (be and type(be.getObjectByID) == "function") and be:getObjectByID(vehId) or nil
+  if veh == nil then
+    return false, nil
   end
 
   rt.recycleCooldowns[vehId] = rt.simClock
+  local activeCfg = cfg or rt.lastCfg or DEFAULT_TRAFFIC_CFG
 
+  -- 1. Primary path: Forward-Path Same-Deck Highway Wave Spawner via nohesi_traffic_director
+  if dir and type(dir.findForwardWaveSpawn) == "function" and wavePlayerSnap then
+    local filtered = rt.waveFilteredSnaps
+    local fCount = 0
+    if type(waveAiSnapshots) == "table" then
+      for i = 1, #waveAiSnapshots do
+        local s = waveAiSnapshots[i]
+        if s and s.id ~= vehId then
+          fCount = fCount + 1
+          filtered[fCount] = s
+        end
+      end
+    end
+    for k = fCount + 1, #filtered do
+      filtered[k] = nil
+    end
+
+    local okWave, spawnInfo = pcall(
+      dir.findForwardWaveSpawn,
+      wavePlayerSnap,
+      filtered,
+      activeCfg,
+      blockedPts,
+      rt.loopGuardActive == true
+    )
+
+    if okWave and type(spawnInfo) == "table" and spawnInfo.pos and spawnInfo.dir and type(quatFromDir) == "function" then
+      local posVec = toVec3OrNil(spawnInfo.pos)
+      local dirVec = toVec3OrNil(spawnInfo.dir, 0, 1, 0)
+      local normalVec = toVec3OrNil(spawnInfo.normal, 0, 0, 1)
+      local okRot, newRot = pcall(quatFromDir, dirVec, normalVec)
+      if okRot and newRot then
+        -- Lock civilian role BEFORE respawn/onRefresh so BeamNG never resets AI to 80 km/h legal mode
+        if not isPolice and type(tv.role) == "table" then
+          tv.role.lockAction = true
+        end
+        if tv.alpha ~= nil and tv.alpha < 1 then
+          tv.alpha = 1
+          if type(veh.setMeshAlpha) == "function" then
+            pcall(veh.setMeshAlpha, veh, 1, "")
+          end
+        end
+        tv.respawnSpeed = nil
+
+        local teleported = false
+        if gameplay_traffic and type(gameplay_traffic.respawnVehicle) == "function" then
+          local okResp, errResp = pcall(gameplay_traffic.respawnVehicle, vehId, posVec, newRot, true)
+          if okResp then
+            teleported = true
+          else
+            logWarn("strict respawnVehicle(" .. tostring(vehId) .. ") failed: " .. tostring(errResp))
+          end
+        end
+
+        if not teleported and type(spawn) == "table" and type(spawn.safeTeleport) == "function" then
+          local okSafe, errSafe = pcall(spawn.safeTeleport, veh, posVec, newRot, true, nil, false)
+          if okSafe then
+            teleported = true
+            tv.pos = posVec
+            tv._teleport = nil
+            if type(tv.onRespawn) == "function" then
+              pcall(tv.onRespawn, tv)
+            end
+          else
+            logWarn("fallback safeTeleport(" .. tostring(vehId) .. ") failed: " .. tostring(errSafe))
+          end
+        end
+
+        if teleported then
+          -- Flush BeamNG's onRefresh synchronously BEFORE queuing same-tick rolling velocity + slot target
+          if type(tv.onRefresh) == "function" then
+            pcall(tv.onRefresh, tv)
+          end
+          tv.respawnSpeed = nil
+          if not isPolice and rt.highwayMode then
+            tv.enableRespawn = false
+          end
+          neutralizeRoadRage(tv, veh, style or getStyleProfile(activeCfg), isPolice, not isPolice)
+
+          local cruiseMps = clamp(tonumber(spawnInfo.cruiseMps) or clamp(baseMps, 18.0, 38.0), 10.0, 55.0)
+          if signalsOn and not rt.envLightsValid then
+            evaluateWorldLightNeeds()
+          end
+          local wantLightsOn = signalsOn and (rt.envIsNight or rt.envIsDuskOrDawn or rt.envIsRainOrFog)
+          local lightsArg = wantLightsOn and 1 or 0
+          if wantLightsOn then
+            tv.headlights = (rt.envIsNight == true)
+          else
+            tv.headlights = false
+          end
+          if type(tv.queuedFuncs) == "table" then
+            tv.queuedFuncs.headlights = nil
+          end
+
+          -- Register slot FIRST so ai.setSlotTrafficTarget -> setMode('slotTraffic') runs
+          -- BEFORE fast-physics (setSelfCollisionMode(2) / setAerodynamicsMode(2)) & rolling velocity!
+          local registeredSlot = false
+          if not isPolice and type(dir.registerSpawnedSlot) == "function" then
+            local okReg, regRes = pcall(dir.registerSpawnedSlot, vehId, spawnInfo, activeCfg)
+            registeredSlot = (okReg and regRes == true)
+          elseif isPolice then
+            releaseDirectorSlot(dir, vehId)
+          end
+
+          -- Same-tick rolling velocity + fast physics + headlights/night state
+          local sameTickCmd = string.format(
+            'electrics.stop_turn_signal(); electrics.set_warn_signal(false); electrics.setLightsState(%d); obj:setSelfCollisionMode(2); obj:setAerodynamicsMode(2); if thrusters and thrusters.applyVelocity then thrusters.applyVelocity(obj:getDirectionVector() * %.2f, 0.25) end',
+            lightsArg,
+            cruiseMps
+          )
+          queueVehLua(veh, sameTickCmd)
+
+          if isPolice or not registeredSlot then
+            local pStyle = style or getStyleProfile(activeCfg)
+            queueVehLua(veh, string.format(
+              'ai.driveInLane("on"); ai.setAvoidCars("on"); ai.setTractionModel(2); ai.setSpeedMode("limit"); ai.setSpeed(%.2f); ai.setAggression(%.2f); %s',
+              cruiseMps,
+              pStyle.baseAgg,
+              buildFallbackParamsCmd(pStyle)
+            ))
+          end
+
+          local tr = rt.tracked[vehId]
+          if tr then
+            tr.respawnCount = tonumber(tv.respawnCount) or tr.respawnCount or 0
+            tr.stuckTimer = 0
+            tr.laneChange = nil
+            tr.hazardOn = false
+            tr.hazardHoldTimer = 0
+            tr.corridorLocked = false
+            tr.lastSpeed = cruiseMps
+            tr.needsReapplyAfterUnlock = false
+            tr.wasSlotDirected = registeredSlot
+            if signalsOn then
+              if rt.envIsNight then
+                tr.lightsMode = "night"
+                tr.lightsForced = true
+              elseif wantLightsOn then
+                tr.lightsMode = "day_forced"
+                tr.lightsForced = true
+              else
+                tr.lightsMode = "day_off"
+                tr.lightsForced = false
+              end
+            end
+          end
+
+          return true, spawnInfo
+        end
+      end
+    end
+
+    -- On one-way highways, never fall back to stock radial/wrong-deck spawner; retry shortly instead.
+    if rt.highwayMode then
+      rt.recycleCooldowns[vehId] = rt.simClock - math.max(0.0, cooldownSec - 0.5)
+      return false, nil
+    end
+  end
+
+  -- 2. Fallback path for 2-way city streets or when traffic_director is unavailable
   local rollingMps = clamp(baseMps * 0.78, 15.0, 28.0)
   local effectiveMaxRecycle = (type(maxRecycleDist) == "number" and maxRecycleDist > 80.0)
     and maxRecycleDist
     or C.BASE_MAX_DIST_M
-  -- Never shrink recycle bubble below minDist=165m / targetDist=220m so recycled AI cars
-  -- spread smoothly ahead instead of bunching tightly right in front of the player's bumper.
   local spawnMaxDist = math.max(300.0, math.min(480.0, effectiveMaxRecycle * 0.92))
   local minDist = clamp((playerSpeed or 0) * 3.5, 165.0, 260.0)
   minDist = math.min(minDist, spawnMaxDist - 60.0)
@@ -1052,8 +1604,6 @@ local function recycleVehicleAhead(vehId, tv, baseMps, playerPos, playerVelDir, 
       )
 
       if okFind and type(spawnData) == "table" and spawnData.pos then
-        -- On 2-way roads, align roadDir with searchDir so recycled cars flow away from the player
-        -- instead of spawning oncoming; one-way roads always obey link.inNode inside finalizeSpawnPoint.
         local desiredRoadDir = 1
         if spawnData.n1 and spawnData.n2 and type(map) == "table" and type(map.getMap) == "function" then
           local okDir, roadDir = pcall(function()
@@ -1099,12 +1649,14 @@ local function recycleVehicleAhead(vehId, tv, baseMps, playerPos, playerVelDir, 
               tv.respawnSpeed = rollingMps
               local okResp, errResp = pcall(gameplay_traffic.respawnVehicle, vehId, newPos, newRot)
               if okResp then
+                releaseDirectorSlot(dir, vehId)
                 local tr = rt.tracked[vehId]
                 if tr then
                   tr.stuckTimer = 0
                   tr.laneChange = nil
+                  tr.lastTargetMps = nil
                 end
-                return true
+                return true, nil
               else
                 logWarn("respawnVehicle(" .. tostring(vehId) .. ") failed: " .. tostring(errResp))
               end
@@ -1117,76 +1669,27 @@ local function recycleVehicleAhead(vehId, tv, baseMps, playerPos, playerVelDir, 
   end
 
   if rejectedByLoop and loopSouthGuard then
-    return false
+    return false, nil
   end
 
-  -- Safe fallback if findSafeSpawnPoint/finalizeSpawnPoint unavailable or failed:
-  -- still pass player position & velocity direction + rolling respawnSpeed!
   if gameplay_traffic and type(gameplay_traffic.forceTeleport) == "function" then
     tv.respawnSpeed = rollingMps
     local okTp, errTp = pcall(gameplay_traffic.forceTeleport, vehId, startPosVec, searchDirVec, minDist, spawnMaxDist, targetDist)
     if not okTp then
       logWarn("fallback forceTeleport(" .. tostring(vehId) .. ") failed: " .. tostring(errTp))
-      return false
+      return false, nil
     end
+    releaseDirectorSlot(dir, vehId)
     local tr = rt.tracked[vehId]
     if tr then
       tr.stuckTimer = 0
       tr.laneChange = nil
+      tr.lastTargetMps = nil
     end
-    return true
+    return true, nil
   end
 
-  return false
-end
-
--- ============================================================================
--- Environment Visibility Helper (Night / Dusk-Dawn / Rain / Fog)
--- ============================================================================
-
-local function evaluateWorldLightNeeds()
-  local isNight = false
-  local isDuskOrDawn = false
-  local isRainOrFog = false
-
-  if core_environment then
-    if type(core_environment.getLightState) == "function" then
-      local okLs, ls = pcall(core_environment.getLightState)
-      if okLs and type(ls) == "table" then
-        isNight = (ls.isNight == true) or (ls.nightLightsActive == true)
-        if not isNight
-          and type(ls.time) == "number"
-          and type(ls.nightStart) == "number"
-          and type(ls.nightEnd) == "number"
-        then
-          local t = ls.time
-          local dStart = math.abs(t - ls.nightStart)
-          dStart = math.min(dStart, 1.0 - dStart)
-          local dEnd = math.abs(t - ls.nightEnd)
-          dEnd = math.min(dEnd, 1.0 - dEnd)
-          if dStart <= C.DUSK_TOD_MARGIN or dEnd <= C.DUSK_TOD_MARGIN then
-            isDuskOrDawn = true
-          end
-        end
-      end
-    end
-
-    if type(core_environment.getPrecipitation) == "function" then
-      local okP, precip = pcall(core_environment.getPrecipitation)
-      if okP and type(precip) == "number" and precip > 0 then
-        isRainOrFog = true
-      end
-    end
-
-    if not isRainOrFog and type(core_environment.getFogDensity) == "function" then
-      local okF, fog = pcall(core_environment.getFogDensity)
-      if okF and type(fog) == "number" and fog > C.FOG_LIGHT_THRESHOLD then
-        isRainOrFog = true
-      end
-    end
-  end
-
-  return isNight, isDuskOrDawn, isRainOrFog
+  return false, nil
 end
 
 -- ============================================================================
@@ -1206,30 +1709,49 @@ function M.applyTrafficVars(cfg)
   local varianceOn = (rt.lastCfg == nil) or (rt.lastCfg.smartTrafficVariance ~= false)
   local baseMps = math.max(8.0, (tonumber(rt.lastCfg and rt.lastCfg.trafficSpeedKmh) or 110) / 3.6)
 
-  -- CRITICAL: Always use aiMode = "traffic" (NEVER "random", which disables lane keeping & forward braking)
+  -- CRITICAL: Keep aiMode = "traffic" (NEVER "random"), but omit aiMode when slot-directed
+  -- highway traffic is already running so live speed/style tweaks do not trigger ai.reset().
+  local needAiMode = true
+  if rt.hasSlotDirected and type(gameplay_traffic.getTrafficVars) == "function" then
+    local okV, curVars = pcall(gameplay_traffic.getTrafficVars)
+    if okV and type(curVars) == "table" and curVars.aiMode == "traffic" then
+      needAiMode = false
+    end
+  end
+
   local vars = {
-    aiMode = "traffic",
     aiAware = "on",
     baseAggression = style.baseAgg,
     speedLimit = varianceOn and -1 or baseMps,
     spawnValue = 1.6,
     spawnDirBias = -0.9,
+    enableRespawn = (not rt.highwayMode),
     enableDynamicValues = false,
     enableRandomEvents = false,
   }
+  if needAiMode then
+    vars.aiMode = "traffic"
+  end
 
   local ok, err = pcall(gameplay_traffic.setTrafficVars, vars)
   if not ok then
     logWarn("gameplay_traffic.setTrafficVars failed: " .. tostring(err))
     return false
   end
+  rt.stockRespawnDisabled = rt.highwayMode
 
-  -- Guard night spawnValue & neutralize road-rage on any already-present vehicles
+  -- Guard night spawnValue, enforce highway enableRespawn suppression, & flag fallback re-apply
   if type(gameplay_traffic.getTrafficData) == "function" then
     local okData, trafficData = pcall(gameplay_traffic.getTrafficData)
     if okData and type(trafficData) == "table" then
       for vehId, tv in pairs(trafficData) do
         if type(vehId) == "number" and type(tv) == "table" and tv.isAi then
+          local isPol = (getRoleName(tv) == "police")
+          if rt.highwayMode and not isPol then
+            tv.enableRespawn = false
+          elseif not rt.highwayMode then
+            tv.enableRespawn = true
+          end
           if type(tv.respawn) == "table" then
             tv.respawn.spawnValue = math.max(tonumber(tv.respawn.spawnValue) or 1.6, 1.4)
             tv.respawn.spawnDirBias = -0.9
@@ -1381,6 +1903,24 @@ function M.spawnTraffic(cfg)
   end
 
   resetTracking()
+  resetDirector()
+  local dir = getDirectorExt()
+  if dir then
+    ensureDirectorGraph(dir)
+    if be and type(be.getPlayerVehicleID) == "function" and type(map) == "table" and type(map.objects) == "table" then
+      local pId = be:getPlayerVehicleID(0)
+      local pObj = pId and pId >= 0 and map.objects[pId] or nil
+      if pObj and pObj.pos then
+        local px, py, pz = extractVecXYZ(pObj.pos)
+        local dx, dy, dz = 0, 1, 0
+        if pObj.dirVec then
+          dx, dy, dz = normalize3D(tonumber(pObj.dirVec.x) or 0, tonumber(pObj.dirVec.y) or 1, tonumber(pObj.dirVec.z) or 0)
+        end
+        updateHighwayModeState(dir, px, py, pz, dx, dy, dz, 0, nil)
+      end
+    end
+  end
+
   M.applyTrafficVars(cfg)
   rt.varsNeedReapply = true
 
@@ -1389,20 +1929,23 @@ function M.spawnTraffic(cfg)
 
   local style = getStyleProfile(cfg)
   logInfo(string.format(
-    "Spawned NoHesi v4.3.1 traffic: active=%d, pool=%d (req=%d), style=%s, modern=%s, police=%s, simple=%s",
+    "Spawned NoHesi v4.4.0 traffic: active=%d, pool=%d (req=%d), style=%s, modern=%s, police=%s, simple=%s, director=%s",
     effectiveCount,
     poolCount,
     requestedCount,
     style.id,
     tostring(group ~= nil),
     tostring(policeEnabled),
-    tostring(useSimple)
+    tostring(useSimple),
+    tostring(dir ~= nil)
   ))
   return true, effectiveCount
 end
 
 function M.clearTraffic()
   resetTracking()
+  resetDirector()
+  setStockRespawnMode(false, nil)
   rt.isActive = false
   rt.activeCount = 0
   rt.varsNeedReapply = false
@@ -1416,8 +1959,203 @@ function M.clearTraffic()
     logWarn("gameplay_traffic.deleteVehicles failed: " .. tostring(err))
     return false
   end
-  logInfo("Cleared NoHesi AI traffic.")
+  logInfo("Cleared NoHesi v4.4.0 AI traffic.")
   return true
+end
+
+-- 20 Hz Highway Slot Traffic Director driver (runs every GE frame with zero allocations)
+function M.onUpdate(dtReal, dtSim)
+  if type(dtSim) ~= "number" or dtSim <= 0 then
+    return
+  end
+
+  local dir = getDirectorExt()
+  if not dir or type(dir.stepDirector) ~= "function" then
+    return
+  end
+
+  if not gameplay_traffic or type(gameplay_traffic.getTrafficData) ~= "function" then
+    return
+  end
+
+  if type(gameplay_traffic.getState) == "function" then
+    local okSt, gState = pcall(gameplay_traffic.getState)
+    if okSt and gState ~= "on" and not rt.isActive then
+      return
+    end
+  elseif not rt.isActive then
+    return
+  end
+
+  local okData, trafficData = pcall(gameplay_traffic.getTrafficData)
+  if not okData or type(trafficData) ~= "table" then
+    return
+  end
+
+  local mapObjs = (type(map) == "table" and type(map.objects) == "table") and map.objects or nil
+  if not mapObjs then
+    return
+  end
+
+  if not rt.dirGraphEnsured then
+    ensureDirectorGraph(dir)
+  end
+  if not rt.loopGuardInitialized then
+    refreshLoopGuardState()
+  end
+
+  -- Build reusable playerSnap ({ x, y, z, fx, fy, fz, speedMps })
+  local playerSnap = nil
+  local playerId = (be and type(be.getPlayerVehicleID) == "function") and be:getPlayerVehicleID(0) or -1
+  local pObj = (playerId and playerId >= 0) and mapObjs[playerId] or nil
+  if pObj and pObj.pos then
+    local px, py, pz = extractVecXYZ(pObj.pos)
+    local pvx, pvy, pvz = extractVecXYZ(pObj.vel)
+    local pSpd = 0
+    if pvx then
+      pSpd = math.sqrt(pvx * pvx + pvy * pvy + pvz * pvz)
+    end
+    local pFx, pFy, pFz = 0, 1, 0
+    if pvx and pSpd > 1.5 then
+      pFx, pFy, pFz = pvx / pSpd, pvy / pSpd, pvz / pSpd
+    elseif pObj.dirVec then
+      pFx, pFy, pFz = normalize3D(tonumber(pObj.dirVec.x) or 0, tonumber(pObj.dirVec.y) or 1, tonumber(pObj.dirVec.z) or 0)
+    end
+    playerSnap = rt.dirPlayerSnap
+    playerSnap.x = px
+    playerSnap.y = py
+    playerSnap.z = pz
+    playerSnap.fx = pFx
+    playerSnap.fy = pFy
+    playerSnap.fz = pFz
+    playerSnap.speedMps = pSpd
+  elseif core_camera and type(core_camera.getPosition) == "function" and type(core_camera.getForward) == "function" then
+    local okP, cp = pcall(core_camera.getPosition)
+    local okF, cf = pcall(core_camera.getForward)
+    if okP and cp and okF and cf then
+      local pFx, pFy, pFz = normalize3D(tonumber(cf.x) or 0, tonumber(cf.y) or 1, tonumber(cf.z) or 0)
+      playerSnap = rt.dirPlayerSnap
+      playerSnap.x = tonumber(cp.x) or 0
+      playerSnap.y = tonumber(cp.y) or 0
+      playerSnap.z = tonumber(cp.z) or 0
+      playerSnap.fx = pFx
+      playerSnap.fy = pFy
+      playerSnap.fz = pFz
+      playerSnap.speedMps = 0
+    end
+  end
+
+  -- Build reusable aiList ({ id, obj, x, y, z, fx, fy, fz, vx, vy, speedMps, isPolice, damage })
+  local aiList = rt.dirAiList
+  local aiPool = rt.dirAiPool
+  local n = 0
+  local activeCfg = rt.lastCfg or DEFAULT_TRAFFIC_CFG
+  local style = getStyleProfile(activeCfg)
+  local baseMps = math.max(8.0, (tonumber(activeCfg.trafficSpeedKmh) or 110) / 3.6)
+  local varianceOn = (activeCfg.smartTrafficVariance ~= false)
+  local isRHD = nil
+
+  for vehId, tv in pairs(trafficData) do
+    if type(vehId) == "number" and type(tv) == "table" and tv.isAi and tv.state ~= "reset" then
+      local veh = (be and type(be.getObjectByID) == "function") and be:getObjectByID(vehId) or nil
+      if veh ~= nil then
+        local isObjActive = true
+        if be and type(be.getObjectActive) == "function" then
+          local okAct, act = pcall(be.getObjectActive, be, vehId)
+          if okAct and act == false then
+            isObjActive = false
+          end
+        end
+        if isObjActive then
+          local mObj = mapObjs[vehId]
+          if mObj and mObj.pos then
+            local ax, ay, az = extractVecXYZ(mObj.pos)
+            local avx, avy, avz = extractVecXYZ(mObj.vel)
+            local spd = getObjSpeedMps(mObj)
+            local fx, fy, fz = 0, 1, 0
+            if mObj.dirVec then
+              fx, fy, fz = normalize3D(tonumber(mObj.dirVec.x) or 0, tonumber(mObj.dirVec.y) or 1, tonumber(mObj.dirVec.z) or 0)
+            elseif avx and spd > 1.0 then
+              fx, fy, fz = avx / spd, avy / spd, avz / spd
+            end
+            local isPolice = (getRoleName(tv) == "police")
+            local dmg = math.max(tonumber(mObj.damage) or 0, tonumber(tv.damage) or 0)
+
+            -- Frame-1 respawnCount / slot-exit re-apply for fallback/non-slot-directed vehicles (zero 80 km/h gap!)
+            local tr = rt.tracked[vehId]
+            local tvRespawn = tonumber(tv.respawnCount) or 0
+            if tr then
+              local slotDirNow = (not isPolice) and isVehicleSlotDirected(dir, vehId)
+              local exitedSlot = (tr.wasSlotDirected == true and not slotDirNow)
+              if tr.respawnCount ~= tvRespawn or tr.needsReapplyAfterUnlock or exitedSlot then
+                if not slotDirNow then
+                  if isRHD == nil then
+                    isRHD = isMapRightHandDrive()
+                  end
+                  local lInfo = analyzeVehicleLane(tv, isRHD)
+                  initTrackedVehicle(vehId, tv, veh, style, isPolice, spd, lInfo, baseMps, varianceOn, false)
+                else
+                  tr.respawnCount = tvRespawn
+                  tr.needsReapplyAfterUnlock = false
+                  tr.wasSlotDirected = true
+                end
+              else
+                tr.wasSlotDirected = slotDirNow
+              end
+            end
+
+            if isPolice then
+              releaseDirectorSlot(dir, vehId)
+            end
+
+            n = n + 1
+            local entry = aiPool[n]
+            if not entry then
+              entry = {}
+              aiPool[n] = entry
+            end
+            entry.id = vehId
+            entry.obj = veh
+            entry.x = ax
+            entry.y = ay
+            entry.z = az
+            entry.fx = fx
+            entry.fy = fy
+            entry.fz = fz
+            entry.vx = avx or 0
+            entry.vy = avy or 0
+            entry.speedMps = spd
+            entry.isPolice = isPolice
+            entry.damage = dmg
+            aiList[n] = entry
+          end
+        end
+      end
+    end
+  end
+
+  for k = n + 1, #aiList do
+    aiList[k] = nil
+  end
+
+  if n == 0 then
+    rt.hasSlotDirected = false
+    return
+  end
+
+  local okStep, stats = pcall(
+    dir.stepDirector,
+    dtReal,
+    dtSim,
+    activeCfg,
+    playerSnap,
+    aiList,
+    rt.loopBlockedPts,
+    rt.loopGuardActive == true
+  )
+  if okStep and type(stats) == "table" and type(stats.slotDirectedCount) == "number" then
+    rt.hasSlotDirected = (stats.slotDirectedCount > 0)
+  end
 end
 
 function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
@@ -1451,24 +2189,21 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
     return
   end
 
+  local dir = getDirectorExt()
+  if dir and not rt.dirGraphEnsured then
+    ensureDirectorGraph(dir)
+  end
+
   local mapObjs = (type(map) == "table" and type(map.objects) == "table") and map.objects or nil
-  local style = getStyleProfile(cfg)
-  local baseMps = math.max(8.0, (tonumber(cfg and cfg.trafficSpeedKmh) or 110) / 3.6)
-  local varianceOn = (cfg == nil) or (cfg.smartTrafficVariance ~= false)
-  local recycleOn = (cfg == nil) or (cfg.smartTrafficRecycle ~= false)
-  local signalsOn = (cfg == nil) or (cfg.trafficSignalsAndLights ~= false)
+  local activeCfg = cfg or rt.lastCfg or DEFAULT_TRAFFIC_CFG
+  local style = getStyleProfile(activeCfg)
+  local baseMps = math.max(8.0, (tonumber(activeCfg.trafficSpeedKmh) or 110) / 3.6)
+  local varianceOn = (activeCfg.smartTrafficVariance ~= false)
+  local recycleOn = (activeCfg.smartTrafficRecycle ~= false)
+  local signalsOn = (activeCfg.trafficSignalsAndLights ~= false)
   local isRHD = isMapRightHandDrive()
 
-  local perf = getPerfExt()
-  local recycleFactor = 1.0
-  if perf and type(perf.getRecycleFactor) == "function" then
-    recycleFactor = tonumber(perf.getRecycleFactor()) or 1.0
-  end
-  local maxDist = math.max(320.0, C.BASE_MAX_DIST_M * recycleFactor)
-  local maxDistSq = maxDist * maxDist
-  local behindThresh = -C.BASE_BEHIND_DIST_M * recycleFactor
-
-  -- Player velocity & forward/right frame for predictive corridor lock & rolling respawn
+  -- Player velocity & forward/right frame for highway check, corridor lock, & wave recycling
   local px, py, pz = extractVecXYZ(playerPos)
   local pvx, pvy, pvz = extractVecXYZ(playerVel)
   local playerSpeed = 0
@@ -1477,21 +2212,44 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
   end
 
   local pDirX, pDirY = 0, 1
+  local pFx, pFy, pFz = 0, 1, 0
   if pvx and playerSpeed > 1.5 then
     pDirX, pDirY = normalize2D(pvx, pvy)
+    pFx, pFy, pFz = pvx / playerSpeed, pvy / playerSpeed, pvz / playerSpeed
   elseif playerDir then
     pDirX, pDirY = normalize2D(tonumber(playerDir.x) or 0, tonumber(playerDir.y) or 1)
+    pFx, pFy, pFz = normalize3D(tonumber(playerDir.x) or 0, tonumber(playerDir.y) or 1, tonumber(playerDir.z) or 0)
   end
   local pRightX, pRightY = pDirY, -pDirX -- horizontal dirVec x (0, 0, 1)
   local playerVelDir = rt.scratchPlayerVelDir
   playerVelDir.x = pDirX
   playerVelDir.y = pDirY
 
-  -- Snapshot active AI traffic once for O(N) clearance and lane checks
+  -- Detect one-way highway mode & toggle BeamNG's competing auto-respawner cleanly
+  local highwayMode = updateHighwayModeState(dir, px, py, pz, pFx, pFy, pFz, fastDt, trafficData)
+
+  local perf = getPerfExt()
+  local recycleFactor = 1.0
+  if perf and type(perf.getRecycleFactor) == "function" then
+    recycleFactor = tonumber(perf.getRecycleFactor()) or 1.0
+  end
+  local maxDist = math.max(320.0, C.BASE_MAX_DIST_M * recycleFactor)
+  local maxDistSq = maxDist * maxDist
+  local behindThresh = highwayMode
+    and (-C.HIGHWAY_BEHIND_DIST_M * math.min(1.0, recycleFactor))
+    or (-C.BASE_BEHIND_DIST_M * recycleFactor)
+  local recycleCooldownSec = highwayMode and C.HIGHWAY_RECYCLE_COOLDOWN_SEC or C.RECYCLE_COOLDOWN_SEC
+  local maxRecycles = highwayMode and C.HIGHWAY_MAX_RECYCLES_PER_TICK or 1
+
+  -- Snapshot active AI traffic once for O(N) clearance, wave spacing, and lane checks
   local aiSnap = {}
   local activeVehicles = {}
   local seenIds = {}
   local aiCount = 0
+  local waveAiSnapshots = rt.waveAiSnapshots
+  local waveAiPool = rt.waveAiSnapPool
+  local waveCount = 0
+  local slotDirectedAny = false
 
   for vehId, tv in pairs(trafficData) do
     if type(vehId) == "number" and type(tv) == "table" and tv.isAi then
@@ -1524,6 +2282,16 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
             local roleName = getRoleName(tv)
             local isPolice = (roleName == "police")
             local dmg = math.max(tonumber(obj.damage) or 0, tonumber(tv.damage) or 0)
+            local slotDirected = (not isPolice) and isVehicleSlotDirected(dir, vehId)
+            if slotDirected then
+              slotDirectedAny = true
+            elseif isPolice then
+              releaseDirectorSlot(dir, vehId)
+            end
+
+            if highwayMode and not isPolice then
+              tv.enableRespawn = false
+            end
 
             aiSnap[vehId] = {
               px = ax, py = ay, pz = az,
@@ -1534,6 +2302,7 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
               damage = dmg,
               laneInfo = laneInfo,
               isPolice = isPolice,
+              slotDirected = slotDirected,
             }
             activeVehicles[#activeVehicles + 1] = {
               id = vehId,
@@ -1542,52 +2311,92 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
               obj = obj,
               snap = aiSnap[vehId],
             }
+
+            waveCount = waveCount + 1
+            local ws = waveAiPool[waveCount]
+            if not ws then
+              ws = {}
+              waveAiPool[waveCount] = ws
+            end
+            ws.id = vehId
+            ws.x = ax
+            ws.y = ay
+            ws.z = az
+            ws.fx = dX
+            ws.fy = dY
+            ws.speedMps = spd
+            waveAiSnapshots[waveCount] = ws
           end
         end
       end
     end
   end
 
+  for k = waveCount + 1, #waveAiSnapshots do
+    waveAiSnapshots[k] = nil
+  end
+  rt.hasSlotDirected = slotDirectedAny
+
   -- Re-apply traffic vars once the async-spawned traffic list actually populates
   if rt.varsNeedReapply and aiCount > 0 then
     rt.varsNeedReapply = false
-    M.applyTrafficVars(cfg)
+    M.applyTrafficVars(activeCfg)
   end
 
-  local envIsNight, envIsDuskOrDawn, envIsRainOrFog = false, false, false
-  if doSlow and signalsOn then
+  local envIsNight, envIsDuskOrDawn, envIsRainOrFog = rt.envIsNight, rt.envIsDuskOrDawn, rt.envIsRainOrFog
+  if signalsOn and (doSlow or not rt.envLightsValid) then
     envIsNight, envIsDuskOrDawn, envIsRainOrFog = evaluateWorldLightNeeds()
   end
 
   -- C1 Infinite Loop AI containment guard (~1.33 Hz, zero per-frame allocations)
   rt.loopGuardTick = (rt.loopGuardTick + 1) % C.C1_LOOP_GUARD_TICKS
   local loopGuardCheckNow = false
-  if rt.loopGuardTick == 0 then
-    rt.loopGuardActive = false
-    rt.loopBlockedPts = nil
-    if type(extensions) == "table" and type(extensions.nohesi_barriers) == "table" then
-      local bExt = extensions.nohesi_barriers
-      if type(bExt.isLoopActive) == "function" then
-        local okAct, act = pcall(bExt.isLoopActive)
-        if okAct and act == true then
-          rt.loopGuardActive = true
-          loopGuardCheckNow = true
-          if type(bExt.getBlockedPoints) == "function" then
-            local okPts, pts = pcall(bExt.getBlockedPoints)
-            if okPts and type(pts) == "table" then
-              rt.loopBlockedPts = pts
-            end
-          end
-        end
-      end
+  if rt.loopGuardTick == 0 or not rt.loopGuardInitialized then
+    refreshLoopGuardState()
+    if rt.loopGuardActive then
+      loopGuardCheckNow = true
     end
   end
   local loopGuardActive = loopGuardCheckNow
   local loopBlockedPts = rt.loopBlockedPts
   local loopSouthGuardActive = rt.loopGuardActive and (py ~= nil and py >= (C.C1_LOOP_MIN_Y - 200.0))
 
-  -- Cap recycling to at most 1 vehicle per tick (pick longest-stuck/wrecked or furthest-behind first)
-  local bestRecycle = nil
+  -- Track top-K recycle candidates (up to 2 staggered per tick on highway, 1 on city)
+  local recycleCandidates = rt.recycleCandidates
+  for k = 1, #recycleCandidates do
+    recycleCandidates[k] = nil
+  end
+  local candCount = 0
+
+  local function considerRecycle(vehId, tv, isPolice, prio)
+    local lastRec = rt.recycleCooldowns[vehId]
+    if lastRec and (rt.simClock - lastRec) < recycleCooldownSec then
+      return false
+    end
+    -- Insert into small sorted candidate list of size <= maxRecycles
+    local insertIdx = nil
+    for cIdx = 1, candCount do
+      if prio > recycleCandidates[cIdx].priority then
+        insertIdx = cIdx
+        break
+      end
+    end
+    if not insertIdx then
+      if candCount < maxRecycles then
+        candCount = candCount + 1
+        recycleCandidates[candCount] = { vehId = vehId, tv = tv, isPolice = isPolice, priority = prio }
+        return true
+      end
+      return false
+    end
+    local newCount = math.min(maxRecycles, candCount + 1)
+    for shift = newCount, insertIdx + 1, -1 do
+      recycleCandidates[shift] = recycleCandidates[shift - 1]
+    end
+    recycleCandidates[insertIdx] = { vehId = vehId, tv = tv, isPolice = isPolice, priority = prio }
+    candCount = newCount
+    return true
+  end
 
   -- ==========================================================================
   -- Per-Vehicle Supervisor Pass (0.25s Fast + 1.5s Slow)
@@ -1601,15 +2410,18 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
     local snap = item.snap
     local laneInfo = snap.laneInfo
     local isPolice = snap.isPolice
+    local slotDirected = snap.slotDirected
     local policePursuit = isPoliceActivePursuit(tv, isPolice)
 
-    -- 1. First sight or post-respawn initialization
+    -- 1. First sight, post-respawn, or slot-exit initialization (immediate NoHesi params/speed re-apply!)
     local tr = rt.tracked[vehId]
     local tvRespawn = tonumber(tv.respawnCount) or 0
-    if not tr or tr.respawnCount ~= tvRespawn then
-      tr = initTrackedVehicle(vehId, tv, veh, style, isPolice, snap.speed)
+    local exitedSlot = (tr ~= nil and tr.wasSlotDirected == true and not slotDirected)
+    if not tr or tr.respawnCount ~= tvRespawn or tr.needsReapplyAfterUnlock or exitedSlot then
+      tr = initTrackedVehicle(vehId, tv, veh, style, isPolice, snap.speed, laneInfo, baseMps, varianceOn, slotDirected)
     else
-      neutralizeRoadRage(tv, veh, style, isPolice)
+      tr.wasSlotDirected = slotDirected
+      neutralizeRoadRage(tv, veh, style, isPolice, slotDirected)
     end
 
     local prevSpeed = tr.lastSpeed or snap.speed
@@ -1622,6 +2434,7 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
     local absLat = 999
     local closingSpeed = 0
     local distSq = 0
+    local dist2d = 0
     local verticalGap = 0
     local headingDotPlayer = 1.0
 
@@ -1630,7 +2443,9 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
       local ry = snap.py - py
       local rz = snap.pz - pz
       verticalGap = math.abs(rz)
-      distSq = rx * rx + ry * ry + rz * rz
+      local dist2dSq = rx * rx + ry * ry
+      dist2d = math.sqrt(dist2dSq)
+      distSq = dist2dSq + rz * rz
       longDist = rx * pDirX + ry * pDirY
       latDist = rx * pRightX + ry * pRightY
       absLat = math.abs(latDist)
@@ -1639,41 +2454,44 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
       headingDotPlayer = snap.dirX * pDirX + snap.dirY * pDirY
     end
 
-    -- 2. Predictive Anti-Ramming Corridor Lock (0.25s)
-    local playerThreat = (px ~= nil)
-      and (verticalGap < 8.0)
-      and (longDist >= C.CORRIDOR_MIN_LONG_M)
-      and (longDist <= C.CORRIDOR_MAX_LONG_M)
-      and (closingSpeed > C.CORRIDOR_CLOSING_MPS)
+    -- 2. Predictive Anti-Ramming Corridor Lock (0.25s, fallback traffic ONLY — Slot Director handles its own!)
+    if not slotDirected then
+      local playerThreat = (px ~= nil)
+        and (verticalGap < 8.0)
+        and (longDist >= C.CORRIDOR_MIN_LONG_M)
+        and (longDist <= C.CORRIDOR_MAX_LONG_M)
+        and (closingSpeed > C.CORRIDOR_CLOSING_MPS)
 
-    if playerThreat then
-      -- Project player 2.5s ahead to check corridor intrusion
-      local projGap = longDist - (closingSpeed * 2.5)
-      if tr.laneChange then
-        -- latDist > 0 means AI is right of player (moving left dir=-1 goes toward player)
-        local towardPlayer = (latDist > 0 and tr.laneChange.dir == -1) or (latDist < 0 and tr.laneChange.dir == 1)
-        if towardPlayer or absLat < 7.5 then
-          queueVehLua(veh, 'electrics.stop_turn_signal()')
-          tr.laneChange = nil
-          tr.laneChangeCooldown = 3.5
+      if playerThreat then
+        local projGap = longDist - (closingSpeed * 2.5)
+        if tr.laneChange then
+          local towardPlayer = (latDist > 0 and tr.laneChange.dir == -1) or (latDist < 0 and tr.laneChange.dir == 1)
+          if towardPlayer or absLat < 7.5 then
+            queueVehLua(veh, 'electrics.stop_turn_signal()')
+            tr.laneChange = nil
+            tr.laneChangeCooldown = 3.5
+          end
         end
-      end
 
-      local wantLock = (absLat >= C.CORRIDOR_ADJ_MIN_LAT_M and absLat <= C.CORRIDOR_ADJ_MAX_LAT_M)
-        or (absLat < 2.2 and headingDotPlayer < 0.95 and headingDotPlayer > 0.2 and projGap < 35.0)
+        local wantLock = (absLat >= C.CORRIDOR_ADJ_MIN_LAT_M and absLat <= C.CORRIDOR_ADJ_MAX_LAT_M)
+          or (absLat < 2.2 and headingDotPlayer < 0.95 and headingDotPlayer > 0.2 and projGap < 35.0)
 
-      if wantLock and not tr.corridorLocked and not policePursuit then
-        tr.corridorLocked = true
-        queueVehLua(veh, string.format('ai.setParameters({ awarenessForceCoef = %.3f })', C.CORRIDOR_LOCK_AWARENESS))
+        if wantLock and not tr.corridorLocked and not policePursuit then
+          tr.corridorLocked = true
+          queueVehLua(veh, string.format('ai.setParameters({ awarenessForceCoef = %.3f })', C.CORRIDOR_LOCK_AWARENESS))
+        end
+      elseif tr.corridorLocked then
+        tr.corridorLocked = false
+        queueVehLua(veh, string.format('ai.setParameters({ awarenessForceCoef = %.3f })', style.awareness))
       end
-    elseif tr.corridorLocked then
+    else
       tr.corridorLocked = false
-      queueVehLua(veh, string.format('ai.setParameters({ awarenessForceCoef = %.3f })', style.awareness))
+      tr.laneChange = nil
     end
 
-    -- 3. Signaled Intentional Lane-Change State Machine (0.25s)
+    -- 3. Signaled Intentional Lane-Change State Machine (0.25s, fallback traffic ONLY!)
     tr.laneChangeCooldown = math.max(0, (tr.laneChangeCooldown or 0) - fastDt)
-    if tr.laneChange then
+    if (not slotDirected) and tr.laneChange then
       tr.laneChange.timer = tr.laneChange.timer - fastDt
 
       if tr.laneChange.phase == "blink" then
@@ -1706,7 +2524,7 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
 
     -- 4. 4 Piscas / Hazard Lights (0.25s, STRICT BOOLEAN electrics.set_warn_signal!)
     local hardBrake = (decel > C.HAZARD_HARD_DECEL_MPS2 and prevSpeed > C.HAZARD_PREV_SPEED_MPS)
-    local stoppedHighway = (snap.speed < C.HAZARD_STOP_SPEED_MPS and laneInfo.isHighway and not laneInfo.atStopSignal)
+    local stoppedHighway = (snap.speed < C.HAZARD_STOP_SPEED_MPS and (highwayMode or laneInfo.isHighway) and not laneInfo.atStopSignal)
     local damagedWarn = (snap.damage > C.HAZARD_DAMAGE_THRESHOLD)
     local wantHazard = signalsOn and (hardBrake or stoppedHighway or damagedWarn)
 
@@ -1725,8 +2543,7 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
       end
     end
 
-    -- 5. Fast Anti-Jam Crash / Stuck Clearing (~4.2s) WITH Rolling-Speed Respawn
-    -- Respects red lights, stop signs, and vehicles queued behind a lead car at a city signal!
+    -- 5. Loop Guard + Fast Crash / Stall / Wrong-Deck / Highway Behind-Wave Recycling (0.25s)
     local queuedForRecycle = false
     if loopGuardActive then
       local outOfLoop = loopSouthGuardActive and (snap.py < C.C1_LOOP_MIN_Y) or false
@@ -1761,48 +2578,69 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
         end
       end
       if outOfLoop then
-        local lastRec = rt.recycleCooldowns[vehId]
-        if not lastRec or (rt.simClock - lastRec) >= C.RECYCLE_COOLDOWN_SEC then
-          local prio = 20000.0 - longDist
-          if not bestRecycle or prio > bestRecycle.priority then
-            bestRecycle = { vehId = vehId, tv = tv, priority = prio }
-          end
+        considerRecycle(vehId, tv, isPolice, 20000.0 - longDist)
+        queuedForRecycle = true
+      end
+    end
+
+    if recycleOn and not queuedForRecycle then
+      local crashDmgThresh = highwayMode and C.HIGHWAY_CRASH_DAMAGE or C.CRASH_CLEAR_DAMAGE
+      local stallSpeedThresh = highwayMode and C.HIGHWAY_STALL_SPEED_MPS or C.STUCK_SPEED_MPS
+      local stallTimeThresh = highwayMode and C.HIGHWAY_STALL_CLEAR_SEC or C.STUCK_CLEAR_SEC
+
+      local isWrecked = (snap.damage > crashDmgThresh)
+      local queuedAtSignal = (not highwayMode) and isQueuedAtCitySignal(vehId, laneInfo, aiSnap)
+      local isStuck = (snap.speed < stallSpeedThresh and not queuedAtSignal)
+
+      if isWrecked then
+        if signalsOn and not tr.hazardOn then
+          tr.hazardOn = true
+          tr.hazardHoldTimer = stallTimeThresh
+          queueVehLua(veh, 'electrics.set_warn_signal(true)')
+        end
+        tr.stuckTimer = (tr.stuckTimer or 0) + fastDt
+        -- Instant highway crash recycle (damage > 120); city waits STUCK_CLEAR_SEC unless behind
+        local behindQuick = (px ~= nil) and (longDist < C.FAST_BEHIND_STUCK_M)
+        if highwayMode or tr.stuckTimer >= C.STUCK_CLEAR_SEC or behindQuick then
+          considerRecycle(vehId, tv, isPolice, 15000.0 - longDist)
+          queuedForRecycle = true
+        end
+      elseif isStuck then
+        if signalsOn and not tr.hazardOn then
+          tr.hazardOn = true
+          tr.hazardHoldTimer = stallTimeThresh
+          queueVehLua(veh, 'electrics.set_warn_signal(true)')
+        end
+        tr.stuckTimer = (tr.stuckTimer or 0) + fastDt
+        local behindQuick = (px ~= nil) and (longDist < C.FAST_BEHIND_STUCK_M)
+        if tr.stuckTimer >= stallTimeThresh or (behindQuick and tr.stuckTimer >= 0.75) then
+          considerRecycle(vehId, tv, isPolice, 10000.0 + (tr.stuckTimer or 0) * 100.0 - longDist)
+          queuedForRecycle = true
+        end
+      else
+        tr.stuckTimer = 0
+      end
+
+      -- Highway-only 4 Hz instant triggers: wrong-deck (|dz| > 10m), way off path (> 560m), or behind (-48m)
+      if (not queuedForRecycle) and highwayMode and px and (not policePursuit) then
+        local slopeCompDz = math.abs((snap.pz - pz) - (longDist * pFz))
+        local wrongDeck = (verticalGap > C.HIGHWAY_WRONG_DECK_DZ_M)
+          and (dist2d < C.HIGHWAY_WRONG_DECK_NEAR_2D_M or absLat > 30.0 or (not slotDirected) or (verticalGap > C.HIGHWAY_EXTREME_DZ_M and slopeCompDz > C.HIGHWAY_WRONG_DECK_DZ_M))
+        local tooFar2d = (dist2d > C.HIGHWAY_MAX_DIST_2D_M)
+        local behindHighway = (longDist < behindThresh)
+
+        if wrongDeck or tooFar2d then
+          considerRecycle(vehId, tv, isPolice, 8000.0 + verticalGap * 50.0 + dist2d)
+          queuedForRecycle = true
+        elseif behindHighway then
+          considerRecycle(vehId, tv, isPolice, 4000.0 - longDist * 2.0)
           queuedForRecycle = true
         end
       end
     end
 
-    if recycleOn and not queuedForRecycle then
-      local isWrecked = (snap.damage > C.CRASH_CLEAR_DAMAGE)
-      local queuedAtSignal = isQueuedAtCitySignal(vehId, laneInfo, aiSnap)
-      local isStuck = (snap.speed < C.STUCK_SPEED_MPS and not queuedAtSignal)
-
-      if isWrecked or isStuck then
-        if signalsOn and not tr.hazardOn then
-          tr.hazardOn = true
-          tr.hazardHoldTimer = C.STUCK_CLEAR_SEC
-          queueVehLua(veh, 'electrics.set_warn_signal(true)')
-        end
-        tr.stuckTimer = (tr.stuckTimer or 0) + fastDt
-
-        local behindQuick = (px ~= nil) and (longDist < C.FAST_BEHIND_STUCK_M)
-        if tr.stuckTimer >= C.STUCK_CLEAR_SEC or (behindQuick and (isWrecked or tr.stuckTimer >= 0.75)) then
-          local lastRec = rt.recycleCooldowns[vehId]
-          if not lastRec or (rt.simClock - lastRec) >= C.RECYCLE_COOLDOWN_SEC then
-            local prio = 10000.0 + (isWrecked and 5000.0 or 0.0) + (tr.stuckTimer or 0) * 100.0 - longDist
-            if not bestRecycle or prio > bestRecycle.priority then
-              bestRecycle = { vehId = vehId, tv = tv, priority = prio }
-            end
-            queuedForRecycle = true
-          end
-        end
-      else
-        tr.stuckTimer = 0
-      end
-    end
-
     -- ========================================================================
-    -- 1.5s Slow Pass: Lane Discipline, Night Spawn Guard, Headlights, Lane-Change Eval, Range Recycle
+    -- 1.5s Slow Pass: Fallback Lane Discipline, Headlights, Fallback Lane Change, City Range Recycle
     -- ========================================================================
     if doSlow and not queuedForRecycle then
       -- Guard night spawnValue against vehicle.lua:627's *0.25 multiplier
@@ -1813,76 +2651,18 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
         tv.respawn.spawnDirBias = -0.9
       end
 
-      -- Re-apply AI parameters if user switched AI style live
-      local styleChanged = (tr.lastStyleId ~= style.id)
-      if styleChanged and not policePursuit then
-        local activeAwareness = tr.corridorLocked and C.CORRIDOR_LOCK_AWARENESS or style.awareness
-        queueVehLua(veh, string.format(
-          'ai.setParameters({ awarenessForceCoef = %.3f, turnForceCoef = %.3f, springForceIntegratorDispLim = 0.06, lookAheadKv = %.3f, trafficWaitTime = 1.5, enableElectrics = true })',
-          activeAwareness,
-          style.turnForce,
-          style.lookAhead
-        ))
-        tr.lastStyleId = style.id
-      end
-
-      -- Physical-Lane Speed Discipline (RHD Shutoko C1 + LHD WCUSA/Italy Auto-Aware)
-      -- Includes +/-0.05 hysteresis around 0.34 / 0.66 lane boundaries to eliminate 1.5s IPC oscillation.
-      -- When smartTrafficVariance == false, still apply uniform cfg.trafficSpeedKmh!
+      -- Fallback AI parameters & physical-lane speed discipline (SKIPPED when slotDirected == true!)
       local targetMps = baseMps * (varianceOn and style.midMult or 1.0)
-      if not policePursuit then
-        local tierAgg = style.baseAgg
-        if varianceOn then
-          local laneTier = tr.laneTier or "mid"
-          if laneInfo.sameDirLanes <= 1 then
-            laneTier = "mid"
-          else
-            local lf = laneInfo.laneFrac
-            local h = C.LANE_HYSTERESIS
-            if laneTier == "outer" then
-              if lf > (0.66 + h) then
-                laneTier = "inner"
-              elseif lf > (0.34 + h) then
-                laneTier = "mid"
-              end
-            elseif laneTier == "inner" then
-              if lf < (0.34 - h) then
-                laneTier = "outer"
-              elseif lf < (0.66 - h) then
-                laneTier = "mid"
-              end
-            else
-              if lf < 0.34 then
-                laneTier = "outer"
-              elseif lf > 0.66 then
-                laneTier = "inner"
-              end
-            end
-          end
-          tr.laneTier = laneTier
-
-          local tierMult
-          if laneTier == "outer" then
-            tierMult = style.outerMult
-            tierAgg = style.outerAgg
-          elseif laneTier == "inner" then
-            tierMult = style.innerMult
-            tierAgg = style.innerAgg
-          else
-            tierMult = style.midMult
-            tierAgg = style.midAgg
-          end
-
-          targetMps = math.max(6.0, baseMps * tierMult)
-        else
-          targetMps = math.max(6.0, baseMps)
+      if (not slotDirected) and (not policePursuit) then
+        local styleChanged = (tr.lastStyleId ~= style.id)
+        if styleChanged then
+          local activeAwareness = tr.corridorLocked and C.CORRIDOR_LOCK_AWARENESS or style.awareness
+          queueVehLua(veh, 'ai.setTractionModel(2); ' .. buildFallbackParamsCmd(style, activeAwareness))
+          tr.lastStyleId = style.id
         end
 
-        -- Cap speeds on 2-way city/rural streets so intersections stay realistic
-        if (not laneInfo.isOneWay) or (laneInfo.roadSpeedLimit > 0 and laneInfo.roadSpeedLimit < 22.0) then
-          local cityLimit = (laneInfo.roadSpeedLimit > 0) and laneInfo.roadSpeedLimit or 16.0
-          targetMps = math.max(6.0, math.min(targetMps, cityLimit * 1.15))
-        end
+        local tierAgg
+        targetMps, tierAgg = computeFallbackSpeedAndAgg(tr, style, laneInfo, baseMps, varianceOn)
 
         local needSpeedCmd = styleChanged
           or (tr.lastTargetMps == nil)
@@ -1892,7 +2672,7 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
 
         if needSpeedCmd then
           queueVehLua(veh, string.format(
-            'ai.setSpeedMode("limit"); ai.setSpeed(%.2f); ai.setAggression(%.2f)',
+            'ai.setTractionModel(2); ai.setSpeedMode("limit"); ai.setSpeed(%.2f); ai.setAggression(%.2f)',
             targetMps,
             tierAgg
           ))
@@ -1903,8 +2683,6 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
       end
 
       -- Automatic Headlights + Taillights (Night / Dusk-Dawn / Real Rain / Heavy Weather Fog)
-      -- Daytime tunnel raycasts are intentionally disabled so highway gantries/overpasses on Shutoko C1
-      -- NEVER blast 15-30 dynamic AI spotlights in broad daylight; state guards eliminate 1.5s IPC spam.
       if signalsOn then
         local needDayForced = (not envIsNight) and (envIsDuskOrDawn or envIsRainOrFog)
 
@@ -1938,8 +2716,9 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
         end
       end
 
-      -- Signaled Intentional Lane Change Evaluation (Multi-lane Highway Segments)
-      if signalsOn
+      -- Signaled Intentional Lane Change Evaluation (Fallback ONLY — Slot Director handles highway lane changes!)
+      if (not slotDirected)
+        and signalsOn
         and not tr.laneChange
         and not tr.corridorLocked
         and not tr.hazardOn
@@ -1999,37 +2778,75 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
         end
       end
 
-      -- Far-behind or out-of-range highway recycling candidate (capped to max 1 vehicle per tick below)
-      if recycleOn and px and (longDist < behindThresh or distSq > maxDistSq) then
-        local lastRec = rt.recycleCooldowns[vehId]
-        if not lastRec or (rt.simClock - lastRec) >= C.RECYCLE_COOLDOWN_SEC then
-          local prio = math.max(-longDist, math.sqrt(distSq))
-          if not bestRecycle or prio > bestRecycle.priority then
-            bestRecycle = { vehId = vehId, tv = tv, priority = prio }
+      -- City/fallback behind or out-of-range recycling candidate
+      if (not highwayMode) and recycleOn and px and (not policePursuit) and (longDist < behindThresh or distSq > maxDistSq) then
+        considerRecycle(vehId, tv, isPolice, math.max(-longDist, math.sqrt(distSq)))
+      end
+    end
+  end
+
+  -- Execute up to maxRecycles staggered recycles (updating waveAiSnapshots between recycles!)
+  if candCount > 0 then
+    local wavePlayerSnap = nil
+    if px then
+      wavePlayerSnap = rt.wavePlayerSnap
+      wavePlayerSnap.x = px
+      wavePlayerSnap.y = py
+      wavePlayerSnap.z = pz
+      wavePlayerSnap.fx = pFx
+      wavePlayerSnap.fy = pFy
+      wavePlayerSnap.fz = pFz
+      wavePlayerSnap.speedMps = playerSpeed
+    end
+
+    for cIdx = 1, candCount do
+      local rec = recycleCandidates[cIdx]
+      if rec then
+        local okRec, spawnInfo = recycleVehicleAhead(
+          rec.vehId,
+          rec.tv,
+          rec.isPolice,
+          baseMps,
+          playerPos,
+          playerVelDir,
+          playerSpeed,
+          maxDist,
+          loopSouthGuardActive,
+          rt.loopBlockedPts,
+          activeCfg,
+          dir,
+          wavePlayerSnap,
+          waveAiSnapshots,
+          signalsOn,
+          style
+        )
+        -- Update recycled vehicle's snapshot immediately so the 2nd recycle this tick respects spacing!
+        if okRec and type(spawnInfo) == "table" and spawnInfo.pos and spawnInfo.dir then
+          local nx, ny, nz = extractVecXYZ(spawnInfo.pos)
+          local ndx, ndy = normalize2D(tonumber(spawnInfo.dir.x) or 0, tonumber(spawnInfo.dir.y) or 1)
+          local nSpd = tonumber(spawnInfo.cruiseMps) or baseMps
+          for wIdx = 1, waveCount do
+            local ws = waveAiSnapshots[wIdx]
+            if ws and ws.id == rec.vehId then
+              ws.x = nx
+              ws.y = ny
+              ws.z = nz
+              ws.fx = ndx
+              ws.fy = ndy
+              ws.speedMps = nSpd
+              break
+            end
           end
         end
       end
     end
   end
 
-  if bestRecycle then
-    recycleVehicleAhead(
-      bestRecycle.vehId,
-      bestRecycle.tv,
-      baseMps,
-      playerPos,
-      playerVelDir,
-      playerSpeed,
-      maxDist,
-      loopSouthGuardActive,
-      rt.loopBlockedPts
-    )
-  end
-
-  -- Prune tracking tables for despawned traffic IDs
+  -- Prune tracking tables & director slots for despawned traffic IDs
   for id, _ in pairs(rt.tracked) do
     if not seenIds[id] then
       rt.tracked[id] = nil
+      releaseDirectorSlot(dir, id)
     end
   end
   for id, _ in pairs(rt.recycleCooldowns) do
@@ -2043,13 +2860,27 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
 end
 
 function M.getTrafficStatus()
+  local dirStats = nil
+  local dir = getDirectorExt()
+  if dir and type(dir.getStats) == "function" then
+    local okS, st = pcall(dir.getStats)
+    if okS and type(st) == "table" then
+      dirStats = st
+    end
+  end
   return {
     active = rt.isActive,
     count = rt.activeCount,
+    highwayMode = rt.highwayMode,
+    director = dirStats,
   }
 end
 
 function M.onTrafficStarted()
+  local dir = getDirectorExt()
+  if dir then
+    ensureDirectorGraph(dir)
+  end
   if rt.lastCfg then
     M.applyTrafficVars(rt.lastCfg)
     rt.varsNeedReapply = false
@@ -2065,12 +2896,34 @@ end
 
 function M.onExtensionLoaded()
   resetTracking()
-  logInfo("NoHesi v4.3.1 realistic highway traffic AI extension loaded.")
+  resetDirector()
+  logInfo("NoHesi v4.4.0 realistic highway traffic AI & Slot Director extension loaded.")
+end
+
+function M.onExtensionUnloaded()
+  resetTracking()
+  resetDirector()
+  setStockRespawnMode(false, nil)
+  rt.isActive = false
+  rt.activeCount = 0
+  rt.varsNeedReapply = false
+end
+
+function M.onClientEndMission()
+  resetTracking()
+  resetDirector()
+  setStockRespawnMode(false, nil)
+  rt.isActive = false
+  rt.activeCount = 0
+  rt.varsNeedReapply = false
+  rt.lastCfg = nil
 end
 
 function M.onWorldReadyState(readyState)
   if readyState == 0 or readyState == 2 then
     resetTracking()
+    resetDirector()
+    setStockRespawnMode(false, nil)
     rt.isActive = false
     rt.activeCount = 0
     rt.varsNeedReapply = false
