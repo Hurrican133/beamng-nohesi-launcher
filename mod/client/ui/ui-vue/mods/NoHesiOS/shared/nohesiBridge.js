@@ -135,6 +135,10 @@ export function callNoHesiMirror(method, ...args) {
   return callLuaExtension("nohesi_mirror", method, args, DEFAULT_TIMEOUT_MS)
 }
 
+export function callNoHesiBarriers(method, ...args) {
+  return callLuaExtension("nohesi_barriers", method, args, DEFAULT_TIMEOUT_MS)
+}
+
 export const nohesiOs = {
   onVueRoutesRegistered: () => callNoHesiOs("onVueRoutesRegistered"),
   onVueRoutesUnregistered: () => callNoHesiOs("onVueRoutesUnregistered"),
@@ -223,4 +227,13 @@ export const nohesiMirror = {
   setFov: fov => callNoHesiMirror("setFov", Number(fov) || 80),
   setPosition: position => callNoHesiMirror("setPosition", String(position || "top_center")),
   toggle: () => callNoHesiMirror("toggle"),
+}
+
+export const nohesiBarriers = {
+  getState: () => callNoHesiBarriers("getState"),
+  setLoopEnabled: v => callLuaExtension("nohesi_barriers", "setLoopEnabled", [Boolean(v)], HEAVY_TIMEOUT_MS),
+  addCustomBarrierAtPlayer: (label = "") =>
+    callLuaExtension("nohesi_barriers", "addCustomBarrierAtPlayer", [String(label || "")], HEAVY_TIMEOUT_MS),
+  removeLastCustomBarrier: () => callNoHesiBarriers("removeLastCustomBarrier"),
+  clearCustomBarriers: () => callNoHesiBarriers("clearCustomBarriers"),
 }

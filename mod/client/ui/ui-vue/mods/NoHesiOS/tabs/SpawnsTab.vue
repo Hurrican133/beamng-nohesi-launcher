@@ -6,6 +6,66 @@
       <p>Teleporta-te instantaneamente para qualquer zona ou guarda a tua posição atual.</p>
     </div>
 
+    <!-- Loop Infinito Shutoko C1 Barriers Card -->
+    <div v-if="barriers.isC1" class="nh-c1-card">
+      <div class="nh-c1-head">
+        <div class="nh-c1-title-wrap">
+          <span class="nh-kicker">LOOP INFINITO · SHUTOKO C1</span>
+          <h3>Barreiras de Saída &amp; Rampas</h3>
+        </div>
+        <span
+          class="nh-c1-pill nh-num"
+          :class="barriers.loopEnabled ? 'is-active' : 'is-off'"
+        >
+          {{ barriers.loopEnabled ? `ATIVO · ${barriers.officialCount || 3} SAÍDAS BLOQUEADAS` : "DESATIVADO" }}
+        </span>
+      </div>
+
+      <div class="nh-c1-controls">
+        <button
+          type="button"
+          class="nh-c1-toggle-btn"
+          :class="{ 'is-on': barriers.loopEnabled }"
+          :disabled="barrierBusy"
+          @click="toggleLoopBarriers"
+        >
+          <span>Loop Infinito C1 + Tatsumi</span>
+          <span class="nh-c1-toggle-state">{{ barriers.loopEnabled ? "ON" : "OFF" }}</span>
+        </button>
+
+        <div class="nh-c1-actions">
+          <button
+            type="button"
+            class="nh-primary-btn nh-c1-place-btn"
+            :disabled="barrierBusy"
+            @click="placeBarrierAtPlayer"
+          >
+            Bloquear Rampa Aqui
+          </button>
+
+          <template v-if="barriers.customCount > 0">
+            <span class="nh-c1-custom-badge nh-num">{{ barriers.customCount }} extra(s)</span>
+            <button
+              type="button"
+              class="nh-secondary-btn nh-c1-sub-btn"
+              :disabled="barrierBusy"
+              @click="undoLastCustomBarrier"
+            >
+              Desfazer Última
+            </button>
+            <button
+              type="button"
+              class="nh-secondary-btn nh-c1-sub-btn"
+              :disabled="barrierBusy"
+              @click="clearAllCustomBarriers"
+            >
+              Limpar Extras
+            </button>
+          </template>
+        </div>
+      </div>
+    </div>
+
     <!-- Multiplayer Friends Direct Teleport -->
     <div v-if="nohesi.isMultiplayer && otherPlayers.length > 0" class="nh-friends-card">
       <div class="nh-friends-head">
@@ -83,8 +143,8 @@
 </template>
 
 <script setup>
-import { computed, ref } from "vue"
-import { nohesiMain, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
+import { computed, onMounted, ref } from "vue"
+import { nohesiBarriers, nohesiMain, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
 
 const props = defineProps({
   nohesi: { type: Object, required: true },
@@ -94,6 +154,109 @@ const emit = defineEmits(["toast", "close"])
 
 const newSpawnName = ref("")
 const teleportingFriendId = ref(null)
+const barrierBusy = ref(false)
+const barriers = ref({
+  isC1: false,
+  loopEnabled: false,
+  officialCount: 0,
+  customCount: 0,
+})
+
+async function refreshBarriersState() {
+  try {
+    const state = await nohesiBarriers.getState()
+    if (state && typeof state === "object") {
+      barriers.value = {
+        isC1: Boolean(state.isC1),
+        loopEnabled: Boolean(state.loopEnabled),
+        officialCount: Math.max(0, Number(state.officialCount) || 0),
+        customCount: Math.max(0, Number(state.customCount) || 0),
+      }
+    }
+  } catch (err) {
+    // nohesi_barriers extension may not be loaded on non-C1 maps
+  }
+}
+
+async function toggleLoopBarriers() {
+  if (barrierBusy.value) return
+  barrierBusy.value = true
+  const nextEnabled = !barriers.value.loopEnabled
+  try {
+    const res = await nohesiBarriers.setLoopEnabled(nextEnabled)
+    await refreshBarriersState()
+    if (res === false || res?.ok === false) {
+      emit("toast", { text: res?.error || "Não foi possível alterar o Loop Infinito C1.", kind: "error" })
+      return
+    }
+    emit("toast", {
+      text: barriers.value.loopEnabled ? "Loop Infinito C1 + Tatsumi ativado." : "Loop Infinito C1 + Tatsumi desativado.",
+      kind: "success",
+    })
+  } catch (err) {
+    emit("toast", { text: err?.message || "Não foi possível alterar o Loop Infinito C1.", kind: "error" })
+  } finally {
+    barrierBusy.value = false
+  }
+}
+
+async function placeBarrierAtPlayer() {
+  if (barrierBusy.value) return
+  barrierBusy.value = true
+  try {
+    const res = await nohesiBarriers.addCustomBarrierAtPlayer()
+    await refreshBarriersState()
+    if (res === false || res?.ok === false) {
+      emit("toast", { text: res?.error || "Não foi possível colocar a barreira.", kind: "error" })
+      return
+    }
+    emit("toast", { text: "Barreira colocada na rampa!", kind: "success" })
+  } catch (err) {
+    emit("toast", { text: err?.message || "Não foi possível colocar a barreira.", kind: "error" })
+  } finally {
+    barrierBusy.value = false
+  }
+}
+
+async function undoLastCustomBarrier() {
+  if (barrierBusy.value) return
+  barrierBusy.value = true
+  try {
+    const res = await nohesiBarriers.removeLastCustomBarrier()
+    await refreshBarriersState()
+    if (res === false || res?.ok === false) {
+      emit("toast", { text: res?.error || "Não foi possível remover a última barreira.", kind: "error" })
+      return
+    }
+    emit("toast", { text: "Última barreira removida.", kind: "success" })
+  } catch (err) {
+    emit("toast", { text: err?.message || "Não foi possível remover a última barreira.", kind: "error" })
+  } finally {
+    barrierBusy.value = false
+  }
+}
+
+async function clearAllCustomBarriers() {
+  if (barrierBusy.value) return
+  barrierBusy.value = true
+  try {
+    const res = await nohesiBarriers.clearCustomBarriers()
+    await refreshBarriersState()
+    if (res === false || res?.ok === false) {
+      emit("toast", { text: res?.error || "Não foi possível limpar barreiras extras.", kind: "error" })
+      return
+    }
+    emit("toast", { text: "Barreiras extras limpas.", kind: "success" })
+  } catch (err) {
+    emit("toast", { text: err?.message || "Não foi possível limpar barreiras extras.", kind: "error" })
+  } finally {
+    barrierBusy.value = false
+  }
+}
+
+onMounted(() => {
+  refreshBarriersState()
+})
 
 const otherPlayers = computed(() => {
   const players = toLuaArray(props.nohesi?.onlinePlayers)
@@ -205,6 +368,148 @@ async function saveCurrentSpawn() {
   margin: 0;
   font-size: 12.5px;
   color: #94a3b8;
+}
+
+.nh-c1-card {
+  background: #0d1117;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 9px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.nh-c1-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.nh-c1-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.nh-c1-title-wrap h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: #f4f6f8;
+  letter-spacing: -0.01em;
+}
+
+.nh-c1-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 3px 8px;
+  border-radius: 4px;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.nh-c1-pill.is-active {
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.38);
+  color: #34d399;
+}
+
+.nh-c1-pill.is-off {
+  background: rgba(148, 163, 184, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #94a3b8;
+}
+
+.nh-c1-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nh-c1-toggle-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 7px;
+  background: #0f1218;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #f4f6f8;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.1s ease, background-color 0.1s ease;
+}
+
+.nh-c1-toggle-btn:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.24);
+  background: #141923;
+}
+
+.nh-c1-toggle-btn.is-on {
+  border-color: rgba(16, 185, 129, 0.36);
+}
+
+.nh-c1-toggle-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.nh-c1-toggle-state {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #94a3b8;
+}
+
+.nh-c1-toggle-btn.is-on .nh-c1-toggle-state {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(16, 185, 129, 0.4);
+  color: #34d399;
+}
+
+.nh-c1-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.nh-c1-place-btn {
+  padding: 7px 13px;
+  font-size: 12px;
+}
+
+.nh-c1-custom-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: #0f1218;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #94a3b8;
+}
+
+.nh-c1-sub-btn {
+  padding: 6px 11px;
+  font-size: 12px;
+}
+
+.nh-c1-sub-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .nh-friends-card {

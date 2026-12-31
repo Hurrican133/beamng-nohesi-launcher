@@ -172,6 +172,9 @@ local DEFAULT_CFG = {
 
 -- Curated built-in spawn hints per vanilla map (combined with auto-discovered SpawnSpheres)
 local BUILTIN_MAP_SPAWNS = {
+  c1 = {
+    { id = "default", name = "Tatsumi 1st PA (Padrão)", objectName = "spawn_parking", pos = { 5932.34, 4667.84, 874.49 } },
+  },
   west_coast_usa = {
     { id = "default", name = "Autoestrada Belasco (Default)", objectname = "spawn_highway", matchPattern = "highway" },
     { id = "belasco_city", name = "Belasco City", objectname = "spawn_belasco_city", matchPattern = "city" },
@@ -820,8 +823,8 @@ local function rebuildSpawnZonesList()
   if type(presets) == "table" then
     for i = 1, #presets do
       local p = presets[i]
-      local resolvedObj = p.objectname
-      if type(scenetree) == "table" and type(scenetree.findObject) == "function" then
+      local resolvedObj = p.objectname or p.objectName
+      if resolvedObj and type(scenetree) == "table" and type(scenetree.findObject) == "function" then
         local okF, found = pcall(scenetree.findObject, resolvedObj)
         if not okF or not found then
           if p.matchPattern then
@@ -839,6 +842,7 @@ local function rebuildSpawnZonesList()
         id = p.id,
         name = p.name,
         objectname = resolvedObj,
+        fallbackPos = p.pos,
         native = true,
       })
     end
@@ -965,6 +969,17 @@ local function findSpawnZone(zoneId)
   end
   local q = zoneId:lower()
 
+  -- Alias matching on Shutoko C1: treat "tatsumi_pa" / "spawn_parking" as the default Tatsumi 1st PA zone
+  if (q == "tatsumi_pa" or q == "spawn_parking") and getCurrentLevelName() == "c1" then
+    for i = 1, #state.spawnZones do
+      local z = state.spawnZones[i]
+      local objLow = (type(z.objectname) == "string") and z.objectname:lower() or ""
+      if z.id:lower() == "default" or objLow == "spawn_parking" then
+        return z
+      end
+    end
+  end
+
   for i = 1, #state.spawnZones do
     local z = state.spawnZones[i]
     if z.id:lower() == q or (z.name and z.name:lower() == q) then
@@ -979,10 +994,14 @@ local function findSpawnZone(zoneId)
     end
   end
 
+  local qSpace = q:gsub("_", " ")
   for i = 1, #state.spawnZones do
     local z = state.spawnZones[i]
-    if z.name and z.name:lower():find(q, 1, true) then
-      return z
+    if z.name then
+      local lowName = z.name:lower()
+      if lowName:find(q, 1, true) or (qSpace ~= q and lowName:find(qSpace, 1, true)) then
+        return z
+      end
     end
   end
 
@@ -1057,8 +1076,9 @@ local function resolveZoneTransform(zone)
   end
 
   -- Priority 2: Native SpawnSphere lookup via scenetree.findObject
-  if type(zone.objectname) == "string" and zone.objectname ~= "" and type(scenetree) == "table" and type(scenetree.findObject) == "function" then
-    local okObj, sp = pcall(scenetree.findObject, zone.objectname)
+  local objName = zone.objectname or zone.objectName
+  if type(objName) == "string" and objName ~= "" and type(scenetree) == "table" and type(scenetree.findObject) == "function" then
+    local okObj, sp = pcall(scenetree.findObject, objName)
     if okObj and sp then
       local okPos, rawPos = pcall(function() return sp:getPosition() end)
       local okRot, rawRot = pcall(function() return sp:getRotation() end)
@@ -1083,6 +1103,18 @@ local function resolveZoneTransform(zone)
 
         return basePos, baseRot, forward, up
       end
+    end
+  end
+
+  -- Priority 3: Built-in fallback coordinates (used if native SpawnSphere is unavailable)
+  if type(zone.fallbackPos) == "table" then
+    local fx = tonumber(zone.fallbackPos.x or zone.fallbackPos[1])
+    local fy = tonumber(zone.fallbackPos.y or zone.fallbackPos[2])
+    local fz = tonumber(zone.fallbackPos.z or zone.fallbackPos[3])
+    if isFinite(fx) and isFinite(fy) and isFinite(fz)
+      and math.abs(fx) < 1e5 and math.abs(fy) < 1e5 and math.abs(fz) < 1e5
+    then
+      return vec3(fx, fy, fz), quat(0, 0, 0, 1), vec3(0, 1, 0), vec3(0, 0, 1)
     end
   end
 
@@ -1952,6 +1984,16 @@ local function onServerEnvSync(dataStr)
   end
 end
 
+local function onServerBarriersSync(dataStr)
+  local payload = safeJsonDecode(dataStr)
+  if type(payload) ~= "table" then
+    return
+  end
+  if extensions and extensions.nohesi_barriers and type(extensions.nohesi_barriers.applyServerSync) == "function" then
+    pcall(extensions.nohesi_barriers.applyServerSync, payload)
+  end
+end
+
 local function registerBeamMPHandlers()
   state.isMultiplayer = isBeamMP()
   if not hasBeamMPApi() then
@@ -1994,6 +2036,7 @@ local function registerBeamMPHandlers()
     NoHesi_SpeedTrapRecord = onServerSpeedTrapRecord,
     NoHesi_DuelSync = onServerDuelSync,
     NoHesi_EnvSync = onServerEnvSync,
+    NoHesi_BarriersSync = onServerBarriersSync,
   }
 
   local eventNames = {
@@ -2008,6 +2051,7 @@ local function registerBeamMPHandlers()
     "NoHesi_SpeedTrapRecord",
     "NoHesi_DuelSync",
     "NoHesi_EnvSync",
+    "NoHesi_BarriersSync",
   }
   local addedCount = 0
   for i = 1, #eventNames do

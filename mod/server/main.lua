@@ -19,6 +19,12 @@ local RECORDS_PATHS = {
   "records.json",
 }
 
+local BARRIERS_FILE = "Resources/Server/NoHesi/barriers.json"
+local BARRIERS_PATHS = {
+  BARRIERS_FILE,
+  "barriers.json",
+}
+
 local DEFAULT_CONFIG = {
   presetId = "nohesi_classic",
   mapId = "west_coast_usa",
@@ -73,6 +79,8 @@ local VALID_ENV_PRESETS = {
 local LEADERBOARD_THROTTLE_SEC = 1
 local RECORDS_SAVE_THROTTLE_SEC = 10
 local MAX_SAVED_SPAWNS = 30
+local MAX_CUSTOM_BARRIERS = 30
+local MAX_BARRIERS_PAYLOAD_BYTES = 16384
 local MAX_RECORDS_PLAYERS = 256
 local MAX_SPEED_TRAPS = 64
 local MIN_SPEED_TRAP_KMH = 120
@@ -100,6 +108,11 @@ local customSpawns = {}    -- array of { id, name, map, pos, rot, forward?, up?,
 local activeSpawnZoneId = "default"
 local activeSpawnsFilePath = SPAWNS_PATHS[1]
 local activeRecordsFilePath = RECORDS_PATHS[1]
+local activeBarriersFilePath = BARRIERS_FILE
+local barriersState = {
+  loopEnabled = true,
+  customBarriers = {},
+}
 local records = {
   players = {},            -- [playerName] = { bestScore, maxMultiplier, totalNearMisses, topSpeedKmh }
   speedTraps = {},         -- [trapId] = { trapName, holder, speedKmh, vehicle, ts }
@@ -692,9 +705,11 @@ local function loadConfig()
   if loadedPath == CONFIG_PATHS[2] then
     activeSpawnsFilePath = SPAWNS_PATHS[2]
     activeRecordsFilePath = RECORDS_PATHS[2]
+    activeBarriersFilePath = BARRIERS_PATHS[2]
   else
     activeSpawnsFilePath = SPAWNS_PATHS[1]
     activeRecordsFilePath = RECORDS_PATHS[1]
+    activeBarriersFilePath = BARRIERS_PATHS[1]
   end
 
   if content and content ~= "" then
@@ -915,6 +930,112 @@ local function writeFileAtomic(path, content)
     direct:close()
     return true
   end
+  return false
+end
+
+-- ============================================================================
+-- Persistent Barriers Storage (barriers.json: C1 Loop + Custom Roadblocks)
+-- ============================================================================
+
+local function sanitizeBarriersState(raw)
+  local sanitized = {
+    loopEnabled = true,
+    customBarriers = markArray({}),
+  }
+  if type(raw) ~= "table" then
+    return sanitized
+  end
+
+  sanitized.loopEnabled = (raw.loopEnabled ~= false)
+
+  if type(raw.customBarriers) == "table" then
+    local out = sanitized.customBarriers
+    local limit = math.min(#raw.customBarriers, MAX_CUSTOM_BARRIERS)
+    for i = 1, limit do
+      local b = raw.customBarriers[i]
+      if type(b) == "table" then
+        local bx = tonumber(b.x)
+        local by = tonumber(b.y)
+        local bz = tonumber(b.z)
+        local bw = tonumber(b.width)
+        local hx = tonumber(b.hx)
+        local hy = tonumber(b.hy)
+        if isValidCoord(bx) and isValidCoord(by) and isValidCoord(bz)
+          and isFinite(bw) and isValidCoord(hx) and isValidCoord(hy)
+        then
+          local cleanWidth = round2(clamp(bw, 3, 20))
+          local cleanLabel = trim(stripControlChars(tostring(b.label or ""))):sub(1, 48)
+          local cleanId = trim(stripControlChars(tostring(b.id or ""))):sub(1, 40)
+          if cleanId == "" then
+            cleanId = "barrier_" .. tostring(#out + 1)
+          end
+          out[#out + 1] = {
+            id = cleanId,
+            label = cleanLabel,
+            x = round2(bx),
+            y = round2(by),
+            z = round2(bz),
+            width = cleanWidth,
+            hx = round2(hx),
+            hy = round2(hy),
+          }
+        end
+      end
+    end
+  end
+
+  return sanitized
+end
+
+local function loadBarriers()
+  barriersState = {
+    loopEnabled = true,
+    customBarriers = markArray({}),
+  }
+
+  local content = nil
+  local loadedPath = nil
+  for i = 1, #BARRIERS_PATHS do
+    local f = io.open(BARRIERS_PATHS[i], "r")
+    if f then
+      content = f:read("*a")
+      f:close()
+      loadedPath = BARRIERS_PATHS[i]
+      break
+    end
+  end
+
+  if loadedPath then
+    activeBarriersFilePath = loadedPath
+  end
+
+  if content and content ~= "" then
+    local parsed = jsonDecode(content, MAX_BARRIERS_PAYLOAD_BYTES)
+    if type(parsed) == "table" then
+      barriersState = sanitizeBarriersState(parsed)
+      print(string.format(
+        "[NoHesi] Loaded barriers state from %s (loopEnabled=%s, custom=%d)",
+        tostring(loadedPath),
+        tostring(barriersState.loopEnabled),
+        #barriersState.customBarriers
+      ))
+    end
+  end
+end
+
+local function saveBarriers()
+  local encoded = pureJsonEncode(barriersState) .. "\n"
+  local candidates = { activeBarriersFilePath, BARRIERS_PATHS[1], BARRIERS_PATHS[2] }
+  for i = 1, #candidates do
+    local p = candidates[i]
+    if type(p) == "string" and p ~= "" then
+      if writeFileAtomic(p, encoded) then
+        activeBarriersFilePath = p
+        return true
+      end
+    end
+  end
+  print("[NoHesi] Warning: could not persist barriers.json")
   return false
 end
 
@@ -1540,6 +1661,14 @@ local function sendDuelToClient(player_id)
   triggerClient(pid, "NoHesi_DuelSync", buildDuelPayload(remaining))
 end
 
+local function sendBarriersToClient(player_id)
+  local pid = validPlayerId(player_id)
+  if pid == nil then
+    return
+  end
+  triggerClient(pid, "NoHesi_BarriersSync", barriersState)
+end
+
 local function sendSpawnAssign(player_id, zoneOverride, shouldTeleport)
   local pid = validPlayerId(player_id)
   if pid == nil then
@@ -1603,6 +1732,7 @@ function nohesi_onPlayerJoin(player_id)
   sendRecordsToClient(pid)
   sendRoomEnvToClient(pid)
   sendDuelToClient(pid)
+  sendBarriersToClient(pid)
   broadcastPlayers()
   broadcastLeaderboard(true)
 
@@ -1653,6 +1783,7 @@ function nohesi_onRequestConfig(player_id, data)
   sendRecordsToClient(pid)
   sendRoomEnvToClient(pid)
   sendDuelToClient(pid)
+  sendBarriersToClient(pid)
 
   local entries = buildSortedLeaderboard()
   triggerClient(pid, "NoHesi_Leaderboard", entries)
@@ -2101,6 +2232,29 @@ function nohesi_onSaveSpawn(player_id, data)
   print(string.format("[NoHesi] Custom spawn '%s' (%s) saved by %s", zone.name, zone.id, entry.name))
 end
 
+function onNoHesiSetBarriers(player_id, data)
+  local pid = validPlayerId(player_id)
+  if pid == nil then
+    return
+  end
+  if not checkRateLimit(pid, "set_barriers", 1.0, 1) then
+    return
+  end
+  if type(data) ~= "string" or #data > MAX_BARRIERS_PAYLOAD_BYTES then
+    return
+  end
+  ensurePlayerTracked(pid)
+
+  local parsed = jsonDecode(data, MAX_BARRIERS_PAYLOAD_BYTES)
+  if type(parsed) ~= "table" then
+    return
+  end
+
+  barriersState = sanitizeBarriersState(parsed)
+  saveBarriers()
+  triggerClient(-1, "NoHesi_BarriersSync", barriersState)
+end
+
 function nohesi_onChatMessage(player_id, player_name, message)
   local pid = validPlayerId(player_id)
   if pid == nil then
@@ -2334,6 +2488,7 @@ function onInit()
   loadConfig()
   loadSpawns()
   loadRecords()
+  loadBarriers()
 
   if type(MP) == "table" and type(MP.RegisterEvent) == "function" then
     MP.RegisterEvent("onPlayerJoin", "nohesi_onPlayerJoin")
@@ -2348,6 +2503,7 @@ function onInit()
     MP.RegisterEvent("NoHesi_StartDuel", "nohesi_onStartDuel")
     MP.RegisterEvent("NoHesi_DuelTick", "nohesi_onDuelTick")
     MP.RegisterEvent("NoHesi_SetRoomEnv", "nohesi_onSetRoomEnv")
+    MP.RegisterEvent("NoHesi_SetBarriers", "onNoHesiSetBarriers")
 
     if type(MP.CreateEventTimer) == "function" then
       MP.CreateEventTimer("NoHesi_DuelTick", 1000)
@@ -2365,6 +2521,7 @@ function onInit()
             sendRecordsToClient(pid)
             sendRoomEnvToClient(pid)
             sendDuelToClient(pid)
+            sendBarriersToClient(pid)
           end
         end
       end

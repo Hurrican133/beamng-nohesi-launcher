@@ -312,9 +312,9 @@ export const BUILTIN_MAPS: BuiltinMapDef[] = [
     accent: 'violet',
     banner: MAP_BANNERS.custom,
     spawnZones: [
-      { id: 'default', label: 'Padrão do Mapa', hint: 'Spawn definido no info.json' },
-      { id: 'tatsumi_pa', label: 'Tatsumi PA', hint: 'Área de serviço clássica C1/Bayshore' },
+      { id: 'default', label: 'Tatsumi 1st PA (Padrão)', hint: 'Área de serviço clássica C1 (spawn padrão)' },
       { id: 'shibaura_pa', label: 'Shibaura PA', hint: 'Entrada direta para o C1 Loop' },
+      { id: 'yotsuyakamicho', label: 'Yotsuyakamicho', hint: 'Acesso rápido à reta central C1' },
       { id: 'daikoku_pa', label: 'Daikoku PA', hint: 'Encontro noturno Wangan' },
     ],
   },

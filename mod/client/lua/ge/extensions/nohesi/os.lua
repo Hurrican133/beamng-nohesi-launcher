@@ -1965,17 +1965,33 @@ local function resolveGarageSpawnPose()
     return basePos, baseRot, posLen
   end
 
+  local curLevel = ""
+  if type(getCurrentLevelIdentifier) == "function" then
+    local okLvl, lvl = pcall(getCurrentLevelIdentifier)
+    if okLvl and type(lvl) == "string" then
+      curLevel = lvl:lower()
+    end
+  end
+  if curLevel == "" then
+    curLevel = (getMissionFile():lower():match("^/levels/([^/]+)/") or "")
+  end
+
   local fallbackOriginPos, fallbackOriginRot = nil, nil
   if type(scenetree.findObject) == "function" then
-    local okDef, defObj = pcall(scenetree.findObject, "spawn_default")
-    if okDef and defObj then
-      local p, r, len = extractSpherePose(defObj)
-      if p then
-        local elevated = p + vec3(0, 0, 0.35)
-        if len > 1.0 then
-          return elevated, r
+    local preferredSpheres = (curLevel == "c1") and { "spawn_parking", "spawn_default" } or { "spawn_default" }
+    for i = 1, #preferredSpheres do
+      local okDef, defObj = pcall(scenetree.findObject, preferredSpheres[i])
+      if okDef and defObj then
+        local p, r, len = extractSpherePose(defObj)
+        if p then
+          local elevated = p + vec3(0, 0, 0.35)
+          if len > 1.0 then
+            return elevated, r
+          end
+          if not fallbackOriginPos then
+            fallbackOriginPos, fallbackOriginRot = elevated, r
+          end
         end
-        fallbackOriginPos, fallbackOriginRot = elevated, r
       end
     end
   end

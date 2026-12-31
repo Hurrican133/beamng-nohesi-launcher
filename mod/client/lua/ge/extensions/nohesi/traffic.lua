@@ -45,6 +45,11 @@ local C = {
   DUSK_TOD_MARGIN = 0.04,
   FOG_LIGHT_THRESHOLD = 0.0055,
   LANE_HYSTERESIS = 0.05,
+
+  C1_LOOP_MIN_Y = 3220.0,
+  C1_LOOP_BARRIER_RADIUS_M = 45.0,
+  C1_LOOP_BARRIER_Z_TOL_M = 18.0,
+  C1_LOOP_GUARD_TICKS = 3, -- 3 * 0.25s = 0.75s (~1.33 Hz)
 }
 
 local STYLE_PROFILES = {
@@ -174,6 +179,7 @@ local rt = {
   simClock = 0,
   fastAccum = 0,
   slowAccum = 0,
+  loopGuardTick = 0,
   tracked = {},
   recycleCooldowns = {},
   activeCount = 0,
@@ -246,6 +252,7 @@ end
 local function resetTracking()
   rt.fastAccum = 0
   rt.slowAccum = 0
+  rt.loopGuardTick = 0
   rt.tracked = {}
   rt.recycleCooldowns = {}
 end
@@ -1485,6 +1492,26 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
     envIsNight, envIsDuskOrDawn, envIsRainOrFog = evaluateWorldLightNeeds()
   end
 
+  -- C1 Infinite Loop AI containment guard (~1.33 Hz, zero per-frame allocations)
+  rt.loopGuardTick = (rt.loopGuardTick + 1) % C.C1_LOOP_GUARD_TICKS
+  local loopGuardActive = false
+  local loopBlockedPts = nil
+  if rt.loopGuardTick == 0 and type(extensions) == "table" and type(extensions.nohesi_barriers) == "table" then
+    local bExt = extensions.nohesi_barriers
+    if type(bExt.isLoopActive) == "function" then
+      local okAct, act = pcall(bExt.isLoopActive)
+      if okAct and act == true then
+        loopGuardActive = true
+        if type(bExt.getBlockedPoints) == "function" then
+          local okPts, pts = pcall(bExt.getBlockedPoints)
+          if okPts and type(pts) == "table" then
+            loopBlockedPts = pts
+          end
+        end
+      end
+    end
+  end
+
   -- Cap recycling to at most 1 vehicle per tick (pick longest-stuck/wrecked or furthest-behind first)
   local bestRecycle = nil
 
@@ -1627,7 +1654,38 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
     -- 5. Fast Anti-Jam Crash / Stuck Clearing (~4.2s) WITH Rolling-Speed Respawn
     -- Respects red lights, stop signs, and vehicles queued behind a lead car at a city signal!
     local queuedForRecycle = false
-    if recycleOn then
+    if loopGuardActive then
+      local outOfLoop = (snap.py < C.C1_LOOP_MIN_Y)
+      if not outOfLoop and loopBlockedPts then
+        for bIdx = 1, #loopBlockedPts do
+          local bp = loopBlockedPts[bIdx]
+          if type(bp) == "table" and type(bp.x) == "number" and type(bp.y) == "number" then
+            local dz = (type(bp.z) == "number") and math.abs(snap.pz - bp.z) or 0
+            if dz < C.C1_LOOP_BARRIER_Z_TOL_M then
+              local dx = snap.px - bp.x
+              local dy = snap.py - bp.y
+              local r = tonumber(bp.radius) or C.C1_LOOP_BARRIER_RADIUS_M
+              if (dx * dx + dy * dy) <= (r * r) then
+                outOfLoop = true
+                break
+              end
+            end
+          end
+        end
+      end
+      if outOfLoop then
+        local lastRec = rt.recycleCooldowns[vehId]
+        if not lastRec or (rt.simClock - lastRec) >= C.RECYCLE_COOLDOWN_SEC then
+          local prio = 20000.0 - longDist
+          if not bestRecycle or prio > bestRecycle.priority then
+            bestRecycle = { vehId = vehId, tv = tv, priority = prio }
+          end
+          queuedForRecycle = true
+        end
+      end
+    end
+
+    if recycleOn and not queuedForRecycle then
       local isWrecked = (snap.damage > C.CRASH_CLEAR_DAMAGE)
       local queuedAtSignal = isQueuedAtCitySignal(vehId, laneInfo, aiSnap)
       local isStuck = (snap.speed < C.STUCK_SPEED_MPS and not queuedAtSignal)
