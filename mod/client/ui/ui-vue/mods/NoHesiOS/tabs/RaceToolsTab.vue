@@ -628,9 +628,39 @@ async function openMenu(item) {
   font-weight: 700;
   color: #64748b;
   flex-shrink: 0;
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), color 140ms ease;
 }
 
 .nh-tool-row:hover:not(:disabled) .nh-tool-arrow {
   color: #ffffff;
+  transform: translate3d(4px, 0, 0);
+}
+
+.nh-stat-tile {
+  position: relative;
+  overflow: hidden;
+  transition: border-color 160ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nh-stat-tile::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: #e11d48;
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nh-stat-tile:hover {
+  border-color: rgba(255, 255, 255, 0.22);
+  transform: translate3d(0, -2px, 0);
+}
+
+.nh-stat-tile:hover::before {
+  transform: scaleX(1);
 }
 </style>

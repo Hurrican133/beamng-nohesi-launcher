@@ -1066,10 +1066,28 @@ defineExpose({ handleBackspace })
   transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.nh-car-thumb::before,
+.nh-variant-thumb::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 55%;
+  background: linear-gradient(105deg, transparent 20%, rgba(255, 255, 255, 0.14) 50%, transparent 80%);
+  transform: translate3d(-140%, 0, 0) skewX(-20deg);
+  pointer-events: none;
+  z-index: 2;
+  transition: transform 0.52s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nh-car-card:hover .nh-car-thumb::before,
+.nh-variant-card:hover:not(:disabled) .nh-variant-thumb::before {
+  transform: translate3d(240%, 0, 0) skewX(-20deg);
+}
+
 .nh-car-card:hover .nh-car-thumb img,
 .nh-variant-card:hover:not(:disabled) .nh-variant-thumb img,
 .nh-variant-card:focus-visible .nh-variant-thumb img {
-  transform: scale(1.04);
+  transform: scale(1.06);
 }
 
 .nh-car-meta,

@@ -134,7 +134,15 @@
               <h3>Performance &amp; Upscaling</h3>
             </div>
             <div class="nh-head-right">
-              <strong v-if="liveFps > 0" class="nh-fps nh-num" :class="fpsColorClass">{{ liveFps }} FPS</strong>
+              <div v-if="liveFps > 0" class="nh-fps-badge" :class="fpsColorClass">
+                <span class="nh-gpu-bars" aria-hidden="true">
+                  <i class="nh-gpu-bar b1" />
+                  <i class="nh-gpu-bar b2" />
+                  <i class="nh-gpu-bar b3" />
+                  <i class="nh-gpu-bar b4" />
+                </span>
+                <strong class="nh-fps nh-num">{{ liveFps }} FPS</strong>
+              </div>
               <button
                 type="button"
                 class="nh-mini-btn"
@@ -1384,6 +1392,39 @@ onMounted(() => {
 .nh-vulkan-banner strong {
   color: #fef3c7;
   font-weight: 700;
+}
+
+.nh-fps-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nh-gpu-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 12px;
+}
+
+.nh-gpu-bar {
+  display: block;
+  width: 2.5px;
+  height: 12px;
+  border-radius: 1px;
+  background: currentColor;
+  transform-origin: bottom center;
+  animation: nhGpuPulse 1.1s ease-in-out infinite alternate;
+}
+
+.nh-gpu-bar.b1 { animation-delay: 0ms; }
+.nh-gpu-bar.b2 { animation-delay: 180ms; }
+.nh-gpu-bar.b3 { animation-delay: 360ms; }
+.nh-gpu-bar.b4 { animation-delay: 540ms; }
+
+@keyframes nhGpuPulse {
+  0% { transform: scaleY(0.28); opacity: 0.5; }
+  100% { transform: scaleY(1); opacity: 1; }
 }
 
 .nh-vulkan-dot {

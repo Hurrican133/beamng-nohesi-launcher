@@ -26,8 +26,8 @@
           class="nhc-dev-pill"
           :class="{ 'is-wheel': isWheelDevice(dev) }"
         >
-          <span class="nhc-dot" :class="{ 'is-live': isWheelDevice(dev) }" aria-hidden="true" />
-          <span>{{ dev.name }}</span>
+          <span class="nhc-dot" :class="{ 'is-live': isWheelDevice(dev) || String(dev.devname || '').startsWith('gamepad') }" aria-hidden="true" />
+          <span>{{ formatDeviceDisplayName(dev.name, dev.devname) }}</span>
           <em class="nhc-dev-id">{{ dev.devname }}</em>
         </span>
       </div>
@@ -625,6 +625,18 @@ function isWheelName(devname, devtype) {
 
 function isWheelDevice(dev) {
   return isWheelName(dev?.devname, dev?.devicetype)
+}
+
+function formatDeviceDisplayName(name, devname) {
+  const raw = String(name || "").trim()
+  const low = raw.toLowerCase()
+  if (low === "device.name.dualsense" || low.includes("dualsense")) return "DualSense"
+  if (low === "device.name.dualshock4" || low.includes("dualshock")) return "DualShock 4"
+  if (low.startsWith("device.name.")) {
+    const tail = raw.slice("device.name.".length)
+    return tail.charAt(0).toUpperCase() + tail.slice(1)
+  }
+  return raw || String(devname || "Dispositivo")
 }
 
 function shortDevLabel(devname) {
@@ -1533,6 +1545,15 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.nhc-dot.is-live {
+  animation: nhcSignalPulse 1.8s ease-in-out infinite;
+}
+
+@keyframes nhcSignalPulse {
+  0%, 100% { opacity: 0.6; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1.3); }
 }
 
 .nhc-fade-enter-active,

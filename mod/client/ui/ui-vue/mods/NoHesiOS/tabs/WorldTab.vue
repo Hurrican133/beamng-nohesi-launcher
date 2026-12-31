@@ -223,6 +223,23 @@
             </button>
           </div>
 
+          <!-- Live Atmospheric Sky Horizon Preview (Pure GPU orb glide) -->
+          <div
+            class="nh-sky-strip"
+            :class="{
+              'is-night': localHour24 < 5.5 || localHour24 >= 20.5,
+              'is-dawn': localHour24 >= 5.5 && localHour24 < 8.5,
+              'is-day': localHour24 >= 8.5 && localHour24 < 17.0,
+              'is-sunset': localHour24 >= 17.0 && localHour24 < 20.5,
+            }"
+            aria-hidden="true"
+          >
+            <span
+              class="nh-sky-orb"
+              :style="{ left: `${Math.min(96, Math.max(4, (localHour24 / 24) * 100))}%` }"
+            />
+          </div>
+
           <input
             v-model.number="localHour24"
             type="range"
@@ -1690,6 +1707,43 @@ onUnmounted(() => {
   color: #04130d;
   border-color: #10b981;
   font-weight: 700;
+}
+
+.nh-sky-strip {
+  position: relative;
+  height: 16px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+  background: linear-gradient(90deg, #070b16 0%, #172554 50%, #070b16 100%);
+  transition: background 280ms ease;
+}
+
+.nh-sky-strip.is-dawn {
+  background: linear-gradient(90deg, #1e1b4b 0%, #9f1239 45%, #f59e0b 100%);
+}
+
+.nh-sky-strip.is-day {
+  background: linear-gradient(90deg, #0c4a6e 0%, #0284c7 50%, #38bdf8 100%);
+}
+
+.nh-sky-strip.is-sunset {
+  background: linear-gradient(90deg, #1e1b4b 0%, #e11d48 52%, #fb923c 100%);
+}
+
+.nh-sky-orb {
+  position: absolute;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #fde68a;
+  transform: translate3d(-50%, -50%, 0);
+  transition: left 120ms ease-out, background-color 240ms ease;
+}
+
+.nh-sky-strip.is-night .nh-sky-orb {
+  background: #e2e8f0;
 }
 
 .nh-adv-reveal-enter-active,

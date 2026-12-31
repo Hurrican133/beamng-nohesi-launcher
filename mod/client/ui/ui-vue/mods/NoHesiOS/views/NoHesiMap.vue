@@ -4430,6 +4430,24 @@ onUnmounted(() => {
   opacity: 0;
 }
 
+/* Signature Map Tab Animations (GPS beacon pulse + tactical item slide) */
+.nh-loop-pill .nh-pulse-dot {
+  animation: nhMapBeacon 1.9s ease-in-out infinite;
+}
+
+@keyframes nhMapBeacon {
+  0%, 100% { opacity: 0.6; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1.35); }
+}
+
+.nh-map-root :deep(.nh-side-item) {
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), background-color 140ms ease, border-color 140ms ease;
+}
+
+.nh-map-root :deep(.nh-side-item:hover) {
+  transform: translate3d(3px, 0, 0);
+}
+
 @media (max-width: 1380px) {
   .nh-map-header {
     padding: 0 12px;
