@@ -1,0 +1,538 @@
+-- NoHesi v4.0 - Real 3D GPU Virtual Rearview Mirror (BeamNG.drive v0.41 Client GE Lua)
+-- Renders a lightweight backward-facing RenderView (no shadows, no post-effects, no cubemap)
+-- directly into a frameless, non-interactive ImGui overlay with horizontal mirror flip.
+
+local M = {}
+
+local LOG_TAG = "nohesi_mirror"
+local SETTINGS_PATH = "settings/nohesi_mirror.json"
+local RENDER_VIEW_NAME = "nohesi_rear_mirror"
+
+local QUALITY_PRESETS = {
+  low = { w = 384, h = 108 },
+  normal = { w = 512, h = 144 },
+  high = { w = 640, h = 180 },
+}
+
+local VALID_POSITIONS = {
+  top_center = true,
+  top_left = true,
+  top_right = true,
+}
+
+local PAUSE_ROUTE_KEYWORDS = {
+  "nohesios",
+  "nohesioptions",
+  "nohesimain",
+  "pause",
+  "menu",
+  "options",
+  "radial",
+}
+
+local FOV_MIN = 50
+local FOV_MAX = 120
+local NEAR_CLIP = 0.2
+local FAR_CLIP = 800.0
+
+local DEFAULT_CFG = {
+  enabled = true,
+  quality = "normal",
+  fov = 80,
+  position = "top_center",
+}
+
+local cfg = {
+  enabled = DEFAULT_CFG.enabled,
+  quality = DEFAULT_CFG.quality,
+  fov = DEFAULT_CFG.fov,
+  position = DEFAULT_CFG.position,
+}
+
+local renderView = nil
+local texObj = nil
+local appliedQuality = nil
+local appliedFov = nil
+local imUtils = nil
+local imUtilsTried = false
+
+-- ============================================================================
+-- Helpers
+-- ============================================================================
+
+local function logInfo(msg)
+  if type(log) == "function" then
+    log("I", LOG_TAG, tostring(msg))
+  end
+end
+
+local function logWarn(msg)
+  if type(log) == "function" then
+    log("W", LOG_TAG, tostring(msg))
+  end
+end
+
+local function clamp(val, minVal, maxVal)
+  if val < minVal then return minVal end
+  if val > maxVal then return maxVal end
+  return val
+end
+
+local function getImUtils()
+  if not imUtilsTried then
+    imUtilsTried = true
+    local ok, mod = pcall(require, "ui/imguiUtils")
+    if ok and type(mod) == "table" then
+      imUtils = mod
+    end
+  end
+  return imUtils
+end
+
+local function getPreset(quality)
+  return QUALITY_PRESETS[quality] or QUALITY_PRESETS.normal
+end
+
+local function isInMission()
+  if type(getMissionFilename) == "function" then
+    local ok, fn = pcall(getMissionFilename)
+    if ok and type(fn) == "string" then
+      return fn ~= ""
+    end
+  end
+  return false
+end
+
+local function getCurrentUiRouteName()
+  local router = (type(extensions) == "table" and type(extensions.ui_router) == "table") and extensions.ui_router
+    or (type(ui_router) == "table" and ui_router or nil)
+  if not router or type(router.getCurrent) ~= "function" then
+    return nil
+  end
+  local ok, cur = pcall(router.getCurrent)
+  if not ok or cur == nil then
+    return nil
+  end
+  if type(cur) == "string" then
+    return cur
+  end
+  if type(cur) == "table" then
+    if type(cur.resolved) == "table" and type(cur.resolved.name) == "string" then
+      return cur.resolved.name
+    end
+    if type(cur.name) == "string" then
+      return cur.name
+    end
+  end
+  return nil
+end
+
+local function isMenuOrPauseRoute()
+  local routeName = getCurrentUiRouteName()
+  if type(routeName) == "string" and routeName ~= "" then
+    local low = routeName:lower()
+    if low == "play" then
+      return false
+    end
+    for i = 1, #PAUSE_ROUTE_KEYWORDS do
+      if low:find(PAUSE_ROUTE_KEYWORDS[i], 1, true) then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+local function isFreeCameraActive()
+  if type(commands) == "table" and type(commands.isFreeCamera) == "function" then
+    local ok, free = pcall(commands.isFreeCamera)
+    if ok and free == true then
+      return true
+    end
+  end
+  return false
+end
+
+local function getActivePlayerVehicle()
+  if not be or type(be.getPlayerVehicle) ~= "function" then
+    return nil
+  end
+  local ok, veh = pcall(be.getPlayerVehicle, be, 0)
+  if not ok or not veh then
+    return nil
+  end
+  if type(veh.getJBeamFilename) == "function" then
+    local okJ, jbeam = pcall(veh.getJBeamFilename, veh)
+    if okJ and tostring(jbeam or ""):lower() == "unicycle" then
+      return nil
+    end
+  end
+  return veh
+end
+
+-- ============================================================================
+-- Settings Persistence
+-- ============================================================================
+
+local function persistSettings()
+  if type(jsonWriteFile) ~= "function" then
+    return false
+  end
+  local payload = {
+    enabled = cfg.enabled == true,
+    quality = QUALITY_PRESETS[cfg.quality] and cfg.quality or DEFAULT_CFG.quality,
+    fov = math.floor(clamp(tonumber(cfg.fov) or DEFAULT_CFG.fov, FOV_MIN, FOV_MAX) + 0.5),
+    position = VALID_POSITIONS[cfg.position] and cfg.position or DEFAULT_CFG.position,
+  }
+  local ok, err = pcall(jsonWriteFile, SETTINGS_PATH, payload, true)
+  if not ok then
+    logWarn("Failed to write " .. SETTINGS_PATH .. ": " .. tostring(err))
+    return false
+  end
+  return true
+end
+
+local function loadSettings()
+  cfg.enabled = DEFAULT_CFG.enabled
+  cfg.quality = DEFAULT_CFG.quality
+  cfg.fov = DEFAULT_CFG.fov
+  cfg.position = DEFAULT_CFG.position
+
+  if type(jsonReadFile) ~= "function" then
+    return
+  end
+  local ok, loaded = pcall(jsonReadFile, SETTINGS_PATH)
+  if ok and type(loaded) == "table" then
+    if type(loaded.enabled) == "boolean" then
+      cfg.enabled = loaded.enabled
+    end
+    if type(loaded.quality) == "string" then
+      local q = loaded.quality:lower()
+      if QUALITY_PRESETS[q] then
+        cfg.quality = q
+      end
+    end
+    if tonumber(loaded.fov) then
+      cfg.fov = math.floor(clamp(tonumber(loaded.fov), FOV_MIN, FOV_MAX) + 0.5)
+    end
+    if type(loaded.position) == "string" then
+      local p = loaded.position:lower()
+      if VALID_POSITIONS[p] then
+        cfg.position = p
+      end
+    end
+  end
+end
+
+-- ============================================================================
+-- RenderView Lifecycle
+-- ============================================================================
+
+local function destroyRenderView()
+  texObj = nil
+  appliedQuality = nil
+  appliedFov = nil
+  if renderView then
+    if RenderViewManagerInstance and type(RenderViewManagerInstance.destroyView) == "function" then
+      pcall(RenderViewManagerInstance.destroyView, RenderViewManagerInstance, renderView)
+    end
+    renderView = nil
+  end
+end
+
+local function ensureRenderView()
+  if not RenderViewManagerInstance or type(RenderViewManagerInstance.getOrCreateView) ~= "function" then
+    return false
+  end
+
+  local preset = getPreset(cfg.quality)
+  local fov = clamp(tonumber(cfg.fov) or DEFAULT_CFG.fov, FOV_MIN, FOV_MAX)
+
+  if not renderView then
+    local ok, rv = pcall(RenderViewManagerInstance.getOrCreateView, RenderViewManagerInstance, RENDER_VIEW_NAME)
+    if not ok or not rv then
+      return false
+    end
+    renderView = rv
+    renderView.luaOwned = true
+    renderView.renderCubemap = false
+    renderView.usePostEffects = false
+    renderView.renderEditorIcons = false
+    renderView.shadowCasterObjectTypeWhitelistMask = 0
+    renderView.namedTexTargetColor = RENDER_VIEW_NAME
+    appliedQuality = nil
+    appliedFov = nil
+    texObj = nil
+  end
+
+  if appliedQuality ~= cfg.quality or appliedFov ~= fov then
+    local w, h = preset.w, preset.h
+    renderView.resolution = Point2I(w, h)
+    renderView.viewPort = RectI(0, 0, w, h)
+    renderView.frustum = Frustum.construct(false, math.rad(fov), w / h, NEAR_CLIP, FAR_CLIP)
+    renderView.fov = fov
+    appliedQuality = cfg.quality
+    appliedFov = fov
+    texObj = nil
+  end
+
+  return true
+end
+
+local function updateCameraTransform(veh)
+  if not renderView or not veh then
+    return false
+  end
+
+  local okPos, pos = pcall(veh.getPosition, veh)
+  local okFwd, forward = pcall(veh.getDirectionVector, veh)
+  local okUp, up = pcall(veh.getDirectionVectorUp, veh)
+  if not (okPos and okFwd and okUp and pos and forward and up) then
+    return false
+  end
+
+  local fwdLen = forward:length()
+  local upLen = up:length()
+  if fwdLen < 1e-4 or upLen < 1e-4 then
+    return false
+  end
+
+  local fwdN = forward / fwdLen
+  local upN = up / upLen
+  local camPos = pos + upN * 1.45 - fwdN * 0.2
+  local rot = quatFromDir(-fwdN, upN)
+  local mat = QuatF(rot.x, rot.y, rot.z, rot.w):getMatrix()
+  mat:setPosition(camPos)
+  renderView.cameraMatrix = mat
+  return true
+end
+
+-- ============================================================================
+-- ImGui Mirror Overlay
+-- ============================================================================
+
+local function drawMirrorOverlay()
+  local im = ui_imgui
+  if type(im) ~= "table" then
+    return
+  end
+
+  local utils = getImUtils()
+  if not utils or type(utils.texObj) ~= "function" then
+    return
+  end
+
+  if not texObj then
+    local ok, t = pcall(utils.texObj, "#" .. RENDER_VIEW_NAME)
+    if ok and type(t) == "table" and t.tex then
+      texObj = t
+    else
+      return
+    end
+  end
+
+  local okId, texId = pcall(texObj.tex.getID, texObj.tex)
+  if not okId or not texId then
+    return
+  end
+
+  local vpX, vpY, vpW, vpH = 0, 0, 1920, 1080
+  if type(im.GetMainViewport) == "function" then
+    local okVp, vp = pcall(im.GetMainViewport)
+    if okVp and vp and vp.Size and vp.Size.x > 0 and vp.Size.y > 0 then
+      vpX = vp.Pos.x
+      vpY = vp.Pos.y
+      vpW = vp.Size.x
+      vpH = vp.Size.y
+    end
+  elseif type(im.GetIO) == "function" then
+    local okIo, io = pcall(im.GetIO)
+    if okIo and io and io.DisplaySize and io.DisplaySize.x > 0 and io.DisplaySize.y > 0 then
+      vpW = io.DisplaySize.x
+      vpH = io.DisplaySize.y
+    end
+  end
+
+  local scale = clamp(vpH / 1080.0, 0.75, 1.6)
+  local dispW = math.floor(400 * scale + 0.5)
+  local dispH = math.floor(112 * scale + 0.5)
+  local pad = 2
+  local winW = dispW + pad * 2
+  local winH = dispH + pad * 2
+
+  local posX, posY
+  if cfg.position == "top_left" then
+    posX = vpX + math.floor(24 * scale + 0.5)
+    posY = vpY + math.floor(20 * scale + 0.5)
+  elseif cfg.position == "top_right" then
+    posX = vpX + vpW - winW - math.floor(24 * scale + 0.5)
+    posY = vpY + math.floor(20 * scale + 0.5)
+  else
+    -- top_center: positioned cleanly below the slim NoHesi HUD score bar (y ~ 16..88)
+    posX = vpX + math.floor((vpW - winW) * 0.5 + 0.5)
+    posY = vpY + math.floor(96 * scale + 0.5)
+  end
+
+  local flags = bit.bor(
+    im.WindowFlags_NoTitleBar,
+    im.WindowFlags_NoResize,
+    im.WindowFlags_NoMove,
+    im.WindowFlags_NoScrollbar,
+    im.WindowFlags_NoScrollWithMouse,
+    im.WindowFlags_NoCollapse,
+    im.WindowFlags_NoSavedSettings,
+    im.WindowFlags_NoInputs,
+    im.WindowFlags_NoNav,
+    im.WindowFlags_NoFocusOnAppearing,
+    im.WindowFlags_NoBringToFrontOnFocus,
+    im.WindowFlags_NoDocking or 0
+  )
+
+  im.SetNextWindowPos(im.ImVec2(posX, posY), im.Cond_Always)
+  im.SetNextWindowSize(im.ImVec2(winW, winH), im.Cond_Always)
+
+  im.PushStyleVar2(im.StyleVar_WindowPadding, im.ImVec2(pad, pad))
+  im.PushStyleVar1(im.StyleVar_WindowBorderSize, 1.0)
+  im.PushStyleVar1(im.StyleVar_WindowRounding, 4.0)
+  -- Crisp 1px dark carbon motorsport frame (#090B0E housing + subtle gunmetal edge)
+  im.PushStyleColor2(im.Col_WindowBg, im.ImVec4(9 / 255, 11 / 255, 14 / 255, 0.96))
+  im.PushStyleColor2(im.Col_Border, im.ImVec4(36 / 255, 42 / 255, 52 / 255, 0.95))
+
+  if im.Begin("##NoHesiRearMirror", nil, flags) then
+    -- Horizontally flipped UVs (1,0) -> (0,1) for authentic rearview mirror reflection
+    im.Image(texId, im.ImVec2(dispW, dispH), im.ImVec2(1, 0), im.ImVec2(0, 1))
+  end
+  im.End()
+
+  im.PopStyleColor(2)
+  im.PopStyleVar(3)
+end
+
+-- ============================================================================
+-- Public API Contract
+-- ============================================================================
+
+function M.getState()
+  local preset = getPreset(cfg.quality)
+  return {
+    enabled = cfg.enabled == true,
+    quality = cfg.quality,
+    fov = cfg.fov,
+    position = cfg.position,
+    width = preset.w,
+    height = preset.h,
+    active = (renderView ~= nil),
+  }
+end
+
+function M.setEnabled(v)
+  cfg.enabled = (v == true)
+  persistSettings()
+  if not cfg.enabled then
+    destroyRenderView()
+  end
+  logInfo("Rearview mirror enabled=" .. tostring(cfg.enabled))
+  return cfg.enabled
+end
+
+function M.setQuality(q)
+  local clean = tostring(q or "normal"):lower()
+  if not QUALITY_PRESETS[clean] then
+    clean = "normal"
+  end
+  cfg.quality = clean
+  persistSettings()
+  logInfo("Rearview mirror quality=" .. cfg.quality)
+  return cfg.quality
+end
+
+function M.setFov(f)
+  local num = tonumber(f)
+  if num then
+    cfg.fov = math.floor(clamp(num, FOV_MIN, FOV_MAX) + 0.5)
+    persistSettings()
+    logInfo("Rearview mirror fov=" .. tostring(cfg.fov))
+  end
+  return cfg.fov
+end
+
+function M.setPosition(p)
+  local clean = tostring(p or "top_center"):lower()
+  if not VALID_POSITIONS[clean] then
+    clean = "top_center"
+  end
+  cfg.position = clean
+  persistSettings()
+  logInfo("Rearview mirror position=" .. cfg.position)
+  return cfg.position
+end
+
+function M.toggle()
+  return M.setEnabled(not cfg.enabled)
+end
+
+-- ============================================================================
+-- Lifecycle Hooks
+-- ============================================================================
+
+function M.onUpdate(dtReal, dtSim, dtRaw)
+  if not cfg.enabled then
+    if renderView then
+      destroyRenderView()
+    end
+    return
+  end
+
+  if not isInMission() or isMenuOrPauseRoute() or isFreeCameraActive() then
+    if renderView then
+      destroyRenderView()
+    end
+    return
+  end
+
+  local veh = getActivePlayerVehicle()
+  if not veh then
+    if renderView then
+      destroyRenderView()
+    end
+    return
+  end
+
+  if not ensureRenderView() then
+    return
+  end
+
+  if not updateCameraTransform(veh) then
+    return
+  end
+
+  drawMirrorOverlay()
+end
+
+function M.onClientEndMission()
+  destroyRenderView()
+end
+
+function M.onWorldReadyState(readyState)
+  if readyState == 0 then
+    destroyRenderView()
+  end
+end
+
+function M.onExtensionLoaded()
+  loadSettings()
+  logInfo(string.format(
+    "NoHesi v4.0 rearview mirror loaded (enabled=%s, quality=%s, fov=%d, position=%s).",
+    tostring(cfg.enabled),
+    tostring(cfg.quality),
+    cfg.fov,
+    tostring(cfg.position)
+  ))
+end
+
+function M.onExtensionUnloaded()
+  destroyRenderView()
+  logInfo("NoHesi v4.0 rearview mirror unloaded.")
+end
+
+return M

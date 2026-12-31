@@ -4,11 +4,13 @@ import { EventEmitter } from 'events';
 import fs from 'fs';
 import http from 'http';
 import https from 'https';
+import net from 'net';
 import os from 'os';
 import path from 'path';
 import type {
   ActionResult,
   InviteMethod,
+  NetworkDiagnosticResult,
   NetworkStatus,
   VpnInterface,
 } from '../../src/types/ipc';
@@ -1045,6 +1047,152 @@ export function openWindowsFirewallPort(
   });
 }
 
+function probeTcpPort(host: string, port: number, timeoutMs = 1200): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      try {
+        socket.destroy();
+      } catch {
+        // Ignore socket destroy errors
+      }
+      resolve(ok);
+    };
+
+    const socket = net.createConnection({ host, port });
+    socket.setTimeout(timeoutMs);
+    socket.once('connect', () => finish(true));
+    socket.once('timeout', () => finish(false));
+    socket.once('error', () => finish(false));
+  });
+}
+
+function checkWindowsFirewallRulePresent(): Promise<boolean> {
+  if (process.platform !== 'win32') {
+    return Promise.resolve(false);
+  }
+
+  return new Promise((resolve) => {
+    try {
+      execFile(
+        'netsh',
+        ['advfirewall', 'firewall', 'show', 'rule', 'name=BeamNG NoHesi Server TCP'],
+        { timeout: 2500, windowsHide: true },
+        (err, stdout) => {
+          if (err) {
+            resolve(false);
+            return;
+          }
+          const out = String(stdout ?? '');
+          if (!out.trim() || /no rules match|nenhuma regra/i.test(out)) {
+            resolve(false);
+            return;
+          }
+          resolve(/BeamNG NoHesi Server TCP/i.test(out));
+        }
+      );
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+export interface DiagnoseNetworkOptions {
+  publicIp?: string;
+  upnpMapped?: boolean;
+  firewallRuleAdded?: boolean;
+}
+
+/**
+ * 1-click local network diagnostic: resolves the active invite target, probes the local
+ * TCP port (1200ms timeout) with 127.0.0.1 fallback, verifies Windows Firewall rule
+ * presence, and checks active VPN interfaces.
+ */
+export async function diagnoseNetwork(
+  port: number,
+  preferredMethod?: InviteMethod,
+  options: DiagnoseNetworkOptions = {}
+): Promise<NetworkDiagnosticResult> {
+  const safePort = normalizePort(port);
+  const lanIp = getLocalLanIp();
+  const vpnInterfaces = detectVpnInterfaces();
+  const publicIp = String(options.publicIp ?? '').trim();
+  const upnpMapped = Boolean(options.upnpMapped && publicIp);
+
+  const target = pickBestInviteTarget(
+    lanIp,
+    publicIp,
+    upnpMapped,
+    vpnInterfaces,
+    safePort,
+    preferredMethod
+  );
+
+  const vpnActive = vpnInterfaces.length > 0;
+
+  const probeServerListening = async (): Promise<boolean> => {
+    const primaryHost = target.bestIp || '127.0.0.1';
+    const primaryOk = await probeTcpPort(primaryHost, safePort, 1200);
+    if (primaryOk) return true;
+    if (primaryHost !== '127.0.0.1') {
+      return probeTcpPort('127.0.0.1', safePort, 1200);
+    }
+    return false;
+  };
+
+  const [serverListening, firewallAllowed] = await Promise.all([
+    probeServerListening(),
+    options.firewallRuleAdded ? Promise.resolve(true) : checkWindowsFirewallRulePresent(),
+  ]);
+
+  const ok = serverListening && firewallAllowed;
+  const vpnSummaryLabel = vpnInterfaces[0]?.label || 'VPN';
+
+  let summary: string;
+  if (ok) {
+    if (vpnActive) {
+      summary = `Tudo pronto · Porta ${safePort} aberta · ${vpnSummaryLabel} ativo`;
+    } else if (target.bestMethod === 'upnp-public') {
+      summary = `Tudo pronto · Porta ${safePort} aberta · UPnP ativo`;
+    } else {
+      summary = `Tudo pronto · Porta ${safePort} aberta · ${target.bestMethodLabel}`;
+    }
+  } else if (!serverListening && !firewallAllowed) {
+    summary = `Servidor parado na porta ${safePort} e Firewall do Windows por abrir`;
+  } else if (!serverListening) {
+    summary = `Servidor parado — inicia o servidor para escutar na porta ${safePort}`;
+  } else {
+    summary = `Servidor ativo na porta ${safePort}, mas a Firewall do Windows precisa de ser aberta`;
+  }
+
+  const details: string[] = [
+    `Endereço ativo: ${target.bestAddress} (${target.bestMethodLabel})`,
+    serverListening
+      ? `Servidor BeamMP: a escutar na porta ${safePort} (TCP OK)`
+      : `Servidor BeamMP: sem resposta na porta ${safePort} (inicia o servidor primeiro)`,
+    firewallAllowed
+      ? 'Firewall do Windows: regra "BeamNG NoHesi Server TCP" ativa'
+      : 'Firewall do Windows: regra não encontrada — clica em Abrir Firewall',
+    vpnActive
+      ? `VPN ativa: ${vpnInterfaces.map((v) => `${v.label} (${v.ip})`).join(', ')}`
+      : 'VPN: nenhuma interface detetada (Radmin VPN / Tailscale / ZeroTier)',
+  ];
+
+  return {
+    ok,
+    port: safePort,
+    checkedAddress: target.bestAddress,
+    methodLabel: target.bestMethodLabel,
+    serverListening,
+    firewallAllowed,
+    vpnActive,
+    summary,
+    details,
+  };
+}
+
 /**
  * Stateful network coordinator used by Electron main process to expose live VPN,
  * UPnP, firewall, and friend-invite status to the renderer.
@@ -1243,5 +1391,23 @@ export class NetworkHelper extends EventEmitter {
       text,
       address: target.bestAddress,
     };
+  }
+
+  public async diagnose(
+    portOverride?: number,
+    preferredMethod?: InviteMethod
+  ): Promise<NetworkDiagnosticResult> {
+    const effectivePort =
+      typeof portOverride === 'number' ? normalizePort(portOverride) : this.port;
+    const result = await diagnoseNetwork(effectivePort, preferredMethod, {
+      publicIp: this.publicIp,
+      upnpMapped: this.upnpStatus === 'mapped' && Boolean(this.publicIp),
+      firewallRuleAdded: this.firewallRuleAdded,
+    });
+    if (result.firewallAllowed && !this.firewallRuleAdded) {
+      this.firewallRuleAdded = true;
+      this.emitStatus();
+    }
+    return result;
   }
 }

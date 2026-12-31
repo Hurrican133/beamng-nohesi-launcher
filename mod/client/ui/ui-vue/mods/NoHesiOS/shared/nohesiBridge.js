@@ -22,6 +22,15 @@ function serializeArg(api, value) {
       .replace(/[\x00-\x1f\x7f]/g, ch => "\\" + String(ch.charCodeAt(0)).padStart(3, "0"))
     return `"${escaped}"`
   }
+  if (Array.isArray(value)) {
+    return `{${value.map(v => serializeArg(api, v)).join(",")}}`
+  }
+  if (typeof value === "object") {
+    const entries = Object.entries(value)
+      .filter(([, v]) => v !== undefined)
+      .map(([k, v]) => `[${serializeArg(api, k)}]=${serializeArg(api, v)}`)
+    return `{${entries.join(",")}}`
+  }
   return "nil"
 }
 
@@ -122,6 +131,10 @@ export function callNoHesiMain(method, ...args) {
   return callLuaExtension("nohesi_main", method, args, DEFAULT_TIMEOUT_MS)
 }
 
+export function callNoHesiMirror(method, ...args) {
+  return callLuaExtension("nohesi_mirror", method, args, DEFAULT_TIMEOUT_MS)
+}
+
 export const nohesiOs = {
   onVueRoutesRegistered: () => callNoHesiOs("onVueRoutesRegistered"),
   onVueRoutesUnregistered: () => callNoHesiOs("onVueRoutesUnregistered"),
@@ -146,6 +159,7 @@ export const nohesiOs = {
       HEAVY_TIMEOUT_MS,
     ),
   openBeamMPMenu: (target = "") => callNoHesiOs("openBeamMPMenu", target),
+  openBeamNGMenu: menuId => callNoHesiOs("openBeamNGMenu", String(menuId || "")),
   quitGame: () => callNoHesiOs("quitGame"),
   getBeamMPStatus: () => callNoHesiOs("getBeamMPStatus"),
   getBeamMPJoinState: () => callNoHesiOs("getBeamMPJoinState"),
@@ -194,4 +208,19 @@ export const nohesiMain = {
     callNoHesiMain("setTrafficSignalsAndLights", !!enabled),
   setTrafficPolice: enabled =>
     callLuaExtension("nohesi_main", "setTrafficPolice", [!!enabled], HEAVY_TIMEOUT_MS),
+  teleportToPlayer: targetVehId =>
+    callLuaExtension("nohesi_main", "teleportToPlayer", [Number(targetVehId)], HEAVY_TIMEOUT_MS),
+  startDuel: (minutes = 2) => callNoHesiMain("startDuel", Number(minutes) || 2),
+  stopDuel: () => callNoHesiMain("stopDuel"),
+  syncRoomEnvironment: payload => callNoHesiMain("syncRoomEnvironment", payload || {}),
+  getOnlinePlayers: () => callNoHesiMain("getOnlinePlayers"),
+}
+
+export const nohesiMirror = {
+  getState: () => callNoHesiMirror("getState"),
+  setEnabled: enabled => callNoHesiMirror("setEnabled", Boolean(enabled)),
+  setQuality: quality => callNoHesiMirror("setQuality", String(quality || "normal")),
+  setFov: fov => callNoHesiMirror("setFov", Number(fov) || 80),
+  setPosition: position => callNoHesiMirror("setPosition", String(position || "top_center")),
+  toggle: () => callNoHesiMirror("toggle"),
 }

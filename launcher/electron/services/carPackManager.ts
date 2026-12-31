@@ -1,4 +1,5 @@
-import { execFileSync } from 'child_process';
+import AdmZip from 'adm-zip';
+import { execFileSync, spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -39,7 +40,17 @@ const MAX_VEHICLE_INFO_FILES = 40;
 const MAX_NESTED_ZIPS = 60;
 const MAX_NESTED_ENTRY_BYTES = 1536 * 1024 * 1024; // 1.5 GB per nested zip
 const MAX_BUNDLE_TOTAL_BYTES = 4 * 1024 * 1024 * 1024; // 4 GB total uncompressed bundle cap
+const MAX_EXTRACTED_FILES = 15_000;
+const EXTRACTOR_TIMEOUT_MS = 120_000;
 const STREAM_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MB streaming chunk size
+
+const MISSING_EXTRACTOR_ERROR =
+  'Este ficheiro é .rar/.7z — instala WinRAR ou 7-Zip para extrair automaticamente, ou extrai o .zip interior e importa-o aqui.';
+
+export interface ArchiveExtractorInfo {
+  kind: 'unrar' | 'winrar' | '7z' | 'tar';
+  exePath: string;
+}
 
 const EOCD_SIG = 0x06054b50;
 const ZIP64_LOCATOR_SIG = 0x07064b50;
@@ -128,6 +139,7 @@ function sanitizeCarPackZipName(rawName: string): string {
   let base = path
     .basename(String(rawName ?? ''))
     .replace(/^\d{10,14}-/, '')
+    .replace(/\.(rar|7z)$/i, '')
     .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
     .trim();
 
@@ -138,6 +150,558 @@ function sanitizeCarPackZipName(rawName: string): string {
     base = `${base}.zip`;
   }
   return base;
+}
+
+function getArchiveExtractorCandidates(ext?: '.rar' | '.7z'): ArchiveExtractorInfo[] {
+  const systemRoot = (process.env.SystemRoot || 'C:\\Windows').trim();
+  const tarExe = path.join(systemRoot, 'System32', 'tar.exe');
+
+  const unrar64: ArchiveExtractorInfo = {
+    kind: 'unrar',
+    exePath: 'C:\\Program Files\\WinRAR\\UnRAR.exe',
+  };
+  const winrar64: ArchiveExtractorInfo = {
+    kind: 'winrar',
+    exePath: 'C:\\Program Files\\WinRAR\\WinRAR.exe',
+  };
+  const unrar32: ArchiveExtractorInfo = {
+    kind: 'unrar',
+    exePath: 'C:\\Program Files (x86)\\WinRAR\\UnRAR.exe',
+  };
+  const sevenZip64: ArchiveExtractorInfo = {
+    kind: '7z',
+    exePath: 'C:\\Program Files\\7-Zip\\7z.exe',
+  };
+  const sevenZip32: ArchiveExtractorInfo = {
+    kind: '7z',
+    exePath: 'C:\\Program Files (x86)\\7-Zip\\7z.exe',
+  };
+  const bsdtar: ArchiveExtractorInfo = {
+    kind: 'tar',
+    exePath: tarExe,
+  };
+
+  if (ext === '.7z') {
+    return [sevenZip64, sevenZip32, winrar64, bsdtar];
+  }
+
+  return [unrar64, winrar64, unrar32, sevenZip64, sevenZip32, bsdtar];
+}
+
+function findArchiveExtractors(ext?: '.rar' | '.7z'): ArchiveExtractorInfo[] {
+  if (process.platform !== 'win32') return [];
+  const found: ArchiveExtractorInfo[] = [];
+  for (const candidate of getArchiveExtractorCandidates(ext)) {
+    try {
+      if (fs.existsSync(candidate.exePath) && fs.statSync(candidate.exePath).isFile()) {
+        found.push(candidate);
+      }
+    } catch {
+      // Ignore inaccessible paths
+    }
+  }
+  return found;
+}
+
+/**
+ * Safely discovers an installed Windows archive extractor (WinRAR / UnRAR / 7-Zip / bsdtar)
+ * using only absolute paths and zero shell invocation.
+ */
+export function findArchiveExtractor(ext?: '.rar' | '.7z'): ArchiveExtractorInfo | null {
+  const list = findArchiveExtractors(ext);
+  return list.length > 0 ? list[0] : null;
+}
+
+function runArchiveExtractor(
+  extractor: ArchiveExtractorInfo,
+  archivePath: string,
+  destDir: string
+): { ok: boolean; error?: string } {
+  const destWithSep = destDir.endsWith(path.sep) ? destDir : `${destDir}${path.sep}`;
+  let args: string[];
+
+  switch (extractor.kind) {
+    case 'unrar':
+      args = ['x', '-o+', '-y', '-idq', archivePath, destWithSep];
+      break;
+    case 'winrar':
+      args = ['x', '-o+', '-y', '-ibck', archivePath, destWithSep];
+      break;
+    case '7z':
+      args = ['x', '-y', '-bd', `-o${destDir}`, archivePath];
+      break;
+    case 'tar':
+      args = ['-xf', archivePath, '-C', destDir];
+      break;
+  }
+
+  try {
+    const res = spawnSync(extractor.exePath, args, {
+      windowsHide: true,
+      timeout: EXTRACTOR_TIMEOUT_MS,
+      stdio: 'pipe',
+      shell: false,
+    });
+    if (res.error) {
+      return { ok: false, error: res.error.message };
+    }
+    if (res.status !== 0) {
+      const stderr = res.stderr ? res.stderr.toString('utf-8').trim() : '';
+      return {
+        ok: false,
+        error: stderr || `Extrator terminou com código ${res.status}.`,
+      };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+interface ExtractedTreeScan {
+  ok: boolean;
+  error?: string;
+  nestedZipPaths: string[];
+  vehicleRoots: string[];
+  hasNoHesiMod: boolean;
+  hasLevelInfo: boolean;
+}
+
+function scanAndValidateExtractedDir(extractRoot: string): ExtractedTreeScan {
+  const resolvedRoot = fs.realpathSync(extractRoot);
+  const nestedZipPaths: string[] = [];
+  const vehicleRoots = new Set<string>();
+  let hasNoHesiMod = false;
+  let hasLevelInfo = false;
+  let fileCount = 0;
+  let totalBytes = 0;
+
+  const isInsideRoot = (candidate: string): boolean => {
+    const rel = path.relative(resolvedRoot.toLowerCase(), candidate.toLowerCase());
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  };
+
+  const stack: string[] = [resolvedRoot];
+
+  while (stack.length > 0) {
+    const currentDir = stack.pop()!;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(currentDir, { withFileTypes: true });
+    } catch (err) {
+      return {
+        ok: false,
+        error: `Falha ao inspecionar ficheiros extraídos: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+        nestedZipPaths: [],
+        vehicleRoots: [],
+        hasNoHesiMod: false,
+        hasLevelInfo: false,
+      };
+    }
+
+    for (const entry of entries) {
+      if (hasPathTraversal(entry.name)) {
+        return {
+          ok: false,
+          error:
+            'Arquivo rejeitado por segurança: contém caminhos inválidos (path traversal "..").',
+          nestedZipPaths: [],
+          vehicleRoots: [],
+          hasNoHesiMod: false,
+          hasLevelInfo: false,
+        };
+      }
+
+      if (entry.isSymbolicLink()) {
+        return {
+          ok: false,
+          error: 'Arquivo rejeitado por segurança: contém ligações simbólicas (symlinks).',
+          nestedZipPaths: [],
+          vehicleRoots: [],
+          hasNoHesiMod: false,
+          hasLevelInfo: false,
+        };
+      }
+
+      const fullPath = path.resolve(currentDir, entry.name);
+      if (!isInsideRoot(fullPath)) {
+        return {
+          ok: false,
+          error:
+            'Arquivo rejeitado por segurança: ficheiro extraído fora da pasta temporária (path traversal).',
+          nestedZipPaths: [],
+          vehicleRoots: [],
+          hasNoHesiMod: false,
+          hasLevelInfo: false,
+        };
+      }
+
+      const relFromRoot = normalizeZipEntryName(path.relative(resolvedRoot, fullPath));
+      if (relFromRoot.startsWith('__MACOSX/') || relFromRoot.includes('/__MACOSX/')) {
+        continue;
+      }
+
+      if (entry.isDirectory()) {
+        if (entry.name.toLowerCase() === 'vehicles') {
+          try {
+            const subEntries = fs.readdirSync(fullPath, { withFileTypes: true });
+            const hasValidVehicleSubdir = subEntries.some(
+              (sub) =>
+                sub.isDirectory() &&
+                /^[A-Za-z0-9_-]+$/.test(sub.name) &&
+                !IGNORED_VEHICLE_KEYS.has(sub.name.toLowerCase())
+            );
+            if (hasValidVehicleSubdir) {
+              vehicleRoots.add(currentDir);
+            }
+          } catch {
+            // Ignore unreadable subdirectory
+          }
+        }
+        stack.push(fullPath);
+        continue;
+      }
+
+      if (!entry.isFile()) continue;
+
+      fileCount += 1;
+      if (fileCount > MAX_EXTRACTED_FILES) {
+        return {
+          ok: false,
+          error: `Arquivo rejeitado por segurança: excede o limite máximo de ${MAX_EXTRACTED_FILES} ficheiros extraídos.`,
+          nestedZipPaths: [],
+          vehicleRoots: [],
+          hasNoHesiMod: false,
+          hasLevelInfo: false,
+        };
+      }
+
+      let st: fs.Stats;
+      try {
+        st = fs.lstatSync(fullPath);
+      } catch {
+        continue;
+      }
+      if (st.isSymbolicLink()) {
+        return {
+          ok: false,
+          error: 'Arquivo rejeitado por segurança: contém ligações simbólicas (symlinks).',
+          nestedZipPaths: [],
+          vehicleRoots: [],
+          hasNoHesiMod: false,
+          hasLevelInfo: false,
+        };
+      }
+
+      totalBytes += st.size;
+      if (totalBytes > MAX_BUNDLE_TOTAL_BYTES) {
+        return {
+          ok: false,
+          error: 'Arquivo rejeitado por segurança: excede o limite total de 4 GB após extração.',
+          nestedZipPaths: [],
+          vehicleRoots: [],
+          hasNoHesiMod: false,
+          hasLevelInfo: false,
+        };
+      }
+
+      if (/(^|\/)lua\/ge\/extensions\/nohesi\//i.test(relFromRoot)) {
+        hasNoHesiMod = true;
+      }
+      if (/(^|\/)levels\/[A-Za-z0-9_-]+\/info\.json$/i.test(relFromRoot)) {
+        hasLevelInfo = true;
+      }
+
+      const lowerFile = entry.name.toLowerCase();
+      if (lowerFile.endsWith('.zip') && !entry.name.startsWith('._')) {
+        nestedZipPaths.push(fullPath);
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    nestedZipPaths,
+    vehicleRoots: Array.from(vehicleRoots),
+    hasNoHesiMod,
+    hasLevelInfo,
+  };
+}
+
+function importExternalArchiveCarPack(
+  sourceResolved: string,
+  ext: '.rar' | '.7z',
+  paths: AppPaths
+): ImportCarPackResult {
+  const extractors = findArchiveExtractors(ext);
+  if (extractors.length === 0) {
+    return {
+      ok: false,
+      packs: [],
+      copiedTargets: [],
+      warnings: [],
+      error: MISSING_EXTRACTOR_ERROR,
+    };
+  }
+
+  const serverExe = (paths?.beammpServerExe || '').trim();
+  const userDir = (paths?.beamngUserDir || '').trim();
+  const beamngRunning = isBeamNGRunning();
+  const warnings: string[] = [];
+
+  if (!serverExe) {
+    warnings.push(
+      'BeamMP-Server.exe não configurado — Car Pack copiado apenas para o Modo Solo (mods/).'
+    );
+  }
+  if (!userDir) {
+    warnings.push(
+      'Pasta de utilizador do BeamNG não configurada — Car Pack copiado apenas para o Servidor BeamMP.'
+    );
+  }
+
+  const stagingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nohesi-carpack-archive-'));
+  try {
+    let extractedDir = '';
+    let lastExtractError = '';
+
+    for (let i = 0; i < extractors.length; i += 1) {
+      const attemptDir = path.join(stagingDir, `extract_${i}`);
+      fs.mkdirSync(attemptDir, { recursive: true });
+      const res = runArchiveExtractor(extractors[i], sourceResolved, attemptDir);
+      if (res.ok) {
+        extractedDir = attemptDir;
+        break;
+      }
+      lastExtractError = res.error || '';
+      try {
+        fs.rmSync(attemptDir, { recursive: true, force: true });
+      } catch {
+        // Ignore cleanup failure between attempts
+      }
+    }
+
+    if (!extractedDir) {
+      const onlyTar = extractors.every((e) => e.kind === 'tar');
+      return {
+        ok: false,
+        packs: [],
+        copiedTargets: [],
+        warnings,
+        error: onlyTar
+          ? MISSING_EXTRACTOR_ERROR
+          : `Não foi possível extrair o ficheiro ${ext}: ${
+              lastExtractError || 'verifica se o arquivo não está corrompido ou protegido por palavra-passe.'
+            }`,
+      };
+    }
+
+    const scan = scanAndValidateExtractedDir(extractedDir);
+    if (!scan.ok) {
+      return {
+        ok: false,
+        packs: [],
+        copiedTargets: [],
+        warnings,
+        error: scan.error || 'Falha de segurança ao validar os ficheiros extraídos.',
+      };
+    }
+
+    if (scan.hasNoHesiMod) {
+      return {
+        ok: false,
+        packs: [],
+        copiedTargets: [],
+        warnings,
+        error:
+          'Este arquivo contém o mod principal NoHesi e não pode ser importado como Car Pack.',
+      };
+    }
+
+    if (scan.hasLevelInfo && scan.nestedZipPaths.length === 0 && scan.vehicleRoots.length === 0) {
+      return {
+        ok: false,
+        packs: [],
+        copiedTargets: [],
+        warnings,
+        error:
+          'Este arquivo contém um mapa do BeamNG (levels/*/info.json), não um Car Pack. Usa a secção de Mapas.',
+      };
+    }
+
+    const installedPacks: InstalledCarPackInfo[] = [];
+    const copiedTargets: string[] = [];
+    const usedNames = new Set<string>();
+    let anyBeamngBlocked = false;
+
+    const allocateSafeName = (rawName: string): string => {
+      let safeName = sanitizeCarPackZipName(rawName);
+      if (usedNames.has(safeName.toLowerCase())) {
+        const stem = safeName.replace(/\.zip$/i, '');
+        let suffix = 2;
+        while (usedNames.has(`${stem}_${suffix}.zip`.toLowerCase())) {
+          suffix += 1;
+        }
+        safeName = `${stem}_${suffix}.zip`;
+      }
+      usedNames.add(safeName.toLowerCase());
+      return safeName;
+    };
+
+    // Case A: Extracted archive contains nested .zip car mods
+    if (scan.nestedZipPaths.length > 0) {
+      if (scan.nestedZipPaths.length > MAX_NESTED_ZIPS) {
+        return {
+          ok: false,
+          packs: [],
+          copiedTargets: [],
+          warnings,
+          error: `Este arquivo contém ${scan.nestedZipPaths.length} ficheiros .zip internos (máximo permitido: ${MAX_NESTED_ZIPS}).`,
+        };
+      }
+
+      for (const nestedZip of scan.nestedZipPaths) {
+        const rawBase = path.basename(nestedZip);
+        const safeName = allocateSafeName(rawBase);
+
+        if (isProtectedZipName(safeName)) {
+          warnings.push(`Ignorado ficheiro reservado dentro do arquivo: ${rawBase}`);
+          continue;
+        }
+
+        const nestedCheck = inspectCarPackZip(nestedZip);
+        if (!nestedCheck.ok || nestedCheck.isBundle || nestedCheck.vehicles.length === 0) {
+          warnings.push(
+            `Ignorado "${rawBase}": ${
+              nestedCheck.error || 'não contém veículos válidos do BeamNG (vehicles/<carro>/).'
+            }`
+          );
+          continue;
+        }
+
+        const outcome = installValidatedCarPackFile(
+          nestedZip,
+          safeName,
+          nestedCheck.vehicles,
+          paths,
+          beamngRunning
+        );
+        warnings.push(...outcome.warnings);
+        if (outcome.beamngRunningBlocked) {
+          anyBeamngBlocked = true;
+        }
+        if (outcome.pack && outcome.copiedTargets.length > 0) {
+          installedPacks.push(outcome.pack);
+          copiedTargets.push(...outcome.copiedTargets);
+        }
+      }
+    }
+
+    // Case B: Extracted archive contains direct vehicles/<model>/ folders
+    if (installedPacks.length === 0 && scan.vehicleRoots.length > 0) {
+      const packedDir = path.join(stagingDir, 'packed');
+      fs.mkdirSync(packedDir, { recursive: true });
+
+      const archiveBaseName = path.basename(sourceResolved);
+      for (const rootDir of scan.vehicleRoots) {
+        const rootBaseName =
+          path.resolve(rootDir).toLowerCase() === path.resolve(extractedDir).toLowerCase()
+            ? archiveBaseName
+            : path.basename(rootDir);
+        const safeName = allocateSafeName(rootBaseName);
+        if (isProtectedZipName(safeName)) {
+          warnings.push(`Ignorada pasta reservada dentro do arquivo: ${rootBaseName}`);
+          continue;
+        }
+
+        const zip = new AdmZip();
+        const vehiclesDir = path.join(rootDir, 'vehicles');
+        if (fs.existsSync(vehiclesDir) && fs.statSync(vehiclesDir).isDirectory()) {
+          zip.addLocalFolder(vehiclesDir, 'vehicles');
+        }
+        const artDir = path.join(rootDir, 'art');
+        if (fs.existsSync(artDir) && fs.statSync(artDir).isDirectory()) {
+          zip.addLocalFolder(artDir, 'art');
+        }
+
+        const packedZipPath = path.join(packedDir, safeName);
+        zip.writeZip(packedZipPath);
+
+        const packedCheck = inspectCarPackZip(packedZipPath);
+        if (!packedCheck.ok || packedCheck.isBundle || packedCheck.vehicles.length === 0) {
+          warnings.push(
+            `Ignorado "${rootBaseName}": ${
+              packedCheck.error || 'não contém veículos válidos do BeamNG (vehicles/<carro>/).'
+            }`
+          );
+          continue;
+        }
+
+        const outcome = installValidatedCarPackFile(
+          packedZipPath,
+          safeName,
+          packedCheck.vehicles,
+          paths,
+          beamngRunning
+        );
+        warnings.push(...outcome.warnings);
+        if (outcome.beamngRunningBlocked) {
+          anyBeamngBlocked = true;
+        }
+        if (outcome.pack && outcome.copiedTargets.length > 0) {
+          installedPacks.push(outcome.pack);
+          copiedTargets.push(...outcome.copiedTargets);
+        }
+      }
+    }
+
+    if (anyBeamngBlocked) {
+      warnings.push(
+        'BeamNG.drive está aberto — fecha o jogo antes de copiar para mods/ (Modo Solo) para evitar erros no BeamNG.'
+      );
+    }
+
+    if (installedPacks.length === 0 || copiedTargets.length === 0) {
+      return {
+        ok: false,
+        packs: [],
+        copiedTargets,
+        warnings,
+        error: anyBeamngBlocked
+          ? 'Fecha o BeamNG.drive antes de instalar este Car Pack em mods/.'
+          : warnings[warnings.length - 1] ||
+            'Nenhum Car Pack válido com veículos BeamNG (vehicles/<carro>/ ou .zip internos) foi encontrado neste arquivo.',
+      };
+    }
+
+    return {
+      ok: true,
+      packs: installedPacks,
+      copiedTargets,
+      warnings,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      packs: [],
+      copiedTargets: [],
+      warnings,
+      error: `Falha ao processar o ficheiro ${ext}: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    };
+  } finally {
+    try {
+      fs.rmSync(stagingDir, { recursive: true, force: true });
+    } catch {
+      // Ignore staging cleanup errors
+    }
+  }
 }
 
 function makePackId(zipName: string): string {
@@ -1045,6 +1609,32 @@ export function importCarPackZip(sourceZipPath: string, paths: AppPaths): Import
       error:
         'Configura primeiro a pasta de utilizador do BeamNG ou o BeamMP-Server.exe em Setup & Mod antes de importar um Car Pack.',
     };
+  }
+
+  const ext = path.extname(trimmed).toLowerCase();
+  if (ext === '.rar' || ext === '.7z') {
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(trimmed);
+    } catch {
+      return {
+        ok: false,
+        packs: [],
+        copiedTargets: [],
+        warnings: [],
+        error: `Ficheiro ${ext} não encontrado: ${trimmed}`,
+      };
+    }
+    if (!stat.isFile()) {
+      return {
+        ok: false,
+        packs: [],
+        copiedTargets: [],
+        warnings: [],
+        error: `O caminho selecionado não é um ficheiro ${ext} válido.`,
+      };
+    }
+    return importExternalArchiveCarPack(path.resolve(trimmed), ext, paths);
   }
 
   const inspected = inspectCarPackZip(trimmed);

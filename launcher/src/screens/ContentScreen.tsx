@@ -1,0 +1,1125 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Car,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  FolderArchive,
+  Globe,
+  Link2,
+  Loader2,
+  Map,
+  MapPin,
+  Package,
+  RefreshCw,
+  Save,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { resolveMapDisplayName, useAppStore } from '../store/useAppStore';
+import { MAP_BANNERS } from '../assets/banners';
+import { STARTER_VEHICLES } from '../constants/presets';
+
+function formatDownloadedMb(downloadedBytes: number, totalBytes: number): string {
+  const dlMb = downloadedBytes / (1024 * 1024);
+  if (totalBytes > 0) {
+    const totMb = totalBytes / (1024 * 1024);
+    return `${dlMb.toFixed(dlMb >= 100 ? 0 : 1)} / ${totMb.toFixed(totMb >= 100 ? 0 : 1)} MB`;
+  }
+  if (downloadedBytes > 0) {
+    return `${dlMb.toFixed(1)} MB`;
+  }
+  return '';
+}
+
+function formatSizeMb(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
+  const mb = bytes / (1024 * 1024);
+  return `${mb >= 100 ? mb.toFixed(0) : mb.toFixed(1)} MB`;
+}
+
+function formatVehicleDisplayName(brand: string, name: string, fallbackKey = ''): string {
+  const cleanBrand = (brand || '').trim();
+  const cleanName = (name || '').trim() || fallbackKey;
+  if (cleanBrand && !cleanName.toLowerCase().startsWith(cleanBrand.toLowerCase())) {
+    return `${cleanBrand} ${cleanName}`;
+  }
+  return cleanName;
+}
+
+export const ContentScreen: React.FC = () => {
+  const config = useAppStore((s) => s.config);
+  const installedMaps = useAppStore((s) => s.installedMaps);
+  const mapInstallState = useAppStore((s) => s.mapInstallState);
+  const installedCarPacks = useAppStore((s) => s.installedCarPacks);
+  const carPackInstallState = useAppStore((s) => s.carPackInstallState);
+  const importingMap = useAppStore((s) => s.importingMap);
+  const savingShutokoUrl = useAppStore((s) => s.savingShutokoUrl);
+
+  const selectMapPreset = useAppStore((s) => s.selectMapPreset);
+  const setStarterVehicle = useAppStore((s) => s.setStarterVehicle);
+  const autoInstallShutoko = useAppStore((s) => s.autoInstallShutoko);
+  const importMapZip = useAppStore((s) => s.importMapZip);
+  const cancelMapInstall = useAppStore((s) => s.cancelMapInstall);
+  const saveShutokoDownloadUrl = useAppStore((s) => s.saveShutokoDownloadUrl);
+  const refreshInstalledMaps = useAppStore((s) => s.refreshInstalledMaps);
+  const openCarPackHub = useAppStore((s) => s.openCarPackHub);
+  const browseAndImportCarPack = useAppStore((s) => s.browseAndImportCarPack);
+  const removeCarPack = useAppStore((s) => s.removeCarPack);
+  const cancelCarPackInstall = useAppStore((s) => s.cancelCarPackInstall);
+  const refreshInstalledCarPacks = useAppStore((s) => s.refreshInstalledCarPacks);
+
+  const [refreshingAll, setRefreshingAll] = useState(false);
+  const [importingCarPack, setImportingCarPack] = useState(false);
+  const [removingCarPackZip, setRemovingCarPackZip] = useState<string | null>(null);
+  const [showCustomUrl, setShowCustomUrl] = useState(false);
+  const [shutokoUrlDraft, setShutokoUrlDraft] = useState<string>(config.shutokoDownloadUrl || '');
+  const [customModelInput, setCustomModelInput] = useState<string>(
+    config.nohesiSettings.starterVehicleModel || 'etkc'
+  );
+  const [customConfigInput, setCustomConfigInput] = useState<string>(
+    config.nohesiSettings.starterVehicleConfig || ''
+  );
+
+  const lastSyncedUrlRef = useRef<string>(config.shutokoDownloadUrl || '');
+  useEffect(() => {
+    const nextUrl = config.shutokoDownloadUrl || '';
+    if (nextUrl !== lastSyncedUrlRef.current) {
+      lastSyncedUrlRef.current = nextUrl;
+      setShutokoUrlDraft(nextUrl);
+    }
+  }, [config.shutokoDownloadUrl]);
+
+  useEffect(() => {
+    setCustomModelInput(config.nohesiSettings.starterVehicleModel || 'etkc');
+    setCustomConfigInput(config.nohesiSettings.starterVehicleConfig || '');
+  }, [
+    config.nohesiSettings.starterVehicleModel,
+    config.nohesiSettings.starterVehicleConfig,
+  ]);
+
+  const activeMapDisplay = resolveMapDisplayName(config.nohesiSettings, installedMaps);
+
+  const shutokoMap = useMemo(
+    () => installedMaps.find((m) => m.isShutoko) || installedMaps[0] || null,
+    [installedMaps]
+  );
+
+  const isShutokoBusy =
+    mapInstallState.status === 'scanning-downloads' ||
+    mapInstallState.status === 'resolving-url' ||
+    mapInstallState.status === 'downloading' ||
+    mapInstallState.status === 'installing';
+  const isShutokoBrowsingHub = mapInstallState.status === 'browsing-hub';
+  const isShutokoWatching = mapInstallState.status === 'watching-downloads';
+  const showShutokoProgress =
+    isShutokoBusy ||
+    isShutokoBrowsingHub ||
+    isShutokoWatching ||
+    (mapInstallState.status === 'error' && Boolean(mapInstallState.error));
+  const shutokoMbProgress = formatDownloadedMb(
+    mapInstallState.downloadedBytes,
+    mapInstallState.totalBytes
+  );
+
+  const isCarPackBusy =
+    carPackInstallState.status === 'downloading' ||
+    carPackInstallState.status === 'installing';
+  const isCarPackBrowsingHub = carPackInstallState.status === 'browsing-hub';
+  const showCarPackProgress =
+    isCarPackBusy ||
+    isCarPackBrowsingHub ||
+    carPackInstallState.status === 'error';
+  const carPackMbProgress = formatDownloadedMb(
+    carPackInstallState.downloadedBytes,
+    carPackInstallState.totalBytes
+  );
+
+  const totalCarPackVehicles = useMemo(
+    () =>
+      installedCarPacks.reduce(
+        (sum, pack) => sum + Math.max(pack.vehicleCount || 0, pack.vehicles?.length || 0),
+        0
+      ),
+    [installedCarPacks]
+  );
+  const hasJapanPack = installedCarPacks.some((p) => p.isJapanCarPack);
+
+  const carPackStarterVehicles = useMemo(() => {
+    const seen = new Set<string>();
+    const result: Array<{ key: string; label: string }> = [];
+    for (const pack of installedCarPacks) {
+      for (const veh of pack.vehicles || []) {
+        const key = (veh.key || '').trim();
+        if (!key) continue;
+        const norm = key.toLowerCase();
+        if (seen.has(norm)) continue;
+        seen.add(norm);
+        result.push({
+          key,
+          label: formatVehicleDisplayName(veh.brand, veh.name, key),
+        });
+      }
+    }
+    return result;
+  }, [installedCarPacks]);
+
+  const handleRefreshAll = async () => {
+    if (refreshingAll) return;
+    setRefreshingAll(true);
+    try {
+      await Promise.all([refreshInstalledMaps(), refreshInstalledCarPacks()]);
+    } finally {
+      setRefreshingAll(false);
+    }
+  };
+
+  const handleSaveShutokoUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await saveShutokoDownloadUrl(shutokoUrlDraft);
+    if (res.ok) {
+      const latestUrl = useAppStore.getState().config.shutokoDownloadUrl || '';
+      lastSyncedUrlRef.current = latestUrl;
+      setShutokoUrlDraft(latestUrl);
+    }
+  };
+
+  const handleBrowseImportCarPack = async () => {
+    if (importingCarPack || isCarPackBusy) return;
+    setImportingCarPack(true);
+    try {
+      await browseAndImportCarPack();
+    } finally {
+      setImportingCarPack(false);
+    }
+  };
+
+  const handleRemoveCarPack = async (zipName: string) => {
+    setRemovingCarPackZip(zipName);
+    try {
+      await removeCarPack(zipName);
+    } finally {
+      setRemovingCarPackZip(null);
+    }
+  };
+
+  const handleApplyCustomStarter = (e: React.FormEvent) => {
+    e.preventDefault();
+    const model = customModelInput.trim() || 'etkc';
+    void setStarterVehicle(model, customConfigInput.trim(), true);
+  };
+
+  const starterEnabled = config.nohesiSettings.starterVehicleEnabled;
+  const activeStarterModel = (config.nohesiSettings.starterVehicleModel || 'etkc')
+    .trim()
+    .toLowerCase();
+
+  return (
+    <div className="screen-enter flex flex-1 flex-col gap-6 pb-6">
+      {/* Studio Header */}
+      <header className="flex flex-wrap items-end justify-between gap-4 border-b border-white/[0.08] pb-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <span className="h-3 w-[2px] bg-[#E11D48]" />
+            <span className="text-[10px] font-semibold tracking-[0.16em] text-[#94A3B8] uppercase">
+              CONTENT MANAGER · NOHESI STUDIO
+            </span>
+          </div>
+          <h1 className="text-xl font-bold tracking-tight text-[#F4F6F8]">
+            Conteúdo · Mapas &amp; Car Packs
+          </h1>
+          <p className="text-xs text-[#94A3B8]">
+            Instala mapas custom (Shutoko C1) e Car Packs JDM sincronizados entre o teu BeamNG e o
+            Servidor BeamMP.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="telemetry-num inline-flex items-center gap-2 rounded-lg border border-white/[0.08] bg-[#0F1218] px-3 py-1.5 text-[11px] font-medium text-[#CBD5E1]">
+            <span className="text-[#94A3B8]">Mapa Ativo:</span>
+            <span className="font-semibold text-[#F4F6F8]">{activeMapDisplay}</span>
+          </div>
+
+          <button
+            type="button"
+            disabled={refreshingAll}
+            onClick={() => void handleRefreshAll()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141821] px-3 py-1.5 text-xs font-medium text-[#F4F6F8] transition-colors hover:border-white/[0.2] hover:bg-[#1A202C] disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 text-[#94A3B8] ${refreshingAll ? 'animate-spin' : ''}`} />
+            <span>Re-analisar</span>
+          </button>
+        </div>
+      </header>
+
+      {/* ================================================================= */}
+      {/* SECÇÃO 1 — MAPAS & SHUTOKO C1                                     */}
+      {/* ================================================================= */}
+      <section className="space-y-4 rounded-xl border border-white/[0.08] bg-[#0F1218] p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Map className="h-4 w-4 text-[#E11D48]" />
+            <h2 className="text-xs font-bold tracking-[0.12em] text-[#F4F6F8] uppercase">
+              Mapas &amp; Shutoko C1
+            </h2>
+            <span className="telemetry-num rounded bg-[#141821] px-1.5 py-0.5 text-[10px] font-semibold text-[#94A3B8]">
+              {installedMaps.length} custom
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowCustomUrl((v) => !v)}
+            className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#94A3B8] transition-colors hover:text-[#F4F6F8]"
+          >
+            <Link2 className="h-3.5 w-3.5" />
+            <span>Link Direto HTTPS</span>
+            {config.shutokoDownloadUrl && (
+              <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" />
+            )}
+            {showCustomUrl ? (
+              <ChevronUp className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5" />
+            )}
+          </button>
+        </div>
+
+        {/* Featured Shutoko C1 Card */}
+        <div className="relative overflow-hidden rounded-xl border border-white/[0.09] bg-[#090B0E] p-5">
+          <img
+            src={MAP_BANNERS.custom}
+            alt="Shutoko Expressway C1"
+            className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center opacity-35"
+          />
+          <div
+            className="pointer-events-none absolute inset-0"
+            style={{
+              background:
+                'linear-gradient(90deg, rgba(9,11,14,0.97) 0%, rgba(9,11,14,0.88) 58%, rgba(9,11,14,0.65) 100%)',
+            }}
+          />
+
+          <div className="relative flex flex-wrap items-center justify-between gap-4">
+            <div className="min-w-0 flex-1 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-base font-bold text-[#F4F6F8]">
+                  Shutoko Expressway C1 · Wangan
+                </span>
+                <span className="rounded border border-[#E11D48]/35 bg-[#E11D48]/10 px-1.5 py-0.5 text-[10px] font-bold tracking-wider text-[#FB7185] uppercase">
+                  Destaque
+                </span>
+                {shutokoMap ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-[#10B981]/30 bg-[#10B981]/10 px-2.5 py-0.5 text-[10px] font-semibold text-[#10B981]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" />
+                    <span>Instalado</span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.1] bg-[#141821] px-2.5 py-0.5 text-[10px] font-semibold text-[#94A3B8]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#64748B]" />
+                    <span>Não instalado</span>
+                  </span>
+                )}
+              </div>
+
+              <p className="max-w-2xl text-xs leading-relaxed text-[#94A3B8]">
+                Autoestrada icónica de Tóquio para cortes a alta velocidade. Abre o Centro de Mapas
+                integrado ou importa diretamente o ficheiro{' '}
+                <code className="telemetry-num text-[#F4F6F8]">.zip</code> — o Launcher instala em{' '}
+                <strong className="text-[#F4F6F8]">BeamNG Mods</strong> e no{' '}
+                <strong className="text-[#F4F6F8]">Servidor BeamMP</strong> automaticamente.
+              </p>
+            </div>
+
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              {isShutokoBrowsingHub ? (
+                <button
+                  type="button"
+                  onClick={() => void autoInstallShutoko()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-white px-4 py-2 text-xs font-bold text-[#090B0E] transition-colors hover:bg-[#E2E8F0]"
+                >
+                  <Globe className="h-3.5 w-3.5" />
+                  <span>Mostrar Janela</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isShutokoBusy || importingMap}
+                  onClick={() => void autoInstallShutoko()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-white px-4 py-2 text-xs font-bold text-[#090B0E] transition-colors hover:bg-[#E2E8F0] disabled:opacity-50"
+                >
+                  {isShutokoBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {isShutokoBusy
+                      ? mapInstallState.status === 'downloading'
+                        ? `A transferir (${Math.round(mapInstallState.percent)}%)...`
+                        : 'A instalar...'
+                      : shutokoMap
+                        ? 'Centro de Mapas'
+                        : 'Instalar Shutoko C1'}
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={importingMap || isShutokoBusy}
+                onClick={() => void importMapZip()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#141821] px-3.5 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.25] hover:bg-[#1A202C] disabled:opacity-50"
+              >
+                {importingMap ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <FolderArchive className="h-3.5 w-3.5 text-[#94A3B8]" />
+                )}
+                <span>{importingMap ? 'A importar...' : 'Importar .zip'}</span>
+              </button>
+
+              {(isShutokoBusy || isShutokoBrowsingHub || isShutokoWatching) && (
+                <button
+                  type="button"
+                  onClick={() => void cancelMapInstall()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#E11D48]/45 bg-[#E11D48]/10 px-3 py-2 text-xs font-semibold text-[#FB7185] transition-colors hover:bg-[#E11D48]/20"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  <span>Cancelar</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Live Shutoko Install Status Bar */}
+          {showShutokoProgress && (
+            <div
+              className={`relative mt-4 rounded-lg border p-3.5 ${
+                mapInstallState.status === 'error'
+                  ? 'border-[#E11D48]/40 bg-[#E11D48]/10'
+                  : 'border-white/[0.1] bg-[#0F1218]'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex min-w-0 flex-1 items-center gap-2 font-semibold text-[#F4F6F8]">
+                  {mapInstallState.status === 'error' ? (
+                    <span className="h-2 w-2 shrink-0 rounded-full bg-[#E11D48]" />
+                  ) : isShutokoBrowsingHub ? (
+                    <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-[#10B981]" />
+                  ) : (
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#F4F6F8]" />
+                  )}
+                  <span
+                    className={`truncate ${
+                      mapInstallState.status === 'error' ? 'text-[#FDA4AF]' : 'text-[#F4F6F8]'
+                    }`}
+                  >
+                    {mapInstallState.status === 'error'
+                      ? mapInstallState.error || 'Erro ao instalar Shutoko C1.'
+                      : isShutokoBrowsingHub
+                        ? 'Centro de Mapas aberto — inicia o download na janela para instalar automaticamente.'
+                        : isShutokoWatching
+                          ? `A aguardar ficheiro .zip em Transferências${
+                              mapInstallState.watchDir ? ` (${mapInstallState.watchDir})` : ''
+                            }...`
+                          : mapInstallState.message ||
+                            (mapInstallState.status === 'downloading'
+                              ? 'A transferir Shutoko C1...'
+                              : 'A instalar mapa em Mods + Servidor BeamMP...')}
+                  </span>
+                </div>
+
+                {mapInstallState.status === 'downloading' && (
+                  <span className="telemetry-num shrink-0 font-bold text-[#F4F6F8]">
+                    {Math.round(mapInstallState.percent)}%
+                    {shutokoMbProgress ? ` · ${shutokoMbProgress}` : ''}
+                  </span>
+                )}
+              </div>
+
+              {mapInstallState.status !== 'error' && (
+                <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[#141821]">
+                  <div
+                    className={`h-full rounded-full transition-all duration-200 ${
+                      mapInstallState.status === 'downloading' && mapInstallState.totalBytes > 0
+                        ? 'bg-white'
+                        : isShutokoBrowsingHub
+                          ? 'w-1/4 animate-pulse bg-[#10B981]/80'
+                          : 'w-2/5 animate-pulse bg-white'
+                    }`}
+                    style={
+                      mapInstallState.status === 'downloading' && mapInstallState.totalBytes > 0
+                        ? { width: `${Math.max(4, Math.min(100, mapInstallState.percent))}%` }
+                        : undefined
+                    }
+                  />
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Optional Collapsible Direct HTTPS URL Form */}
+        {showCustomUrl && (
+          <form
+            onSubmit={handleSaveShutokoUrl}
+            className="rounded-lg border border-white/[0.08] bg-[#090B0E] p-4"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <Link2 className="h-3.5 w-3.5 text-[#94A3B8]" />
+              <label
+                htmlFor="content-shutoko-url"
+                className="text-xs font-bold text-[#F4F6F8]"
+              >
+                Link Direto HTTPS do Shutoko (Opcional)
+              </label>
+              {config.shutokoDownloadUrl && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-[#10B981]/30 bg-[#10B981]/10 px-2 py-0.5 text-[10px] font-semibold text-[#10B981]">
+                  Configurado
+                </span>
+              )}
+            </div>
+            <p className="mt-1 text-[11px] text-[#94A3B8]">
+              Define um URL direto para o .zip do Shutoko (ex: GitHub Releases) para transferência
+              em 1 clique dentro do Launcher.
+            </p>
+            <div className="mt-2.5 flex flex-col gap-2 sm:flex-row">
+              <input
+                id="content-shutoko-url"
+                type="text"
+                inputMode="url"
+                value={shutokoUrlDraft}
+                onChange={(e) => setShutokoUrlDraft(e.target.value)}
+                placeholder="https://github.com/teu-user/repo/releases/download/maps/shutoko.zip"
+                className="telemetry-num flex-1 rounded-lg border border-white/[0.08] bg-[#0F1218] px-3 py-2 text-xs text-[#F4F6F8] placeholder-[#64748B] outline-none focus:border-white/30"
+              />
+              <button
+                type="submit"
+                disabled={savingShutokoUrl}
+                className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#141821] px-3.5 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.22] disabled:opacity-45"
+              >
+                {savingShutokoUrl ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Save className="h-3.5 w-3.5 text-[#94A3B8]" />
+                )}
+                <span>{savingShutokoUrl ? 'A guardar...' : 'Guardar Link'}</span>
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* Installed Custom Maps Grid */}
+        {installedMaps.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-white/[0.1] bg-[#090B0E] px-4 py-5 text-center text-xs text-[#94A3B8]">
+            Nenhum mapa custom detetado em{' '}
+            <code className="telemetry-num text-[#F4F6F8]">BeamNG/mods</code> ou{' '}
+            <code className="telemetry-num text-[#F4F6F8]">Resources/Client</code>. Clica em{' '}
+            <strong className="text-[#F4F6F8]">Instalar Shutoko C1</strong> ou{' '}
+            <strong className="text-[#F4F6F8]">Importar .zip</strong> acima.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            {installedMaps.map((m) => {
+              const isSelected =
+                config.nohesiSettings.mapId === 'custom' &&
+                config.nohesiSettings.customMapPath.trim().toLowerCase() ===
+                  m.levelPath.toLowerCase();
+              const spawnCount = Array.isArray(m.spawnPoints) ? m.spawnPoints.length : 0;
+
+              return (
+                <div
+                  key={m.levelPath}
+                  className={`flex flex-col justify-between gap-3 rounded-xl border p-4 transition-colors ${
+                    isSelected
+                      ? 'border-white/35 bg-[#141821]'
+                      : 'border-white/[0.08] bg-[#090B0E] hover:border-white/[0.18]'
+                  }`}
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="truncate text-sm font-bold text-[#F4F6F8]">
+                            {m.title}
+                          </span>
+                          {m.isShutoko && (
+                            <span className="rounded border border-[#E11D48]/35 bg-[#E11D48]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#FB7185]">
+                              Shutoko
+                            </span>
+                          )}
+                        </div>
+                        <div className="telemetry-num mt-0.5 truncate text-[11px] text-[#64748B]">
+                          {m.zipName}
+                        </div>
+                      </div>
+
+                      <span className="telemetry-num inline-flex shrink-0 items-center gap-1 rounded-md border border-white/[0.08] bg-[#141821] px-2 py-0.5 text-[10px] font-semibold text-[#CBD5E1]">
+                        <MapPin className="h-3 w-3 text-[#94A3B8]" />
+                        <span>
+                          {spawnCount} {spawnCount === 1 ? 'spawn' : 'spawns'}
+                        </span>
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3 text-[11px]">
+                      <span
+                        className={`inline-flex items-center gap-1.5 font-medium ${
+                          m.inBeamngMods ? 'text-[#10B981]' : 'text-[#F59E0B]'
+                        }`}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            m.inBeamngMods ? 'bg-[#10B981]' : 'bg-[#F59E0B]'
+                          }`}
+                        />
+                        <span>{m.inBeamngMods ? 'Mods OK' : 'Sem Mods'}</span>
+                      </span>
+
+                      <span
+                        className={`inline-flex items-center gap-1.5 font-medium ${
+                          m.inServerClient ? 'text-[#10B981]' : 'text-[#F59E0B]'
+                        }`}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            m.inServerClient ? 'bg-[#10B981]' : 'bg-[#F59E0B]'
+                          }`}
+                        />
+                        <span>{m.inServerClient ? 'Servidor BeamMP OK' : 'Sem Servidor'}</span>
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 border-t border-white/[0.06] pt-3">
+                    <span className="telemetry-num truncate text-[10px] text-[#64748B]">
+                      {m.levelPath}
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={() => void selectMapPreset('custom', m.levelPath)}
+                      className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-bold transition-colors ${
+                        isSelected
+                          ? 'border border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]'
+                          : 'bg-white text-[#090B0E] hover:bg-[#E2E8F0]'
+                      }`}
+                    >
+                      {isSelected ? (
+                        <>
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          <span>Mapa Ativo</span>
+                        </>
+                      ) : (
+                        <span>Usar este Mapa</span>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* ================================================================= */}
+      {/* SECÇÃO 2 — CAR PACKS (JAPAN CAR PACK JDM & MODS)                  */}
+      {/* ================================================================= */}
+      <section className="space-y-4 rounded-xl border border-white/[0.08] bg-[#0F1218] p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Package className="h-4 w-4 text-[#E11D48]" />
+            <h2 className="text-xs font-bold tracking-[0.12em] text-[#F4F6F8] uppercase">
+              Car Packs · Japan JDM &amp; Mods
+            </h2>
+            <span className="telemetry-num rounded bg-[#141821] px-1.5 py-0.5 text-[10px] font-semibold text-[#94A3B8]">
+              {installedCarPacks.length} {installedCarPacks.length === 1 ? 'pack' : 'packs'} ·{' '}
+              {totalCarPackVehicles} carros
+            </span>
+          </div>
+        </div>
+
+        {/* Featured Japan Car Pack Card */}
+        <div className="rounded-xl border border-white/[0.09] bg-[#090B0E] p-5">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="min-w-0 flex-1 space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-base font-bold text-[#F4F6F8]">Japan Car Pack (JDM)</span>
+                <span className="rounded border border-[#E11D48]/35 bg-[#E11D48]/10 px-1.5 py-0.5 text-[10px] font-bold tracking-wider text-[#FB7185] uppercase">
+                  JDM
+                </span>
+                {installedCarPacks.length > 0 ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-[#10B981]/30 bg-[#10B981]/10 px-2.5 py-0.5 text-[10px] font-semibold text-[#10B981]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" />
+                    <span className="telemetry-num">
+                      {hasJapanPack ? 'Japan Pack Instalado' : 'Car Packs Instalados'} ·{' '}
+                      {totalCarPackVehicles} carros
+                    </span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.1] bg-[#141821] px-2.5 py-0.5 text-[10px] font-semibold text-[#94A3B8]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#64748B]" />
+                    <span>Não instalado</span>
+                  </span>
+                )}
+              </div>
+
+              <p className="max-w-2xl text-xs leading-relaxed text-[#94A3B8]">
+                Abre o Modland diretamente dentro do Launcher ou importa qualquer arquivo{' '}
+                <code className="telemetry-num text-[#F4F6F8]">.zip / .rar / .7z</code>. O Launcher
+                extrai e sincroniza automaticamente em{' '}
+                <strong className="text-[#F4F6F8]">BeamNG Mods</strong> e no{' '}
+                <strong className="text-[#F4F6F8]">Servidor BeamMP</strong> para os teus amigos
+                receberem os carros ao entrar na sala.
+              </p>
+
+              <div className="inline-flex items-center gap-1.5 rounded-lg border border-[#10B981]/25 bg-[#10B981]/[0.07] px-2.5 py-1 text-[11px] font-medium text-[#10B981]">
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  Só na Garagem (FPS-Safe) · O tráfego IA continua leve para manter FPS altos
+                </span>
+              </div>
+            </div>
+
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={isCarPackBusy || importingCarPack}
+                onClick={() => void openCarPackHub()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-4 py-2 text-xs font-bold text-[#090B0E] transition-colors hover:bg-[#E2E8F0] disabled:opacity-50"
+              >
+                {isCarPackBusy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : isCarPackBrowsingHub ? (
+                  <Globe className="h-3.5 w-3.5" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {isCarPackBusy
+                    ? carPackInstallState.status === 'downloading'
+                      ? `A transferir (${Math.round(carPackInstallState.percent)}%)...`
+                      : 'A instalar...'
+                    : isCarPackBrowsingHub
+                      ? 'Mostrar Janela'
+                      : hasJapanPack
+                        ? 'Adicionar via Modland'
+                        : 'Instalar Japan Pack'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={importingCarPack || isCarPackBusy}
+                onClick={() => void handleBrowseImportCarPack()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#141821] px-3.5 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.25] hover:bg-[#1A202C] disabled:opacity-50"
+              >
+                {importingCarPack ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <FolderArchive className="h-3.5 w-3.5 text-[#94A3B8]" />
+                )}
+                <span>{importingCarPack ? 'A importar...' : 'Importar .zip / .rar / .7z'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Live Car Pack Install Progress */}
+          {showCarPackProgress && (
+            <div
+              className={`mt-4 rounded-lg border p-3.5 ${
+                carPackInstallState.status === 'error'
+                  ? 'border-[#E11D48]/40 bg-[#E11D48]/10'
+                  : 'border-white/[0.1] bg-[#0F1218]'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex min-w-0 flex-1 items-center gap-2 font-semibold text-[#F4F6F8]">
+                  {carPackInstallState.status === 'error' ? (
+                    <span className="h-2 w-2 shrink-0 rounded-full bg-[#E11D48]" />
+                  ) : isCarPackBrowsingHub ? (
+                    <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-[#10B981]" />
+                  ) : (
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#F4F6F8]" />
+                  )}
+                  <span
+                    className={`truncate ${
+                      carPackInstallState.status === 'error' ? 'text-[#FDA4AF]' : 'text-[#F4F6F8]'
+                    }`}
+                  >
+                    {carPackInstallState.status === 'error'
+                      ? carPackInstallState.error ||
+                        carPackInstallState.message ||
+                        'Erro ao instalar o Car Pack.'
+                      : carPackInstallState.message ||
+                        (isCarPackBrowsingHub
+                          ? 'Modland aberto no Launcher — inicia o download na janela para instalar automaticamente.'
+                          : carPackInstallState.status === 'downloading'
+                            ? 'A transferir Car Pack...'
+                            : 'A instalar Car Pack em Mods + Servidor BeamMP...')}
+                  </span>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2.5">
+                  {(carPackInstallState.status === 'downloading' ||
+                    carPackInstallState.downloadedBytes > 0) && (
+                    <span className="telemetry-num text-xs font-bold text-[#F4F6F8]">
+                      {Math.round(carPackInstallState.percent)}%
+                      {carPackMbProgress ? ` · ${carPackMbProgress}` : ''}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void cancelCarPackInstall()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#E11D48]/45 bg-[#E11D48]/10 px-2.5 py-1 text-[11px] font-semibold text-[#FB7185] transition-colors hover:bg-[#E11D48]/20"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    <span>Cancelar</span>
+                  </button>
+                </div>
+              </div>
+
+              {carPackInstallState.status !== 'error' && (
+                <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[#141821]">
+                  <div
+                    className={`h-full rounded-full transition-all duration-200 ${
+                      carPackInstallState.status === 'downloading' &&
+                      carPackInstallState.totalBytes > 0
+                        ? 'bg-white'
+                        : isCarPackBrowsingHub
+                          ? 'w-1/4 animate-pulse bg-[#10B981]/80'
+                          : 'w-2/5 animate-pulse bg-white'
+                    }`}
+                    style={
+                      carPackInstallState.status === 'downloading' &&
+                      carPackInstallState.totalBytes > 0
+                        ? {
+                            width: `${Math.max(
+                              4,
+                              Math.min(100, carPackInstallState.percent)
+                            )}%`,
+                          }
+                        : undefined
+                    }
+                  />
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Installed Car Packs Visual List */}
+        {installedCarPacks.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-white/[0.1] bg-[#090B0E] px-4 py-5 text-center text-xs text-[#94A3B8]">
+            Nenhum Car Pack instalado ainda. Clica em{' '}
+            <strong className="text-[#F4F6F8]">Instalar Japan Pack</strong> ou importa um{' '}
+            <code className="telemetry-num text-[#F4F6F8]">.zip / .rar / .7z</code> de carros.
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {installedCarPacks.map((pack) => {
+              const isRemovingThis = removingCarPackZip === pack.zipName;
+              const sampleVehicles = (pack.vehicles || []).slice(0, 6);
+              const totalPackCars = Math.max(
+                pack.vehicleCount || 0,
+                pack.vehicles?.length || 0
+              );
+              const extraVehicles = Math.max(0, totalPackCars - sampleVehicles.length);
+
+              return (
+                <div
+                  key={pack.id || pack.zipName}
+                  className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#090B0E] p-4 transition-colors hover:border-white/[0.16]"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="truncate text-sm font-bold text-[#F4F6F8]">
+                        {pack.title}
+                      </span>
+                      {pack.isJapanCarPack && (
+                        <span className="rounded border border-[#E11D48]/35 bg-[#E11D48]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#FB7185]">
+                          Japan Pack
+                        </span>
+                      )}
+                      <span className="telemetry-num rounded border border-white/[0.08] bg-[#141821] px-2 py-0.5 text-[10px] font-semibold text-[#F4F6F8]">
+                        {totalPackCars} {totalPackCars === 1 ? 'carro' : 'carros'}
+                      </span>
+                      <span className="telemetry-num text-[11px] text-[#64748B]">
+                        {formatSizeMb(pack.sizeBytes)}
+                      </span>
+                    </div>
+
+                    <div className="mt-1.5 flex flex-wrap items-center gap-3 text-[11px]">
+                      <span
+                        className={`inline-flex items-center gap-1.5 font-medium ${
+                          pack.inBeamngMods ? 'text-[#10B981]' : 'text-[#F59E0B]'
+                        }`}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            pack.inBeamngMods ? 'bg-[#10B981]' : 'bg-[#F59E0B]'
+                          }`}
+                        />
+                        <span>Mods</span>
+                      </span>
+
+                      <span
+                        className={`inline-flex items-center gap-1.5 font-medium ${
+                          pack.inServerClient ? 'text-[#10B981]' : 'text-[#F59E0B]'
+                        }`}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            pack.inServerClient ? 'bg-[#10B981]' : 'bg-[#F59E0B]'
+                          }`}
+                        />
+                        <span>Servidor BeamMP</span>
+                      </span>
+
+                      <span className="telemetry-num truncate text-[10px] text-[#64748B]">
+                        {pack.zipName}
+                      </span>
+                    </div>
+
+                    {sampleVehicles.length > 0 && (
+                      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                        {sampleVehicles.map((veh) => (
+                          <span
+                            key={`${pack.zipName}-${veh.key}`}
+                            className="rounded-md border border-white/[0.08] bg-[#141821] px-2 py-0.5 text-[10px] font-medium text-[#CBD5E1]"
+                          >
+                            {formatVehicleDisplayName(veh.brand, veh.name, veh.key)}
+                          </span>
+                        ))}
+                        {extraVehicles > 0 && (
+                          <span className="telemetry-num rounded-md border border-white/[0.08] bg-[#141821] px-2 py-0.5 text-[10px] font-semibold text-[#94A3B8]">
+                            +{extraVehicles}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={removingCarPackZip !== null || isCarPackBusy}
+                    onClick={() => void handleRemoveCarPack(pack.zipName)}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[#E11D48]/35 bg-[#E11D48]/10 px-3 py-1.5 text-[11px] font-semibold text-[#FB7185] transition-colors hover:bg-[#E11D48]/20 disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    {isRemovingThis ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5" />
+                    )}
+                    <span>{isRemovingThis ? 'A remover...' : 'Remover'}</span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* ================================================================= */}
+      {/* SECÇÃO 3 — CARRO INICIAL DA SALA                                  */}
+      {/* ================================================================= */}
+      <section className="space-y-4 rounded-xl border border-white/[0.08] bg-[#0F1218] p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Car className="h-4 w-4 text-[#E11D48]" />
+              <h2 className="text-xs font-bold tracking-[0.12em] text-[#F4F6F8] uppercase">
+                Carro Inicial da Sala
+              </h2>
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                  starterEnabled
+                    ? 'border-[#10B981]/30 bg-[#10B981]/10 text-[#10B981]'
+                    : 'border-white/[0.08] bg-[#141821] text-[#64748B]'
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    starterEnabled ? 'bg-[#10B981]' : 'bg-[#64748B]'
+                  }`}
+                />
+                <span>{starterEnabled ? 'Ativo' : 'Carro Livre'}</span>
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-[#94A3B8]">
+              Define o carro em que todos os jogadores arrancam ao entrar na sala (troca livre na
+              Garagem ou com <code className="telemetry-num text-[#F4F6F8]">/car</code>).
+            </p>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={starterEnabled}
+            onClick={() =>
+              void setStarterVehicle(
+                config.nohesiSettings.starterVehicleModel || 'etkc',
+                config.nohesiSettings.starterVehicleConfig,
+                !starterEnabled
+              )
+            }
+            className={`relative h-5 w-10 shrink-0 cursor-pointer rounded-full border transition-colors ${
+              starterEnabled
+                ? 'border-white bg-white'
+                : 'border-white/[0.14] bg-[#141821]'
+            }`}
+          >
+            <span
+              className={`block h-3.5 w-3.5 rounded-full transition-transform ${
+                starterEnabled ? 'translate-x-5 bg-[#090B0E]' : 'translate-x-0.5 bg-[#94A3B8]'
+              }`}
+            />
+          </button>
+        </div>
+
+        <div
+          className={`space-y-4 transition-opacity ${
+            starterEnabled ? 'opacity-100' : 'pointer-events-none opacity-40'
+          }`}
+        >
+          {/* Official Highway Picks */}
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            {STARTER_VEHICLES.map((veh) => {
+              const selected = starterEnabled && activeStarterModel === veh.model;
+              return (
+                <button
+                  key={veh.model}
+                  type="button"
+                  onClick={() => void setStarterVehicle(veh.model, veh.defaultConfig, true)}
+                  className={`flex items-center justify-between gap-2 rounded-xl border p-3.5 text-left transition-colors ${
+                    selected
+                      ? 'border-white/45 bg-[#141821]'
+                      : 'border-white/[0.08] bg-[#090B0E] hover:border-white/[0.18] hover:bg-[#141821]/60'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate text-xs font-bold text-[#F4F6F8]">
+                        {veh.label}
+                      </span>
+                      <span className="telemetry-num rounded border border-white/[0.08] bg-[#141821] px-1.5 py-0.5 text-[9px] font-bold text-[#94A3B8]">
+                        {veh.tag}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 truncate text-[11px] text-[#94A3B8]">
+                      {veh.subtitle}
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-2">
+                    <span className="telemetry-num text-[10px] text-[#64748B]">{veh.model}</span>
+                    {selected && (
+                      <span className="flex h-5 w-5 items-center justify-center rounded-full bg-white text-[#090B0E]">
+                        <Check className="h-3 w-3 stroke-[3]" />
+                      </span>
+                    )}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Installed Car Pack Vehicles */}
+          {carPackStarterVehicles.length > 0 && (
+            <div className="rounded-lg border border-white/[0.08] bg-[#090B0E] p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Package className="h-3.5 w-3.5 text-[#E11D48]" />
+                  <span className="text-[11px] font-bold tracking-wider text-[#F4F6F8] uppercase">
+                    Carros dos Car Packs Instalados
+                  </span>
+                  <span className="telemetry-num rounded bg-[#141821] px-1.5 py-0.5 text-[10px] font-semibold text-[#94A3B8]">
+                    {carPackStarterVehicles.length}
+                  </span>
+                </div>
+                <span className="text-[11px] text-[#64748B]">
+                  1 clique para definir como carro inicial
+                </span>
+              </div>
+
+              <div className="mt-2.5 flex max-h-40 flex-wrap gap-1.5 overflow-y-auto pr-1">
+                {carPackStarterVehicles.map((veh) => {
+                  const selected = starterEnabled && activeStarterModel === veh.key.toLowerCase();
+                  return (
+                    <button
+                      key={veh.key}
+                      type="button"
+                      onClick={() => void setStarterVehicle(veh.key, '', true)}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                        selected
+                          ? 'border-white bg-white text-[#090B0E]'
+                          : 'border-white/[0.08] bg-[#141821] text-[#F4F6F8] hover:border-white/[0.22] hover:bg-[#191E2A]'
+                      }`}
+                    >
+                      {selected && <Check className="h-3 w-3 shrink-0 stroke-[3]" />}
+                      <span>{veh.label}</span>
+                      <span
+                        className={`telemetry-num text-[10px] ${
+                          selected ? 'text-[#090B0E]/70' : 'text-[#64748B]'
+                        }`}
+                      >
+                        {veh.key}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Custom Model ID Form */}
+          <form
+            onSubmit={handleApplyCustomStarter}
+            className="grid grid-cols-1 items-end gap-3 rounded-lg border border-white/[0.08] bg-[#090B0E] p-3.5 md:grid-cols-12"
+          >
+            <div className="md:col-span-5">
+              <label className="mb-1.5 block text-[11px] font-semibold text-[#94A3B8]">
+                ID do Modelo BeamNG (ou Mod Custom)
+              </label>
+              <input
+                type="text"
+                value={customModelInput}
+                onChange={(e) => setCustomModelInput(e.target.value)}
+                placeholder="ex: etkc, scintilla, bx, s15..."
+                className="telemetry-num w-full rounded-lg border border-white/[0.08] bg-[#0F1218] px-3 py-2 text-xs text-[#F4F6F8] placeholder-[#64748B] outline-none focus:border-white/30"
+              />
+            </div>
+
+            <div className="md:col-span-5">
+              <label className="mb-1.5 block text-[11px] font-semibold text-[#94A3B8]">
+                Configuração / Trim (.pc opcional)
+              </label>
+              <input
+                type="text"
+                value={customConfigInput}
+                onChange={(e) => setCustomConfigInput(e.target.value)}
+                placeholder="Deixa vazio para versão padrão"
+                className="telemetry-num w-full rounded-lg border border-white/[0.08] bg-[#0F1218] px-3 py-2 text-xs text-[#F4F6F8] placeholder-[#64748B] outline-none focus:border-white/30"
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <button
+                type="submit"
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#141821] px-3 py-2 text-xs font-semibold text-[#F4F6F8] transition-colors hover:border-white/[0.25] hover:bg-[#1B212D]"
+              >
+                <Check className="h-3.5 w-3.5" />
+                <span>Aplicar</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      </section>
+    </div>
+  );
+};

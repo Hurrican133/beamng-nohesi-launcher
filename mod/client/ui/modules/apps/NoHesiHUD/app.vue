@@ -5,6 +5,10 @@
   >
     <!-- Frameless Floating Motorsport Score Telemetry -->
     <div class="nhp-stage">
+      <!-- Pure GPU Blind-Spot Proximity Radar Bars (opacity + scaleY, zero layout shift) -->
+      <div ref="radarLeftRef" class="nhp-radar-bar nhp-radar-left" aria-hidden="true"></div>
+      <div ref="radarRightRef" class="nhp-radar-bar nhp-radar-right" aria-hidden="true"></div>
+
       <div class="nhp-score-row">
         <div class="nhp-side-stat nhp-side-left">
           <span class="nhp-stat-lbl">MELHOR</span>
@@ -13,7 +17,7 @@
 
         <div class="nhp-hero-center">
           <span ref="scoreNumRef" class="nhp-score-num">0</span>
-          <span ref="multTagRef" class="nhp-mult-tag" :class="multTierClass">{{ formatMult(state.multiplier) }}</span>
+          <span ref="multTagRef" class="nhp-mult-tag" :class="multTierClass">{{ formatMult(state.multiplier, true) }}</span>
         </div>
 
         <div class="nhp-side-stat nhp-side-right">
@@ -31,11 +35,23 @@
         ></div>
       </div>
 
+      <!-- Compact Timed Duel Pill (Only when a duel is active) -->
+      <div v-if="state.duel.active" class="nhp-duel-pill">
+        <span class="nhp-duel-tag">DUELO</span>
+        <span class="nhp-duel-sep">·</span>
+        <span class="nhp-duel-time">{{ formatClock(state.duel.remainingSec) }}</span>
+        <span class="nhp-duel-sep">·</span>
+        <span class="nhp-duel-leader">#1 {{ state.duel.leaderName || "---" }}</span>
+      </div>
+
       <!-- Active Driving State Flags (Only when active!) -->
-      <div v-if="state.isWrongWay || state.isSpeedDemon || !state.active" class="nhp-flags-row">
+      <div v-if="state.isWrongWay || state.isSpeedDemon || !state.active || state.tandem.active" class="nhp-flags-row">
         <span v-if="!state.active" class="nhp-flag flag-muted">PAUSADO</span>
         <span v-if="state.isWrongWay" class="nhp-flag flag-warn">CONTRA-MÃO</span>
         <span v-if="state.isSpeedDemon" class="nhp-flag flag-crimson">SPEED DEMON</span>
+        <span v-if="state.tandem.active" class="nhp-flag flag-tandem">
+          COMBOIO · {{ state.tandem.partnerName }} ({{ state.tandem.distanceM }}m)
+        </span>
       </div>
 
       <!-- Discreet Hover-Only Controls Strip (Pure GPU opacity + translate3d reveal, zero layout shift) -->
@@ -46,6 +62,14 @@
           <template v-if="state.trafficActive"> · {{ state.trafficCount }} TRÁFEGO</template>
         </span>
         <div class="nhp-hover-btns">
+          <button
+            type="button"
+            class="nhp-micro-btn"
+            :class="{ 'is-muted': !ui.sfxEnabled }"
+            @click="toggleSfx"
+          >
+            {{ ui.sfxEnabled ? "Som ON" : "Som OFF" }}
+          </button>
           <button
             type="button"
             class="nhp-micro-btn"
@@ -251,6 +275,108 @@ const multTagRef = ref(null)
 const comboFillRef = ref(null)
 const calloutRef = ref(null)
 const spawnPickerRef = ref(null)
+const radarLeftRef = ref(null)
+const radarRightRef = ref(null)
+
+const SFX_STORAGE_KEY = "nohesi_hud_sfx"
+const SFX_MASTER_GAIN = 0.22
+let audioCtx = null
+
+function loadSfxPref() {
+  try {
+    const saved = window.localStorage?.getItem(SFX_STORAGE_KEY)
+    if (saved === "0" || saved === "false" || saved === "off") return false
+  } catch (_) {}
+  return true
+}
+
+function saveSfxPref(enabled) {
+  try {
+    window.localStorage?.setItem(SFX_STORAGE_KEY, enabled ? "1" : "0")
+  } catch (_) {}
+}
+
+function getAudioCtx() {
+  if (!ui.sfxEnabled) return null
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext
+    if (!Ctx) return null
+    if (!audioCtx) audioCtx = new Ctx()
+    if (audioCtx.state === "suspended") {
+      audioCtx.resume().catch(() => {})
+    }
+    return audioCtx
+  } catch (_) {
+    return null
+  }
+}
+
+function scheduleTone(ctx, wave, freqStart, freqEnd, t0, dur, gainScale, filterFreq = 0) {
+  const osc = ctx.createOscillator()
+  const gain = ctx.createGain()
+  osc.type = wave
+  osc.frequency.setValueAtTime(Math.max(20, freqStart), t0)
+  if (freqEnd !== freqStart) {
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), t0 + dur)
+  }
+  const peak = Math.max(0.0001, SFX_MASTER_GAIN * gainScale)
+  gain.gain.setValueAtTime(0.0001, t0)
+  gain.gain.linearRampToValueAtTime(peak, t0 + Math.min(0.008, dur * 0.22))
+  gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur)
+
+  if (filterFreq > 0 && typeof ctx.createBiquadFilter === "function") {
+    const filter = ctx.createBiquadFilter()
+    filter.type = "lowpass"
+    filter.frequency.setValueAtTime(filterFreq, t0)
+    osc.connect(filter)
+    filter.connect(gain)
+  } else {
+    osc.connect(gain)
+  }
+  gain.connect(ctx.destination)
+  osc.start(t0)
+  osc.stop(t0 + dur + 0.012)
+}
+
+function playSfx(kind) {
+  const ctx = getAudioCtx()
+  if (!ctx) return
+  try {
+    const t0 = ctx.currentTime
+    if (kind === "near_miss") {
+      scheduleTone(ctx, "sine", 880, 1320, t0, 0.07, 0.65)
+      scheduleTone(ctx, "triangle", 1760, 1180, t0, 0.055, 0.22)
+    } else if (kind === "close_call" || kind === "thread_needle") {
+      scheduleTone(ctx, "sine", 988, 988, t0, 0.065, 0.68)
+      scheduleTone(ctx, "sine", 1480, 1480, t0 + 0.038, 0.075, 0.72)
+    } else if (kind === "speed_trap" || kind === "tandem") {
+      scheduleTone(ctx, "triangle", 1046, 1046, t0, 0.048, 0.62)
+      scheduleTone(ctx, "triangle", 1318, 1318, t0 + 0.062, 0.058, 0.68)
+    } else if (kind === "tier_up") {
+      scheduleTone(ctx, "triangle", 587, 587, t0, 0.085, 0.65)
+      scheduleTone(ctx, "triangle", 880, 880, t0 + 0.045, 0.09, 0.7)
+      scheduleTone(ctx, "sine", 1175, 1175, t0 + 0.09, 0.11, 0.75)
+    } else if (kind === "crash") {
+      scheduleTone(ctx, "sine", 135, 42, t0, 0.14, 1.0, 220)
+    }
+  } catch (_) {}
+}
+
+function updateRadarBar(el, dist) {
+  if (!el) return
+  const d = Number(dist)
+  if (!Number.isFinite(d) || d < 0 || d > 12) {
+    el.style.opacity = "0"
+    el.style.transform = "scaleY(0.15)"
+    return
+  }
+  const proximity = clamp(1 - d / 12, 0.2, 1)
+  const isDanger = d <= 4.5
+  const op = isDanger ? clamp(0.78 + proximity * 0.22, 0.78, 1) : clamp(0.42 + proximity * 0.43, 0.42, 0.85)
+  el.style.backgroundColor = isDanger ? "#E11D48" : "#F59E0B"
+  el.style.opacity = op.toFixed(3)
+  el.style.transform = `scaleY(${proximity.toFixed(3)})`
+}
 
 let toastTimer = null
 let initTimer = null
@@ -314,6 +440,17 @@ const state = reactive({
   lastEvent: null,
   leaderboard: [],
   rivalDelta: null,
+  tandem: {
+    active: false,
+    partnerName: "",
+    distanceM: 0,
+  },
+  duel: {
+    active: false,
+    remainingSec: 0,
+    leaderName: "",
+    leaderScore: 0,
+  },
   perf: {
     fps: 0,
     boostTier: 0,
@@ -332,6 +469,7 @@ const ui = reactive({
   selectedSpawnId: "default",
   spawnMenuOpen: false,
   newSpawnName: "",
+  sfxEnabled: loadSfxPref(),
 })
 
 const toast = reactive({
@@ -379,8 +517,8 @@ function cycleHudSpawn(delta) {
 
 const multTierClass = computed(() => {
   const m = Number(state.multiplier) || 1.0
-  if (m >= 8.0) return "tier-max"
-  if (m >= 5.5) return "tier-crimson"
+  if (m >= 10.0) return "tier-max"
+  if (m >= 5.0) return "tier-crimson"
   if (m >= 3.0) return "tier-amber"
   return "tier-base"
 })
@@ -397,10 +535,26 @@ function formatNumber(num) {
   return n.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",")
 }
 
-function formatMult(m) {
+function formatMult(m, showMaxLabel = false) {
   let val = Number(m)
   if (!Number.isFinite(val) || val < 1) val = 1.0
+  if (showMaxLabel && val >= 10.0) return "×10 MAX"
   return "×" + val.toFixed(1)
+}
+
+function formatClock(totalSec) {
+  const s = Math.max(0, Math.floor(Number(totalSec) || 0))
+  const mins = Math.floor(s / 60)
+  const rem = s % 60
+  return `${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")}`
+}
+
+function toggleSfx() {
+  ui.sfxEnabled = !ui.sfxEnabled
+  saveSfxPref(ui.sfxEnabled)
+  if (ui.sfxEnabled) {
+    playSfx("near_miss")
+  }
 }
 
 function serializeLuaStr(str) {
@@ -700,15 +854,29 @@ function onNoHesiUpdate(data) {
     targetBestScore = nextBest
   }
 
-  // Multiplier badge + GPU spring punch whenever multiplier climbs
+  // Multiplier badge + GPU spring punch whenever multiplier climbs + tier_up SFX at x5.0 / x10.0
   const nextMult = Number.isFinite(Number(data.multiplier)) ? Number(data.multiplier) : 1.0
+  let playedTierUp = false
   if (nextMult > lastMultiplier + 0.04) {
     multScale = Math.max(multScale, 1.16)
     multScaleVel = Math.max(multScaleVel, 0.35)
     multSpringActive = true
+    if ((lastMultiplier < 5.0 && nextMult >= 5.0) || (lastMultiplier < 10.0 && nextMult >= 10.0)) {
+      playSfx("tier_up")
+      playedTierUp = true
+    }
   }
   lastMultiplier = nextMult
   state.multiplier = nextMult
+
+  // Blind-Spot Proximity Radar (direct GPU DOM updates, zero Vue reactivity churn)
+  if (!isActive) {
+    updateRadarBar(radarLeftRef.value, -1)
+    updateRadarBar(radarRightRef.value, -1)
+  } else if (data.blindSpot && typeof data.blindSpot === "object") {
+    updateRadarBar(radarLeftRef.value, data.blindSpot.leftDist)
+    updateRadarBar(radarRightRef.value, data.blindSpot.rightDist)
+  }
 
   // Continuous 144fps+ combo decay bar resync (zero visual stutter)
   const incomingDuration = Math.max(0.5, Number(data.comboDuration) || 5.0)
@@ -774,6 +942,23 @@ function onNoHesiUpdate(data) {
     ? data.rivalDelta
     : null
 
+  if (data.tandem && typeof data.tandem === "object") {
+    state.tandem.active = !!data.tandem.active
+    state.tandem.partnerName = String(data.tandem.partnerName || "")
+    state.tandem.distanceM = Math.max(0, Math.round(Number(data.tandem.distanceM) || 0))
+  } else {
+    state.tandem.active = false
+  }
+
+  if (data.duel && typeof data.duel === "object") {
+    state.duel.active = !!data.duel.active
+    state.duel.remainingSec = Math.max(0, Math.floor(Number(data.duel.remainingSec) || 0))
+    state.duel.leaderName = String(data.duel.leaderName || "")
+    state.duel.leaderScore = Math.max(0, Math.floor(Number(data.duel.leaderScore) || 0))
+  } else {
+    state.duel.active = false
+  }
+
   if (data.perf && typeof data.perf === "object") {
     state.perf.fps = Math.floor(Number(data.perf.fps) || 0)
     state.perf.boostTier = Math.floor(Number(data.perf.boostTier) || 0)
@@ -793,6 +978,12 @@ function onNoHesiUpdate(data) {
       lastEventKey = evKey
       state.lastEvent = data.lastEvent
       showToast(data.lastEvent)
+      const evKind = String(data.lastEvent.kind || "")
+      if (evKind === "crash") {
+        playSfx("crash")
+      } else if (!playedTierUp && (evKind === "near_miss" || evKind === "close_call" || evKind === "thread_needle" || evKind === "speed_trap" || evKind === "tandem")) {
+        playSfx(evKind)
+      }
     }
   }
 }
@@ -817,6 +1008,10 @@ onUnmounted(() => {
   setTyping(false)
   if (toastTimer) clearTimeout(toastTimer)
   if (initTimer) clearTimeout(initTimer)
+  if (audioCtx) {
+    try { audioCtx.close() } catch (_) {}
+    audioCtx = null
+  }
 })
 </script>
 
@@ -854,6 +1049,30 @@ onUnmounted(() => {
   );
   pointer-events: auto;
   flex-shrink: 0;
+}
+
+/* Blind-Spot Proximity Radar Bars (100% GPU opacity + scaleY, zero layout shift) */
+.nhp-radar-bar {
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  width: 4px;
+  border-radius: 2px;
+  background-color: #F59E0B;
+  opacity: 0;
+  transform-origin: center center;
+  transform: scaleY(0.15);
+  will-change: opacity, transform;
+  transition: opacity 0.12s ease-out, transform 0.1s ease-out, background-color 0.1s ease;
+  pointer-events: none;
+}
+
+.nhp-radar-left {
+  left: 8px;
+}
+
+.nhp-radar-right {
+  right: 8px;
 }
 
 .nhp-score-row {
@@ -955,14 +1174,15 @@ onUnmounted(() => {
 
 .nhp-mult-tag.tier-crimson {
   background: #E11D48;
-  border: 1px solid #FB7185;
+  border: 1.5px solid #FDA4AF;
   color: #FFFFFF;
 }
 
 .nhp-mult-tag.tier-max {
-  background: #FFFFFF;
-  border: 1px solid #FFFFFF;
-  color: #E11D48;
+  background: #1A1307;
+  border: 1.5px solid #F59E0B;
+  color: #FCD34D;
+  letter-spacing: 0.04em;
 }
 
 /* Razor-Thin Centered 144fps+ GPU-Composited Combo Bar */
@@ -990,15 +1210,60 @@ onUnmounted(() => {
   background: #F59E0B;
 }
 
-.nhp-combo-fill.tier-crimson,
-.nhp-combo-fill.tier-max {
+.nhp-combo-fill.tier-crimson {
   background: #E11D48;
+}
+
+.nhp-combo-fill.tier-max {
+  background: #FCD34D;
+}
+
+/* Compact Timed Duel Pill */
+.nhp-duel-pill {
+  margin-top: 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 2px;
+  background: rgba(15, 18, 24, 0.88);
+  border: 1px solid rgba(225, 29, 72, 0.65);
+  border-left: 3px solid #E11D48;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+  color: #F8FAFC;
+}
+
+.nhp-duel-tag {
+  color: #FDA4AF;
+}
+
+.nhp-duel-sep {
+  color: rgba(148, 163, 184, 0.55);
+}
+
+.nhp-duel-time {
+  font-family: Consolas, 'Courier New', monospace;
+  color: #FCD34D;
+}
+
+.nhp-duel-leader {
+  color: #FFFFFF;
+  max-width: 150px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Active Flags */
 .nhp-flags-row {
   margin-top: 5px;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 6px;
 }
 
@@ -1021,6 +1286,12 @@ onUnmounted(() => {
   color: #FFFFFF;
 }
 
+.nhp-flag.flag-tandem {
+  background: rgba(6, 78, 59, 0.88);
+  border: 1px solid #10B981;
+  color: #A7F3D0;
+}
+
 .nhp-flag.flag-muted {
   background: rgba(15, 18, 24, 0.85);
   border: 1px solid rgba(255, 255, 255, 0.16);
@@ -1032,8 +1303,8 @@ onUnmounted(() => {
   position: absolute;
   top: 100%;
   left: 50%;
-  width: calc(100% - 36px);
-  max-width: 440px;
+  width: calc(100% - 24px);
+  max-width: 500px;
   padding: 4px 10px 5px 10px;
   box-sizing: border-box;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
@@ -1077,6 +1348,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 5px;
+  flex-shrink: 0;
 }
 
 .nhp-micro-btn {
@@ -1089,8 +1361,14 @@ onUnmounted(() => {
   font-size: 9.5px;
   font-weight: 700;
   letter-spacing: 0.04em;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.nhp-micro-btn.is-muted {
+  border-color: rgba(148, 163, 184, 0.22);
+  color: #64748B;
 }
 
 .nhp-micro-btn:hover {
@@ -1180,8 +1458,17 @@ onUnmounted(() => {
   border-left-color: #E11D48;
 }
 
-.nhp-callout.kind-wrong_way {
+.nhp-callout.kind-wrong_way,
+.nhp-callout.kind-thread_needle {
   border-left-color: #F59E0B;
+}
+
+.nhp-callout.kind-speed_trap {
+  border-left-color: #38BDF8;
+}
+
+.nhp-callout.kind-tandem {
+  border-left-color: #10B981;
 }
 
 .nhp-callout-label {
@@ -1196,6 +1483,18 @@ onUnmounted(() => {
 .nhp-callout.kind-close_call .nhp-callout-pts,
 .nhp-callout.kind-speed_demon .nhp-callout-pts {
   color: #FB7185;
+}
+
+.nhp-callout.kind-thread_needle .nhp-callout-pts {
+  color: #FCD34D;
+}
+
+.nhp-callout.kind-speed_trap .nhp-callout-pts {
+  color: #7DD3FC;
+}
+
+.nhp-callout.kind-tandem .nhp-callout-pts {
+  color: #6EE7B7;
 }
 
 .nhp-rival-line {

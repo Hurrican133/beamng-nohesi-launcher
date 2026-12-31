@@ -253,6 +253,18 @@ export interface NetworkStatus {
   firewallRuleAdded: boolean;
 }
 
+export interface NetworkDiagnosticResult {
+  ok: boolean;
+  port: number;
+  checkedAddress: string;
+  methodLabel: string;
+  serverListening: boolean;
+  firewallAllowed: boolean;
+  vpnActive: boolean;
+  summary: string;
+  details: string[];
+}
+
 export interface RecentServer {
   id: string;
   name: string;
@@ -459,6 +471,7 @@ export interface NoHesiAPI {
     copyInvite: (
       preferredMethod?: InviteMethod
     ) => Promise<{ ok: boolean; text: string; address: string }>;
+    diagnose: (preferredMethod?: InviteMethod) => Promise<NetworkDiagnosticResult>;
     onStatusChanged: (cb: (status: NetworkStatus) => void) => () => void;
   };
   updater: {

@@ -5,6 +5,7 @@ import { Sidebar } from './components/Sidebar';
 import { ToastContainer } from './components/ToastContainer';
 import { UpdateBanner } from './components/UpdateBanner';
 import { HomeScreen } from './screens/HomeScreen';
+import { ContentScreen } from './screens/ContentScreen';
 import { HostConsoleScreen } from './screens/HostConsoleScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { SetupScreen } from './screens/SetupScreen';
@@ -25,6 +26,8 @@ export const App: React.FC = () => {
     switch (activeTab) {
       case 'home':
         return <HomeScreen />;
+      case 'content':
+        return <ContentScreen />;
       case 'console':
         return <HostConsoleScreen />;
       case 'settings':

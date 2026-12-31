@@ -20,6 +20,7 @@ import type {
   ModSyncResult,
   ModSyncStatus,
   NearMissEvent,
+  NetworkDiagnosticResult,
   NetworkStatus,
   NoHesiAPI,
   NoHesiPerfAPI,
@@ -172,6 +173,8 @@ const api: NoHesiAPI = {
       preferredMethod?: InviteMethod
     ): Promise<{ ok: boolean; text: string; address: string }> =>
       ipcRenderer.invoke('network:copyInvite', preferredMethod),
+    diagnose: (preferredMethod?: InviteMethod): Promise<NetworkDiagnosticResult> =>
+      ipcRenderer.invoke('network:diagnose', preferredMethod),
     onStatusChanged: (cb: (status: NetworkStatus) => void): (() => void) => {
       const listener = (_event: Electron.IpcRendererEvent, status: NetworkStatus) => cb(status);
       ipcRenderer.on('network:statusChanged', listener);

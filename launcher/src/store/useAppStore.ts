@@ -17,6 +17,7 @@ import type {
   ModSyncResult,
   ModSyncStatus,
   NearMissEvent,
+  NetworkDiagnosticResult,
   NetworkStatus,
   NoHesiSettings,
   PersistedAppConfig,
@@ -38,7 +39,8 @@ import {
   getStarterVehicleLabel,
 } from '../constants/presets';
 
-export type NavTab = 'home' | 'console' | 'settings' | 'setup';
+export type AppTab = 'home' | 'content' | 'console' | 'settings' | 'setup';
+export type NavTab = AppTab;
 
 export interface ToastItem {
   id: string;
@@ -486,6 +488,8 @@ interface AppStoreState {
   beammpDownloadProgress: DownloadProgress | null;
   serverState: ServerState;
   networkStatus: NetworkStatus;
+  networkDiagnostic: NetworkDiagnosticResult | null;
+  diagnosingNetwork: boolean;
   upnpBusy: boolean;
   firewallBusy: boolean;
   updateState: UpdateState;
@@ -557,6 +561,7 @@ interface AppStoreState {
   clearLogs: () => void;
 
   refreshNetworkStatus: () => Promise<NetworkStatus>;
+  diagnoseNetwork: (preferredMethod?: InviteMethod) => Promise<NetworkDiagnosticResult>;
   setupUpnp: (silent?: boolean) => Promise<NetworkStatus>;
   openFirewall: () => Promise<boolean>;
   copyFriendInvite: (preferredMethod?: InviteMethod) => Promise<boolean>;
@@ -591,6 +596,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   beammpDownloadProgress: null,
   serverState: EMPTY_SERVER_STATE,
   networkStatus: EMPTY_NETWORK_STATUS,
+  networkDiagnostic: null,
+  diagnosingNetwork: false,
   upnpBusy: false,
   firewallBusy: false,
   updateState: DEFAULT_UPDATE_STATE,
@@ -2353,6 +2360,78 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       return status;
     } catch {
       return get().networkStatus;
+    }
+  },
+
+  diagnoseNetwork: async (preferredMethod) => {
+    const api = window.nohesi;
+    set({ diagnosingNetwork: true });
+    try {
+      if (!api) {
+        await new Promise((r) => window.setTimeout(r, 250));
+        const { serverState, networkStatus, config } = get();
+        const port = networkStatus.port || config.serverConfig.port;
+        const serverListening = serverState.status === 'running';
+        const firewallAllowed = networkStatus.firewallRuleAdded;
+        const vpnActive = networkStatus.vpnInterfaces.length > 0;
+        const ok = serverListening && firewallAllowed;
+        const result: NetworkDiagnosticResult = {
+          ok,
+          port,
+          checkedAddress: networkStatus.bestAddress,
+          methodLabel: networkStatus.bestMethodLabel,
+          serverListening,
+          firewallAllowed,
+          vpnActive,
+          summary: ok
+            ? `Tudo pronto · Porta ${port} aberta · ${networkStatus.bestMethodLabel}`
+            : !serverListening
+              ? `Servidor parado — inicia o servidor para escutar na porta ${port}`
+              : `Servidor ativo na porta ${port}, mas a Firewall do Windows precisa de ser aberta`,
+          details: [
+            `Endereço ativo: ${networkStatus.bestAddress} (${networkStatus.bestMethodLabel})`,
+            serverListening
+              ? `Servidor BeamMP: a escutar na porta ${port} (TCP OK)`
+              : `Servidor BeamMP: sem resposta na porta ${port}`,
+            firewallAllowed
+              ? 'Firewall do Windows: regra "BeamNG NoHesi Server TCP" ativa'
+              : 'Firewall do Windows: regra não encontrada — clica em Abrir Firewall',
+            vpnActive
+              ? `VPN ativa: ${networkStatus.vpnInterfaces.map((v) => `${v.label} (${v.ip})`).join(', ')}`
+              : 'VPN: nenhuma interface detetada',
+          ],
+        };
+        set({ networkDiagnostic: result });
+        return result;
+      }
+
+      const result = await api.network.diagnose(preferredMethod);
+      set((s) => ({
+        networkDiagnostic: result,
+        networkStatus:
+          result.firewallAllowed && !s.networkStatus.firewallRuleAdded
+            ? { ...s.networkStatus, firewallRuleAdded: true }
+            : s.networkStatus,
+      }));
+      return result;
+    } catch (err) {
+      const { networkStatus, config } = get();
+      const port = networkStatus.port || config.serverConfig.port;
+      const fallback: NetworkDiagnosticResult = {
+        ok: false,
+        port,
+        checkedAddress: networkStatus.bestAddress,
+        methodLabel: networkStatus.bestMethodLabel,
+        serverListening: false,
+        firewallAllowed: networkStatus.firewallRuleAdded,
+        vpnActive: networkStatus.vpnInterfaces.length > 0,
+        summary: `Erro ao diagnosticar rede na porta ${port}`,
+        details: [err instanceof Error ? err.message : String(err)],
+      };
+      set({ networkDiagnostic: fallback });
+      return fallback;
+    } finally {
+      set({ diagnosingNetwork: false });
     }
   },
 

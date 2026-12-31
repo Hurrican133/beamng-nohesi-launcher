@@ -36,6 +36,39 @@ local C = {
   THREAD_NEEDLE_COOLDOWN_SEC = 2.5,
   SPEED_DEMON_KMH = 200.0,
   SPEED_DEMON_TICK_SEC = 3.5,
+
+  SPEED_TRAP_CHECK_INTERVAL = 0.25,
+  SPEED_TRAP_MIN_KMH = 150.0,
+  SPEED_TRAP_COOLDOWN_SEC = 25.0,
+
+  TANDEM_CHECK_INTERVAL = 0.25,
+  TANDEM_MAX_DIST_M = 32.0,
+  TANDEM_MIN_DOT = 0.65,
+  TANDEM_MIN_KMH = 100.0,
+  TANDEM_ACTIVATE_SEC = 2.0,
+  TANDEM_BONUS_INTERVAL_SEC = 4.0,
+  TANDEM_SCORE_MULT = 1.35,
+
+  ONLINE_PLAYERS_REFRESH_INTERVAL = 1.0,
+}
+
+-- Calibrated Speed Traps per map (v4.0)
+local SPEED_TRAPS_BY_MAP = {
+  c1 = {
+    { id = "c1_shibaura", name = "Shibaura Straight", pos = { x = 1102, y = 4709, z = 874 }, radius = 40 },
+    { id = "c1_tatsumi", name = "Tatsumi Straight", pos = { x = 5932, y = 4668, z = 874 }, radius = 40 },
+    { id = "c1_yotsuya", name = "Yotsuyakamicho", pos = { x = 832, y = -4063, z = 850 }, radius = 40 },
+    { id = "c1_haneda", name = "Haneda Wangan", pos = { x = 3820, y = -5113, z = 852 }, radius = 40 },
+    { id = "c1_shin", name = "Shin-yamashita", pos = { x = -8443, y = -16068, z = 867 }, radius = 40 },
+  },
+  west_coast_usa = {
+    { id = "wcusa_highway_n", name = "Belasco Highway North", pos = { x = -490, y = 320, z = 104 }, radius = 45 },
+    { id = "wcusa_highway_s", name = "Belasco Bridge Straight", pos = { x = 220, y = -580, z = 104 }, radius = 45 },
+  },
+  italy = {
+    { id = "italy_autostrada_w", name = "Autostrada West", pos = { x = -720, y = 480, z = 148 }, radius = 45 },
+    { id = "italy_airport_run", name = "Aeroporto Straight", pos = { x = 920, y = -910, z = 142 }, radius = 45 },
+  },
 }
 
 -- 4 Synchronized Gameplay Presets (exact match with Launcher presets.ts)
@@ -176,6 +209,20 @@ local state = {
   spawnSlot = 0,
   spawnZones = {},
   statusMessage = "",
+  blindSpot = { leftDist = -1, rightDist = -1 },
+  tandem = { active = false, partnerName = "", distanceM = 0 },
+  duel = {
+    active = false,
+    remainingSec = 0,
+    durationSec = 120,
+    leaderName = "",
+    leaderScore = 0,
+    startedBy = "",
+    winnerName = "",
+    winnerScore = 0,
+    standings = {},
+  },
+  speedTraps = {},
 }
 
 -- Consolidated runtime state table (keeps LuaJIT upvalue count low across closures)
@@ -238,6 +285,16 @@ local rt = {
   hudHintPending = false,
   hudHintTimer = 0,
   hudHintShown = false,
+
+  curPlayerModel = "",
+  speedTrapCheckAccum = 0,
+  speedTrapCooldowns = {},
+  tandemCheckAccum = 0,
+  tandemTimer = 0,
+  tandemBonusAccum = 0,
+  onlinePlayersAccum = 1.0,
+  onlinePlayersCache = {},
+  lastDuelWinnerKey = "",
 }
 
 -- ============================================================================
@@ -1458,6 +1515,14 @@ local function buildHudPayload()
     end
   end
 
+  local mirrorState = nil
+  if type(extensions) == "table" and type(extensions.nohesi_mirror) == "table" and type(extensions.nohesi_mirror.getState) == "function" then
+    local okM, mVal = pcall(extensions.nohesi_mirror.getState)
+    if okM and type(mVal) == "table" then
+      mirrorState = mVal
+    end
+  end
+
   return {
     active = state.active,
     score = math.floor(state.score),
@@ -1497,6 +1562,19 @@ local function buildHudPayload()
     rivalDelta = state.rivalDelta,
     perf = perfState,
     statusMessage = state.statusMessage,
+    blindSpot = {
+      leftDist = state.blindSpot.leftDist,
+      rightDist = state.blindSpot.rightDist,
+    },
+    tandem = {
+      active = state.tandem.active == true,
+      partnerName = state.tandem.partnerName or "",
+      distanceM = state.tandem.distanceM or 0,
+    },
+    duel = state.duel,
+    speedTraps = state.speedTraps,
+    onlinePlayers = state.isMultiplayer and rt.onlinePlayersCache or {},
+    mirror = mirrorState,
   }
 end
 
@@ -1688,6 +1766,192 @@ local function onServerPong(dataStr)
   rt.lastPongRealTime = rt.realTime
 end
 
+local function normalizeSpeedTrapsList(rawTraps)
+  local list = {}
+  if type(rawTraps) ~= "table" then
+    return list
+  end
+
+  if #rawTraps > 0 then
+    for i = 1, #rawTraps do
+      local t = rawTraps[i]
+      if type(t) == "table" then
+        list[#list + 1] = {
+          trapId = tostring(t.trapId or t.id or ("trap_" .. tostring(i))),
+          trapName = tostring(t.trapName or t.name or t.trapId or "Radar"),
+          holder = tostring(t.holder or ""),
+          speedKmh = math.floor(tonumber(t.speedKmh) or 0),
+          vehicle = tostring(t.vehicle or ""),
+          ts = tonumber(t.ts) or 0,
+        }
+      end
+    end
+  else
+    for trapId, t in pairs(rawTraps) do
+      if type(t) == "table" then
+        list[#list + 1] = {
+          trapId = tostring(t.trapId or trapId),
+          trapName = tostring(t.trapName or t.name or trapId),
+          holder = tostring(t.holder or ""),
+          speedKmh = math.floor(tonumber(t.speedKmh) or 0),
+          vehicle = tostring(t.vehicle or ""),
+          ts = tonumber(t.ts) or 0,
+        }
+      end
+    end
+  end
+
+  table.sort(list, function(a, b)
+    if a.speedKmh ~= b.speedKmh then
+      return a.speedKmh > b.speedKmh
+    end
+    return a.trapName:lower() < b.trapName:lower()
+  end)
+  return list
+end
+
+local function onServerRecordsSync(dataStr)
+  local parsed = safeJsonDecode(dataStr)
+  if type(parsed) ~= "table" then
+    return
+  end
+  if type(parsed.speedTraps) == "table" then
+    state.speedTraps = normalizeSpeedTrapsList(parsed.speedTraps)
+  end
+  if type(parsed.personalBest) == "table" then
+    local pb = tonumber(parsed.personalBest.bestScore)
+    if isFinite(pb) and pb > state.bestScore then
+      state.bestScore = math.floor(pb)
+    end
+  end
+  pushHudUpdate()
+end
+
+local function onServerSpeedTrapRecord(dataStr)
+  local parsed = safeJsonDecode(dataStr)
+  if type(parsed) ~= "table" then
+    return
+  end
+
+  local trapId = tostring(parsed.trapId or "")
+  local trapName = tostring(parsed.trapName or trapId)
+  local holder = tostring(parsed.holder or "")
+  local spd = math.floor(tonumber(parsed.speedKmh) or 0)
+  local vehicle = tostring(parsed.vehicle or "")
+
+  if trapId ~= "" then
+    local updated = false
+    for i = 1, #state.speedTraps do
+      if state.speedTraps[i].trapId == trapId then
+        if parsed.isNewRecord == true or spd >= (tonumber(state.speedTraps[i].speedKmh) or 0) then
+          state.speedTraps[i].trapName = trapName
+          state.speedTraps[i].holder = holder
+          state.speedTraps[i].speedKmh = spd
+          state.speedTraps[i].vehicle = vehicle
+        end
+        updated = true
+        break
+      end
+    end
+    if not updated then
+      state.speedTraps[#state.speedTraps + 1] = {
+        trapId = trapId,
+        trapName = trapName,
+        holder = holder,
+        speedKmh = spd,
+        vehicle = vehicle,
+        ts = rt.realTime,
+      }
+    end
+    table.sort(state.speedTraps, function(a, b)
+      if a.speedKmh ~= b.speedKmh then
+        return a.speedKmh > b.speedKmh
+      end
+      return a.trapName:lower() < b.trapName:lower()
+    end)
+  end
+
+  if parsed.isNewRecord == true then
+    local label = "NOVO RECORDE RADAR! " .. trapName .. " · " .. tostring(spd) .. " km/h"
+    setEvent("speed_trap", label, 0)
+    state.statusMessage = "Recorde Radar: " .. holder .. " (" .. tostring(spd) .. " km/h)"
+    rt.hudDirty = true
+  end
+
+  pushHudUpdate()
+end
+
+local function onServerDuelSync(dataStr)
+  local parsed = safeJsonDecode(dataStr)
+  if type(parsed) ~= "table" then
+    return
+  end
+
+  local isActive = (parsed.active == true)
+  local winnerName = tostring(parsed.winnerName or "")
+  local winnerScore = math.floor(tonumber(parsed.winnerScore) or 0)
+
+  state.duel = {
+    active = isActive,
+    remainingSec = math.max(0, math.floor(tonumber(parsed.remainingSec) or 0)),
+    durationSec = math.max(0, math.floor(tonumber(parsed.durationSec) or 120)),
+    leaderName = tostring(parsed.leaderName or ""),
+    leaderScore = math.floor(tonumber(parsed.leaderScore) or 0),
+    startedBy = tostring(parsed.startedBy or ""),
+    winnerName = winnerName,
+    winnerScore = winnerScore,
+    standings = type(parsed.standings) == "table" and parsed.standings or {},
+  }
+
+  if isActive then
+    rt.lastDuelWinnerKey = ""
+  elseif winnerName ~= "" then
+    local winKey = winnerName .. ":" .. tostring(winnerScore) .. ":" .. tostring(state.duel.durationSec)
+    if rt.lastDuelWinnerKey ~= winKey then
+      rt.lastDuelWinnerKey = winKey
+      setEvent("info", "VENCEDOR: " .. winnerName, 0)
+      state.statusMessage = "Duelo terminado · Vencedor: " .. winnerName
+      rt.hudDirty = true
+    end
+  end
+
+  pushHudUpdate()
+end
+
+local function onServerEnvSync(dataStr)
+  local parsed = safeJsonDecode(dataStr)
+  if type(parsed) ~= "table" then
+    return
+  end
+
+  local applied = false
+  local presetId = type(parsed.presetId) == "string" and parsed.presetId or ""
+  if presetId ~= "" and type(extensions) == "table" and type(extensions.nohesi_os) == "table" and type(extensions.nohesi_os.applyEnvironmentPreset) == "function" then
+    local ok = pcall(extensions.nohesi_os.applyEnvironmentPreset, presetId)
+    if ok then
+      applied = true
+    end
+  end
+
+  if not applied then
+    local env = core_environment or (type(extensions) == "table" and extensions.core_environment or nil)
+    if env and type(env.setTimeOfDay) == "function" then
+      local hour24 = tonumber(parsed.hour24)
+      if isFinite(hour24) then
+        local t = ((hour24 / 24.0) - 0.5) % 1.0
+        pcall(env.setTimeOfDay, { time = t, play = (parsed.play == true) })
+        applied = true
+      end
+    end
+  end
+
+  if applied then
+    local who = type(parsed.setBy) == "string" and parsed.setBy ~= "" and (" (" .. parsed.setBy .. ")") or ""
+    state.statusMessage = "Ambiente da sala sincronizado" .. who
+    pushHudUpdate()
+  end
+end
+
 local function registerBeamMPHandlers()
   state.isMultiplayer = isBeamMP()
   if not hasBeamMPApi() then
@@ -1697,8 +1961,25 @@ local function registerBeamMPHandlers()
   -- Hot-reload safe global trampoline: Ctrl+L swaps handler functions without stacking duplicate AddEventHandler listeners
   local dispatch = _G.__nohesiMpDispatch
   if type(dispatch) ~= "table" then
-    dispatch = { registered = false, handlers = {} }
+    dispatch = { registered = false, registeredEvents = {}, handlers = {} }
     _G.__nohesiMpDispatch = dispatch
+  end
+  if type(dispatch.registeredEvents) ~= "table" then
+    dispatch.registeredEvents = {}
+    if dispatch.registered then
+      local legacyEvents = {
+        "NoHesi_ConfigSync",
+        "NoHesi_Leaderboard",
+        "NoHesi_SpawnAssign",
+        "NoHesi_SpawnsSync",
+        "NoHesi_RequestSaveSpawn",
+        "NoHesi_RespawnCar",
+        "NoHesi_Pong",
+      }
+      for i = 1, #legacyEvents do
+        dispatch.registeredEvents[legacyEvents[i]] = true
+      end
+    end
   end
 
   dispatch.handlers = {
@@ -1709,21 +1990,31 @@ local function registerBeamMPHandlers()
     NoHesi_RequestSaveSpawn = onServerRequestSaveSpawn,
     NoHesi_RespawnCar = onServerRespawnCar,
     NoHesi_Pong = onServerPong,
+    NoHesi_RecordsSync = onServerRecordsSync,
+    NoHesi_SpeedTrapRecord = onServerSpeedTrapRecord,
+    NoHesi_DuelSync = onServerDuelSync,
+    NoHesi_EnvSync = onServerEnvSync,
   }
 
-  if not dispatch.registered then
-    dispatch.registered = true
-    local eventNames = {
-      "NoHesi_ConfigSync",
-      "NoHesi_Leaderboard",
-      "NoHesi_SpawnAssign",
-      "NoHesi_SpawnsSync",
-      "NoHesi_RequestSaveSpawn",
-      "NoHesi_RespawnCar",
-      "NoHesi_Pong",
-    }
-    for i = 1, #eventNames do
-      local evName = eventNames[i]
+  local eventNames = {
+    "NoHesi_ConfigSync",
+    "NoHesi_Leaderboard",
+    "NoHesi_SpawnAssign",
+    "NoHesi_SpawnsSync",
+    "NoHesi_RequestSaveSpawn",
+    "NoHesi_RespawnCar",
+    "NoHesi_Pong",
+    "NoHesi_RecordsSync",
+    "NoHesi_SpeedTrapRecord",
+    "NoHesi_DuelSync",
+    "NoHesi_EnvSync",
+  }
+  local addedCount = 0
+  for i = 1, #eventNames do
+    local evName = eventNames[i]
+    if not dispatch.registeredEvents[evName] then
+      dispatch.registeredEvents[evName] = true
+      addedCount = addedCount + 1
       pcall(AddEventHandler, evName, function(...)
         local d = _G.__nohesiMpDispatch
         local fn = d and d.handlers and d.handlers[evName]
@@ -1732,9 +2023,12 @@ local function registerBeamMPHandlers()
         end
       end)
     end
-    logInfo("Registered BeamMP v3 trampoline client event handlers.")
+  end
+  dispatch.registered = true
+  if addedCount > 0 then
+    logInfo("Registered BeamMP v4 trampoline client event handlers (+" .. tostring(addedCount) .. ").")
   else
-    logInfo("Updated BeamMP v3 trampoline client event handlers after hot-reload.")
+    logInfo("Updated BeamMP v4 trampoline client event handlers after hot-reload.")
   end
 
   rt.mpHandlersRegistered = true
@@ -1921,13 +2215,20 @@ local function checkThreadTheNeedle(vehId, side, speedKmh)
   return false
 end
 
-local function checkNearMisses(playerId, playerObj, speedKmh, dirX, dirY, dirZ)
-  if speedKmh < cfg.minScoreSpeedKmh or not dirX then
+local function checkNearMisses(playerId, playerObj, speedKmh, dirX, dirY, dirZ, canScoreNearMiss)
+  local leftDist = -1
+  local rightDist = -1
+
+  if not dirX then
+    state.blindSpot.leftDist = -1
+    state.blindSpot.rightDist = -1
     return
   end
 
   local candidates, isActiveTraffic = getCandidateTrafficVehicles(playerId)
   if #candidates == 0 then
+    state.blindSpot.leftDist = -1
+    state.blindSpot.rightDist = -1
     return
   end
 
@@ -1953,98 +2254,119 @@ local function checkNearMisses(playerId, playerObj, speedKmh, dirX, dirY, dirZ)
     nearThresh = closeThresh
   end
   local nearThreshSq = nearThresh * nearThresh
+  local doNearMiss = (canScoreNearMiss == true and speedKmh >= cfg.minScoreSpeedKmh)
 
   for i = 1, #candidates do
     local vehId = candidates[i]
     if vehId ~= playerId then
-      local lastHit = rt.vehicleCooldowns[vehId]
-      if not lastHit or (rt.simTime - lastHit) >= C.VEHICLE_COOLDOWN_SEC then
-        local other = map.objects[vehId]
-        if other and other.pos and other.vel then
-          local ovx = tonumber(other.vel.x) or 0
-          local ovy = tonumber(other.vel.y) or 0
-          local ovz = tonumber(other.vel.z) or 0
-          local otherSpeedMs = math.sqrt(ovx * ovx + ovy * ovy + ovz * ovz)
+      local other = map.objects[vehId]
+      if other and other.pos and other.vel then
+        local dx = other.pos.x - pPos.x
+        local dy = other.pos.y - pPos.y
+        local dz = other.pos.z - pPos.z
 
-          -- Require target speed > 3.0 m/s (or active AI traffic) so parked cars never award near-misses
-          if isActiveTraffic or otherSpeedMs > 3.0 then
-            local dx = other.pos.x - pPos.x
-            local dy = other.pos.y - pPos.y
-            local dz = other.pos.z - pPos.z
+        if math.abs(dz) < 3.5 then
+          local along = dx * dirX + dy * dirY + dz * dirZ
+          local sideVal = dx * rX + dy * rY + dz * rZ
 
-            if math.abs(dz) < 3.5 then
-              local distSq = dx * dx + dy * dy + dz * dz
-              if distSq <= nearThreshSq and distSq > 0.25 then
-                local along = dx * dirX + dy * dirY + dz * dirZ
-                local lateralSq = distSq - (along * along)
-                local lateralDist = lateralSq > 0 and math.sqrt(lateralSq) or 0
+          -- Blind-spot lateral proximity (longitudinal -6m..+5m, lateral 0..12m, zero allocations)
+          if along >= -6.0 and along <= 5.0 then
+            local latAbs = math.abs(sideVal)
+            if latAbs <= 12.0 then
+              if sideVal < 0 then
+                if leftDist < 0 or latAbs < leftDist then
+                  leftDist = latAbs
+                end
+              elseif sideVal > 0 then
+                if rightDist < 0 or latAbs < rightDist then
+                  rightDist = latAbs
+                end
+              end
+            end
+          end
 
-                if math.abs(along) <= 3.5 and lateralDist >= 1.2 then
-                  local tDirX, tDirY, tDirZ = extractNormalizedDir(other)
-                  local headingDot = 1.0
-                  if tDirX then
-                    headingDot = dirX * tDirX + dirY * tDirY + dirZ * tDirZ
+          if doNearMiss then
+            local lastHit = rt.vehicleCooldowns[vehId]
+            if not lastHit or (rt.simTime - lastHit) >= C.VEHICLE_COOLDOWN_SEC then
+              local ovx = tonumber(other.vel.x) or 0
+              local ovy = tonumber(other.vel.y) or 0
+              local ovz = tonumber(other.vel.z) or 0
+              local otherSpeedMs = math.sqrt(ovx * ovx + ovy * ovy + ovz * ovz)
+
+              -- Require target speed > 3.0 m/s (or active AI traffic) so parked cars never award near-misses
+              if isActiveTraffic or otherSpeedMs > 3.0 then
+                local distSq = dx * dx + dy * dy + dz * dz
+                if distSq <= nearThreshSq and distSq > 0.25 then
+                  local lateralSq = distSq - (along * along)
+                  local lateralDist = lateralSq > 0 and math.sqrt(lateralSq) or 0
+
+                  if math.abs(along) <= 3.5 and lateralDist >= 1.2 then
+                    local tDirX, tDirY, tDirZ = extractNormalizedDir(other)
+                    local headingDot = 1.0
+                    if tDirX then
+                      headingDot = dirX * tDirX + dirY * tDirY + dirZ * tDirZ
+                    end
+
+                    local isWrongWayPass = (headingDot < -0.5)
+                    -- Use lateralDist so 3D longitudinal approach does not steal CLOSE CALL into NEAR MISS
+                    local isClose = (lateralDist <= closeThresh)
+
+                    local kind, label, basePts, multInc
+                    if isWrongWayPass and isClose then
+                      kind = "wrong_way"
+                      label = "WRONG-WAY CLOSE CALL!"
+                      basePts = 1750
+                      multInc = 1.5
+                      state.isWrongWay = true
+                      rt.wrongWayTimer = C.WRONG_WAY_DECAY_SEC
+                    elseif isWrongWayPass then
+                      kind = "wrong_way"
+                      label = "WRONG WAY!"
+                      basePts = 750
+                      multInc = 0.5
+                      state.isWrongWay = true
+                      rt.wrongWayTimer = C.WRONG_WAY_DECAY_SEC
+                    elseif isClose then
+                      kind = "close_call"
+                      label = "CLOSE CALL!"
+                      basePts = 1000
+                      multInc = 1.0
+                    else
+                      kind = "near_miss"
+                      label = "NEAR MISS!"
+                      basePts = 500
+                      multInc = 0.5
+                    end
+
+                    local pts = math.floor(basePts * state.multiplier)
+                    state.score = state.score + pts
+                    state.multiplier = round2(math.min(C.MAX_MULTIPLIER, state.multiplier + multInc))
+                    state.comboTimer = cfg.multiplierDecaySec
+                    state.nearMisses = state.nearMisses + 1
+                    if isClose then
+                      state.closeCalls = state.closeCalls + 1
+                    end
+                    state.bestScore = math.max(state.bestScore, math.floor(state.score))
+
+                    rt.vehicleCooldowns[vehId] = rt.simTime
+                    setEvent(kind, label, pts)
+
+                    if not rt.hudConnected then
+                      showUiMessage(
+                        label .. " +" .. tostring(pts) .. " pts (x" .. string.format("%.1f", state.multiplier) .. ") | Score: " .. tostring(math.floor(state.score)),
+                        2.5,
+                        "nohesi_score",
+                        "info"
+                      )
+                    end
+
+                    sendNearMissEvent(kind, pts, state.multiplier, speedKmh)
+                    sendScoreUpdate(true)
+                    rt.hudDirty = true
+
+                    local side = sideVal >= 0 and 1 or -1
+                    checkThreadTheNeedle(vehId, side, speedKmh)
                   end
-
-                  local isWrongWayPass = (headingDot < -0.5)
-                  -- Use lateralDist so 3D longitudinal approach does not steal CLOSE CALL into NEAR MISS
-                  local isClose = (lateralDist <= closeThresh)
-
-                  local kind, label, basePts, multInc
-                  if isWrongWayPass and isClose then
-                    kind = "wrong_way"
-                    label = "WRONG-WAY CLOSE CALL!"
-                    basePts = 1750
-                    multInc = 1.5
-                    state.isWrongWay = true
-                    rt.wrongWayTimer = C.WRONG_WAY_DECAY_SEC
-                  elseif isWrongWayPass then
-                    kind = "wrong_way"
-                    label = "WRONG WAY!"
-                    basePts = 750
-                    multInc = 0.5
-                    state.isWrongWay = true
-                    rt.wrongWayTimer = C.WRONG_WAY_DECAY_SEC
-                  elseif isClose then
-                    kind = "close_call"
-                    label = "CLOSE CALL!"
-                    basePts = 1000
-                    multInc = 1.0
-                  else
-                    kind = "near_miss"
-                    label = "NEAR MISS!"
-                    basePts = 500
-                    multInc = 0.5
-                  end
-
-                  local pts = math.floor(basePts * state.multiplier)
-                  state.score = state.score + pts
-                  state.multiplier = round2(math.min(C.MAX_MULTIPLIER, state.multiplier + multInc))
-                  state.comboTimer = cfg.multiplierDecaySec
-                  state.nearMisses = state.nearMisses + 1
-                  if isClose then
-                    state.closeCalls = state.closeCalls + 1
-                  end
-                  state.bestScore = math.max(state.bestScore, math.floor(state.score))
-
-                  rt.vehicleCooldowns[vehId] = rt.simTime
-                  setEvent(kind, label, pts)
-
-                  if not rt.hudConnected then
-                    showUiMessage(
-                      label .. " +" .. tostring(pts) .. " pts (x" .. string.format("%.1f", state.multiplier) .. ") | Score: " .. tostring(math.floor(state.score)),
-                      2.5,
-                      "nohesi_score",
-                      "info"
-                    )
-                  end
-
-                  sendNearMissEvent(kind, pts, state.multiplier, speedKmh)
-                  sendScoreUpdate(true)
-                  rt.hudDirty = true
-
-                  local side = (dx * rX + dy * rY + dz * rZ) >= 0 and 1 or -1
-                  checkThreadTheNeedle(vehId, side, speedKmh)
                 end
               end
             end
@@ -2052,6 +2374,163 @@ local function checkNearMisses(playerId, playerObj, speedKmh, dirX, dirY, dirZ)
         end
       end
     end
+  end
+
+  state.blindSpot.leftDist = leftDist >= 0 and round1(leftDist) or -1
+  state.blindSpot.rightDist = rightDist >= 0 and round1(rightDist) or -1
+end
+
+-- ============================================================================
+-- v4.0 Speed Traps & Multiplayer Tandem / Convoy Bonus
+-- ============================================================================
+
+local function resolveRemoteVehicleOwnerName(vehId)
+  if type(MPVehicleGE) == "table" then
+    if type(MPVehicleGE.getVehicleByGameID) == "function" then
+      local ok, vData = pcall(MPVehicleGE.getVehicleByGameID, vehId)
+      if ok and type(vData) == "table" and type(vData.ownerName) == "string" and vData.ownerName ~= "" then
+        return vData.ownerName
+      end
+    end
+    if type(MPVehicleGE.getVehicles) == "function" then
+      local ok, mpVehs = pcall(MPVehicleGE.getVehicles)
+      if ok and type(mpVehs) == "table" then
+        for _, vData in pairs(mpVehs) do
+          if type(vData) == "table" and tonumber(vData.gameVehicleID) == vehId and type(vData.ownerName) == "string" and vData.ownerName ~= "" then
+            return vData.ownerName
+          end
+        end
+      end
+    end
+  end
+  return "Amigo"
+end
+
+local function checkSpeedTraps(playerPos, speedKmh)
+  if speedKmh < C.SPEED_TRAP_MIN_KMH or not playerPos then
+    return
+  end
+  local lvl = getCurrentLevelName()
+  local traps = SPEED_TRAPS_BY_MAP[lvl]
+  if type(traps) ~= "table" or #traps == 0 then
+    return
+  end
+
+  local px = tonumber(playerPos.x) or 0
+  local py = tonumber(playerPos.y) or 0
+
+  for i = 1, #traps do
+    local trap = traps[i]
+    local lastTs = rt.speedTrapCooldowns[trap.id]
+    if not lastTs or (rt.simTime - lastTs) >= C.SPEED_TRAP_COOLDOWN_SEC then
+      local dx = px - trap.pos.x
+      local dy = py - trap.pos.y
+      local r = trap.radius or 40
+      if (dx * dx + dy * dy) <= (r * r) then
+        rt.speedTrapCooldowns[trap.id] = rt.simTime
+        local spdInt = math.floor(speedKmh)
+        local pts = math.floor(speedKmh * 2)
+        if state.active then
+          state.score = state.score + pts
+          state.bestScore = math.max(state.bestScore, math.floor(state.score))
+        end
+        setEvent("speed_trap", trap.name .. " · " .. tostring(spdInt) .. " km/h", pts)
+        rt.hudDirty = true
+
+        if isBeamMP() then
+          local curModel = (type(rt.curPlayerModel) == "string" and rt.curPlayerModel ~= "") and rt.curPlayerModel or (cfg.starterVehicleModel or "")
+          pcall(TriggerServerEvent, "NoHesi_SpeedTrapPass", safeJsonEncode({
+            trapId = trap.id,
+            trapName = trap.name,
+            speedKmh = spdInt,
+            vehicle = curModel,
+          }))
+        end
+        break
+      end
+    end
+  end
+end
+
+local function resetTandemState()
+  rt.tandemTimer = 0
+  rt.tandemBonusAccum = 0
+  state.tandem.active = false
+  state.tandem.partnerName = ""
+  state.tandem.distanceM = 0
+end
+
+local function updateTandemConvoy(dtCheck, playerId, playerObj, speedKmh, dirX, dirY, dirZ)
+  if not state.isMultiplayer or speedKmh < C.TANDEM_MIN_KMH or not dirX or not playerObj or not playerObj.pos then
+    resetTandemState()
+    return
+  end
+  if type(MPVehicleGE) ~= "table" or type(MPVehicleGE.isOwn) ~= "function" then
+    resetTandemState()
+    return
+  end
+
+  local trafficSet = {}
+  if gameplay_traffic and type(gameplay_traffic.getTrafficList) == "function" then
+    local okT, tList = pcall(gameplay_traffic.getTrafficList)
+    if okT and type(tList) == "table" then
+      for i = 1, #tList do
+        trafficSet[tList[i]] = true
+      end
+    end
+  end
+
+  local pPos = playerObj.pos
+  local maxDistSq = C.TANDEM_MAX_DIST_M * C.TANDEM_MAX_DIST_M
+  local bestVehId = nil
+  local bestDistSq = maxDistSq + 1
+
+  for vehId, other in pairs(map.objects) do
+    if vehId ~= playerId and not trafficSet[vehId] and other and other.pos and other.vel then
+      local okOwn, own = pcall(MPVehicleGE.isOwn, vehId)
+      if okOwn and own == false then
+        local dx = other.pos.x - pPos.x
+        local dy = other.pos.y - pPos.y
+        local dz = other.pos.z - pPos.z
+        local distSq = dx * dx + dy * dy + dz * dz
+        if distSq <= maxDistSq and distSq < bestDistSq then
+          local tDirX, tDirY, tDirZ = extractNormalizedDir(other)
+          if tDirX then
+            local dot = dirX * tDirX + dirY * tDirY + dirZ * tDirZ
+            if dot > C.TANDEM_MIN_DOT then
+              bestVehId = vehId
+              bestDistSq = distSq
+            end
+          end
+        end
+      end
+    end
+  end
+
+  if bestVehId ~= nil then
+    rt.tandemTimer = rt.tandemTimer + dtCheck
+    if rt.tandemTimer >= C.TANDEM_ACTIVATE_SEC then
+      state.tandem.active = true
+      state.tandem.partnerName = resolveRemoteVehicleOwnerName(bestVehId)
+      state.tandem.distanceM = math.floor(math.sqrt(bestDistSq) + 0.5)
+
+      rt.tandemBonusAccum = rt.tandemBonusAccum + dtCheck
+      if rt.tandemBonusAccum >= C.TANDEM_BONUS_INTERVAL_SEC then
+        rt.tandemBonusAccum = rt.tandemBonusAccum - C.TANDEM_BONUS_INTERVAL_SEC
+        if state.active then
+          local pts = math.floor(300 * state.multiplier)
+          state.score = state.score + pts
+          state.bestScore = math.max(state.bestScore, math.floor(state.score))
+          setEvent("tandem", "TANDEM BONUS!", pts)
+          rt.hudDirty = true
+          sendScoreUpdate(true)
+        end
+      end
+    else
+      state.tandem.active = false
+    end
+  else
+    resetTandemState()
   end
 end
 
@@ -2446,6 +2925,257 @@ function M.respawnStarterCar()
   return ok
 end
 
+-- ============================================================================
+-- v4.0 Online Players, Direct TP to Friend, Timed Duels & Room Environment Sync
+-- ============================================================================
+
+function M.getOnlinePlayers()
+  local out = {}
+  if not state.isMultiplayer then
+    rt.onlinePlayersCache = out
+    return out
+  end
+
+  local lbByName = {}
+  if type(state.leaderboard) == "table" then
+    for i = 1, #state.leaderboard do
+      local e = state.leaderboard[i]
+      if type(e) == "table" and type(e.name) == "string" and e.name ~= "" then
+        lbByName[e.name] = e
+      end
+    end
+  end
+
+  local localPid = (be and type(be.getPlayerVehicleID) == "function") and be:getPlayerVehicleID(0) or -1
+  local localName = rt.localPlayerName
+  if localName == "" and type(MPConfig) == "table" and type(MPConfig.getNickname) == "function" then
+    local okN, nick = pcall(MPConfig.getNickname)
+    if okN and type(nick) == "string" then
+      localName = nick
+    end
+  end
+
+  local seenVehIds = {}
+  if type(MPVehicleGE) == "table" and type(MPVehicleGE.getVehicles) == "function" then
+    local ok, mpVehs = pcall(MPVehicleGE.getVehicles)
+    if ok and type(mpVehs) == "table" then
+      for _, vData in pairs(mpVehs) do
+        if type(vData) == "table" then
+          local gId = tonumber(vData.gameVehicleID)
+          if gId and gId >= 0 and not seenVehIds[gId] then
+            local vehObj = (be and type(be.getObjectByID) == "function") and select(2, pcall(be.getObjectByID, be, gId)) or nil
+            if vehObj then
+              seenVehIds[gId] = true
+              local isLocal = (gId == localPid)
+              if not isLocal and type(MPVehicleGE.isOwn) == "function" then
+                local okOwn, own = pcall(MPVehicleGE.isOwn, gId)
+                if okOwn and own == true then
+                  isLocal = true
+                end
+              end
+
+              local model = type(vData.jbeam) == "string" and vData.jbeam or ""
+              if model == "" and type(vehObj.getJBeamFilename) == "function" then
+                local okM, jb = pcall(vehObj.getJBeamFilename, vehObj)
+                if okM and type(jb) == "string" then
+                  model = jb
+                end
+              end
+
+              local spdKmh = 0
+              if type(map) == "table" and type(map.objects) == "table" and map.objects[gId] and map.objects[gId].vel then
+                local vel = map.objects[gId].vel
+                local vx, vy, vz = tonumber(vel.x) or 0, tonumber(vel.y) or 0, tonumber(vel.z) or 0
+                spdKmh = math.sqrt(vx * vx + vy * vy + vz * vz) * 3.6
+              elseif type(vehObj.getVelocity) == "function" then
+                local okV, vel = pcall(vehObj.getVelocity, vehObj)
+                if okV and vel then
+                  local vx, vy, vz = tonumber(vel.x) or 0, tonumber(vel.y) or 0, tonumber(vel.z) or 0
+                  spdKmh = math.sqrt(vx * vx + vy * vy + vz * vz) * 3.6
+                end
+              end
+
+              local pName = (type(vData.ownerName) == "string" and vData.ownerName ~= "")
+                and vData.ownerName
+                or (isLocal and localName ~= "" and localName or ("Jogador #" .. tostring(gId)))
+              local lb = lbByName[pName]
+              local pScore = isLocal and math.floor(state.score) or (lb and math.floor(tonumber(lb.score) or 0) or 0)
+              local pBest = isLocal and math.floor(state.bestScore) or (lb and math.floor(tonumber(lb.bestScore) or 0) or 0)
+
+              out[#out + 1] = {
+                name = pName,
+                vehId = gId,
+                vehicleModel = model,
+                speedKmh = math.floor(spdKmh + 0.5),
+                score = pScore,
+                bestScore = pBest,
+                isLocal = isLocal,
+              }
+            end
+          end
+        end
+      end
+    end
+  end
+
+  table.sort(out, function(a, b)
+    if a.isLocal ~= b.isLocal then
+      return not a.isLocal
+    end
+    if a.score ~= b.score then
+      return a.score > b.score
+    end
+    return a.name:lower() < b.name:lower()
+  end)
+
+  rt.onlinePlayersCache = out
+  return out
+end
+
+function M.teleportToPlayer(targetVehId)
+  local tid = tonumber(targetVehId)
+  if not tid or not be or type(be.getObjectByID) ~= "function" then
+    return false
+  end
+  if type(vec3) ~= "function" or type(quat) ~= "function" then
+    return false
+  end
+
+  local okT, targetVeh = pcall(be.getObjectByID, be, tid)
+  if not okT or not targetVeh then
+    state.statusMessage = "Jogador alvo indisponível"
+    pushHudUpdate()
+    return false
+  end
+
+  local okPos, rawPos = pcall(function() return targetVeh:getPosition() end)
+  if not okPos or not rawPos then
+    return false
+  end
+  local okDir, rawDir = pcall(function() return targetVeh:getDirectionVector() end)
+  local okUp, rawUp = pcall(function() return targetVeh:getDirectionVectorUp() end)
+  local okRot, rawRot = pcall(function() return targetVeh:getRotation() end)
+
+  local fwd = vec3(0, 1, 0)
+  if okDir and rawDir then
+    local f = vec3(rawDir)
+    if f:length() > 0.001 then
+      fwd = f:normalized()
+    end
+  end
+
+  local up = vec3(0, 0, 1)
+  if okUp and rawUp then
+    local u = vec3(rawUp)
+    if u:length() > 0.001 then
+      up = u:normalized()
+    end
+  end
+
+  local targetPos = vec3(rawPos) - (fwd * 15.0) + (up * 0.4)
+  local targetRot = (okRot and rawRot) and quat(rawRot) or quat(0, 0, 0, 1)
+
+  local playerVeh = (type(be.getPlayerVehicle) == "function") and be:getPlayerVehicle(0) or nil
+  if playerVeh and isOwnPlayerVehicle(playerVeh) and not isUnicycleVehicle(playerVeh) then
+    local spMod = spawn or (type(extensions) == "table" and extensions.spawn)
+    if not spMod or type(spMod.safeTeleport) ~= "function" then
+      logWarn("spawn.safeTeleport not available for teleportToPlayer.")
+      return false
+    end
+    local okTp, errTp = pcall(spMod.safeTeleport, playerVeh, targetPos, targetRot, false, nil, true, true)
+    if not okTp then
+      logWarn("teleportToPlayer safeTeleport failed: " .. tostring(errTp))
+      return false
+    end
+    rt.lastCrashTime = rt.simTime
+    local pid = be:getPlayerVehicleID(0)
+    if pid and map and map.objects and map.objects[pid] then
+      rt.prevDamage = tonumber(map.objects[pid].damage) or 0
+    else
+      rt.prevDamage = 0
+    end
+  else
+    local cv = core_vehicles or (type(extensions) == "table" and extensions.core_vehicles or nil)
+    if not cv or type(cv.spawnNewVehicle) ~= "function" then
+      return false
+    end
+    local model = type(cfg.starterVehicleModel) == "string" and cfg.starterVehicleModel:gsub("^%s+", ""):gsub("%s+$", "") or ""
+    if model == "" then
+      model = "etkc"
+    end
+    local opts = {
+      config = (type(cfg.starterVehicleConfig) == "string" and cfg.starterVehicleConfig ~= "") and cfg.starterVehicleConfig or nil,
+      pos = targetPos,
+      rot = targetRot,
+      autoEnterVehicle = true,
+    }
+    local okSp, resSp = pcall(cv.spawnNewVehicle, model, opts)
+    if not (okSp and resSp) and resSp == nil and model ~= "etkc" then
+      opts.config = nil
+      okSp, resSp = pcall(cv.spawnNewVehicle, "etkc", opts)
+    end
+    if not (okSp and resSp) then
+      logWarn("teleportToPlayer spawnNewVehicle failed: " .. tostring(resSp))
+      return false
+    end
+    rt.starterAppliedForLevel = true
+    rt.starterPending = false
+    rt.pendingSpawnTeleport = nil
+    rt.lastCrashTime = rt.simTime
+    rt.prevDamage = 0
+  end
+
+  local partnerName = resolveRemoteVehicleOwnerName(tid)
+  state.statusMessage = "Teleportado para " .. partnerName
+  setEvent("info", "TP: " .. partnerName, 0)
+  pushHudUpdate()
+  return true
+end
+
+function M.startDuel(minutes)
+  if not isBeamMP() then
+    state.statusMessage = "Duelos disponíveis apenas em Multiplayer"
+    pushHudUpdate()
+    return false
+  end
+  local mins = tonumber(minutes) or 2
+  local durationSec = math.floor(clamp(mins, 1, 15) * 60 + 0.5)
+  pcall(TriggerServerEvent, "NoHesi_StartDuel", safeJsonEncode({
+    action = "start",
+    durationSec = durationSec,
+  }))
+  return true
+end
+
+function M.stopDuel()
+  if not isBeamMP() then
+    return false
+  end
+  pcall(TriggerServerEvent, "NoHesi_StartDuel", safeJsonEncode({
+    action = "stop",
+  }))
+  return true
+end
+
+function M.syncRoomEnvironment(payload)
+  if not isBeamMP() or type(payload) ~= "table" then
+    return false
+  end
+  local out = {}
+  if type(payload.presetId) == "string" and payload.presetId ~= "" then
+    out.presetId = payload.presetId
+  end
+  local h = tonumber(payload.hour24)
+  if isFinite(h) then
+    out.hour24 = clamp(h, 0, 24)
+  end
+  if type(payload.play) == "boolean" then
+    out.play = payload.play
+  end
+  pcall(TriggerServerEvent, "NoHesi_SetRoomEnv", safeJsonEncode(out))
+  return true
+end
+
 function M.setPerfProfile(profileId)
   local perf = getPerfExt()
   if not perf or type(perf.setPerfProfile) ~= "function" then
@@ -2638,9 +3368,27 @@ local function resetSessionState(clearPendingStarter)
   state.spawnSlot = 0
   state.lastEvent = nil
   state.statusMessage = ""
+  state.blindSpot.leftDist = -1
+  state.blindSpot.rightDist = -1
+  state.tandem.active = false
+  state.tandem.partnerName = ""
+  state.tandem.distanceM = 0
+  state.duel = {
+    active = false,
+    remainingSec = 0,
+    durationSec = 120,
+    leaderName = "",
+    leaderScore = 0,
+    startedBy = "",
+    winnerName = "",
+    winnerScore = 0,
+    standings = {},
+  }
+  state.speedTraps = {}
 
   rt.lastPlayerId = -1
   rt.isWalkingMode = false
+  rt.curPlayerModel = ""
   rt.prevDamage = 0
   rt.hudDirty = false
   rt.mpCheckAccum = C.MP_CHECK_INTERVAL
@@ -2653,6 +3401,14 @@ local function resetSessionState(clearPendingStarter)
   rt.recentPasses = {}
   rt.wrongWayTimer = 0
   rt.speedDemonAccum = 0
+  rt.speedTrapCheckAccum = 0
+  rt.speedTrapCooldowns = {}
+  rt.tandemCheckAccum = 0
+  rt.tandemTimer = 0
+  rt.tandemBonusAccum = 0
+  rt.onlinePlayersAccum = C.ONLINE_PLAYERS_REFRESH_INTERVAL
+  rt.onlinePlayersCache = {}
+  rt.lastDuelWinnerKey = ""
   rt.autoSpawnPending = false
   rt.autoSpawnTimer = 0
   rt.autoSpawnDone = false
@@ -2859,6 +3615,9 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
   rt.cooldownCleanupAccum = rt.cooldownCleanupAccum + realDt
   rt.trafficCheckAccum = rt.trafficCheckAccum + realDt
   rt.trafficCandidateAccum = rt.trafficCandidateAccum + realDt
+  rt.speedTrapCheckAccum = rt.speedTrapCheckAccum + realDt
+  rt.tandemCheckAccum = rt.tandemCheckAccum + realDt
+  rt.onlinePlayersAccum = rt.onlinePlayersAccum + realDt
 
   -- Keep BeamMP session flag (throttled to 1 Hz) & 2.0s RTT ping heartbeat live whenever inside a mission
   if rt.mpCheckAccum >= C.MP_CHECK_INTERVAL then
@@ -2872,10 +3631,15 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
     if rt.mpPingAccum >= C.MP_PING_INTERVAL then
       sendPingHeartbeat(false)
     end
-  elseif rt.emaPingMs >= 0 then
+    if rt.onlinePlayersAccum >= C.ONLINE_PLAYERS_REFRESH_INTERVAL then
+      rt.onlinePlayersAccum = 0
+      M.getOnlinePlayers()
+    end
+  elseif rt.emaPingMs >= 0 or #rt.onlinePlayersCache > 0 then
     rt.emaPingMs = -1
     rt.lastPongRealTime = -100
     rt.mpPingAccum = 0
+    rt.onlinePlayersCache = {}
   end
 
   -- Adaptive FPS optimizer (per-player local; ONLY active inside a mission with running simulation)
@@ -2997,6 +3761,13 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
     rt.vehicleCooldowns = {}
     local playerVeh = (type(be.getPlayerVehicle) == "function") and be:getPlayerVehicle(0) or nil
     rt.isWalkingMode = isUnicycleVehicle(playerVeh)
+    rt.curPlayerModel = ""
+    if playerVeh and type(playerVeh.getJBeamFilename) == "function" then
+      local okM, jb = pcall(playerVeh.getJBeamFilename, playerVeh)
+      if okM and type(jb) == "string" then
+        rt.curPlayerModel = jb
+      end
+    end
   end
 
   -- 1. Pending initial formation spawn teleport (if assigned by server)
@@ -3155,45 +3926,67 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
   if isWalkingMode then
     state.isSpeedDemon = false
     rt.speedDemonAccum = 0
+    state.blindSpot.leftDist = -1
+    state.blindSpot.rightDist = -1
+    resetTandemState()
   elseif state.active and simDt > 0 and damageDelta > C.CRASH_DAMAGE_THRESHOLD and (rt.simTime - rt.lastCrashTime) > C.CRASH_COOLDOWN_SEC then
     triggerCrash()
-  elseif state.active and simDt > 0 then
-    if speedKmh >= cfg.minScoreSpeedKmh then
-      local speedRate = 25.0 + (speedKmh - cfg.minScoreSpeedKmh) * 0.45
-      state.score = state.score + (speedRate * state.multiplier * simDt)
-      state.bestScore = math.max(state.bestScore, math.floor(state.score))
+  elseif simDt > 0 then
+    -- 4 Hz Speed Traps
+    if rt.speedTrapCheckAccum >= C.SPEED_TRAP_CHECK_INTERVAL then
+      rt.speedTrapCheckAccum = 0
+      checkSpeedTraps(playerObj.pos, speedKmh)
     end
 
-    if speedKmh >= C.SPEED_DEMON_KMH then
-      state.isSpeedDemon = true
-      rt.speedDemonAccum = rt.speedDemonAccum + simDt
-      if rt.speedDemonAccum >= C.SPEED_DEMON_TICK_SEC then
-        rt.speedDemonAccum = rt.speedDemonAccum - C.SPEED_DEMON_TICK_SEC
-        local pts = math.floor(400 * state.multiplier)
-        state.score = state.score + pts
-        state.multiplier = round2(math.min(C.MAX_MULTIPLIER, state.multiplier + 0.25))
-        state.comboTimer = cfg.multiplierDecaySec
-        state.bestScore = math.max(state.bestScore, math.floor(state.score))
+    -- 4 Hz Multiplayer Tandem / Convoy Bonus
+    if rt.tandemCheckAccum >= C.TANDEM_CHECK_INTERVAL then
+      local tandemDt = rt.tandemCheckAccum
+      rt.tandemCheckAccum = 0
+      updateTandemConvoy(tandemDt, playerId, playerObj, speedKmh, dirX, dirY, dirZ)
+    end
 
-        setEvent("speed_demon", "SPEED DEMON!", pts)
-        sendNearMissEvent("speed_demon", pts, state.multiplier, speedKmh)
-        sendScoreUpdate(true)
-        rt.hudDirty = true
+    if state.active then
+      if speedKmh >= cfg.minScoreSpeedKmh then
+        local speedRate = 25.0 + (speedKmh - cfg.minScoreSpeedKmh) * 0.45
+        local tandemBonus = state.tandem.active and C.TANDEM_SCORE_MULT or 1.0
+        state.score = state.score + (speedRate * state.multiplier * tandemBonus * simDt)
+        state.bestScore = math.max(state.bestScore, math.floor(state.score))
+      end
+
+      if speedKmh >= C.SPEED_DEMON_KMH then
+        state.isSpeedDemon = true
+        rt.speedDemonAccum = rt.speedDemonAccum + simDt
+        if rt.speedDemonAccum >= C.SPEED_DEMON_TICK_SEC then
+          rt.speedDemonAccum = rt.speedDemonAccum - C.SPEED_DEMON_TICK_SEC
+          local pts = math.floor(400 * state.multiplier)
+          state.score = state.score + pts
+          state.multiplier = round2(math.min(C.MAX_MULTIPLIER, state.multiplier + 0.25))
+          state.comboTimer = cfg.multiplierDecaySec
+          state.bestScore = math.max(state.bestScore, math.floor(state.score))
+
+          setEvent("speed_demon", "SPEED DEMON!", pts)
+          sendNearMissEvent("speed_demon", pts, state.multiplier, speedKmh)
+          sendScoreUpdate(true)
+          rt.hudDirty = true
+        end
+      else
+        state.isSpeedDemon = false
+        rt.speedDemonAccum = 0
+      end
+
+      if state.comboTimer > 0 then
+        state.comboTimer = math.max(0, state.comboTimer - simDt)
+        if state.comboTimer <= 0 then
+          state.bestScore = math.max(state.bestScore, math.floor(state.score))
+          state.multiplier = 1.0
+        end
       end
     else
       state.isSpeedDemon = false
       rt.speedDemonAccum = 0
     end
 
-    if state.comboTimer > 0 then
-      state.comboTimer = math.max(0, state.comboTimer - simDt)
-      if state.comboTimer <= 0 then
-        state.bestScore = math.max(state.bestScore, math.floor(state.score))
-        state.multiplier = 1.0
-      end
-    end
-
-    checkNearMisses(playerId, playerObj, speedKmh, dirX, dirY, dirZ)
+    checkNearMisses(playerId, playerObj, speedKmh, dirX, dirY, dirZ, state.active)
   else
     state.isSpeedDemon = false
     rt.speedDemonAccum = 0

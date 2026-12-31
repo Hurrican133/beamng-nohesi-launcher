@@ -645,10 +645,10 @@ function registerIpcHandlers(): void {
       };
     }
     const result = await dialog.showOpenDialog(mainWindow, {
-      title: 'Importar Car Pack BeamNG (.zip) — Japan Car Pack / Mod de Carros',
+      title: 'Importar Car Pack BeamNG (.zip, .rar, .7z) — Japan Car Pack / Mod de Carros',
       properties: ['openFile'],
       filters: [
-        { name: 'Car Packs BeamNG (.zip)', extensions: ['zip'] },
+        { name: 'Car Packs BeamNG (.zip, .rar, .7z)', extensions: ['zip', 'rar', '7z'] },
         { name: 'Todos os Ficheiros', extensions: ['*'] },
       ],
     });
@@ -830,6 +830,16 @@ function registerIpcHandlers(): void {
     } catch {
       return { ...invite, ok: false };
     }
+  });
+
+  ipcMain.handle('network:diagnose', (_event, preferredMethod?: InviteMethod) => {
+    const safeMethod: InviteMethod | undefined =
+      typeof preferredMethod === 'string' &&
+      ALLOWED_INVITE_METHODS.has(preferredMethod as InviteMethod)
+        ? (preferredMethod as InviteMethod)
+        : undefined;
+    const cfg = store.get();
+    return networkHelper.diagnose(cfg.serverConfig.port, safeMethod);
   });
 
   // Auto-Updater (GitHub Releases)

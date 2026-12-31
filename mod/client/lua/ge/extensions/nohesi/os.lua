@@ -266,6 +266,7 @@ local S = {
   optionsReturnRoute = "",
   allowVanillaOptions = false,
   radialRegistered = false,
+  vehicleCatalogCache = nil,
   lastServerLoaded = false,
   lastServer = {
     ip = C.DEFAULT_IP,
@@ -946,6 +947,76 @@ function M.openBeamngOptions()
   return M.openVanillaOptions()
 end
 
+local BEAMNG_MENU_ALLOWLIST = {
+  parts = true,
+  controls = true,
+  hudApps = true,
+  photomode = true,
+  replay = true,
+  bigmap = true,
+  mods = true,
+  options = true,
+  vanillaOptions = true,
+  vanillaPause = true,
+  vanillaMenu = true,
+}
+
+function M.openBeamNGMenu(menuId)
+  local id = trim(stripControlChars(tostring(menuId or "")))
+  if not BEAMNG_MENU_ALLOWLIST[id] then
+    logWarn("Blocked unknown menuId in openBeamNGMenu: " .. tostring(id))
+    return false
+  end
+
+  local mm = (type(extensions) == "table" and type(extensions.ui_menuManager) == "table") and extensions.ui_menuManager or nil
+
+  if id == "parts" then
+    if mm and type(mm.MenuOpenModule) == "function" then
+      local ok = pcall(mm.MenuOpenModule, "vehicleconfig")
+      if ok then return true end
+    end
+    return (navigateRoute("menu.vehicleconfig.parts", {}))
+  elseif id == "controls" then
+    S.allowVanillaOptions = true
+    if mm and type(mm.MenuOpenModule) == "function" then
+      local ok = pcall(mm.MenuOpenModule, "options")
+      if ok then return true end
+    end
+    return (navigateRoute(isInMission() and "pause.options" or "options", {}))
+  elseif id == "hudApps" then
+    if mm and type(mm.MenuOpenModule) == "function" then
+      local ok = pcall(mm.MenuOpenModule, "appedit")
+      if ok then return true end
+    end
+    return (navigateRoute("pause.hudApps", {}))
+  elseif id == "photomode" then
+    return (navigateRoute("photomode", {}))
+  elseif id == "replay" then
+    return (navigateRoute("pause.replay", {}))
+  elseif id == "bigmap" then
+    local bm = freeroam_bigMapMode or (type(extensions) == "table" and extensions.freeroam_bigMapMode or nil)
+    if bm and type(bm.enterBigMap) == "function" then
+      local ok = pcall(bm.enterBigMap)
+      if ok then return true end
+    end
+    return (navigateRoute("bigmap", {}))
+  elseif id == "mods" then
+    local okLocal = navigateRoute("menu.mods.local", {})
+    if okLocal then return true end
+    return (navigateRoute("menu.mods", {}))
+  elseif id == "options" then
+    return M.openOptions()
+  elseif id == "vanillaOptions" then
+    return M.openVanillaOptions()
+  elseif id == "vanillaPause" then
+    return M.openVanillaPause()
+  elseif id == "vanillaMenu" then
+    return M.openVanillaMenu()
+  end
+
+  return false
+end
+
 local ALLOWED_BEAMMP_DESTINATIONS = {
   ["menu.beammp"] = true,
   ["menu.beammp.servers"] = true,
@@ -1427,6 +1498,12 @@ end
 -- ============================================================================
 
 function M.getVehicleCatalog(forceRefresh)
+  if forceRefresh == true then
+    S.vehicleCatalogCache = nil
+  elseif type(S.vehicleCatalogCache) == "table" and #S.vehicleCatalogCache > 0 then
+    return S.vehicleCatalogCache
+  end
+
   local cv = getCoreVehicles()
   if not cv or type(cv.getModelList) ~= "function" then
     return {}
@@ -1505,6 +1582,9 @@ function M.getVehicleCatalog(forceRefresh)
     return a.key:lower() < b.key:lower()
   end)
 
+  if #out > 0 then
+    S.vehicleCatalogCache = out
+  end
   return out
 end
 
@@ -2761,7 +2841,16 @@ function M.onClientStartMission()
   end
 end
 
+function M.onModActivated()
+  S.vehicleCatalogCache = nil
+end
+
+function M.onModDeactivated()
+  S.vehicleCatalogCache = nil
+end
+
 function M.onClientEndMission()
+  S.vehicleCatalogCache = nil
   clearMissionPauseRoute()
   clearPendingPlayNav()
   S.pendingHudReapply = false

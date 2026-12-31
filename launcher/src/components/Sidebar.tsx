@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   CloudDownload,
+  Layers,
   Play,
   RefreshCw,
   SlidersHorizontal,
@@ -17,9 +18,10 @@ interface NavItemConfig {
 
 const NAV_ITEMS: NavItemConfig[] = [
   { id: 'home', label: 'Jogar', Icon: Play },
+  { id: 'content', label: 'Conteúdo', Icon: Layers },
   { id: 'console', label: 'Consola', Icon: Terminal },
   { id: 'settings', label: 'Definições', Icon: SlidersHorizontal },
-  { id: 'setup', label: 'Setup & Mod', Icon: Wrench },
+  { id: 'setup', label: 'Setup', Icon: Wrench },
 ];
 
 export const Sidebar: React.FC = () => {
@@ -28,12 +30,24 @@ export const Sidebar: React.FC = () => {
   const modStatus = useAppStore((s) => s.modStatus);
   const serverState = useAppStore((s) => s.serverState);
   const detection = useAppStore((s) => s.detection);
+  const installedMaps = useAppStore((s) => s.installedMaps);
+  const installedCarPacks = useAppStore((s) => s.installedCarPacks);
+  const mapInstallState = useAppStore((s) => s.mapInstallState);
+  const carPackInstallState = useAppStore((s) => s.carPackInstallState);
   const isSyncing = useAppStore((s) => s.isBusy.syncing);
   const syncMod = useAppStore((s) => s.syncMod);
   const updateState = useAppStore((s) => s.updateState);
   const checkForUpdates = useAppStore((s) => s.checkForUpdates);
 
   const missingPathsCount = Object.values(detection).filter((d) => !d.found).length;
+  const contentCount = installedMaps.length + installedCarPacks.length;
+  const isContentInstalling =
+    mapInstallState.status === 'downloading' ||
+    mapInstallState.status === 'installing' ||
+    mapInstallState.status === 'browsing-hub' ||
+    carPackInstallState.status === 'downloading' ||
+    carPackInstallState.status === 'installing' ||
+    carPackInstallState.status === 'browsing-hub';
   const hasUpdateAvailable =
     updateState.status === 'available' || updateState.status === 'ready';
   const isCheckingUpdate = updateState.status === 'checking';
@@ -87,6 +101,14 @@ export const Sidebar: React.FC = () => {
               <span className={`min-w-0 flex-1 truncate text-[13px] ${active ? 'font-semibold' : 'font-medium'}`}>
                 {label}
               </span>
+              {id === 'content' && isContentInstalling && (
+                <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[#10B981]" />
+              )}
+              {id === 'content' && !isContentInstalling && contentCount > 0 && (
+                <span className="telemetry-num rounded bg-white/[0.08] px-1.5 py-0.5 text-[10px] font-semibold text-[#CBD5E1]">
+                  {contentCount}
+                </span>
+              )}
               {id === 'console' && serverState.status === 'running' && (
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#10B981]" />
               )}

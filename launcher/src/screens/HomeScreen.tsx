@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
@@ -11,7 +12,9 @@ import {
   FolderArchive,
   Globe,
   KeyRound,
+  Layers,
   Loader2,
+  Package,
   Play,
   Radio,
   RefreshCw,
@@ -23,7 +26,6 @@ import {
   Terminal,
   Trash2,
   Wrench,
-  X,
 } from 'lucide-react';
 import { resolveMapDisplayName, useAppStore } from '../store/useAppStore';
 import type { InviteMethod } from '../types/ipc';
@@ -71,18 +73,6 @@ function extractAddressFromText(raw: string): string | null {
   return null;
 }
 
-function formatDownloadedMb(downloadedBytes: number, totalBytes: number): string {
-  const dlMb = downloadedBytes / (1024 * 1024);
-  if (totalBytes > 0) {
-    const totMb = totalBytes / (1024 * 1024);
-    return `${dlMb.toFixed(dlMb >= 100 ? 0 : 1)} / ${totMb.toFixed(totMb >= 100 ? 0 : 1)} MB`;
-  }
-  if (downloadedBytes > 0) {
-    return `${dlMb.toFixed(1)} MB`;
-  }
-  return '';
-}
-
 function formatCarPackVehicleLabel(v: { key: string; name: string; brand: string }): string {
   const name = v.name || v.key;
   return v.brand && !name.toLowerCase().startsWith(v.brand.toLowerCase())
@@ -103,11 +93,11 @@ export const HomeScreen: React.FC = () => {
   const modStatus = useAppStore((s) => s.modStatus);
   const serverState = useAppStore((s) => s.serverState);
   const networkStatus = useAppStore((s) => s.networkStatus);
+  const networkDiagnostic = useAppStore((s) => s.networkDiagnostic);
   const installedMaps = useAppStore((s) => s.installedMaps);
   const mapInstallState = useAppStore((s) => s.mapInstallState);
   const installedCarPacks = useAppStore((s) => s.installedCarPacks);
   const carPackInstallState = useAppStore((s) => s.carPackInstallState);
-  const importingMap = useAppStore((s) => s.importingMap);
   const upnpBusy = useAppStore((s) => s.upnpBusy);
   const firewallBusy = useAppStore((s) => s.firewallBusy);
   const isBusy = useAppStore((s) => s.isBusy);
@@ -122,16 +112,11 @@ export const HomeScreen: React.FC = () => {
   const applyGameplayPreset = useAppStore((s) => s.applyGameplayPreset);
   const selectMapPreset = useAppStore((s) => s.selectMapPreset);
   const setStarterVehicle = useAppStore((s) => s.setStarterVehicle);
-  const importMapZip = useAppStore((s) => s.importMapZip);
-  const autoInstallShutoko = useAppStore((s) => s.autoInstallShutoko);
-  const cancelMapInstall = useAppStore((s) => s.cancelMapInstall);
-  const openCarPackHub = useAppStore((s) => s.openCarPackHub);
-  const browseAndImportCarPack = useAppStore((s) => s.browseAndImportCarPack);
-  const cancelCarPackInstall = useAppStore((s) => s.cancelCarPackInstall);
   const addRecentServer = useAppStore((s) => s.addRecentServer);
   const removeRecentServer = useAppStore((s) => s.removeRecentServer);
   const toggleFavoriteServer = useAppStore((s) => s.toggleFavoriteServer);
   const refreshNetworkStatus = useAppStore((s) => s.refreshNetworkStatus);
+  const diagnoseNetwork = useAppStore((s) => s.diagnoseNetwork);
   const setupUpnp = useAppStore((s) => s.setupUpnp);
   const openFirewall = useAppStore((s) => s.openFirewall);
   const copyFriendInvite = useAppStore((s) => s.copyFriendInvite);
@@ -140,8 +125,7 @@ export const HomeScreen: React.FC = () => {
 
   const [dockMode, setDockMode] = useState<DockMode>('host');
   const [selectedInviteMethod, setSelectedInviteMethod] = useState<InviteMethod | null>(null);
-  const [mapHubOpen, setMapHubOpen] = useState(false);
-  const [importingCarPack, setImportingCarPack] = useState(false);
+  const [diagnosingNetwork, setDiagnosingNetwork] = useState(false);
   const [friendAddress, setFriendAddress] = useState('');
   const [friendLabel, setFriendLabel] = useState('');
   const [extractedNotice, setExtractedNotice] = useState<string | null>(null);
@@ -167,20 +151,28 @@ export const HomeScreen: React.FC = () => {
     [installedMaps]
   );
 
-  const isShutokoBusy =
+  const isShutokoActive =
     mapInstallState.status === 'scanning-downloads' ||
     mapInstallState.status === 'resolving-url' ||
     mapInstallState.status === 'downloading' ||
-    mapInstallState.status === 'installing';
-  const isShutokoBrowsingHub = mapInstallState.status === 'browsing-hub';
-  const isShutokoWatching = mapInstallState.status === 'watching-downloads';
-  const isShutokoActive = isShutokoBusy || isShutokoBrowsingHub || isShutokoWatching;
+    mapInstallState.status === 'installing' ||
+    mapInstallState.status === 'browsing-hub' ||
+    mapInstallState.status === 'watching-downloads';
+
+  const isCarPackActive =
+    carPackInstallState.status === 'downloading' ||
+    carPackInstallState.status === 'installing' ||
+    carPackInstallState.status === 'browsing-hub';
 
   const totalCarPackVehicles = useMemo(
-    () => installedCarPacks.reduce((sum, pack) => sum + (pack.vehicleCount || 0), 0),
+    () =>
+      installedCarPacks.reduce(
+        (sum, pack) => sum + Math.max(pack.vehicleCount || 0, pack.vehicles?.length || 0),
+        0
+      ),
     [installedCarPacks]
   );
-  const hasJapanPack = installedCarPacks.some((p) => p.isJapanCarPack);
+
   const uniqueCarPackVehicles = useMemo(() => {
     const seen = new Set<string>();
     const list: Array<{ key: string; name: string; brand: string }> = [];
@@ -200,16 +192,6 @@ export const HomeScreen: React.FC = () => {
     }
     return list;
   }, [installedCarPacks]);
-  const isCarPackBusy =
-    carPackInstallState.status === 'downloading' ||
-    carPackInstallState.status === 'installing';
-  const isCarPackBrowsing = carPackInstallState.status === 'browsing-hub';
-  const showCarPackStatusBar =
-    isCarPackBusy || isCarPackBrowsing || carPackInstallState.status === 'error';
-  const carPackMbProgress = formatDownloadedMb(
-    carPackInstallState.downloadedBytes,
-    carPackInstallState.totalBytes
-  );
 
   const activePort = serverState.port || config.serverConfig.port;
   const invitePort = config.serverConfig.port || networkStatus.port || activePort || 30814;
@@ -333,21 +315,6 @@ export const HomeScreen: React.FC = () => {
     localPerf.adaptiveFpsEnabled ? `${localPerf.targetFps}+ FPS` : 'FPS Fixo'
   } · ${getGfxBackendShortLabel(localPerf.gfxBackend, localPerf.useVulkan)}`;
 
-  const mbProgress = formatDownloadedMb(
-    mapInstallState.downloadedBytes,
-    mapInstallState.totalBytes
-  );
-
-  const shutokoSyncLabel = shutokoInstalled
-    ? shutokoInstalled.inServerClient && shutokoInstalled.inBeamngMods
-      ? 'Servidor + Solo sincronizados'
-      : shutokoInstalled.inServerClient
-        ? 'Instalado no Servidor'
-        : shutokoInstalled.inBeamngMods
-          ? 'Instalado em Solo'
-          : shutokoInstalled.zipName
-    : '';
-
   const handleStarterSelectChange = (val: string) => {
     if (val === '__off__') {
       void setStarterVehicle(
@@ -360,13 +327,13 @@ export const HomeScreen: React.FC = () => {
     void setStarterVehicle(val, '', true);
   };
 
-  const handleBrowseImportCarPack = async () => {
-    if (importingCarPack || isCarPackBusy) return;
-    setImportingCarPack(true);
+  const handleDiagnoseNetwork = async () => {
+    if (diagnosingNetwork) return;
+    setDiagnosingNetwork(true);
     try {
-      await browseAndImportCarPack();
+      await diagnoseNetwork(activeInviteMethod);
     } finally {
-      setImportingCarPack(false);
+      setDiagnosingNetwork(false);
     }
   };
 
@@ -429,7 +396,7 @@ export const HomeScreen: React.FC = () => {
   return (
     <div className="screen-enter flex flex-col gap-5 pb-4">
       {/* 1. Cinematic Dynamic Hero Header */}
-      <section className="relative flex min-h-[156px] shrink-0 flex-col justify-between overflow-hidden rounded-xl border border-white/[0.08] bg-[#0F1218] px-6 py-5">
+      <section className="relative flex min-h-[152px] shrink-0 flex-col justify-between overflow-hidden rounded-xl border border-white/[0.08] bg-[#0F1218] px-6 py-5">
         <img
           src={heroBannerSrc}
           alt={mapName}
@@ -532,9 +499,9 @@ export const HomeScreen: React.FC = () => {
 
       {/* 2. Main 2-Column Studio Grid */}
       <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
-        {/* LEFT COLUMN (7 cols) — Configuração da Sessão */}
+        {/* LEFT COLUMN (7 cols) — Configuração Rápida da Sessão */}
         <div className="space-y-4 lg:col-span-7">
-          {/* Section 1: Escolher Mapa */}
+          {/* Section 1: Escolher Mapa (4-Map Visual Strip) */}
           <section className="rounded-xl border border-white/[0.08] bg-[#0F1218] p-4">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] font-semibold tracking-[0.14em] text-slate-400 uppercase">
@@ -543,17 +510,12 @@ export const HomeScreen: React.FC = () => {
 
               <button
                 type="button"
-                onClick={() => setMapHubOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#141821] px-2.5 py-1 text-[11px] font-medium text-slate-200 transition-colors hover:border-white/25 hover:text-white"
+                onClick={() => setActiveTab('content')}
+                className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-300 transition-colors hover:text-white"
               >
-                {isShutokoActive ? (
-                  <Loader2 className="h-3 w-3 animate-spin text-slate-300" />
-                ) : (
-                  <FolderArchive className="h-3 w-3 text-slate-400" />
-                )}
-                <span>
-                  {shutokoInstalled ? 'Gerir / Instalar Shutoko C1' : 'Instalar Shutoko C1'}
-                </span>
+                {isShutokoActive && <Loader2 className="h-3 w-3 animate-spin text-[#10B981]" />}
+                <span>Gerir Conteúdo</span>
+                <ArrowRight className="h-3 w-3" />
               </button>
             </div>
 
@@ -581,7 +543,7 @@ export const HomeScreen: React.FC = () => {
                     if (shutokoInstalled) {
                       void selectMapPreset('custom', shutokoInstalled.levelPath);
                     } else {
-                      setMapHubOpen(true);
+                      setActiveTab('content');
                     }
                     return;
                   }
@@ -636,129 +598,9 @@ export const HomeScreen: React.FC = () => {
                 );
               })}
             </div>
-
-            {/* Inline Shutoko Install / Map Hub Status Strip (only visible while active or on error) */}
-            {(isShutokoActive || (mapInstallState.status === 'error' && !shutokoInstalled)) && (
-              <div className="mt-3 rounded-lg border border-white/[0.08] bg-[#090B0E] px-3.5 py-2.5">
-                {isShutokoBusy && (
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <div className="flex min-w-0 items-center gap-2 text-[#F4F6F8]">
-                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-slate-300" />
-                        <span className="truncate font-medium">
-                          {mapInstallState.status === 'downloading'
-                            ? 'A transferir Shutoko C1...'
-                            : mapInstallState.status === 'installing'
-                              ? 'A instalar Shutoko C1...'
-                              : mapInstallState.message || 'A preparar Shutoko C1...'}
-                        </span>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-3">
-                        {mapInstallState.status === 'downloading' && (
-                          <span className="telemetry-num text-[11px] text-slate-300">
-                            {Math.round(mapInstallState.percent)}%
-                            {mbProgress ? ` · ${mbProgress}` : ''}
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => void cancelMapInstall()}
-                          className="text-[11px] font-medium text-slate-400 transition-colors hover:text-[#F43F5E]"
-                        >
-                          Cancelar
-                        </button>
-                      </div>
-                    </div>
-                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#141821]">
-                      <div
-                        className="h-full rounded-full bg-white transition-all duration-200"
-                        style={{
-                          width:
-                            mapInstallState.status === 'downloading' &&
-                            mapInstallState.totalBytes > 0
-                              ? `${Math.max(4, Math.min(100, mapInstallState.percent))}%`
-                              : '35%',
-                        }}
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {isShutokoBrowsingHub && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="flex min-w-0 items-center gap-2 text-slate-200">
-                      <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-[#10B981]" />
-                      <span className="truncate">
-                        Centro de Mapas aberto — inicia o download na janela para instalar
-                        automaticamente.
-                      </span>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => void autoInstallShutoko()}
-                        className="rounded-md border border-white/15 bg-[#141821] px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:border-white/30"
-                      >
-                        Mostrar Janela
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void cancelMapInstall()}
-                        className="text-[11px] font-medium text-slate-400 transition-colors hover:text-[#F43F5E]"
-                      >
-                        Cancelar
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {isShutokoWatching && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="flex min-w-0 items-center gap-2 text-slate-200">
-                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-slate-300" />
-                      <span className="truncate">
-                        A aguardar ficheiro .zip em Transferências para instalar automaticamente...
-                      </span>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={importingMap}
-                        onClick={() => void importMapZip()}
-                        className="rounded-md border border-white/15 bg-[#141821] px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:border-white/30 disabled:opacity-50"
-                      >
-                        Escolher .zip
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void cancelMapInstall()}
-                        className="text-[11px] font-medium text-slate-400 transition-colors hover:text-[#F43F5E]"
-                      >
-                        Cancelar
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {mapInstallState.status === 'error' && !shutokoInstalled && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="truncate text-amber-300">
-                      {mapInstallState.error || 'Não foi possível concluir a instalação do Shutoko.'}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setMapHubOpen(true)}
-                      className="shrink-0 text-[11px] font-medium text-white underline-offset-2 hover:underline"
-                    >
-                      Gerir Shutoko
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
           </section>
 
-          {/* Section 2: Tráfego & Intensidade */}
+          {/* Section 2: Modo de Tráfego (4-Card Preset Row) */}
           <section className="rounded-xl border border-white/[0.08] bg-[#0F1218] p-4">
             <div className="mb-3 flex items-center justify-between gap-2">
               <span className="text-[11px] font-semibold tracking-[0.14em] text-slate-400 uppercase">
@@ -785,16 +627,32 @@ export const HomeScreen: React.FC = () => {
             />
           </section>
 
-          {/* Section 3: Carro & Otimização Local */}
+          {/* Section 3: Resumo da Sessão (Unified Compact Studio Bar) */}
           <section className="rounded-xl border border-white/[0.08] bg-[#0F1218] p-4">
-            <div className="grid grid-cols-1 items-end gap-4 sm:grid-cols-12">
-              {/* Carro Inicial da Sala */}
-              <div className="sm:col-span-6">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold tracking-[0.14em] text-slate-400 uppercase">
+                RESUMO DA SESSÃO
+              </span>
+              {(isShutokoActive || isCarPackActive) && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('content')}
+                  className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#10B981] hover:underline"
+                >
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  <span>Instalação em curso · Ver progresso</span>
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+              {/* Carro Inicial Selector */}
+              <div className="sm:col-span-5">
                 <label
                   htmlFor="home-starter-car"
-                  className="mb-1.5 block text-[10px] font-semibold tracking-[0.14em] text-slate-400 uppercase"
+                  className="mb-1.5 block text-[10px] font-semibold tracking-[0.12em] text-slate-500 uppercase"
                 >
-                  CARRO INICIAL DA SALA
+                  CARRO INICIAL
                 </label>
                 <select
                   id="home-starter-car"
@@ -825,210 +683,50 @@ export const HomeScreen: React.FC = () => {
                 </select>
               </div>
 
-              {/* Performance PC */}
-              <div className="sm:col-span-6">
-                <div className="mb-1.5 text-[10px] font-semibold tracking-[0.14em] text-slate-400 uppercase">
+              {/* Performance PC Pill */}
+              <div className="sm:col-span-4">
+                <div className="mb-1.5 text-[10px] font-semibold tracking-[0.12em] text-slate-500 uppercase">
                   PERFORMANCE PC
                 </div>
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#141821] px-3 py-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('settings')}
+                  title={perfSummaryLabel}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#141821] px-3 py-2 text-left transition-colors hover:border-white/25 hover:bg-[#191F2C]"
+                >
                   <div className="flex min-w-0 items-center gap-2 text-xs font-medium text-[#F4F6F8]">
                     <Cpu className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                    <span className="telemetry-num truncate" title={perfSummaryLabel}>
-                      {perfSummaryLabel}
-                    </span>
+                    <span className="telemetry-num truncate">{perfSummaryLabel}</span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('settings')}
-                    className="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-medium text-slate-400 transition-colors hover:text-white"
-                  >
-                    <span>Configurar</span>
-                    <ChevronRight className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* Car Packs · Japan JDM Quick Strip */}
-            <div className="mt-3.5 border-t border-white/[0.07] pt-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="min-w-[200px] flex-1 space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className="h-2.5 w-[2px] shrink-0 bg-[#E11D48]" />
-                    <span className="text-[10px] font-semibold tracking-[0.14em] text-slate-400 uppercase">
-                      CAR PACKS · JAPAN JDM
-                    </span>
-                  </div>
-
-                  {installedCarPacks.length > 0 ? (
-                    <div className="flex items-center gap-2 text-xs text-slate-200">
-                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#10B981]" />
-                      <span className="telemetry-num leading-snug">
-                        {installedCarPacks.length} pack
-                        {installedCarPacks.length > 1 ? 's' : ''} · {totalCarPackVehicles} carros
-                        (Mods + Servidor)
-                      </span>
-                    </div>
-                  ) : (
-                    <div className="flex items-start gap-2 text-[11px] leading-snug text-slate-400">
-                      <span className="mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full bg-slate-500" />
-                      <span>
-                        Não instalado · abre o Modland no Launcher (só na Garagem, FPS intactos)
-                      </span>
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex shrink-0 flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={isCarPackBusy || importingCarPack}
-                    onClick={() => void openCarPackHub()}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                      !hasJapanPack || isCarPackBrowsing
-                        ? 'bg-white text-[#090B0E] hover:bg-slate-200'
-                        : 'border border-white/15 bg-[#141821] text-[#F4F6F8] hover:border-white/30 hover:bg-[#1B212D]'
-                    }`}
-                  >
-                    {isCarPackBusy ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : isCarPackBrowsing ? (
-                      <Globe className="h-3 w-3" />
-                    ) : (
-                      <Download className="h-3 w-3" />
-                    )}
-                    <span>
-                      {isCarPackBrowsing
-                        ? 'Mostrar Janela'
-                        : hasJapanPack
-                          ? 'Adicionar Pack'
-                          : 'Instalar Japan Pack'}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={isCarPackBusy || importingCarPack}
-                    onClick={() => void handleBrowseImportCarPack()}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#141821] px-2.5 py-1.5 text-[11px] font-medium text-slate-200 transition-colors hover:border-white/25 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {importingCarPack ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
-                      <FolderArchive className="h-3 w-3 text-slate-400" />
-                    )}
-                    <span>Importar .zip</span>
-                  </button>
-
-                  {installedCarPacks.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('settings')}
-                      className="inline-flex items-center gap-0.5 px-1 text-[11px] font-medium text-slate-400 transition-colors hover:text-white"
-                    >
-                      <span>Gerir</span>
-                      <ChevronRight className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                </div>
+                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                </button>
               </div>
 
-              {showCarPackStatusBar && (
-                <div
-                  className={`mt-3 rounded-lg border px-3.5 py-2.5 ${
-                    carPackInstallState.status === 'error'
-                      ? 'border-[#E11D48]/35 bg-[#E11D48]/[0.08]'
-                      : 'border-white/[0.08] bg-[#090B0E]'
-                  }`}
+              {/* Car Packs Pill (jumps straight to Conteúdo) */}
+              <div className="sm:col-span-3">
+                <div className="mb-1.5 text-[10px] font-semibold tracking-[0.12em] text-slate-500 uppercase">
+                  CAR PACKS
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('content')}
+                  className="flex w-full items-center justify-between gap-1.5 rounded-lg border border-white/10 bg-[#141821] px-3 py-2 text-left transition-colors hover:border-white/25 hover:bg-[#191F2C]"
                 >
-                  {isCarPackBusy && (
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <div className="flex min-w-0 items-center gap-2 text-[#F4F6F8]">
-                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-slate-300" />
-                          <span className="truncate font-medium">
-                            {carPackInstallState.message ||
-                              (carPackInstallState.status === 'downloading'
-                                ? 'A transferir Car Pack...'
-                                : 'A instalar Car Pack em Mods + Servidor...')}
-                          </span>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-3">
-                          {carPackInstallState.status === 'downloading' && (
-                            <span className="telemetry-num text-[11px] text-slate-300">
-                              {Math.round(carPackInstallState.percent)}%
-                              {carPackMbProgress ? ` · ${carPackMbProgress}` : ''}
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => void cancelCarPackInstall()}
-                            className="text-[11px] font-medium text-slate-400 transition-colors hover:text-[#F43F5E]"
-                          >
-                            Cancelar
-                          </button>
-                        </div>
-                      </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#141821]">
-                        <div
-                          className={`h-full rounded-full bg-white transition-all duration-200 ${
-                            carPackInstallState.status === 'downloading' &&
-                            carPackInstallState.totalBytes > 0
-                              ? ''
-                              : 'animate-pulse'
-                          }`}
-                          style={{
-                            width:
-                              carPackInstallState.status === 'downloading' &&
-                              carPackInstallState.totalBytes > 0
-                                ? `${Math.max(4, Math.min(100, carPackInstallState.percent))}%`
-                                : '35%',
-                          }}
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  {isCarPackBrowsing && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <div className="flex min-w-0 items-center gap-2 text-slate-200">
-                        <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-[#10B981]" />
-                        <span className="truncate">
-                          {carPackInstallState.message ||
-                            'Modland aberto no Launcher — inicia o download na janela para instalar automaticamente.'}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void cancelCarPackInstall()}
-                        className="shrink-0 text-[11px] font-medium text-slate-400 transition-colors hover:text-[#F43F5E]"
-                      >
-                        Cancelar
-                      </button>
-                    </div>
-                  )}
-
-                  {carPackInstallState.status === 'error' && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <div className="flex min-w-0 items-center gap-2 text-[#FDA4AF]">
-                        <span className="h-2 w-2 shrink-0 rounded-full bg-[#E11D48]" />
-                        <span className="truncate">
-                          {carPackInstallState.error ||
-                            carPackInstallState.message ||
-                            'Não foi possível concluir a instalação do Car Pack.'}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void cancelCarPackInstall()}
-                        className="shrink-0 text-[11px] font-medium text-slate-300 transition-colors hover:text-white"
-                      >
-                        Cancelar
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
+                  <div className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-[#F4F6F8]">
+                    {installedCarPacks.length > 0 ? (
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#10B981]" />
+                    ) : (
+                      <Package className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                    )}
+                    <span className="telemetry-num truncate">
+                      {installedCarPacks.length > 0
+                        ? `${installedCarPacks.length}p · ${totalCarPackVehicles}c`
+                        : 'JDM / Mods'}
+                    </span>
+                  </div>
+                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                </button>
+              </div>
             </div>
           </section>
         </div>
@@ -1129,7 +827,7 @@ export const HomeScreen: React.FC = () => {
                 </div>
               )}
 
-              {/* Convidar Amigo Block */}
+              {/* Convidar Amigo + Testar Rede Block */}
               <div className="space-y-2.5 rounded-lg border border-white/[0.07] bg-[#090B0E] p-3.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="shrink-0 text-[10px] font-semibold tracking-[0.14em] text-slate-400 uppercase">
@@ -1199,14 +897,64 @@ export const HomeScreen: React.FC = () => {
                   accent="slate"
                 />
 
-                <button
-                  type="button"
-                  onClick={() => void copyFriendInvite(activeInviteMethod)}
-                  className="flex w-full items-center justify-center gap-2 rounded-lg border border-white/10 bg-[#141821] px-3.5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#1B212D]"
-                >
-                  <Share2 className="h-3.5 w-3.5 text-slate-300" />
-                  <span>Copiar Convite (Discord / WhatsApp)</span>
-                </button>
+                <div className="grid grid-cols-12 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void copyFriendInvite(activeInviteMethod)}
+                    className="col-span-8 flex items-center justify-center gap-1.5 rounded-lg border border-white/10 bg-[#141821] px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#1B212D]"
+                  >
+                    <Share2 className="h-3.5 w-3.5 shrink-0 text-slate-300" />
+                    <span className="truncate">Copiar Convite</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={diagnosingNetwork}
+                    onClick={() => void handleDiagnoseNetwork()}
+                    title="Verificar porta do servidor, Firewall e VPN/UPnP"
+                    className="col-span-4 flex items-center justify-center gap-1.5 rounded-lg border border-white/10 bg-[#141821] px-2.5 py-2 text-xs font-semibold text-slate-200 transition-colors hover:border-white/25 hover:bg-[#1B212D] hover:text-white disabled:opacity-50"
+                  >
+                    {diagnosingNetwork ? (
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                    ) : (
+                      <Activity className="h-3.5 w-3.5 shrink-0 text-slate-300" />
+                    )}
+                    <span className="truncate">Testar Rede</span>
+                  </button>
+                </div>
+
+                {/* Inline Network Diagnostic Result */}
+                {networkDiagnostic && (
+                  <div
+                    className={`rounded-lg border px-3 py-2 text-[11px] ${
+                      networkDiagnostic.ok
+                        ? 'border-[#10B981]/30 bg-[#10B981]/[0.08] text-emerald-200'
+                        : 'border-[#F59E0B]/35 bg-[#F59E0B]/[0.08] text-amber-200'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2">
+                      {networkDiagnostic.ok ? (
+                        <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#10B981]" />
+                      ) : (
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#F59E0B]" />
+                      )}
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="font-semibold leading-snug">
+                          {networkDiagnostic.summary}
+                        </div>
+                        {networkDiagnostic.details.length > 0 && (
+                          <ul className="space-y-0.5 text-[10px] opacity-85">
+                            {networkDiagnostic.details.slice(0, 3).map((line, idx) => (
+                              <li key={idx} className="truncate">
+                                · {line}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {activeInviteMethod === 'lan' && (
                   <div className="space-y-2 border-t border-white/[0.06] pt-2.5">
@@ -1455,11 +1203,11 @@ export const HomeScreen: React.FC = () => {
 
               <button
                 type="button"
-                onClick={() => setActiveTab('settings')}
+                onClick={() => setActiveTab('content')}
                 className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-white/10 bg-transparent px-4 py-2.5 text-xs font-medium text-slate-300 transition-colors hover:bg-[#141821] hover:text-white"
               >
-                <span>Ajustar Tráfego, Carros &amp; FPS</span>
-                <ArrowRight className="h-3.5 w-3.5" />
+                <Layers className="h-3.5 w-3.5" />
+                <span>Gerir Mapas &amp; Car Packs</span>
               </button>
             </div>
           )}
@@ -1530,7 +1278,7 @@ export const HomeScreen: React.FC = () => {
             {shutokoSelectedNotInstalled && (
               <button
                 type="button"
-                onClick={() => setMapHubOpen(true)}
+                onClick={() => setActiveTab('content')}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/15 px-3 py-1.5 text-[11px] font-semibold text-amber-100 transition-colors hover:bg-amber-500/25"
               >
                 <FolderArchive className="h-3 w-3" />
@@ -1539,162 +1287,6 @@ export const HomeScreen: React.FC = () => {
             )}
           </div>
         </section>
-      )}
-
-      {/* Integrated Shutoko C1 Map Hub & Manage Modal */}
-      {mapHubOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
-          onClick={() => setMapHubOpen(false)}
-        >
-          <div
-            className="w-full max-w-md space-y-4 rounded-xl border border-white/10 bg-[#0F1218] p-5 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="h-3 w-[2px] bg-[#E11D48]" />
-                  <span className="text-[10px] font-semibold tracking-[0.14em] text-slate-400 uppercase">
-                    CENTRO DE MAPAS INTEGRADO
-                  </span>
-                </div>
-                <h2 className="mt-1 text-base font-bold text-[#F4F6F8]">
-                  Shutoko C1 / Mapas Custom
-                </h2>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setMapHubOpen(false)}
-                className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-[#141821] hover:text-white"
-                aria-label="Fechar"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            {shutokoInstalled ? (
-              <div className="space-y-2 rounded-lg border border-white/[0.07] bg-[#090B0E] p-3.5 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span className="h-2 w-2 shrink-0 rounded-full bg-[#10B981]" />
-                    <span className="truncate font-semibold text-[#F4F6F8]">
-                      {shutokoInstalled.title}
-                    </span>
-                  </div>
-                  <span className="shrink-0 text-[10px] font-medium text-[#10B981]">Pronto</span>
-                </div>
-                <div className="telemetry-num truncate text-[11px] text-slate-400">
-                  {shutokoSyncLabel} · {shutokoInstalled.zipName}
-                </div>
-                {config.nohesiSettings.mapId !== 'custom' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void selectMapPreset('custom', shutokoInstalled.levelPath);
-                      setMapHubOpen(false);
-                    }}
-                    className="mt-1 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-white px-3 py-2 text-xs font-bold text-[#090B0E] transition-colors hover:bg-slate-200"
-                  >
-                    <span>Ativar este mapa agora</span>
-                  </button>
-                )}
-              </div>
-            ) : (
-              <p className="rounded-lg border border-white/[0.07] bg-[#090B0E] p-3.5 text-xs leading-relaxed text-slate-400">
-                O Centro de Mapas abre dentro do próprio Launcher e instala automaticamente o{' '}
-                <span className="text-slate-200">.zip</span> do Shutoko C1 no Servidor BeamMP e no
-                Modo Solo.
-              </p>
-            )}
-
-            {isShutokoBusy && (
-              <div className="space-y-2 rounded-lg border border-white/[0.08] bg-[#090B0E] p-3">
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="truncate font-medium text-[#F4F6F8]">
-                    {mapInstallState.status === 'downloading'
-                      ? 'A transferir Shutoko C1...'
-                      : mapInstallState.status === 'installing'
-                        ? 'A instalar Shutoko C1...'
-                        : mapInstallState.message || 'A preparar instalação...'}
-                  </span>
-                  {mapInstallState.status === 'downloading' && (
-                    <span className="telemetry-num shrink-0 text-[11px] text-slate-300">
-                      {Math.round(mapInstallState.percent)}%
-                    </span>
-                  )}
-                </div>
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#141821]">
-                  <div
-                    className="h-full rounded-full bg-white transition-all duration-200"
-                    style={{
-                      width:
-                        mapInstallState.status === 'downloading' && mapInstallState.totalBytes > 0
-                          ? `${Math.max(4, Math.min(100, mapInstallState.percent))}%`
-                          : '35%',
-                    }}
-                  />
-                </div>
-                {mbProgress && (
-                  <div className="telemetry-num text-[11px] text-slate-400">{mbProgress}</div>
-                )}
-              </div>
-            )}
-
-            {mapInstallState.status === 'error' && mapInstallState.error && (
-              <div className="rounded-lg border border-amber-500/25 bg-amber-500/[0.06] px-3 py-2 text-xs text-amber-200">
-                {mapInstallState.error}
-              </div>
-            )}
-
-            <div className="space-y-2">
-              <button
-                type="button"
-                disabled={importingMap || isShutokoBusy}
-                onClick={() => {
-                  void autoInstallShutoko();
-                  setMapHubOpen(false);
-                }}
-                className="flex w-full items-center justify-center gap-2 rounded-lg bg-white px-4 py-2.5 text-xs font-bold tracking-wide text-[#090B0E] uppercase transition-colors hover:bg-slate-200 disabled:opacity-50"
-              >
-                <Globe className="h-4 w-4" />
-                <span>
-                  {isShutokoBrowsingHub
-                    ? 'MOSTRAR JANELA DO CENTRO DE MAPAS'
-                    : 'ABRIR CENTRO DE MAPAS (1 CLIQUE)'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                disabled={importingMap}
-                onClick={() => {
-                  void importMapZip();
-                }}
-                className="flex w-full items-center justify-center gap-2 rounded-lg border border-white/10 bg-[#141821] px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#1B212D] disabled:opacity-50"
-              >
-                {importingMap ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <FolderArchive className="h-3.5 w-3.5 text-slate-300" />
-                )}
-                <span>Importar ficheiro .zip manualmente</span>
-              </button>
-
-              {isShutokoActive && (
-                <button
-                  type="button"
-                  onClick={() => void cancelMapInstall()}
-                  className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#E11D48]/40 bg-[#E11D48]/10 px-4 py-2 text-xs font-semibold text-[#F43F5E] transition-colors hover:bg-[#E11D48]/20"
-                >
-                  <X className="h-3.5 w-3.5" />
-                  <span>Cancelar Instalação</span>
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
       )}
     </div>
   );

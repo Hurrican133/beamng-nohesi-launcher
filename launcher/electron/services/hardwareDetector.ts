@@ -53,12 +53,15 @@ let inFlightDetection: Promise<HardwareInfo> | null = null;
 export function classifyHardware(
   cpuCores: number,
   ramGB: number,
-  gpuVramMB: number
+  gpuVramMB: number,
+  gpuName = ''
 ): {
   recommendedProfile: Exclude<PerfProfileId, 'auto'>;
   recommendedBackend: Exclude<GfxBackend, 'auto'>;
   recommendedTrafficCap: number;
 } {
+  const isNvidiaRtx6GbPlus = /\brtx\b/i.test(gpuName) && gpuVramMB >= 6000;
+
   if ((gpuVramMB > 0 && gpuVramMB <= 4600) || (ramGB > 0 && ramGB <= 12)) {
     return {
       recommendedProfile: 'balanced_70',
@@ -70,14 +73,14 @@ export function classifyHardware(
   if ((gpuVramMB > 0 && gpuVramMB <= 6500) || (ramGB > 0 && ramGB <= 17)) {
     return {
       recommendedProfile: 'balanced_70',
-      recommendedBackend: 'vulkan',
+      recommendedBackend: isNvidiaRtx6GbPlus ? 'd3d12' : 'vulkan',
       recommendedTrafficCap: cpuCores <= 6 ? 7 : 8,
     };
   }
 
   return {
     recommendedProfile: 'quality',
-    recommendedBackend: 'vulkan',
+    recommendedBackend: isNvidiaRtx6GbPlus ? 'd3d12' : 'vulkan',
     recommendedTrafficCap: 0,
   };
 }
@@ -390,7 +393,7 @@ async function runDetection(): Promise<HardwareInfo> {
     // Never throw — fall back safely to OS CPU/RAM defaults
   }
 
-  const classification = classifyHardware(cpuCores, ramGB, gpuVramMB);
+  const classification = classifyHardware(cpuCores, ramGB, gpuVramMB, gpuName);
 
   return {
     cpuName,

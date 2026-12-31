@@ -52,6 +52,15 @@ local VALID_PROFILES = {
   ultra_fps = true,
 }
 
+-- Vulkan anti-crash shield: mutating these at runtime destroys/recreates FSR3/DLSS Vulkan contexts
+-- or triggers synchronous pipeline rebuilds that cause `vulkan: Failed to wait for fences` -> nvoglv64.dll crashes.
+local VULKAN_BLOCKED_KEYS = {
+  GraphicAntialiasType = true,
+  GraphicUpscalingQuality = true,
+  GraphicShadowsQuality = true,
+  GraphicMeshQuality = true,
+}
+
 -- Verified BeamNG.drive v0.41 instant-safe keys ONLY (zero stalling texture/lighting keys).
 local MANAGED_KEYS = {
   "GraphicDynReflectionQuality",
@@ -242,7 +251,24 @@ local function safeGetSetting(key)
   return nil
 end
 
+local function isVulkanAdapter()
+  if hw.adapterType and hw.adapterType ~= "" and hw.adapterType ~= "Unknown" then
+    return tostring(hw.adapterType) == "Vulkan"
+  end
+  if Engine and Engine.Render and type(Engine.Render.getAdapterType) == "function" then
+    local ok, adapter = pcall(Engine.Render.getAdapterType)
+    if ok and type(adapter) == "string" and adapter ~= "" then
+      hw.adapterType = adapter
+      return adapter == "Vulkan"
+    end
+  end
+  return tostring(hw.adapterType or "") == "Vulkan"
+end
+
 local function safeSetSetting(key, val)
+  if isVulkanAdapter() and VULKAN_BLOCKED_KEYS[key] then
+    return false
+  end
   if type(settings) ~= "table" or type(settings.setValue) ~= "function" then
     return false
   end
@@ -962,8 +988,10 @@ local function applyBaseBalancedSettings()
   safeSetSetting("GraphicAnisotropic", 4)
   safeSetSetting("GraphicMaxDecalCount", 1500)
   safeSetSetting("GraphicClusteredQuality", "Lowest")
-  safeSetSetting("GraphicShadowsQuality", "Lowest")
-  safeSetSetting("GraphicMeshQuality", "Low")
+  if not isVulkanAdapter() then
+    safeSetSetting("GraphicShadowsQuality", "Lowest")
+    safeSetSetting("GraphicMeshQuality", "Low")
+  end
   safeSetSetting("SkipGenerateLicencePlate", true)
   safeSetSetting("trafficSimpleVehicles", true)
   safeSetSetting("trafficEnableSwitching", false)
@@ -974,6 +1002,10 @@ end
 -- Applied ONLY once when a profile is explicitly initialized/switched — NEVER bounced between
 -- adaptive tiers during gameplay (avoids Vulkan GPU drain / FSR 3 recreation VRAM leak).
 local function applyUpscalingForProfile(resolvedProfile)
+  if isVulkanAdapter() then
+    logInfo("Vulkan adapter detected: skipping runtime upscaler/AA mutation (anti-fence-crash shield).")
+    return
+  end
   ensureBackup()
   rt.hasModifiedGraphics = true
 
@@ -1012,7 +1044,9 @@ local function applyTier2(showToast)
   applyBaseBalancedSettings()
 
   -- Zero-stall adaptive step: disable shadows & tighten visibleDistance/ClusterShading without touching upscaling
-  safeSetSetting("GraphicShadowsQuality", "Disabled")
+  if not isVulkanAdapter() then
+    safeSetSetting("GraphicShadowsQuality", "Disabled")
+  end
 
   applySceneOptimizations(2)
 
@@ -1034,8 +1068,10 @@ end
 local function applyTier3(isUltraBaseline, showToast)
   applyBaseBalancedSettings()
 
-  safeSetSetting("GraphicMeshQuality", "Lowest")
-  safeSetSetting("GraphicShadowsQuality", "Disabled")
+  if not isVulkanAdapter() then
+    safeSetSetting("GraphicMeshQuality", "Lowest")
+    safeSetSetting("GraphicShadowsQuality", "Disabled")
+  end
 
   applySceneOptimizations(3)
 
@@ -1064,10 +1100,11 @@ local function restoreGraphicsKeysInternal()
 
   local restoredCount = 0
   if hasValidBackup() then
+    local vulkan = isVulkanAdapter()
     for i = 1, #MANAGED_KEYS do
       local key = MANAGED_KEYS[i]
       local origVal = backupData.keys[key]
-      if origVal ~= nil then
+      if origVal ~= nil and not (vulkan and VULKAN_BLOCKED_KEYS[key]) then
         if safeSetSetting(key, origVal) then
           restoredCount = restoredCount + 1
         end

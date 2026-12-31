@@ -33,6 +33,7 @@ const BLOCKED_EXTENSIONS = new Set([
 ]);
 
 const BEAMMP_ZIP_REGEX = /^beammp.*\.zip$/i;
+const ALLOWED_CARPACK_EXTENSIONS = new Set(['.zip', '.rar', '.7z']);
 
 export interface OpenCarPackHubOptions {
   parentWindow?: BrowserWindow | null;
@@ -317,7 +318,7 @@ export class CarPackHubWindowController {
         } catch {
           // Ignore
         }
-        const errMsg = `Transferência bloqueada por segurança: ficheiros ${ext} não são Car Packs do BeamNG (.zip).`;
+        const errMsg = `Transferência bloqueada por segurança: ficheiros ${ext} não são Car Packs do BeamNG (.zip, .rar ou .7z).`;
         onStateChange({
           status: 'error',
           percent: 0,
@@ -348,13 +349,13 @@ export class CarPackHubWindowController {
         return;
       }
 
-      if (ext && ext !== '.zip') {
+      if (ext && !ALLOWED_CARPACK_EXTENSIONS.has(ext)) {
         try {
           item.cancel();
         } catch {
           // Ignore
         }
-        const errMsg = `Formato "${ext}" não suportado: o BeamNG apenas aceita Car Packs em formato .zip.`;
+        const errMsg = `Formato "${ext}" não suportado: apenas ficheiros .zip, .rar e .7z são aceites como Car Packs.`;
         onStateChange({
           status: 'error',
           percent: 0,
@@ -366,7 +367,7 @@ export class CarPackHubWindowController {
         return;
       }
 
-      const finalZipName = lowerSafeName.endsWith('.zip') ? safeName : `${safeName}.zip`;
+      const finalZipName = ALLOWED_CARPACK_EXTENSIONS.has(ext) ? safeName : `${safeName}.zip`;
 
       // Cancel any previous in-flight download before handling the newly clicked one
       if (this.activeDownloadItem && this.activeDownloadItem !== item) {

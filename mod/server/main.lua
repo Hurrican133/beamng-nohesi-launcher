@@ -1,7 +1,8 @@
--- NoHesi v2.0 Gamemode - BeamMP Server Plugin (Lua 5.3)
--- Manages shared v2 NoHesi config sync, spawn slot allocation (anti-overlap),
--- persistent custom spawn zones (spawns.json), live leaderboard, 5 bonus event kinds,
--- chat commands, and structured single-line [NOHESI_EVENT] stdout telemetry.
+-- NoHesi v4.0 Gamemode - BeamMP Server Plugin (Lua 5.3)
+-- Manages shared NoHesi config sync, spawn slot allocation (anti-overlap),
+-- persistent custom spawn zones (spawns.json), persistent records (records.json),
+-- Speed Traps, Timed Point Duels, Host/Admin synced room environment,
+-- live leaderboard, bonus events, chat commands, and [NOHESI_EVENT] telemetry.
 
 local CONFIG_PATHS = {
   "Resources/Server/NoHesi/config.json",
@@ -11,6 +12,11 @@ local CONFIG_PATHS = {
 local SPAWNS_PATHS = {
   "Resources/Server/NoHesi/spawns.json",
   "spawns.json",
+}
+
+local RECORDS_PATHS = {
+  "Resources/Server/NoHesi/records.json",
+  "records.json",
 }
 
 local DEFAULT_CONFIG = {
@@ -53,10 +59,24 @@ local VALID_BONUS_KINDS = {
   wrong_way = true,
   thread_needle = true,
   speed_demon = true,
+  speed_trap = true,
+  tandem = true,
+}
+
+local VALID_ENV_PRESETS = {
+  midnight = true,
+  sunset = true,
+  day = true,
+  rain = true,
 }
 
 local LEADERBOARD_THROTTLE_SEC = 1
+local RECORDS_SAVE_THROTTLE_SEC = 10
 local MAX_SAVED_SPAWNS = 30
+local MAX_RECORDS_PLAYERS = 256
+local MAX_SPEED_TRAPS = 64
+local MIN_SPEED_TRAP_KMH = 120
+local MAX_SPEED_TRAP_KMH = 520
 local MAX_PING_BYTES = 64
 local MAX_JSON_PAYLOAD_BYTES = 4096
 local MAX_JSON_DEPTH = 16
@@ -79,6 +99,27 @@ local rateBuckets = {}     -- [player_id] = { [bucketKey] = { tokens, lastTs } }
 local customSpawns = {}    -- array of { id, name, map, pos, rot, forward?, up?, createdBy }
 local activeSpawnZoneId = "default"
 local activeSpawnsFilePath = SPAWNS_PATHS[1]
+local activeRecordsFilePath = RECORDS_PATHS[1]
+local records = {
+  players = {},            -- [playerName] = { bestScore, maxMultiplier, totalNearMisses, topSpeedKmh }
+  speedTraps = {},         -- [trapId] = { trapName, holder, speedKmh, vehicle, ts }
+}
+local recordsDirty = false
+local lastRecordsSaveAt = 0
+local duelState = {
+  active = false,
+  durationSec = 120,
+  startedAt = 0,
+  endsAt = 0,
+  startedBy = "",
+  baselineScores = {},     -- [playerName] = score at duel start
+  lastScores = {},         -- [playerName] = last observed score during duel
+  duelPoints = {},         -- [playerName] = accumulated duel points
+  standings = {},
+  winnerName = "",
+  winnerScore = 0,
+}
+local roomEnv = nil        -- { presetId, hour24, play, setBy }
 local lastLeaderboardBroadcast = 0
 local initialized = false
 
@@ -650,8 +691,10 @@ local function loadConfig()
 
   if loadedPath == CONFIG_PATHS[2] then
     activeSpawnsFilePath = SPAWNS_PATHS[2]
+    activeRecordsFilePath = RECORDS_PATHS[2]
   else
     activeSpawnsFilePath = SPAWNS_PATHS[1]
+    activeRecordsFilePath = RECORDS_PATHS[1]
   end
 
   if content and content ~= "" then
@@ -841,6 +884,419 @@ local function findCustomZone(query)
 end
 
 -- ============================================================================
+-- Persistent Records Storage (records.json: PBs & Speed Traps)
+-- ============================================================================
+
+local function writeFileAtomic(path, content)
+  local tmpPath = path .. ".tmp"
+  local f = io.open(tmpPath, "w")
+  if f then
+    local okWrite = f:write(content)
+    f:flush()
+    f:close()
+    if okWrite then
+      local renamed = os.rename(tmpPath, path)
+      if renamed then
+        return true
+      end
+      -- Windows Lua 5.3 os.rename fails when destination exists; remove & retry
+      os.remove(path)
+      if os.rename(tmpPath, path) then
+        return true
+      end
+    end
+    os.remove(tmpPath)
+  end
+  -- Fallback direct write
+  local direct = io.open(path, "w")
+  if direct then
+    direct:write(content)
+    direct:flush()
+    direct:close()
+    return true
+  end
+  return false
+end
+
+local function prunePlayerRecordsIfNeeded()
+  local count = 0
+  for _ in pairs(records.players) do
+    count = count + 1
+  end
+  while count > MAX_RECORDS_PLAYERS do
+    local victimName = nil
+    local victimBest = math.huge
+    for name, rec in pairs(records.players) do
+      local b = tonumber(rec.bestScore) or 0
+      if b < victimBest then
+        victimBest = b
+        victimName = name
+      end
+    end
+    if not victimName then
+      break
+    end
+    records.players[victimName] = nil
+    count = count - 1
+  end
+end
+
+local function loadRecords()
+  records = { players = {}, speedTraps = {} }
+  recordsDirty = false
+  local content = nil
+  local loadedPath = nil
+  for i = 1, #RECORDS_PATHS do
+    local f = io.open(RECORDS_PATHS[i], "r")
+    if f then
+      content = f:read("*a")
+      f:close()
+      loadedPath = RECORDS_PATHS[i]
+      break
+    end
+  end
+
+  if loadedPath then
+    activeRecordsFilePath = loadedPath
+  end
+
+  if content and content ~= "" then
+    local parsed = jsonDecode(content)
+    if type(parsed) == "table" then
+      local pCount = 0
+      if type(parsed.players) == "table" then
+        for rawName, rawRec in pairs(parsed.players) do
+          if pCount >= MAX_RECORDS_PLAYERS then
+            break
+          end
+          if type(rawName) == "string" and type(rawRec) == "table" then
+            local cleanName = trim(stripControlChars(rawName)):sub(1, 48)
+            if cleanName ~= "" then
+              records.players[cleanName] = {
+                bestScore = math.floor(clamp(tonumber(rawRec.bestScore) or 0, 0, MAX_SCORE)),
+                maxMultiplier = round2(clamp(tonumber(rawRec.maxMultiplier) or 1.0, 1.0, 10.0)),
+                totalNearMisses = math.floor(clamp(tonumber(rawRec.totalNearMisses) or 0, 0, MAX_NEAR_MISSES)),
+                topSpeedKmh = math.floor(clamp(tonumber(rawRec.topSpeedKmh) or 0, 0, MAX_SPEED_KMH)),
+              }
+              pCount = pCount + 1
+            end
+          end
+        end
+      end
+
+      local tCount = 0
+      if type(parsed.speedTraps) == "table" then
+        for rawId, rawTrap in pairs(parsed.speedTraps) do
+          if tCount >= MAX_SPEED_TRAPS then
+            break
+          end
+          if type(rawId) == "string" and type(rawTrap) == "table" then
+            local cleanId = trim(stripControlChars(rawId)):sub(1, 40)
+            local spd = tonumber(rawTrap.speedKmh)
+            if cleanId ~= "" and isFinite(spd) and spd >= MIN_SPEED_TRAP_KMH and spd <= MAX_SPEED_TRAP_KMH then
+              local cleanName = trim(stripControlChars(tostring(rawTrap.trapName or cleanId))):sub(1, 48)
+              if cleanName == "" then cleanName = cleanId end
+              local cleanHolder = trim(stripControlChars(tostring(rawTrap.holder or "Unknown"))):sub(1, 48)
+              if cleanHolder == "" then cleanHolder = "Unknown" end
+              local cleanVeh = trim(stripControlChars(tostring(rawTrap.vehicle or "Unknown"))):sub(1, 48)
+              if cleanVeh == "" then cleanVeh = "Unknown" end
+              local ts = tonumber(rawTrap.ts)
+              records.speedTraps[cleanId] = {
+                trapName = cleanName,
+                holder = cleanHolder,
+                speedKmh = math.floor(spd),
+                vehicle = cleanVeh,
+                ts = (isFinite(ts) and ts >= 0) and math.floor(ts) or 0,
+              }
+              tCount = tCount + 1
+            end
+          end
+        end
+      end
+
+      print(string.format("[NoHesi] Loaded %d player PB(s) and %d speed trap record(s) from %s", pCount, tCount, tostring(loadedPath)))
+    end
+  end
+end
+
+local function saveRecords(force)
+  if not recordsDirty then
+    return false
+  end
+  local now = os.time()
+  if not force and (now - lastRecordsSaveAt) < RECORDS_SAVE_THROTTLE_SEC then
+    return false
+  end
+
+  prunePlayerRecordsIfNeeded()
+  local encoded = pureJsonEncode(records) .. "\n"
+  local candidates = { activeRecordsFilePath, RECORDS_PATHS[1], RECORDS_PATHS[2] }
+  for i = 1, #candidates do
+    local p = candidates[i]
+    if type(p) == "string" and p ~= "" then
+      if writeFileAtomic(p, encoded) then
+        activeRecordsFilePath = p
+        lastRecordsSaveAt = now
+        recordsDirty = false
+        return true
+      end
+    end
+  end
+  print("[NoHesi] Warning: could not persist records.json")
+  return false
+end
+
+local function getOrCreatePlayerRecord(playerName)
+  local rec = records.players[playerName]
+  if not rec then
+    rec = {
+      bestScore = 0,
+      maxMultiplier = 1.0,
+      totalNearMisses = 0,
+      topSpeedKmh = 0,
+    }
+    records.players[playerName] = rec
+  end
+  return rec
+end
+
+local function updatePlayerRecord(playerName, bestScore, mult, nmDelta, speedKmh)
+  if type(playerName) ~= "string" or playerName == "" then
+    return
+  end
+  local rec = getOrCreatePlayerRecord(playerName)
+  local changed = false
+
+  if bestScore and bestScore > rec.bestScore then
+    rec.bestScore = math.floor(clamp(bestScore, 0, MAX_SCORE))
+    changed = true
+  end
+  if mult and mult > rec.maxMultiplier then
+    rec.maxMultiplier = round2(clamp(mult, 1.0, 10.0))
+    changed = true
+  end
+  if nmDelta and nmDelta > 0 then
+    local nextNm = math.floor(clamp(rec.totalNearMisses + nmDelta, 0, MAX_NEAR_MISSES))
+    if nextNm ~= rec.totalNearMisses then
+      rec.totalNearMisses = nextNm
+      changed = true
+    end
+  end
+  if speedKmh and speedKmh > rec.topSpeedKmh then
+    rec.topSpeedKmh = math.floor(clamp(speedKmh, 0, MAX_SPEED_KMH))
+    changed = true
+  end
+
+  if changed then
+    recordsDirty = true
+    saveRecords(false)
+  end
+end
+
+local function buildSpeedTrapsList()
+  local list = markArray({})
+  for trapId, t in pairs(records.speedTraps) do
+    list[#list + 1] = {
+      trapId = trapId,
+      trapName = t.trapName,
+      holder = t.holder,
+      speedKmh = t.speedKmh,
+      vehicle = t.vehicle,
+      ts = t.ts,
+    }
+  end
+  table.sort(list, function(a, b)
+    if a.speedKmh ~= b.speedKmh then
+      return a.speedKmh > b.speedKmh
+    end
+    return a.trapName < b.trapName
+  end)
+  return list
+end
+
+local function buildTopRecordsList(limit)
+  local list = markArray({})
+  for name, rec in pairs(records.players) do
+    if (rec.bestScore or 0) > 0 or (rec.topSpeedKmh or 0) > 0 then
+      list[#list + 1] = {
+        name = name,
+        bestScore = rec.bestScore or 0,
+        maxMultiplier = rec.maxMultiplier or 1.0,
+        totalNearMisses = rec.totalNearMisses or 0,
+        topSpeedKmh = rec.topSpeedKmh or 0,
+      }
+    end
+  end
+  table.sort(list, function(a, b)
+    if a.bestScore ~= b.bestScore then
+      return a.bestScore > b.bestScore
+    end
+    if a.topSpeedKmh ~= b.topSpeedKmh then
+      return a.topSpeedKmh > b.topSpeedKmh
+    end
+    return a.name < b.name
+  end)
+  if limit and #list > limit then
+    local capped = markArray({})
+    for i = 1, limit do
+      capped[i] = list[i]
+    end
+    return capped
+  end
+  return list
+end
+
+-- ============================================================================
+-- Timed Point Duels & Synchronized Room Environment
+-- ============================================================================
+
+local function buildDuelStandings()
+  local seen = {}
+  local list = markArray({})
+  for _, p in pairs(onlinePlayers) do
+    seen[p.name] = true
+    list[#list + 1] = {
+      name = p.name,
+      score = math.floor(clamp(tonumber(duelState.duelPoints[p.name]) or 0, 0, MAX_SCORE)),
+    }
+  end
+  for name, pts in pairs(duelState.duelPoints) do
+    if not seen[name] and (tonumber(pts) or 0) > 0 then
+      list[#list + 1] = {
+        name = name,
+        score = math.floor(clamp(tonumber(pts) or 0, 0, MAX_SCORE)),
+      }
+    end
+  end
+  table.sort(list, function(a, b)
+    if a.score ~= b.score then
+      return a.score > b.score
+    end
+    return a.name < b.name
+  end)
+  if #list > LEADERBOARD_MAX_ENTRIES then
+    local capped = markArray({})
+    for i = 1, LEADERBOARD_MAX_ENTRIES do
+      capped[i] = list[i]
+    end
+    return capped
+  end
+  return list
+end
+
+local function buildDuelPayload(remainingSec)
+  local standings = buildDuelStandings()
+  duelState.standings = standings
+  local leaderName = (#standings > 0) and standings[1].name or ""
+  local leaderScore = (#standings > 0) and standings[1].score or 0
+  return {
+    active = duelState.active,
+    durationSec = duelState.durationSec,
+    remainingSec = remainingSec,
+    startedBy = duelState.startedBy,
+    leaderName = leaderName,
+    leaderScore = leaderScore,
+    winnerName = duelState.winnerName,
+    winnerScore = duelState.winnerScore,
+    standings = standings,
+  }
+end
+
+local function recordDuelScoreDelta(playerName, currentScore)
+  if not duelState.active or type(playerName) ~= "string" or playerName == "" then
+    return
+  end
+  if duelState.lastScores[playerName] == nil then
+    duelState.baselineScores[playerName] = currentScore
+    duelState.lastScores[playerName] = currentScore
+    duelState.duelPoints[playerName] = duelState.duelPoints[playerName] or 0
+    return
+  end
+  local prev = duelState.lastScores[playerName]
+  if currentScore > prev then
+    duelState.duelPoints[playerName] = math.min(
+      MAX_SCORE,
+      (duelState.duelPoints[playerName] or 0) + (currentScore - prev)
+    )
+  end
+  duelState.lastScores[playerName] = currentScore
+end
+
+local function startDuel(starterName, durationSec)
+  local dur = (durationSec == 300) and 300 or 120
+  local now = os.time()
+  duelState.active = true
+  duelState.durationSec = dur
+  duelState.startedAt = now
+  duelState.endsAt = now + dur
+  duelState.startedBy = starterName
+  duelState.baselineScores = {}
+  duelState.lastScores = {}
+  duelState.duelPoints = {}
+  duelState.winnerName = ""
+  duelState.winnerScore = 0
+
+  for _, p in pairs(onlinePlayers) do
+    local sEntry = scoresByName[p.name]
+    local curScore = sEntry and math.floor(tonumber(sEntry.score) or 0) or 0
+    duelState.baselineScores[p.name] = curScore
+    duelState.lastScores[p.name] = curScore
+    duelState.duelPoints[p.name] = 0
+  end
+
+  local payload = buildDuelPayload(dur)
+  triggerClient(-1, "NoHesi_DuelSync", payload)
+  sendChat(
+    -1,
+    string.format("[NoHesi Duelo] %s iniciou um Duelo de %d min! Acumula pontos agora!", starterName, math.floor(dur / 60))
+  )
+  emitEvent({
+    type = "duel_start",
+    durationSec = dur,
+    startedBy = starterName,
+  })
+end
+
+local function stopDuel(stoppedBy, announceWinner)
+  local standings = buildDuelStandings()
+  duelState.active = false
+  duelState.standings = standings
+
+  if announceWinner then
+    if #standings > 0 and standings[1].score > 0 then
+      duelState.winnerName = standings[1].name
+      duelState.winnerScore = standings[1].score
+      sendChat(
+        -1,
+        string.format("[NoHesi Duelo] Tempo esgotado! Vencedor: %s (+%d pts)!", duelState.winnerName, duelState.winnerScore)
+      )
+      local topParts = {}
+      for i = 1, math.min(3, #standings) do
+        topParts[#topParts + 1] = string.format("#%d %s (+%d)", i, standings[i].name, standings[i].score)
+      end
+      sendChat(-1, "[NoHesi Duelo] Top 3: " .. table.concat(topParts, " | "))
+    else
+      duelState.winnerName = ""
+      duelState.winnerScore = 0
+      sendChat(-1, "[NoHesi Duelo] Tempo esgotado! Nenhum jogador pontuou.")
+    end
+  else
+    duelState.winnerName = ""
+    duelState.winnerScore = 0
+    sendChat(-1, string.format("[NoHesi Duelo] Duelo terminado por %s.", tostring(stoppedBy or "Admin")))
+  end
+
+  local finalPayload = buildDuelPayload(0)
+  triggerClient(-1, "NoHesi_DuelSync", finalPayload)
+  emitEvent({
+    type = "duel_end",
+    winnerName = duelState.winnerName,
+    winnerScore = duelState.winnerScore,
+    standings = standings,
+  })
+end
+
+-- ============================================================================
 -- Spawn Slot Allocator (Anti-Overlap Formation Grid)
 -- ============================================================================
 
@@ -942,11 +1398,12 @@ local function ensurePlayerTracked(player_id)
 
   local entry = scoresByName[name]
   if not entry then
+    local savedRec = records.players[name]
     entry = {
       id = pid,
       name = name,
       score = 0,
-      bestScore = 0,
+      bestScore = savedRec and (savedRec.bestScore or 0) or 0,
       multiplier = 1.0,
       nearMisses = 0,
       speedKmh = 0,
@@ -959,6 +1416,13 @@ local function ensurePlayerTracked(player_id)
     if not entry.lastScoreUpdateAt then
       entry.lastScoreUpdateAt = os.time()
     end
+  end
+
+  if duelState.active and duelState.lastScores[name] == nil then
+    local curScore = math.floor(tonumber(entry.score) or 0)
+    duelState.baselineScores[name] = curScore
+    duelState.lastScores[name] = curScore
+    duelState.duelPoints[name] = duelState.duelPoints[name] or 0
   end
 
   return entry
@@ -1035,6 +1499,47 @@ local function sendConfigToClient(player_id)
   triggerClient(pid, "NoHesi_ConfigSync", buildClientConfig())
 end
 
+local function sendRecordsToClient(player_id)
+  local pid = validPlayerId(player_id)
+  if pid == nil then
+    return
+  end
+  local name = safeGetPlayerName(pid)
+  local saved = records.players[name]
+  local personalBest = saved and {
+    bestScore = saved.bestScore or 0,
+    maxMultiplier = saved.maxMultiplier or 1.0,
+    totalNearMisses = saved.totalNearMisses or 0,
+    topSpeedKmh = saved.topSpeedKmh or 0,
+  } or {
+    bestScore = 0,
+    maxMultiplier = 1.0,
+    totalNearMisses = 0,
+    topSpeedKmh = 0,
+  }
+  triggerClient(pid, "NoHesi_RecordsSync", {
+    speedTraps = buildSpeedTrapsList(),
+    personalBest = personalBest,
+  })
+end
+
+local function sendRoomEnvToClient(player_id)
+  local pid = validPlayerId(player_id)
+  if pid == nil or roomEnv == nil then
+    return
+  end
+  triggerClient(pid, "NoHesi_EnvSync", roomEnv)
+end
+
+local function sendDuelToClient(player_id)
+  local pid = validPlayerId(player_id)
+  if pid == nil or not duelState.active then
+    return
+  end
+  local remaining = math.max(0, duelState.endsAt - os.time())
+  triggerClient(pid, "NoHesi_DuelSync", buildDuelPayload(remaining))
+end
+
 local function sendSpawnAssign(player_id, zoneOverride, shouldTeleport)
   local pid = validPlayerId(player_id)
   if pid == nil then
@@ -1095,13 +1600,16 @@ function nohesi_onPlayerJoin(player_id)
   ensurePlayerTracked(pid)
   sendConfigToClient(pid)
   sendSpawnAssign(pid, nil, false)
+  sendRecordsToClient(pid)
+  sendRoomEnvToClient(pid)
+  sendDuelToClient(pid)
   broadcastPlayers()
   broadcastLeaderboard(true)
 
   sendChat(
     pid,
     string.format(
-      "[NoHesi v3] Bem-vindo! Slot #%d pronto. Tráfego arranca sozinho — acelera >%.0f km/h! (/nohesi para comandos)",
+      "[NoHesi v4] Bem-vindo! Slot #%d pronto. Tráfego arranca sozinho — acelera >%.0f km/h! (/nohesi para comandos)",
       (playerSlots[pid] or 0) + 1,
       math.floor(config.minScoreSpeedKmh)
     )
@@ -1126,6 +1634,7 @@ function nohesi_onPlayerDisconnect(player_id)
   end
   rateBuckets[pid] = nil
   releaseSlot(pid)
+  saveRecords(true)
   broadcastPlayers()
   broadcastLeaderboard(true)
 end
@@ -1141,6 +1650,9 @@ function nohesi_onRequestConfig(player_id, data)
   ensurePlayerTracked(pid)
   sendConfigToClient(pid)
   sendSpawnAssign(pid, nil, false)
+  sendRecordsToClient(pid)
+  sendRoomEnvToClient(pid)
+  sendDuelToClient(pid)
 
   local entries = buildSortedLeaderboard()
   triggerClient(pid, "NoHesi_Leaderboard", entries)
@@ -1229,11 +1741,16 @@ function nohesi_onScoreUpdate(player_id, data)
 
   local newSpeed = math.floor(clamp(rawSpeed, 0, MAX_SPEED_KMH))
 
+  local nmDelta = (clampedNearMisses > prevNearMisses) and (clampedNearMisses - prevNearMisses) or 0
+
   entry.score = acceptedScore
   entry.bestScore = math.max(acceptedBest, clampedBest)
   entry.multiplier = newMult
   entry.nearMisses = clampedNearMisses
   entry.speedKmh = newSpeed
+
+  updatePlayerRecord(entry.name, entry.bestScore, newMult, nmDelta, newSpeed)
+  recordDuelScoreDelta(entry.name, acceptedScore)
 
   broadcastLeaderboard(false)
 end
@@ -1272,6 +1789,8 @@ function nohesi_onNearMiss(player_id, data)
   local mult = round2(clamp(rawMult, 1.0, 10.0))
   local spd = math.floor(clamp(rawSpd, 0, MAX_SPEED_KMH))
 
+  updatePlayerRecord(entry.name, nil, mult, 0, spd)
+
   emitEvent({
     type = "near_miss",
     playerName = entry.name,
@@ -1279,6 +1798,246 @@ function nohesi_onNearMiss(player_id, data)
     points = pts,
     multiplier = mult,
     speedKmh = spd,
+  })
+end
+
+function nohesi_onSpeedTrapPass(player_id, data)
+  local pid = validPlayerId(player_id)
+  if pid == nil then
+    return
+  end
+  if not checkRateLimit(pid, "speed_trap", 0.2, 1) then
+    return
+  end
+  if type(data) ~= "string" or #data > MAX_JSON_PAYLOAD_BYTES then
+    return
+  end
+  local entry = ensurePlayerTracked(pid)
+  if not entry then
+    return
+  end
+  local parsed = jsonDecode(data, MAX_JSON_PAYLOAD_BYTES)
+  if type(parsed) ~= "table" then
+    return
+  end
+
+  local trapId = trim(stripControlChars(tostring(parsed.trapId or ""))):sub(1, 40)
+  if trapId == "" then
+    return
+  end
+  local trapName = trim(stripControlChars(tostring(parsed.trapName or ""))):sub(1, 48)
+  if trapName == "" then
+    trapName = trapId
+  end
+  local vehicle = trim(stripControlChars(tostring(parsed.vehicle or ""))):sub(1, 48)
+  if vehicle == "" then
+    vehicle = "Unknown"
+  end
+
+  local rawSpeed = tonumber(parsed.speedKmh)
+  if not isFinite(rawSpeed) or rawSpeed < MIN_SPEED_TRAP_KMH or rawSpeed > MAX_SPEED_TRAP_KMH then
+    return
+  end
+  local speedKmh = math.floor(rawSpeed)
+
+  updatePlayerRecord(entry.name, nil, nil, 0, speedKmh)
+
+  local existing = records.speedTraps[trapId]
+  local prevSpeed = existing and (tonumber(existing.speedKmh) or 0) or 0
+  if not existing or speedKmh > prevSpeed then
+    if not existing then
+      local trapCount = 0
+      for _ in pairs(records.speedTraps) do
+        trapCount = trapCount + 1
+      end
+      if trapCount >= MAX_SPEED_TRAPS then
+        return
+      end
+    end
+
+    local now = os.time()
+    records.speedTraps[trapId] = {
+      trapName = trapName,
+      holder = entry.name,
+      speedKmh = speedKmh,
+      vehicle = vehicle,
+      ts = now,
+    }
+    recordsDirty = true
+    saveRecords(true)
+
+    local payload = {
+      trapId = trapId,
+      trapName = trapName,
+      holder = entry.name,
+      speedKmh = speedKmh,
+      vehicle = vehicle,
+      isNewRecord = true,
+    }
+    triggerClient(-1, "NoHesi_SpeedTrapRecord", payload)
+    sendChat(
+      -1,
+      string.format("[NoHesi Radar] %s bateu o recorde em %s: %d km/h (%s)!", entry.name, trapName, speedKmh, vehicle)
+    )
+    emitEvent({
+      type = "speed_trap_record",
+      trapId = trapId,
+      trapName = trapName,
+      holder = entry.name,
+      speedKmh = speedKmh,
+      vehicle = vehicle,
+    })
+  else
+    triggerClient(pid, "NoHesi_SpeedTrapRecord", {
+      trapId = trapId,
+      trapName = existing.trapName or trapName,
+      holder = existing.holder or "",
+      speedKmh = prevSpeed,
+      vehicle = existing.vehicle or "",
+      passedSpeedKmh = speedKmh,
+      isNewRecord = false,
+    })
+  end
+end
+
+function nohesi_onStartDuel(player_id, data)
+  local pid = validPlayerId(player_id)
+  if pid == nil then
+    return
+  end
+  if not checkRateLimit(pid, "duel", 0.2, 1) then
+    sendChat(pid, "[NoHesi Duelo] Aguarda 5 segundos antes de iniciar ou parar um duelo.")
+    return
+  end
+  if type(data) ~= "string" or #data > MAX_JSON_PAYLOAD_BYTES then
+    return
+  end
+  local entry = ensurePlayerTracked(pid)
+  if not entry then
+    return
+  end
+  local parsed = jsonDecode(data, MAX_JSON_PAYLOAD_BYTES)
+  if type(parsed) ~= "table" then
+    return
+  end
+
+  local action = trim(stripControlChars(tostring(parsed.action or "start"))):lower()
+  if action == "stop" then
+    if not duelState.active then
+      sendChat(pid, "[NoHesi Duelo] Não há nenhum duelo ativo neste momento.")
+      return
+    end
+    if not isPlayerAdmin(pid, entry.name) and entry.name ~= duelState.startedBy then
+      sendChat(pid, "[NoHesi Duelo] Permissão negada: apenas quem iniciou o duelo, o Host ou um admin pode pará-lo.")
+      return
+    end
+    stopDuel(entry.name, false)
+  elseif action == "start" then
+    if duelState.active then
+      local rem = math.max(0, duelState.endsAt - os.time())
+      sendChat(pid, string.format("[NoHesi Duelo] Já existe um duelo ativo (%ds restantes).", rem))
+      return
+    end
+    local dur = tonumber(parsed.durationSec)
+    local validDur = (dur == 300) and 300 or 120
+    startDuel(entry.name, validDur)
+  end
+end
+
+function nohesi_onDuelTick()
+  if not duelState.active then
+    return
+  end
+  local remaining = math.max(0, duelState.endsAt - os.time())
+  if remaining <= 0 then
+    stopDuel("Server", true)
+  else
+    triggerClient(-1, "NoHesi_DuelSync", buildDuelPayload(remaining))
+  end
+end
+
+function nohesi_onSetRoomEnv(player_id, data)
+  local pid = validPlayerId(player_id)
+  if pid == nil then
+    return
+  end
+  if not checkRateLimit(pid, "room_env", 0.5, 2) then
+    return
+  end
+  if type(data) ~= "string" or #data > MAX_JSON_PAYLOAD_BYTES then
+    return
+  end
+  local entry = ensurePlayerTracked(pid)
+  if not entry then
+    return
+  end
+  if not isPlayerAdmin(pid, entry.name) then
+    sendChat(pid, "[NoHesi] Permissão negada: apenas o Host ou administradores podem sincronizar o clima/hora da sala.")
+    return
+  end
+
+  local parsed = jsonDecode(data, MAX_JSON_PAYLOAD_BYTES)
+  if type(parsed) ~= "table" then
+    return
+  end
+
+  local presetId = nil
+  if parsed.presetId ~= nil then
+    local rawPreset = trim(stripControlChars(tostring(parsed.presetId))):lower()
+    if rawPreset ~= "" then
+      if not VALID_ENV_PRESETS[rawPreset] then
+        sendChat(pid, "[NoHesi] Preset de ambiente inválido (usa: midnight, sunset, day, rain).")
+        return
+      end
+      presetId = rawPreset
+    end
+  end
+
+  local hour24 = nil
+  if parsed.hour24 ~= nil then
+    local h = tonumber(parsed.hour24)
+    if not isFinite(h) or h < 0 or h > 24 then
+      sendChat(pid, "[NoHesi] Hora inválida (usa um valor entre 0 e 24).")
+      return
+    end
+    hour24 = round2(h)
+  end
+
+  local play = nil
+  if parsed.play ~= nil then
+    if type(parsed.play) ~= "boolean" then
+      return
+    end
+    play = parsed.play
+  end
+
+  if presetId == nil and hour24 == nil and play == nil then
+    return
+  end
+
+  roomEnv = {
+    presetId = presetId,
+    hour24 = hour24,
+    play = play,
+    setBy = entry.name,
+  }
+
+  triggerClient(-1, "NoHesi_EnvSync", roomEnv)
+
+  local descParts = {}
+  if presetId then descParts[#descParts + 1] = "preset=" .. presetId end
+  if hour24 ~= nil then descParts[#descParts + 1] = string.format("hora=%.1fh", hour24) end
+  if play ~= nil then descParts[#descParts + 1] = play and "ciclo=ON" or "ciclo=OFF" end
+  sendChat(
+    -1,
+    string.format("[NoHesi Ambiente] %s sincronizou a sala (%s).", entry.name, table.concat(descParts, ", "))
+  )
+  emitEvent({
+    type = "room_env",
+    presetId = presetId,
+    hour24 = hour24,
+    play = play,
+    setBy = entry.name,
   })
 end
 
@@ -1367,6 +2126,9 @@ function nohesi_onChatMessage(player_id, player_name, message)
   if cmd ~= "/nohesi"
     and cmd ~= "/leaderboard"
     and cmd ~= "/lb"
+    and cmd ~= "/records"
+    and cmd ~= "/traps"
+    and cmd ~= "/duel"
     and cmd ~= "/spawns"
     and cmd ~= "/setspawn"
     and cmd ~= "/tp"
@@ -1384,7 +2146,7 @@ function nohesi_onChatMessage(player_id, player_name, message)
   if cmd == "/nohesi" then
     sendChat(
       pid,
-      "[NoHesi v3] Comandos: /lb (Leaderboard) | /spawns | /setspawn <nome> (admin) | /tp <nome> | /car (Carro da Sala) | /traffic"
+      "[NoHesi v4] Comandos: /lb | /records | /traps | /duel 2|5|stop | /spawns | /setspawn <nome> | /tp <nome> | /car | /traffic"
     )
     return 1
   elseif cmd == "/leaderboard" or cmd == "/lb" then
@@ -1403,6 +2165,79 @@ function nohesi_onChatMessage(player_id, player_name, message)
       end
     end
     return 1
+  elseif cmd == "/records" then
+    local top = buildTopRecordsList(5)
+    if #top == 0 then
+      sendChat(pid, "[NoHesi] Ainda sem recordes permanentes registados.")
+    else
+      sendChat(pid, "[NoHesi] --- TOP 5 RECORDES ALL-TIME ---")
+      for i = 1, #top do
+        local r = top[i]
+        sendChat(
+          pid,
+          string.format(
+            "#%d %s - PB: %d | Max: x%.1f | Top: %d km/h | NM: %d",
+            i, r.name, r.bestScore, r.maxMultiplier, r.topSpeedKmh, r.totalNearMisses
+          )
+        )
+      end
+    end
+    return 1
+  elseif cmd == "/traps" then
+    local traps = buildSpeedTrapsList()
+    if #traps == 0 then
+      sendChat(pid, "[NoHesi Radar] Ainda sem recordes de radar registados.")
+    else
+      sendChat(pid, "[NoHesi Radar] --- RECORDES DE VELOCIDADE ---")
+      local limit = math.min(8, #traps)
+      for i = 1, limit do
+        local t = traps[i]
+        sendChat(
+          pid,
+          string.format("#%d %s: %d km/h por %s (%s)", i, t.trapName, t.speedKmh, t.holder, t.vehicle)
+        )
+      end
+    end
+    return 1
+  elseif cmd == "/duel" then
+    local arg = rest:lower()
+    if arg == "stop" then
+      if not duelState.active then
+        sendChat(pid, "[NoHesi Duelo] Não há nenhum duelo ativo neste momento.")
+        return 1
+      end
+      local pName = (pid >= 0) and safeGetPlayerName(pid) or "Server"
+      if pid >= 0 and not isPlayerAdmin(pid, pName) and pName ~= duelState.startedBy then
+        sendChat(pid, "[NoHesi Duelo] Permissão negada: apenas quem iniciou o duelo, o Host ou um admin pode pará-lo.")
+        return 1
+      end
+      stopDuel(pName, false)
+      return 1
+    elseif arg == "2" or arg == "5" then
+      if duelState.active then
+        local rem = math.max(0, duelState.endsAt - os.time())
+        sendChat(pid, string.format("[NoHesi Duelo] Já existe um duelo ativo (%ds restantes).", rem))
+        return 1
+      end
+      local pName = (pid >= 0) and safeGetPlayerName(pid) or "Server"
+      if pid >= 0 then
+        ensurePlayerTracked(pid)
+      end
+      startDuel(pName, (arg == "5") and 300 or 120)
+      return 1
+    else
+      if duelState.active then
+        local rem = math.max(0, duelState.endsAt - os.time())
+        local standings = buildDuelStandings()
+        local leaderText = (#standings > 0)
+          and string.format("#1 %s (+%d pts)", standings[1].name, standings[1].score)
+          or "sem pontos"
+        sendChat(pid, string.format("[NoHesi Duelo] Ativo (%ds restantes) | Líder: %s | Usa /duel stop", rem, leaderText))
+      else
+        sendChat(pid, "[NoHesi Duelo] Uso: /duel 2 (2 min) | /duel 5 (5 min) | /duel stop")
+      end
+      return 1
+    end
   elseif cmd == "/spawns" then
     if #customSpawns == 0 then
       sendChat(
@@ -1498,6 +2333,7 @@ function onInit()
 
   loadConfig()
   loadSpawns()
+  loadRecords()
 
   if type(MP) == "table" and type(MP.RegisterEvent) == "function" then
     MP.RegisterEvent("onPlayerJoin", "nohesi_onPlayerJoin")
@@ -1508,6 +2344,14 @@ function onInit()
     MP.RegisterEvent("NoHesi_ScoreUpdate", "nohesi_onScoreUpdate")
     MP.RegisterEvent("NoHesi_NearMiss", "nohesi_onNearMiss")
     MP.RegisterEvent("NoHesi_SaveSpawn", "nohesi_onSaveSpawn")
+    MP.RegisterEvent("NoHesi_SpeedTrapPass", "nohesi_onSpeedTrapPass")
+    MP.RegisterEvent("NoHesi_StartDuel", "nohesi_onStartDuel")
+    MP.RegisterEvent("NoHesi_DuelTick", "nohesi_onDuelTick")
+    MP.RegisterEvent("NoHesi_SetRoomEnv", "nohesi_onSetRoomEnv")
+
+    if type(MP.CreateEventTimer) == "function" then
+      MP.CreateEventTimer("NoHesi_DuelTick", 1000)
+    end
 
     if type(MP.GetPlayers) == "function" then
       local ok, current = pcall(MP.GetPlayers)
@@ -1518,6 +2362,9 @@ function onInit()
             ensurePlayerTracked(pid)
             sendConfigToClient(pid)
             sendSpawnAssign(pid, nil, false)
+            sendRecordsToClient(pid)
+            sendRoomEnvToClient(pid)
+            sendDuelToClient(pid)
           end
         end
       end
@@ -1526,5 +2373,5 @@ function onInit()
 
   broadcastPlayers()
   broadcastLeaderboard(true)
-  print("[NoHesi] BeamMP v3.7.0 Server plugin initialized.")
+  print("[NoHesi] BeamMP v4.0.0 Server plugin initialized.")
 end
