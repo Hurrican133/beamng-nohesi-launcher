@@ -3,36 +3,43 @@
     class="nhp-root"
     :class="{ 'is-paused': !state.active, 'has-drawer': !!ui.drawer }"
   >
-    <!-- Frameless Floating Motorsport Score Telemetry -->
+    <!-- AAA Motorsport Carbon Capsule Telemetry -->
     <div class="nhp-stage">
-      <!-- Pure GPU Blind-Spot Proximity Radar Bars (opacity + scaleY, zero layout shift) -->
-      <div ref="radarLeftRef" class="nhp-radar-bar nhp-radar-left" aria-hidden="true"></div>
-      <div ref="radarRightRef" class="nhp-radar-bar nhp-radar-right" aria-hidden="true"></div>
+      <div class="nhp-capsule-wrap">
+        <!-- Pure GPU Blind-Spot Proximity Radar Bars (opacity + scaleY, zero layout shift) -->
+        <div ref="radarLeftRef" class="nhp-radar-bar nhp-radar-left" aria-hidden="true"></div>
+        <div ref="radarRightRef" class="nhp-radar-bar nhp-radar-right" aria-hidden="true"></div>
 
-      <div class="nhp-score-row">
-        <div class="nhp-side-stat nhp-side-left">
-          <span class="nhp-stat-lbl">MELHOR</span>
-          <span ref="bestScoreRef" class="nhp-stat-val">0</span>
+        <div class="nhp-capsule">
+          <!-- 2px Top Accent Hairline (shifts cleanly with multiplier tier) -->
+          <div class="nhp-accent-line" :class="multTierClass" aria-hidden="true"></div>
+
+          <div class="nhp-score-row">
+            <div class="nhp-side-stat nhp-side-left">
+              <span class="nhp-stat-lbl">MELHOR</span>
+              <span ref="bestScoreRef" class="nhp-stat-val">0</span>
+            </div>
+
+            <div class="nhp-hero-center">
+              <span ref="scoreNumRef" class="nhp-score-num">0</span>
+              <span ref="multTagRef" class="nhp-mult-tag" :class="multTierClass">{{ formatMult(state.multiplier, true) }}</span>
+            </div>
+
+            <div class="nhp-side-stat nhp-side-right">
+              <span class="nhp-stat-lbl">PASSES</span>
+              <span class="nhp-stat-val">{{ state.nearMisses }}</span>
+            </div>
+          </div>
+
+          <!-- Razor-Thin 3px Bottom GPU-Composited 144fps+ Combo Decay Bar -->
+          <div class="nhp-combo-track">
+            <div
+              ref="comboFillRef"
+              class="nhp-combo-fill"
+              :class="multTierClass"
+            ></div>
+          </div>
         </div>
-
-        <div class="nhp-hero-center">
-          <span ref="scoreNumRef" class="nhp-score-num">0</span>
-          <span ref="multTagRef" class="nhp-mult-tag" :class="multTierClass">{{ formatMult(state.multiplier, true) }}</span>
-        </div>
-
-        <div class="nhp-side-stat nhp-side-right">
-          <span class="nhp-stat-lbl">PASSES</span>
-          <span class="nhp-stat-val">{{ state.nearMisses }}</span>
-        </div>
-      </div>
-
-      <!-- Razor-Thin Centered GPU-Composited 144fps+ Combo Decay Bar -->
-      <div class="nhp-combo-track">
-        <div
-          ref="comboFillRef"
-          class="nhp-combo-fill"
-          :class="multTierClass"
-        ></div>
       </div>
 
       <!-- Compact Timed Duel Pill (Only when a duel is active) -->
@@ -69,6 +76,14 @@
             @click="toggleSfx"
           >
             {{ ui.sfxEnabled ? "Som ON" : "Som OFF" }}
+          </button>
+          <button
+            type="button"
+            class="nhp-micro-btn"
+            :class="{ 'is-toggle-on': state.mirror.enabled, 'is-muted': !state.mirror.enabled }"
+            @click="toggleMirror"
+          >
+            Espelho
           </button>
           <button
             type="button"
@@ -451,6 +466,9 @@ const state = reactive({
     leaderName: "",
     leaderScore: 0,
   },
+  mirror: {
+    enabled: true,
+  },
   perf: {
     fps: 0,
     boostTier: 0,
@@ -519,7 +537,7 @@ const multTierClass = computed(() => {
   const m = Number(state.multiplier) || 1.0
   if (m >= 10.0) return "tier-max"
   if (m >= 5.0) return "tier-crimson"
-  if (m >= 3.0) return "tier-amber"
+  if (m >= 2.0) return "tier-white"
   return "tier-base"
 })
 
@@ -554,6 +572,16 @@ function toggleSfx() {
   saveSfxPref(ui.sfxEnabled)
   if (ui.sfxEnabled) {
     playSfx("near_miss")
+  }
+}
+
+function toggleMirror() {
+  state.mirror.enabled = !state.mirror.enabled
+  const lua = "if extensions.nohesi_mirror then extensions.nohesi_mirror.toggle() end"
+  if (typeof api?.engineLua === "function") {
+    api.engineLua(lua)
+  } else if (typeof window !== "undefined" && typeof window.bngApi?.engineLua === "function") {
+    window.bngApi.engineLua(lua)
   }
 }
 
@@ -959,6 +987,10 @@ function onNoHesiUpdate(data) {
     state.duel.active = false
   }
 
+  if (data.mirror && typeof data.mirror === "object" && data.mirror.enabled !== undefined) {
+    state.mirror.enabled = data.mirror.enabled !== false
+  }
+
   if (data.perf && typeof data.perf === "object") {
     state.perf.fps = Math.floor(Number(data.perf.fps) || 0)
     state.perf.boostTier = Math.floor(Number(data.perf.boostTier) || 0)
@@ -1031,31 +1063,72 @@ onUnmounted(() => {
   overflow: visible;
 }
 
-/* Frameless Floating Motorsport Score Stage */
+/* AAA Motorsport Carbon Capsule Stage */
 .nhp-stage {
   position: relative;
   width: 100%;
+  max-width: 440px;
   box-sizing: border-box;
-  padding: 8px 18px 8px 18px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  background: linear-gradient(
-    90deg,
-    rgba(9, 11, 14, 0) 0%,
-    rgba(9, 11, 14, 0.72) 18%,
-    rgba(9, 11, 14, 0.72) 82%,
-    rgba(9, 11, 14, 0) 100%
-  );
   pointer-events: auto;
   flex-shrink: 0;
 }
 
-/* Blind-Spot Proximity Radar Bars (100% GPU opacity + scaleY, zero layout shift) */
+.nhp-capsule-wrap {
+  position: relative;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.nhp-capsule {
+  position: relative;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 16px 10px 16px;
+  background: rgba(9, 11, 14, 0.90);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+/* 2px Top Accent Hairline (shifts color cleanly with multiplier tier) */
+.nhp-accent-line {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: #475569;
+  pointer-events: none;
+  transition: background-color 0.14s ease;
+}
+
+.nhp-accent-line.tier-base {
+  background: #475569;
+}
+
+.nhp-accent-line.tier-white {
+  background: #FFFFFF;
+}
+
+.nhp-accent-line.tier-crimson {
+  background: #E11D48;
+}
+
+.nhp-accent-line.tier-max {
+  background: #F59E0B;
+}
+
+/* Blind-Spot Proximity Radar Bars flanking left & right edges of capsule (100% GPU opacity + scaleY) */
 .nhp-radar-bar {
   position: absolute;
-  top: 10px;
-  bottom: 10px;
+  top: 6px;
+  bottom: 6px;
   width: 4px;
   border-radius: 2px;
   background-color: #F59E0B;
@@ -1068,11 +1141,11 @@ onUnmounted(() => {
 }
 
 .nhp-radar-left {
-  left: 8px;
+  left: -8px;
 }
 
 .nhp-radar-right {
-  right: 8px;
+  right: -8px;
 }
 
 .nhp-score-row {
@@ -1080,79 +1153,82 @@ onUnmounted(() => {
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  gap: 14px;
 }
 
 .nhp-side-stat {
   display: flex;
   flex-direction: column;
+  justify-content: center;
   gap: 1px;
   font-variant-numeric: tabular-nums;
+  padding-top: 1px;
+  padding-bottom: 1px;
 }
 
 .nhp-side-left {
   align-items: flex-end;
   text-align: right;
-  padding-right: 4px;
+  padding-right: 12px;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .nhp-side-right {
   align-items: flex-start;
   text-align: left;
-  padding-left: 4px;
+  padding-left: 12px;
+  border-left: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .nhp-stat-lbl {
   font-size: 8.5px;
   font-weight: 700;
   letter-spacing: 0.14em;
-  color: rgba(203, 213, 225, 0.65);
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
+  text-transform: uppercase;
+  color: #7C8594;
 }
 
 .nhp-stat-val {
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 700;
   font-family: Consolas, 'Courier New', monospace;
-  color: #E2E8F0;
-  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.9);
+  color: #CBD5E1;
 }
 
 .nhp-hero-center {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: 9px;
+  padding: 0 14px;
 }
 
 .nhp-score-num {
   display: inline-block;
-  font-size: 40px;
-  line-height: 0.95;
+  font-size: 28px;
+  line-height: 1;
   font-weight: 900;
-  letter-spacing: -1px;
+  letter-spacing: -0.5px;
   font-family: Consolas, 'Courier New', monospace;
   font-variant-numeric: tabular-nums;
   color: #FFFFFF;
-  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.9);
   transform-origin: center center;
   transform: scale3d(1, 1, 1);
   will-change: transform;
 }
 
 .nhp-root.is-paused .nhp-score-num {
-  opacity: 0.55;
+  opacity: 0.5;
 }
 
-/* Crisp Skewed Motorsport Multiplier Badge */
+/* Crisp Angled Motorsport Multiplier Badge */
 .nhp-mult-tag {
   display: inline-block;
-  padding: 3px 9px;
+  padding: 3px 8px;
   border-radius: 3px;
   transform-origin: center center;
   transform: skewX(-10deg) scale3d(1, 1, 1);
   will-change: transform;
-  font-size: 17px;
+  font-size: 13px;
   line-height: 1.05;
   font-weight: 900;
   font-family: Consolas, 'Courier New', monospace;
@@ -1161,37 +1237,38 @@ onUnmounted(() => {
 }
 
 .nhp-mult-tag.tier-base {
-  background: rgba(255, 255, 255, 0.12);
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  color: #FFFFFF;
+  background: rgba(71, 85, 105, 0.35);
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  color: #CBD5E1;
 }
 
-.nhp-mult-tag.tier-amber {
-  background: #F59E0B;
-  border: 1px solid #FCD34D;
+.nhp-mult-tag.tier-white {
+  background: #FFFFFF;
+  border: 1px solid #FFFFFF;
   color: #090B0E;
 }
 
 .nhp-mult-tag.tier-crimson {
   background: #E11D48;
-  border: 1.5px solid #FDA4AF;
+  border: 1px solid #FDA4AF;
   color: #FFFFFF;
 }
 
 .nhp-mult-tag.tier-max {
   background: #1A1307;
-  border: 1.5px solid #F59E0B;
+  border: 1px solid #F59E0B;
   color: #FCD34D;
   letter-spacing: 0.04em;
 }
 
-/* Razor-Thin Centered 144fps+ GPU-Composited Combo Bar */
+/* Razor-Thin 3px Bottom Edge GPU-Composited 144fps+ Combo Decay Bar */
 .nhp-combo-track {
-  width: 280px;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
   height: 3px;
-  margin-top: 7px;
-  border-radius: 2px;
-  background: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.08);
   overflow: hidden;
   contain: layout style paint;
 }
@@ -1199,15 +1276,15 @@ onUnmounted(() => {
 .nhp-combo-fill {
   width: 100%;
   height: 100%;
-  background: #F8FAFC;
+  background: #64748B;
   transform-origin: center center;
   transform: scale3d(0, 1, 1);
   will-change: transform;
   transition: background-color 0.14s ease;
 }
 
-.nhp-combo-fill.tier-amber {
-  background: #F59E0B;
+.nhp-combo-fill.tier-white {
+  background: #FFFFFF;
 }
 
 .nhp-combo-fill.tier-crimson {
@@ -1215,7 +1292,7 @@ onUnmounted(() => {
 }
 
 .nhp-combo-fill.tier-max {
-  background: #FCD34D;
+  background: #F59E0B;
 }
 
 /* Compact Timed Duel Pill */
@@ -1301,25 +1378,19 @@ onUnmounted(() => {
 /* Hover-Only Discreet Controls Strip (100% GPU opacity + translate3d, ZERO max-height reflow) */
 .nhp-hover-controls {
   position: absolute;
-  top: 100%;
+  top: calc(100% + 4px);
   left: 50%;
-  width: calc(100% - 24px);
-  max-width: 500px;
-  padding: 4px 10px 5px 10px;
+  width: 100%;
+  max-width: 440px;
+  padding: 4px 8px;
   box-sizing: border-box;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 0 0 6px 6px;
-  background: linear-gradient(
-    90deg,
-    rgba(9, 11, 14, 0.25) 0%,
-    rgba(9, 11, 14, 0.86) 16%,
-    rgba(9, 11, 14, 0.86) 84%,
-    rgba(9, 11, 14, 0.25) 100%
-  );
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 6px;
+  background: rgba(9, 11, 14, 0.94);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   opacity: 0;
   transform: translate3d(-50%, -6px, 0);
   pointer-events: none;
@@ -1336,38 +1407,46 @@ onUnmounted(() => {
 }
 
 .nhp-hover-meta {
-  font-size: 9px;
+  font-size: 8.5px;
   font-weight: 600;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
   font-family: Consolas, 'Courier New', monospace;
-  color: #94A3B8;
+  color: #7C8594;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .nhp-hover-btns {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   flex-shrink: 0;
 }
 
 .nhp-micro-btn {
   height: 20px;
-  padding: 0 8px;
-  border-radius: 3px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(15, 18, 24, 0.9);
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #12161E;
   color: #CBD5E1;
-  font-size: 9.5px;
+  font-size: 9px;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
   white-space: nowrap;
   cursor: pointer;
   transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
+.nhp-micro-btn.is-toggle-on {
+  border-color: rgba(16, 185, 129, 0.55);
+  color: #A7F3D0;
+}
+
 .nhp-micro-btn.is-muted {
-  border-color: rgba(148, 163, 184, 0.22);
+  border-color: rgba(148, 163, 184, 0.18);
   color: #64748B;
 }
 
@@ -1400,6 +1479,7 @@ onUnmounted(() => {
   align-items: center;
   gap: 4px;
   width: 100%;
+  max-width: 440px;
   pointer-events: none;
   transform: translate3d(0, 0, 0);
   will-change: transform;
@@ -1407,7 +1487,7 @@ onUnmounted(() => {
 }
 
 .nhp-root:hover .nhp-below-stack {
-  transform: translate3d(0, 30px, 0);
+  transform: translate3d(0, 34px, 0);
 }
 
 .nhp-callout-wrap {
@@ -1439,10 +1519,9 @@ onUnmounted(() => {
   align-items: center;
   gap: 8px;
   padding: 4px 12px;
-  border-radius: 3px;
-  background: rgba(9, 11, 14, 0.88);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-left: 3px solid #F8FAFC;
+  border-radius: 6px;
+  background: #0D1016;
+  border: 1px solid rgba(255, 255, 255, 0.28);
   font-size: 11px;
   font-weight: 800;
   letter-spacing: 0.1em;
@@ -1455,34 +1534,38 @@ onUnmounted(() => {
 .nhp-callout.kind-close_call,
 .nhp-callout.kind-crash,
 .nhp-callout.kind-speed_demon {
-  border-left-color: #E11D48;
+  border-color: #E11D48;
 }
 
 .nhp-callout.kind-wrong_way,
 .nhp-callout.kind-thread_needle {
-  border-left-color: #F59E0B;
+  border-color: #F59E0B;
 }
 
 .nhp-callout.kind-speed_trap {
-  border-left-color: #38BDF8;
+  border-color: #38BDF8;
 }
 
 .nhp-callout.kind-tandem {
-  border-left-color: #10B981;
+  border-color: #10B981;
 }
 
 .nhp-callout-label {
-  color: #F8FAFC;
+  color: #FFFFFF;
+}
+
+.nhp-callout.kind-crash .nhp-callout-label {
+  color: #FDA4AF;
 }
 
 .nhp-callout-pts {
   font-family: Consolas, 'Courier New', monospace;
-  color: #CBD5E1;
+  color: #E2E8F0;
 }
 
 .nhp-callout.kind-close_call .nhp-callout-pts,
 .nhp-callout.kind-speed_demon .nhp-callout-pts {
-  color: #FB7185;
+  color: #FDA4AF;
 }
 
 .nhp-callout.kind-thread_needle .nhp-callout-pts {
@@ -1501,7 +1584,10 @@ onUnmounted(() => {
   font-size: 10px;
   font-weight: 600;
   color: #CBD5E1;
-  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.95);
+  background: rgba(9, 11, 14, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 4px;
+  padding: 2px 9px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1512,13 +1598,14 @@ onUnmounted(() => {
 /* Carbon Minimalista Drawers (GPU-composited entrance/exit) */
 .nhp-drawer {
   width: 100%;
+  max-width: 480px;
   box-sizing: border-box;
-  margin-top: 34px;
+  margin-top: 38px;
   padding: 9px 12px;
   border-radius: 8px;
   pointer-events: auto;
-  background: rgba(13, 16, 21, 0.95);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(9, 11, 14, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.12);
   flex-shrink: 0;
   will-change: transform, opacity;
 }
@@ -1764,9 +1851,8 @@ onUnmounted(() => {
   overflow-y: auto;
   padding: 3px;
   border-radius: 5px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.22);
   background: #0D1016;
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.72);
   display: flex;
   flex-direction: column;
   gap: 2px;

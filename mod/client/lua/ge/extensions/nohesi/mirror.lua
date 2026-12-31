@@ -1,5 +1,5 @@
 -- NoHesi v4.0 - Real 3D GPU Virtual Rearview Mirror (BeamNG.drive v0.41 Client GE Lua)
--- Renders a lightweight backward-facing RenderView (no shadows, no post-effects, no cubemap)
+-- Renders a backward-facing RenderView with synced main-view exposure
 -- directly into a frameless, non-interactive ImGui overlay with horizontal mirror flip.
 
 local M = {}
@@ -32,8 +32,8 @@ local PAUSE_ROUTE_KEYWORDS = {
 
 local FOV_MIN = 50
 local FOV_MAX = 120
-local NEAR_CLIP = 0.2
-local FAR_CLIP = 800.0
+local NEAR_CLIP = 0.25
+local FAR_CLIP = 900.0
 
 local DEFAULT_CFG = {
   enabled = true,
@@ -50,7 +50,6 @@ local cfg = {
 }
 
 local renderView = nil
-local texObj = nil
 local appliedQuality = nil
 local appliedFov = nil
 local imUtils = nil
@@ -229,7 +228,6 @@ end
 -- ============================================================================
 
 local function destroyRenderView()
-  texObj = nil
   appliedQuality = nil
   appliedFov = nil
   if renderView then
@@ -256,13 +254,10 @@ local function ensureRenderView()
     renderView = rv
     renderView.luaOwned = true
     renderView.renderCubemap = false
-    renderView.usePostEffects = false
     renderView.renderEditorIcons = false
-    renderView.shadowCasterObjectTypeWhitelistMask = 0
     renderView.namedTexTargetColor = RENDER_VIEW_NAME
     appliedQuality = nil
     appliedFov = nil
-    texObj = nil
   end
 
   if appliedQuality ~= cfg.quality or appliedFov ~= fov then
@@ -273,10 +268,31 @@ local function ensureRenderView()
     renderView.fov = fov
     appliedQuality = cfg.quality
     appliedFov = fov
-    texObj = nil
   end
 
   return true
+end
+
+local function syncMainViewExposure(rv)
+  if not rv then return end
+  local localExposure = scenetree and scenetree.findObject and scenetree.findObject("PostEffectLocalExposureObject") or nil
+  local mainView = RenderViewManagerInstance and RenderViewManagerInstance.getView and RenderViewManagerInstance:getView("main") or nil
+  if localExposure then
+    local autoExp = localExposure.autoExposure == true
+    if not autoExp and localExposure.manualEV ~= nil then
+      rv.useManualEV = true
+      rv.manualEV = localExposure.manualEV
+    else
+      rv.useManualEV = false
+      rv.manualEV = 0
+      if mainView and mainView.currentExposure and mainView.currentExposure > 0 then
+        rv.currentExposure = mainView.currentExposure
+      end
+    end
+  elseif mainView and mainView.currentExposure and mainView.currentExposure > 0 then
+    rv.useManualEV = false
+    rv.currentExposure = mainView.currentExposure
+  end
 end
 
 local function updateCameraTransform(veh)
@@ -299,7 +315,7 @@ local function updateCameraTransform(veh)
 
   local fwdN = forward / fwdLen
   local upN = up / upLen
-  local camPos = pos + upN * 1.45 - fwdN * 0.2
+  local camPos = pos + upN * 1.55 - fwdN * 0.45
   local rot = quatFromDir(-fwdN, upN)
   local mat = QuatF(rot.x, rot.y, rot.z, rot.w):getMatrix()
   mat:setPosition(camPos)
@@ -322,16 +338,12 @@ local function drawMirrorOverlay()
     return
   end
 
-  if not texObj then
-    local ok, t = pcall(utils.texObj, "#" .. RENDER_VIEW_NAME)
-    if ok and type(t) == "table" and t.tex then
-      texObj = t
-    else
-      return
-    end
+  local ok, t = pcall(utils.texObj, "#" .. RENDER_VIEW_NAME)
+  if not (ok and type(t) == "table" and t.tex) then
+    return
   end
 
-  local okId, texId = pcall(texObj.tex.getID, texObj.tex)
+  local okId, texId = pcall(t.tex.getID, t.tex)
   if not okId or not texId then
     return
   end
@@ -354,23 +366,23 @@ local function drawMirrorOverlay()
   end
 
   local scale = clamp(vpH / 1080.0, 0.75, 1.6)
-  local dispW = math.floor(400 * scale + 0.5)
-  local dispH = math.floor(112 * scale + 0.5)
+  local dispW = math.floor(360 * scale + 0.5)
+  local dispH = math.floor(92 * scale + 0.5)
   local pad = 2
   local winW = dispW + pad * 2
   local winH = dispH + pad * 2
 
   local posX, posY
   if cfg.position == "top_left" then
-    posX = vpX + math.floor(24 * scale + 0.5)
-    posY = vpY + math.floor(20 * scale + 0.5)
+    posX = vpX + math.floor(20 * scale + 0.5)
+    posY = vpY + math.floor(14 * scale + 0.5)
   elseif cfg.position == "top_right" then
-    posX = vpX + vpW - winW - math.floor(24 * scale + 0.5)
-    posY = vpY + math.floor(20 * scale + 0.5)
+    posX = vpX + vpW - winW - math.floor(20 * scale + 0.5)
+    posY = vpY + math.floor(14 * scale + 0.5)
   else
-    -- top_center: positioned cleanly below the slim NoHesi HUD score bar (y ~ 16..88)
+    -- top_center: positioned at the very top center above NoHesiHUD (top: 112px)
     posX = vpX + math.floor((vpW - winW) * 0.5 + 0.5)
-    posY = vpY + math.floor(96 * scale + 0.5)
+    posY = vpY + math.floor(10 * scale + 0.5)
   end
 
   local flags = bit.bor(
@@ -393,10 +405,10 @@ local function drawMirrorOverlay()
 
   im.PushStyleVar2(im.StyleVar_WindowPadding, im.ImVec2(pad, pad))
   im.PushStyleVar1(im.StyleVar_WindowBorderSize, 1.0)
-  im.PushStyleVar1(im.StyleVar_WindowRounding, 4.0)
-  -- Crisp 1px dark carbon motorsport frame (#090B0E housing + subtle gunmetal edge)
+  im.PushStyleVar1(im.StyleVar_WindowRounding, 6.0)
+  -- Crisp 1px dark carbon automotive frame (#090B0E housing + #2A313D border)
   im.PushStyleColor2(im.Col_WindowBg, im.ImVec4(9 / 255, 11 / 255, 14 / 255, 0.96))
-  im.PushStyleColor2(im.Col_Border, im.ImVec4(36 / 255, 42 / 255, 52 / 255, 0.95))
+  im.PushStyleColor2(im.Col_Border, im.ImVec4(42 / 255, 49 / 255, 61 / 255, 0.95))
 
   if im.Begin("##NoHesiRearMirror", nil, flags) then
     -- Horizontally flipped UVs (1,0) -> (0,1) for authentic rearview mirror reflection
@@ -505,6 +517,8 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
   if not updateCameraTransform(veh) then
     return
   end
+
+  pcall(syncMainViewExposure, renderView)
 
   drawMirrorOverlay()
 end

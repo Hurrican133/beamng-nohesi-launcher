@@ -1,7 +1,7 @@
 {
   "name": "NoHesi HUD",
   "author": "NoHesi",
-  "version": "3.1",
+  "version": "4.0",
   "description": "NoHesi Pro Minimalista Floating Score, Combo Multiplier, Callouts & Hover Quick Panel",
   "directive": "noHesiHud",
   "domElement": "<no-hesi-hud></no-hesi-hud>",
@@ -14,9 +14,9 @@
   "interactive": "yes",
   "preserveAspectRatio": false,
   "css": {
-    "width": "520px",
+    "width": "480px",
     "height": "220px",
-    "top": "16px",
+    "top": "112px",
     "left": "50%"
   }
 }
