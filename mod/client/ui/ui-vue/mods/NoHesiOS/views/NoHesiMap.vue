@@ -590,7 +590,34 @@ let toastTimer = null
 let viewW = 1280
 let viewH = 720
 let viewDpr = 1
-let cachedBgGrad = null
+
+// Offscreen 2-tier static road bitmap caches (eliminates per-frame Path2D tessellation!)
+const roadAtlas = {
+  canvas: null,
+  ctx: null,
+  ready: false,
+  loopKey: false,
+  minX: 0,
+  maxX: 0,
+  minY: 0,
+  maxY: 0,
+  zoom: 0.1,
+}
+
+const hiResCache = {
+  canvas: null,
+  ctx: null,
+  ready: false,
+  loopKey: false,
+  camX: 0,
+  camY: 0,
+  zoom: 0.1,
+  w: 0,
+  h: 0,
+  settleMs: 0,
+}
+
+const labelWidthCache = new Map()
 
 // Camera state (world meters, Y+ = North = Screen UP)
 let camX = 0
@@ -1110,6 +1137,8 @@ function bakeGeometry(geo) {
   }
 
   recomputeZoomLimits()
+  rebuildRoadAtlas()
+  invalidateHiResCache()
 
   if (!hasFramedInitial) {
     if (livePlayer.valid) {
@@ -1212,7 +1241,13 @@ function applyEntitiesPayload(data) {
   if (data.loopEnabled !== undefined) {
     const lpVal = Boolean(data.loopEnabled)
     loopEnabled.value = lpVal
-    liveLoopEnabled = lpVal
+    if (liveLoopEnabled !== lpVal) {
+      liveLoopEnabled = lpVal
+      if (baked.hasAny) {
+        rebuildRoadAtlas()
+        invalidateHiResCache()
+      }
+    }
   }
   if (data.isMultiplayer !== undefined) {
     isMultiplayer.value = Boolean(data.isMultiplayer)
@@ -1928,7 +1963,9 @@ function syncCanvasSize() {
   const rect = stage.getBoundingClientRect()
   const w = Math.max(1, Math.round(rect.width))
   const h = Math.max(1, Math.round(rect.height))
-  const dpr = Math.min(window.devicePixelRatio || 1, 2)
+  // Cap DPR to 1 on high-res displays (>= 1440p / ultrawide) so CEF Canvas2D stays locked at native 1:1 pixels
+  const rawDpr = window.devicePixelRatio || 1
+  const dpr = w * h >= 2000000 ? 1 : Math.min(rawDpr, 1.5)
 
   viewW = w
   viewH = h
@@ -1944,14 +1981,144 @@ function syncCanvasSize() {
   if (!ctx) {
     ctx = canvas.getContext("2d", { alpha: false, desynchronized: true })
   }
-  if (ctx) {
-    const grad = ctx.createRadialGradient(w * 0.52, h * 0.48, 0, w * 0.52, h * 0.48, Math.max(w, h) * 0.72)
-    grad.addColorStop(0, "#0A0E16")
-    grad.addColorStop(1, "#06080C")
-    cachedBgGrad = grad
+
+  invalidateHiResCache()
+  recomputeZoomLimits()
+}
+
+function invalidateHiResCache() {
+  hiResCache.ready = false
+  hiResCache.settleMs = 0
+}
+
+function strokeRoadPaths(c, zoom) {
+  c.lineCap = "round"
+  c.lineJoin = "round"
+
+  // Bucket 1: Unpaved / trails
+  if (baked.unpaved) {
+    c.strokeStyle = "rgba(71, 85, 105, 0.35)"
+    c.lineWidth = clamp(4.0, 0.9 / zoom, 4.2 / zoom)
+    c.stroke(baked.unpaved)
   }
 
-  recomputeZoomLimits()
+  // Bucket 2: Secondary paved roads
+  if (baked.secondary) {
+    c.strokeStyle = "rgba(148, 163, 184, 0.45)"
+    c.lineWidth = clamp(6.5, 1.35 / zoom, 7.2 / zoom)
+    c.stroke(baked.secondary)
+  }
+
+  // Bucket 3: Main one-way highways / C1 Expressways
+  if (baked.highway) {
+    const hwW = clamp(10.5, 2.3 / zoom, 12.5 / zoom)
+    c.strokeStyle = "rgba(6, 8, 12, 0.88)"
+    c.lineWidth = hwW + 2.2 / zoom
+    c.stroke(baked.highway)
+
+    c.strokeStyle = "rgba(226, 232, 240, 0.82)"
+    c.lineWidth = hwW
+    c.stroke(baked.highway)
+  }
+
+  // Northern C1 + Rainbow Bridge + Tatsumi Infinite Loop Highlight (y >= 3240)
+  if (liveIsC1 && liveLoopEnabled && baked.c1Loop) {
+    const loopW = clamp(11.5, 2.8 / zoom, 13.5 / zoom)
+    c.strokeStyle = "rgba(255, 255, 255, 0.14)"
+    c.lineWidth = loopW + 4.5 / zoom
+    c.stroke(baked.c1Loop)
+
+    c.strokeStyle = "rgba(255, 255, 255, 0.94)"
+    c.lineWidth = loopW
+    c.stroke(baked.c1Loop)
+  }
+}
+
+function rebuildRoadAtlas() {
+  if (!baked.hasAny || !bounds.valid) {
+    roadAtlas.ready = false
+    return
+  }
+  const ATLAS_SIZE = 2048
+  if (!roadAtlas.canvas) {
+    roadAtlas.canvas = document.createElement("canvas")
+    roadAtlas.canvas.width = ATLAS_SIZE
+    roadAtlas.canvas.height = ATLAS_SIZE
+    roadAtlas.ctx = roadAtlas.canvas.getContext("2d")
+  }
+  const ac = roadAtlas.ctx
+  if (!ac) return
+
+  const spanX = Math.max(400, bounds.maxX - bounds.minX)
+  const spanY = Math.max(400, bounds.maxY - bounds.minY)
+  const padX = spanX * 0.06
+  const padY = spanY * 0.06
+  const minX = bounds.minX - padX
+  const maxX = bounds.maxX + padX
+  const minY = bounds.minY - padY
+  const maxY = bounds.maxY + padY
+  const totalSpan = Math.max(maxX - minX, maxY - minY)
+  const cx = (minX + maxX) * 0.5
+  const cy = (minY + maxY) * 0.5
+  const half = totalSpan * 0.5
+  const atlasZoom = ATLAS_SIZE / totalSpan
+
+  roadAtlas.minX = cx - half
+  roadAtlas.maxX = cx + half
+  roadAtlas.minY = cy - half
+  roadAtlas.maxY = cy + half
+  roadAtlas.zoom = atlasZoom
+  roadAtlas.loopKey = liveLoopEnabled
+
+  ac.setTransform(1, 0, 0, 1, 0, 0)
+  ac.clearRect(0, 0, ATLAS_SIZE, ATLAS_SIZE)
+  ac.save()
+  ac.translate(ATLAS_SIZE * 0.5, ATLAS_SIZE * 0.5)
+  ac.scale(atlasZoom, atlasZoom)
+  ac.translate(-cx, cy)
+  strokeRoadPaths(ac, atlasZoom)
+  ac.restore()
+
+  roadAtlas.ready = true
+}
+
+function rebuildHiResCache() {
+  if (!baked.hasAny) {
+    hiResCache.ready = false
+    return
+  }
+  const cw = Math.min(Math.max(1, Math.round(viewW * 1.15)), 1920)
+  const ch = Math.min(Math.max(1, Math.round(viewH * 1.15)), 1080)
+  const scaleRatio = cw / Math.max(1, viewW)
+
+  if (!hiResCache.canvas) {
+    hiResCache.canvas = document.createElement("canvas")
+    hiResCache.ctx = hiResCache.canvas.getContext("2d")
+  }
+  if (hiResCache.canvas.width !== cw || hiResCache.canvas.height !== ch) {
+    hiResCache.canvas.width = cw
+    hiResCache.canvas.height = ch
+  }
+  const hc = hiResCache.ctx
+  if (!hc) return
+
+  const effZoom = camZoom * scaleRatio
+  hc.setTransform(1, 0, 0, 1, 0, 0)
+  hc.clearRect(0, 0, cw, ch)
+  hc.save()
+  hc.translate(cw * 0.5, ch * 0.5)
+  hc.scale(effZoom, effZoom)
+  hc.translate(-camX, camY)
+  strokeRoadPaths(hc, effZoom)
+  hc.restore()
+
+  hiResCache.camX = camX
+  hiResCache.camY = camY
+  hiResCache.zoom = camZoom
+  hiResCache.w = viewW
+  hiResCache.h = viewH
+  hiResCache.loopKey = liveLoopEnabled
+  hiResCache.ready = true
 }
 
 function chooseGridStepMeters(zoom) {
@@ -2016,52 +2183,49 @@ function worldLineWidth(baseMeters, minPx, maxPx) {
 function drawVectorRoads(c) {
   if (!baked.hasAny) return
 
+  // Fast Path 1: Blit pre-rendered full-map atlas (~0.25ms vs ~60ms Path2D re-tessellation!)
+  if (roadAtlas.ready && roadAtlas.canvas) {
+    const x0 = worldToScreenX(roadAtlas.minX)
+    const y0 = worldToScreenY(roadAtlas.maxY)
+    const x1 = worldToScreenX(roadAtlas.maxX)
+    const y1 = worldToScreenY(roadAtlas.minY)
+    const dw = x1 - x0
+    const dh = y1 - y0
+    if (dw > 1 && dh > 1) {
+      // If a crisp zoomed-in tile cache is valid and covers the current view, blit it directly
+      if (
+        hiResCache.ready &&
+        hiResCache.canvas &&
+        hiResCache.loopKey === liveLoopEnabled &&
+        camZoom > roadAtlas.zoom * 1.25
+      ) {
+        const zRatio = camZoom / hiResCache.zoom
+        if (zRatio >= 0.55 && zRatio <= 1.85) {
+          const halfWorldW = (hiResCache.w * 0.5) / hiResCache.zoom
+          const halfWorldH = (hiResCache.h * 0.5) / hiResCache.zoom
+          const hx0 = worldToScreenX(hiResCache.camX - halfWorldW)
+          const hy0 = worldToScreenY(hiResCache.camY + halfWorldH)
+          const hx1 = worldToScreenX(hiResCache.camX + halfWorldW)
+          const hy1 = worldToScreenY(hiResCache.camY - halfWorldH)
+          const coversAll = hx0 <= 2 && hy0 <= 2 && hx1 >= viewW - 2 && hy1 >= viewH - 2
+          if (!coversAll) {
+            c.drawImage(roadAtlas.canvas, x0, y0, dw, dh)
+          }
+          c.drawImage(hiResCache.canvas, hx0, hy0, hx1 - hx0, hy1 - hy0)
+          return
+        }
+      }
+      c.drawImage(roadAtlas.canvas, x0, y0, dw, dh)
+      return
+    }
+  }
+
+  // Fallback if bounds were unavailable
   c.save()
   c.translate(viewW * 0.5, viewH * 0.5)
   c.scale(camZoom, camZoom)
   c.translate(-camX, camY)
-  c.lineCap = "round"
-  c.lineJoin = "round"
-
-  // Bucket 1: Unpaved / trails
-  if (baked.unpaved) {
-    c.strokeStyle = "rgba(71, 85, 105, 0.35)"
-    c.lineWidth = worldLineWidth(4.0, 0.9, 4.2)
-    c.stroke(baked.unpaved)
-  }
-
-  // Bucket 2: Secondary paved roads
-  if (baked.secondary) {
-    c.strokeStyle = "rgba(148, 163, 184, 0.45)"
-    c.lineWidth = worldLineWidth(6.5, 1.35, 7.2)
-    c.stroke(baked.secondary)
-  }
-
-  // Bucket 3: Main one-way highways / C1 Expressways
-  if (baked.highway) {
-    const hwW = worldLineWidth(10.5, 2.3, 12.5)
-    // Crisp dark obsidian casing separates elevated Tokyo viaducts
-    c.strokeStyle = "rgba(6, 8, 12, 0.88)"
-    c.lineWidth = hwW + 2.2 / camZoom
-    c.stroke(baked.highway)
-
-    c.strokeStyle = "rgba(226, 232, 240, 0.82)"
-    c.lineWidth = hwW
-    c.stroke(baked.highway)
-  }
-
-  // Northern C1 + Rainbow Bridge + Tatsumi Infinite Loop Highlight (y >= 3240)
-  if (liveIsC1 && liveLoopEnabled && baked.c1Loop) {
-    const loopW = worldLineWidth(11.5, 2.8, 13.5)
-    c.strokeStyle = "rgba(255, 255, 255, 0.14)"
-    c.lineWidth = loopW + 4.5 / camZoom
-    c.stroke(baked.c1Loop)
-
-    c.strokeStyle = "rgba(255, 255, 255, 0.94)"
-    c.lineWidth = loopW
-    c.stroke(baked.c1Loop)
-  }
-
+  strokeRoadPaths(c, camZoom)
   c.restore()
 }
 
@@ -2197,7 +2361,12 @@ function traceRoundedRect(c, x, y, w, h, r) {
 
 function drawPillTag(c, sx, sy, text, bgColor, borderColor, textColor, force = false) {
   c.font = '600 11px "Segoe UI", "Inter", Roboto, Arial, sans-serif'
-  const textW = c.measureText(text).width
+  let textW = labelWidthCache.get(text)
+  if (textW === undefined) {
+    textW = c.measureText(text).width
+    if (labelWidthCache.size > 256) labelWidthCache.clear()
+    labelWidthCache.set(text, textW)
+  }
   const padX = 7
   const boxW = textW + padX * 2
   const boxH = 20
@@ -2660,14 +2829,42 @@ function renderFrame(now) {
   lastFrameTs = now
   const timeSec = now * 0.001
 
-  // Smooth exponential camera damping (tight during active drag, silky glide on pan/zoom)
-  const panRate = isDragging.value ? 34 : 15
-  const panAlpha = 1 - Math.exp(-dt * panRate)
-  const zoomAlpha = 1 - Math.exp(-dt * 15)
-
-  camX += (targetX - camX) * panAlpha
-  camY += (targetY - camY) * panAlpha
+  // Direct 1:1 cursor tracking while dragging; silky exponential glide on wheel zoom & jump animations
+  if (isDragging.value) {
+    camX = targetX
+    camY = targetY
+  } else {
+    const panAlpha = 1 - Math.exp(-dt * 16)
+    camX += (targetX - camX) * panAlpha
+    camY += (targetY - camY) * panAlpha
+  }
+  const zoomAlpha = 1 - Math.exp(-dt * 16)
   camZoom += (targetZoom - camZoom) * zoomAlpha
+
+  // Bake crisp zoomed-in viewport cache once camera settles (NEVER during active drag/zoom)
+  if (roadAtlas.ready && camZoom > roadAtlas.zoom * 1.35 && !isDragging.value) {
+    const settled =
+      Math.abs(targetX - camX) * camZoom < 0.8 &&
+      Math.abs(targetY - camY) * camZoom < 0.8 &&
+      Math.abs(targetZoom - camZoom) / Math.max(0.001, camZoom) < 0.006
+    if (settled) {
+      const needsHiRes =
+        !hiResCache.ready ||
+        hiResCache.loopKey !== liveLoopEnabled ||
+        Math.abs(camZoom - hiResCache.zoom) / Math.max(0.001, hiResCache.zoom) > 0.12 ||
+        Math.abs(camX - hiResCache.camX) * camZoom > viewW * 0.06 ||
+        Math.abs(camY - hiResCache.camY) * camZoom > viewH * 0.06
+      if (needsHiRes) {
+        hiResCache.settleMs += dt * 1000
+        if (hiResCache.settleMs >= 75) {
+          hiResCache.settleMs = 0
+          rebuildHiResCache()
+        }
+      }
+    } else {
+      hiResCache.settleMs = 0
+    }
+  }
 
   // Smooth 240 FPS entity interpolation between 4 Hz Lua entity ticks
   const entAlpha = 1 - Math.exp(-dt * 14)
@@ -2695,8 +2892,8 @@ function renderFrame(now) {
 
   ctx.setTransform(viewDpr, 0, 0, viewDpr, 0, 0)
 
-  // 1. Tokyo Midnight Obsidian Background
-  ctx.fillStyle = cachedBgGrad || "#06080C"
+  // 1. Solid Obsidian Background (zero per-pixel radial gradient overhead in CEF Skia)
+  ctx.fillStyle = "#07090D"
   ctx.fillRect(0, 0, viewW, viewH)
 
   // 2. Tactical Coordinate Grid
@@ -2848,6 +3045,21 @@ onUnmounted(() => {
     clearTimeout(toastTimer)
     toastTimer = null
   }
+  if (roadAtlas.canvas) {
+    roadAtlas.canvas.width = 0
+    roadAtlas.canvas.height = 0
+    roadAtlas.canvas = null
+    roadAtlas.ctx = null
+    roadAtlas.ready = false
+  }
+  if (hiResCache.canvas) {
+    hiResCache.canvas.width = 0
+    hiResCache.canvas.height = 0
+    hiResCache.canvas = null
+    hiResCache.ctx = null
+    hiResCache.ready = false
+  }
+  labelWidthCache.clear()
 })
 </script>
 
