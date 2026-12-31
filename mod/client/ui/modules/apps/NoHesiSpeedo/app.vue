@@ -176,36 +176,32 @@ const hudLayout = ref(readHudLayout())
 const hasTurbo = ref(false)
 const speedUnitLabel = ref("KM/H")
 
+let cachedAppHost = null
+let lastAppliedSig = ""
+
 function findAppHost(root) {
   if (!root) return null
-  let el = root.parentElement
-  while (el && el !== document.body && el !== document.documentElement) {
-    const tag = (el.tagName || "").toUpperCase()
-    const cls = typeof el.className === "string" ? el.className : ""
-    if (
-      tag === "BNG-APP" ||
-      el.hasAttribute?.("bng-app") ||
-      el.hasAttribute?.("app-name") ||
-      cls.split(/\s+/).includes("bng-app")
-    ) {
+  if (cachedAppHost && cachedAppHost.isConnected && cachedAppHost.contains(root)) {
+    return cachedAppHost
+  }
+  const vw = window.innerWidth || 1920
+  const vh = window.innerHeight || 1080
+  let el = root
+  let fallbackAbs = null
+  while (el && el.parentElement && el.parentElement !== document.body && el.parentElement !== document.documentElement) {
+    const p = el.parentElement
+    const pRect = p.getBoundingClientRect?.()
+    if (pRect && pRect.width >= vw * 0.85 && pRect.height >= vh * 0.85) {
+      cachedAppHost = el
       return el
     }
-    const p = el.parentElement
-    if (p) {
-      const pTag = (p.tagName || "").toUpperCase()
-      const pCls = typeof p.className === "string" ? p.className : ""
-      if (
-        pTag === "APP-CONTAINER" ||
-        pCls.includes("app-container") ||
-        pCls.includes("bng-apps") ||
-        pCls.includes("ui-apps")
-      ) {
-        return el
-      }
+    const cs = window.getComputedStyle?.(el)
+    if (cs && cs.position === "absolute") {
+      fallbackAbs = el
     }
     el = p
   }
-  return null
+  return fallbackAbs
 }
 
 let layoutRetryTimers = []
@@ -239,6 +235,7 @@ function applyOuterLayout(layout) {
   host.style.zIndex = "25"
   host.style.transformOrigin = "center center"
   host.style.transform = `translate3d(-50%, -50%, 0) scale(${l.scale})`
+  lastAppliedSig = `${l.x}|${l.y}|${l.scale}`
 }
 
 function onHudLayoutEvent(ev) {
@@ -829,6 +826,10 @@ function renderFrame(now) {
 }
 
 useStreams(["electrics", "engineInfo", "forcedInductionInfo"], streams => {
+  if (!cachedAppHost || lastAppliedSig !== `${hudLayout.value.x}|${hudLayout.value.y}|${hudLayout.value.scale}`) {
+    hudLayout.value = readHudLayout()
+    applyOuterLayout(hudLayout.value)
+  }
   if (!streams || typeof streams !== "object") return
 
   const e = streams.electrics && typeof streams.electrics === "object" ? streams.electrics : null

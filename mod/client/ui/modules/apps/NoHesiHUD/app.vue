@@ -448,36 +448,32 @@ function readMinimapLayout() {
 
 const hudLayout = ref(readHudLayout())
 
-function findAppHost(root) {
+let cachedScoreHost = null
+let lastAppliedScoreSig = ""
+
+function findAppHost(root, useCache = false) {
   if (!root) return null
-  let el = root.parentElement
-  while (el && el !== document.body && el !== document.documentElement) {
-    const tag = (el.tagName || "").toUpperCase()
-    const cls = typeof el.className === "string" ? el.className : ""
-    if (
-      tag === "BNG-APP" ||
-      el.hasAttribute?.("bng-app") ||
-      el.hasAttribute?.("app-name") ||
-      cls.split(/\s+/).includes("bng-app")
-    ) {
+  if (useCache && cachedScoreHost && cachedScoreHost.isConnected && cachedScoreHost.contains(root)) {
+    return cachedScoreHost
+  }
+  const vw = window.innerWidth || 1920
+  const vh = window.innerHeight || 1080
+  let el = root
+  let fallbackAbs = null
+  while (el && el.parentElement && el.parentElement !== document.body && el.parentElement !== document.documentElement) {
+    const p = el.parentElement
+    const pRect = p.getBoundingClientRect?.()
+    if (pRect && pRect.width >= vw * 0.85 && pRect.height >= vh * 0.85) {
+      if (useCache) cachedScoreHost = el
       return el
     }
-    const p = el.parentElement
-    if (p) {
-      const pTag = (p.tagName || "").toUpperCase()
-      const pCls = typeof p.className === "string" ? p.className : ""
-      if (
-        pTag === "APP-CONTAINER" ||
-        pCls.includes("app-container") ||
-        pCls.includes("bng-apps") ||
-        pCls.includes("ui-apps")
-      ) {
-        return el
-      }
+    const cs = window.getComputedStyle?.(el)
+    if (cs && cs.position === "absolute") {
+      fallbackAbs = el
     }
     el = p
   }
-  return null
+  return fallbackAbs
 }
 
 let scoreRetryTimers = []
@@ -504,7 +500,7 @@ function applyScoreOuterLayout(layout) {
   const root = hudRootRef.value
   if (!root) return
   const l = layout || hudLayout.value
-  const host = findAppHost(root)
+  const host = findAppHost(root, true)
   if (!host || !host.style) {
     root.style.transformOrigin = "center center"
     root.style.transform = `scale(${l.scale})`
@@ -516,6 +512,7 @@ function applyScoreOuterLayout(layout) {
     node = node.parentElement
   }
   applyContainerPercentLayout(host, l)
+  lastAppliedScoreSig = `${l.x}|${l.y}|${l.scale}`
 }
 
 function clearMinimapRetry() {
@@ -529,8 +526,12 @@ function applyMinimapLayout(overrideLayout = null) {
   if (typeof document === "undefined") return false
   const el = document.querySelector('bng-app[app-name="navigation"], [app-name="navigation"], [bng-app="navigation"], .bng-app-navigation, #navigation')
   if (!el) return false
-  const tag = (el.tagName || "").toUpperCase()
-  const host = tag === "BNG-APP" ? el : (findAppHost(el) || el)
+  const host = findAppHost(el, false) || el
+  let node = el
+  while (node && node !== host) {
+    if (node.style) node.style.overflow = "visible"
+    node = node.parentElement
+  }
   applyContainerPercentLayout(host, overrideLayout || readMinimapLayout())
   return true
 }
@@ -1247,6 +1248,11 @@ function renderHudFrame(now) {
 }
 
 function onNoHesiUpdate(data) {
+  if (!cachedScoreHost || lastAppliedScoreSig !== `${hudLayout.value.x}|${hudLayout.value.y}|${hudLayout.value.scale}`) {
+    hudLayout.value = readHudLayout()
+    applyScoreOuterLayout(hudLayout.value)
+    applyMinimapLayout()
+  }
   if (!data || typeof data !== "object") return
 
   const isActive = data.active !== false
