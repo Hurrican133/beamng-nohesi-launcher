@@ -448,9 +448,47 @@ function readMinimapLayout() {
 
 const hudLayout = ref(readHudLayout())
 
+function findAppHost(root) {
+  if (!root) return null
+  let el = root.parentElement
+  while (el && el !== document.body && el !== document.documentElement) {
+    const tag = (el.tagName || "").toUpperCase()
+    const cls = typeof el.className === "string" ? el.className : ""
+    if (
+      tag === "BNG-APP" ||
+      el.hasAttribute?.("bng-app") ||
+      el.hasAttribute?.("app-name") ||
+      cls.split(/\s+/).includes("bng-app")
+    ) {
+      return el
+    }
+    const p = el.parentElement
+    if (p) {
+      const pTag = (p.tagName || "").toUpperCase()
+      const pCls = typeof p.className === "string" ? p.className : ""
+      if (
+        pTag === "APP-CONTAINER" ||
+        pCls.includes("app-container") ||
+        pCls.includes("bng-apps") ||
+        pCls.includes("ui-apps")
+      ) {
+        return el
+      }
+    }
+    el = p
+  }
+  return null
+}
+
+let scoreRetryTimers = []
+function clearScoreRetryTimers() {
+  for (const id of scoreRetryTimers) clearTimeout(id)
+  scoreRetryTimers = []
+}
+
 function applyContainerPercentLayout(el, layout) {
   if (!el || !el.style) return
-  el.style.position = "fixed"
+  el.style.position = "absolute"
   el.style.left = `${layout.x}%`
   el.style.top = `${layout.y}%`
   el.style.right = "auto"
@@ -465,8 +503,19 @@ function applyContainerPercentLayout(el, layout) {
 function applyScoreOuterLayout(layout) {
   const root = hudRootRef.value
   if (!root) return
-  const host = root.closest?.("[bng-app], .bng-app") || root.parentElement || root
-  applyContainerPercentLayout(host, layout || hudLayout.value)
+  const l = layout || hudLayout.value
+  const host = findAppHost(root)
+  if (!host || !host.style) {
+    root.style.transformOrigin = "center center"
+    root.style.transform = `scale(${l.scale})`
+    return
+  }
+  let node = root
+  while (node && node !== host) {
+    if (node.style) node.style.overflow = "visible"
+    node = node.parentElement
+  }
+  applyContainerPercentLayout(host, l)
 }
 
 function clearMinimapRetry() {
@@ -478,9 +527,10 @@ function clearMinimapRetry() {
 
 function applyMinimapLayout(overrideLayout = null) {
   if (typeof document === "undefined") return false
-  const el = document.querySelector('[bng-app="navigation"], .bng-app-navigation, #navigation')
+  const el = document.querySelector('bng-app[app-name="navigation"], [app-name="navigation"], [bng-app="navigation"], .bng-app-navigation, #navigation')
   if (!el) return false
-  const host = el.closest?.("[bng-app], .bng-app") || el
+  const tag = (el.tagName || "").toUpperCase()
+  const host = tag === "BNG-APP" ? el : (findAppHost(el) || el)
   applyContainerPercentLayout(host, overrideLayout || readMinimapLayout())
   return true
 }
@@ -517,6 +567,8 @@ function onHudScaleStorage(ev) {
   if (ev && ev.key && ev.key !== HUD_SCALE_STORAGE_KEY && ev.key !== HUD_LAYOUT_STORAGE_KEY) return
   hudLayout.value = readHudLayout()
   applyScoreOuterLayout(hudLayout.value)
+  clearScoreRetryTimers()
+  scoreRetryTimers = [150, 600, 1500].map(ms => setTimeout(() => applyScoreOuterLayout(hudLayout.value), ms))
   scheduleMinimapApply()
 }
 
@@ -1472,6 +1524,8 @@ function onNoHesiUpdate(data) {
 onMounted(() => {
   hudLayout.value = readHudLayout()
   applyScoreOuterLayout(hudLayout.value)
+  clearScoreRetryTimers()
+  scoreRetryTimers = [150, 600, 1500].map(ms => setTimeout(() => applyScoreOuterLayout(hudLayout.value), ms))
   scheduleMinimapApply()
   events.on("NoHesiUpdate", onNoHesiUpdate)
   window.addEventListener("click", onOutsideClick)
@@ -1488,6 +1542,7 @@ onMounted(() => {
 onUnmounted(() => {
   events.off("NoHesiUpdate", onNoHesiUpdate)
   window.removeEventListener("click", onOutsideClick)
+  clearScoreRetryTimers()
   window.removeEventListener("nohesi-hud-layout", onHudLayoutEvent)
   window.removeEventListener("nohesi-hud-scale", onHudScaleEvent)
   window.removeEventListener("storage", onHudScaleStorage)

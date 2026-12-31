@@ -78,13 +78,60 @@ function readHudLayout() {
 
 const hudLayout = ref(readHudLayout())
 
+function findAppHost(root) {
+  if (!root) return null
+  let el = root.parentElement
+  while (el && el !== document.body && el !== document.documentElement) {
+    const tag = (el.tagName || "").toUpperCase()
+    const cls = typeof el.className === "string" ? el.className : ""
+    if (
+      tag === "BNG-APP" ||
+      el.hasAttribute?.("bng-app") ||
+      el.hasAttribute?.("app-name") ||
+      cls.split(/\s+/).includes("bng-app")
+    ) {
+      return el
+    }
+    const p = el.parentElement
+    if (p) {
+      const pTag = (p.tagName || "").toUpperCase()
+      const pCls = typeof p.className === "string" ? p.className : ""
+      if (
+        pTag === "APP-CONTAINER" ||
+        pCls.includes("app-container") ||
+        pCls.includes("bng-apps") ||
+        pCls.includes("ui-apps")
+      ) {
+        return el
+      }
+    }
+    el = p
+  }
+  return null
+}
+
+let layoutRetryTimers = []
+function clearLayoutRetryTimers() {
+  for (const id of layoutRetryTimers) clearTimeout(id)
+  layoutRetryTimers = []
+}
+
 function applyOuterLayout(layout) {
   const root = rootEl.value
   if (!root) return
-  const host = root.closest?.("[bng-app], .bng-app") || root.parentElement || root
-  if (!host || !host.style) return
   const l = layout || hudLayout.value
-  host.style.position = "fixed"
+  const host = findAppHost(root)
+  if (!host || !host.style) {
+    root.style.transformOrigin = "center center"
+    root.style.transform = `scale(${l.scale})`
+    return
+  }
+  let node = root
+  while (node && node !== host) {
+    if (node.style) node.style.overflow = "visible"
+    node = node.parentElement
+  }
+  host.style.position = "absolute"
   host.style.left = `${l.x}%`
   host.style.top = `${l.y}%`
   host.style.right = "auto"
@@ -111,6 +158,8 @@ function onHudScaleStorage(ev) {
   if (ev && ev.key && ev.key !== HUD_SCALE_STORAGE_KEY && ev.key !== HUD_LAYOUT_STORAGE_KEY) return
   hudLayout.value = readHudLayout()
   applyOuterLayout(hudLayout.value)
+  clearLayoutRetryTimers()
+  layoutRetryTimers = [150, 600, 1500].map(ms => setTimeout(() => applyOuterLayout(hudLayout.value), ms))
 }
 
 const TIER_CLASSES = ["tier-good", "tier-warn", "tier-crit", "tier-solo"]
@@ -328,6 +377,8 @@ onMounted(() => {
   mounted = true
   hudLayout.value = readHudLayout()
   applyOuterLayout(hudLayout.value)
+  clearLayoutRetryTimers()
+  layoutRetryTimers = [150, 600, 1500].map(ms => setTimeout(() => applyOuterLayout(hudLayout.value), ms))
   window.addEventListener("nohesi-hud-layout", onHudLayoutEvent)
   window.addEventListener("nohesi-hud-scale", onHudScaleEvent)
   window.addEventListener("storage", onHudScaleStorage)
@@ -337,6 +388,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   mounted = false
+  clearLayoutRetryTimers()
   window.removeEventListener("nohesi-hud-layout", onHudLayoutEvent)
   window.removeEventListener("nohesi-hud-scale", onHudScaleEvent)
   window.removeEventListener("storage", onHudScaleStorage)

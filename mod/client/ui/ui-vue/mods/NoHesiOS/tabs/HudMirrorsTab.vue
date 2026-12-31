@@ -520,8 +520,8 @@ const ALL_ELEMENTS = [
     yMax: 96,
     scaleMin: 0.5,
     scaleMax: 2.0,
-    defX: 6,
-    defY: 6,
+    defX: 10,
+    defY: 8,
     defScale: 1.0,
   },
   {
@@ -536,7 +536,7 @@ const ALL_ELEMENTS = [
     scaleMin: 0.5,
     scaleMax: 2.0,
     defX: 50,
-    defY: 5,
+    defY: 8,
     defScale: 1.0,
   },
   {
@@ -550,8 +550,8 @@ const ALL_ELEMENTS = [
     yMax: 96,
     scaleMin: 0.5,
     scaleMax: 2.0,
-    defX: 94,
-    defY: 6,
+    defX: 90,
+    defY: 8,
     defScale: 1.0,
   },
 ]
