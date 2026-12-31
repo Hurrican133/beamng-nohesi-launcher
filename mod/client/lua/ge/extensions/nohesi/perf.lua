@@ -1,4 +1,4 @@
--- NoHesi v4.3.0 - Hardware-Aware 70+ FPS Performance Engine (BeamNG.drive v0.41 Client GE Lua)
+-- NoHesi v4.8.0 - Hardware-Aware 70+ FPS Performance Engine (BeamNG.drive v0.41 Client GE Lua)
 -- Per-player ONLY: never pushes graphics settings to other players or the server.
 -- Features:
 --   * Automatic hardware & live VRAM detection (core_hardwareinfo + Engine.Render.getMemoryInfo)
@@ -314,6 +314,26 @@ local function safeSetSetting(key, val)
     return false
   end
   return true
+end
+
+-- Safe on BOTH DX12 and Vulkan (CEF UI layer only): switch blurry 720p upscaling to crisp native resolution.
+local function ensureNativeUiResolution()
+  if type(settings) ~= "table" or type(settings.getValue) ~= "function" or type(settings.setValue) ~= "function" then
+    return
+  end
+  local okGet, rawVal = pcall(settings.getValue, "uiUpscaling")
+  if not okGet then
+    return
+  end
+  local cur = tonumber(rawVal)
+  if cur ~= 0 then
+    local okSet, err = pcall(settings.setValue, "uiUpscaling", 0)
+    if okSet then
+      logInfo("Switched uiUpscaling " .. tostring(rawVal) .. " -> 0 (native CEF UI resolution).")
+    else
+      logWarn("settings.setValue(uiUpscaling, 0) failed: " .. tostring(err))
+    end
+  end
 end
 
 local function getCurrentUiRouteName()
@@ -1192,6 +1212,7 @@ local function restoreGraphicsKeysInternal()
 end
 
 local function applyResolvedProfile(showToast)
+  ensureNativeUiResolution()
   local resolved = resolveProfile()
 
   if resolved == "quality" then
@@ -1237,6 +1258,7 @@ function M.onMissionLoaded()
   loadLocalPerf()
   loadBackupFromDisk()
   detectHardware(true)
+  ensureNativeUiResolution()
   applyResolvedProfile(false)
 end
 
@@ -1609,9 +1631,10 @@ function M.onExtensionLoaded()
   loadLocalPerf()
   loadBackupFromDisk()
   detectHardware(true)
+  ensureNativeUiResolution()
   rt.warmupTimer = WARMUP_SEC
   logInfo(string.format(
-    "NoHesi v4.3.0 perf engine loaded (profile=%s -> %s, adaptive=%s, target=%d FPS).",
+    "NoHesi v4.8.0 perf engine loaded (profile=%s -> %s, adaptive=%s, target=%d FPS).",
     tostring(perfCfg.perfProfile),
     tostring(resolveProfile()),
     tostring(perfCfg.adaptiveFpsEnabled),
@@ -1631,7 +1654,7 @@ function M.onExtensionUnloaded()
   resetSceneBackup()
   rt.inMission = false
   rt.missionApplied = false
-  logInfo("NoHesi v4.3.0 perf engine unloaded (scene & graphics restored).")
+  logInfo("NoHesi v4.8.0 perf engine unloaded (scene & graphics restored).")
 end
 
 function M.onWorldReadyState(readyState)

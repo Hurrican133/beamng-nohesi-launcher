@@ -181,6 +181,209 @@ local C = {
     s130 = true,
     kpgc10 = true,
   },
+  EURO_KEYS = {
+    etkc = true,
+    etk800 = true,
+    etki = true,
+    scintilla = true,
+    bolide = true,
+    vivace = true,
+    tograc = true,
+  },
+  EURO_BRANDS = {
+    audi = true,
+    bmw = true,
+    mercedes = true,
+    mercedesbenz = true,
+    amg = true,
+    porsche = true,
+    volkswagen = true,
+    vw = true,
+    opel = true,
+    alpina = true,
+    brabus = true,
+    ruf = true,
+    etk = true,
+    ferrari = true,
+    lamborghini = true,
+    mclaren = true,
+    astonmartin = true,
+    maserati = true,
+    alfaromeo = true,
+    pagani = true,
+    bugatti = true,
+    volvo = true,
+    polestar = true,
+    koenigsegg = true,
+    peugeot = true,
+    renault = true,
+    cupra = true,
+    skoda = true,
+    mini = true,
+    jaguar = true,
+    lotus = true,
+    bentley = true,
+    civetta = true,
+    cherrier = true,
+  },
+  EURO_MOD_CHASSIS_TOKENS = {
+    -- Audi
+    rs2 = true,
+    rs3 = true,
+    rs4 = true,
+    rs5 = true,
+    rs6 = true,
+    rs7 = true,
+    rsq3 = true,
+    rsq8 = true,
+    ttrs = true,
+    sq5 = true,
+    sq6 = true,
+    sq7 = true,
+    sq8 = true,
+    r8 = true,
+    quattro = true,
+    urquattro = true,
+    sportquattro = true,
+    a3 = true,
+    a4 = true,
+    a5 = true,
+    a6 = true,
+    a7 = true,
+    a8 = true,
+    s3 = true,
+    s4 = true,
+    s5 = true,
+    s6 = true,
+    s7 = true,
+    s8 = true,
+    q5 = true,
+    q6 = true,
+    q7 = true,
+    q8 = true,
+    etron = true,
+    allroad = true,
+    avant = true,
+    -- BMW
+    e24 = true,
+    e28 = true,
+    e30 = true,
+    e31 = true,
+    e32 = true,
+    e34 = true,
+    e36 = true,
+    e38 = true,
+    e39 = true,
+    e46 = true,
+    e60 = true,
+    e61 = true,
+    e63 = true,
+    e64 = true,
+    e65 = true,
+    e70 = true,
+    e71 = true,
+    e81 = true,
+    e82 = true,
+    e87 = true,
+    e88 = true,
+    e90 = true,
+    e91 = true,
+    e92 = true,
+    e93 = true,
+    f10 = true,
+    f11 = true,
+    f12 = true,
+    f13 = true,
+    f15 = true,
+    f20 = true,
+    f22 = true,
+    f30 = true,
+    f31 = true,
+    f32 = true,
+    f36 = true,
+    f80 = true,
+    f82 = true,
+    f83 = true,
+    f85 = true,
+    f86 = true,
+    f87 = true,
+    f90 = true,
+    f91 = true,
+    f92 = true,
+    f95 = true,
+    g20 = true,
+    g22 = true,
+    g26 = true,
+    g30 = true,
+    g42 = true,
+    g80 = true,
+    g81 = true,
+    g82 = true,
+    g83 = true,
+    g87 = true,
+    g90 = true,
+    m1 = true,
+    m2 = true,
+    m3 = true,
+    m4 = true,
+    m5 = true,
+    m6 = true,
+    m8 = true,
+    x5m = true,
+    x6m = true,
+    z3 = true,
+    z4 = true,
+    z8 = true,
+    i8 = true,
+    ["325i"] = true,
+    ["328i"] = true,
+    ["330i"] = true,
+    ["335i"] = true,
+    ["340i"] = true,
+    ["430i"] = true,
+    ["440i"] = true,
+    ["525i"] = true,
+    ["530i"] = true,
+    ["535i"] = true,
+    ["540i"] = true,
+    ["550i"] = true,
+    ["650i"] = true,
+    ["740i"] = true,
+    ["750i"] = true,
+    ["840i"] = true,
+    ["850i"] = true,
+    m340i = true,
+    m440i = true,
+    m550i = true,
+    m850i = true,
+    bimmer = true,
+    mpower = true,
+  },
+  EURO_MOD_SUBSTRINGS = {
+    "audi",
+    "bmw",
+    "rs6",
+    "rs7",
+    "rs3",
+    "rs4",
+    "rs5",
+    "e36",
+    "e46",
+    "e60",
+    "e92",
+    "f80",
+    "f82",
+    "f90",
+    "g80",
+    "g82",
+    "m5f90",
+    "porsche",
+    "mercedes",
+    "amg",
+    "ferrari",
+    "lamborghini",
+    "mclaren",
+  },
   SPORT_KEYS = {
     scintilla = true,
     bolide = true,
@@ -762,6 +965,96 @@ local function isJapaneseVehicle(keyLower, brandLower, countryLower, nameLower, 
         if C.JDM_MODEL_TOKENS[tok] or C.JDM_MOD_CHASSIS_TOKENS[tok] then
           return true
         end
+      end
+    end
+  end
+
+  return false
+end
+
+local function isEuroVehicle(keyLower, brandLower, countryLower, nameLower, isMod, isJdm)
+  if isJdm == true then
+    return false
+  end
+
+  local lk = type(keyLower) == "string" and keyLower or ""
+  if lk ~= "" and C.EURO_KEYS[lk] then
+    return true
+  end
+
+  local country = type(countryLower) == "string" and countryLower or ""
+  if country ~= "" then
+    if country == "uk"
+      or country == "de"
+      or country == "it"
+      or country == "fr"
+      or country == "se"
+      or country == "es"
+      or country == "cz"
+      or country:find("germany", 1, true)
+      or country:find("italy", 1, true)
+      or country:find("france", 1, true)
+      or country:find("united kingdom", 1, true)
+      or country:find("sweden", 1, true)
+      or country:find("spain", 1, true)
+      or country:find("czech", 1, true)
+    then
+      return true
+    end
+  end
+
+  local brand = type(brandLower) == "string" and brandLower or ""
+  if brand ~= "" then
+    if C.EURO_BRANDS[brand] then
+      return true
+    end
+    local brandCompact = brand:gsub("[%s_%-%./']+", "")
+    if brandCompact ~= "" and C.EURO_BRANDS[brandCompact] then
+      return true
+    end
+    for tok in brand:gmatch("[%a%d]+") do
+      if C.EURO_BRANDS[tok] then
+        return true
+      end
+    end
+  end
+
+  local modFlag = (isMod == true)
+  local name = type(nameLower) == "string" and nameLower or ""
+  if name ~= "" then
+    local nameNorm = name:gsub("%-", "")
+    for tok in nameNorm:gmatch("[%a%d]+") do
+      if C.EURO_BRANDS[tok]
+        or (modFlag and C.EURO_MOD_CHASSIS_TOKENS[tok])
+      then
+        return true
+      end
+    end
+  end
+
+  if lk ~= "" then
+    for tok in lk:gmatch("[%a%d]+") do
+      if C.EURO_BRANDS[tok]
+        or (modFlag and C.EURO_MOD_CHASSIS_TOKENS[tok])
+      then
+        return true
+      end
+    end
+    if modFlag and lk:find("-", 1, true) then
+      local lkNoHyphen = lk:gsub("%-", "")
+      for tok in lkNoHyphen:gmatch("[%a%d]+") do
+        if C.EURO_BRANDS[tok] or C.EURO_MOD_CHASSIS_TOKENS[tok] then
+          return true
+        end
+      end
+    end
+  end
+
+  if modFlag then
+    local hay = lk .. " " .. name
+    for i = 1, #C.EURO_MOD_SUBSTRINGS do
+      if hay:find(C.EURO_MOD_SUBSTRINGS[i], 1, true) then
+        return true
       end
     end
   end
@@ -1638,13 +1931,22 @@ function M.getVehicleCatalog(forceRefresh)
           or (lowType == "automation")
           or (lowType == "mod")
 
+        local brandLow = brand:lower()
+        local countryLow = country:lower()
+        local nameLow = name:lower()
+        local modFlag = (isMod == true)
+        local isJdm = (not C.NON_SPORT_KEYS[lk]) and isJapaneseVehicle(lk, brandLow, countryLow, nameLow, modFlag)
+        local isEuro = (not C.NON_SPORT_KEYS[lk]) and isEuroVehicle(lk, brandLow, countryLow, nameLow, modFlag, isJdm)
+
         local category = "other"
         if C.SPORT_KEYS[lk] then
           category = "sport"
-        elseif (not C.NON_SPORT_KEYS[lk]) and isJapaneseVehicle(lk, brand:lower(), country:lower(), name:lower(), isMod == true) then
+        elseif isJdm then
           category = "jdm"
         elseif lowType ~= "truck" and not C.NON_SPORT_KEYS[lk] and (lowType == "sports car" or lowType == "coupe" or hasSportBodyStyle(m)) then
           category = "sport"
+        elseif isEuro then
+          category = "euro"
         end
 
         out[#out + 1] = {
@@ -1654,8 +1956,10 @@ function M.getVehicleCatalog(forceRefresh)
           country = country,
           type = vehicleType,
           preview = normalizePreviewUrl(m.preview),
-          isMod = isMod == true,
+          isMod = modFlag,
           isHighwayPick = (C.HIGHWAY_PICKS[lk] == true),
+          isJdm = isJdm == true,
+          isEuro = isEuro == true,
           category = category,
           defaultPc = trim(tostring(m.default_pc or "")),
         }

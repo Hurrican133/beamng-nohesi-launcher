@@ -228,6 +228,7 @@ export const nohesiMirror = {
   setMode: mode => callNoHesiMirror("setMode", String(mode || "triple")),
   cycleMode: () => callNoHesiMirror("cycleMode"),
   setQuality: quality => callNoHesiMirror("setQuality", String(quality || "normal")),
+  setSize: size => callNoHesiMirror("setSize", String(size || "normal")),
   setFov: fov => callNoHesiMirror("setFov", Number(fov) || 80),
   setPosition: position => callNoHesiMirror("setPosition", String(position || "top_center")),
   toggle: () => callNoHesiMirror("toggle"),

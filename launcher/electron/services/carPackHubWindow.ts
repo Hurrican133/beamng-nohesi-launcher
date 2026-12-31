@@ -6,6 +6,7 @@ import path from 'path';
 import type {
   AppPaths,
   CarPackInstallState,
+  FeaturedCarPackId,
   InstalledCarPackInfo,
 } from '../../src/types/ipc';
 import { importCarPackZip } from './carPackManager';
@@ -21,7 +22,7 @@ const DEFAULT_HUB_TITLE =
 const BROWSING_HUB_MESSAGE =
   'Clica no link de download na janela do Centro de Car Packs — o Launcher instala tudo no BeamNG e no Servidor!';
 const PROGRESS_THROTTLE_MS = 120;
-const MAX_CARPACK_DOWNLOAD_BYTES = 3 * 1024 * 1024 * 1024; // 3 GB cap
+const MAX_CARPACK_DOWNLOAD_BYTES = 4 * 1024 * 1024 * 1024; // 4 GB cap
 
 const BLOCKED_EXTENSIONS = new Set([
   '.exe',
@@ -45,6 +46,9 @@ const ALLOWED_CARPACK_POPUP_DOMAINS = [
   'modland.net',
   'sharemods.com',
   'modsfire.com',
+  'modsbase.com',
+  'modshost.co',
+  'workupload.com',
   'mediafire.com',
   'mega.nz',
   'drive.google.com',
@@ -58,6 +62,7 @@ export interface OpenCarPackHubOptions {
   parentWindow?: BrowserWindow | null;
   initialUrl: string;
   title?: string;
+  packId?: FeaturedCarPackId;
   paths?: AppPaths;
   getPaths?: () => AppPaths;
   onStateChange: (patch: Partial<CarPackInstallState>) => void;
@@ -94,6 +99,11 @@ function isAllowedPopupTarget(targetUrl: string, currentUrl: string): boolean {
   }
 
   return ALLOWED_CARPACK_POPUP_DOMAINS.some((domain) => hostMatchesDomain(targetHost, domain));
+}
+
+function buildHubBaseTitle(packTitle?: string): string {
+  const clean = typeof packTitle === 'string' ? packTitle.trim() : '';
+  return clean ? `NoHesi Car Pack Hub · ${clean}` : DEFAULT_HUB_TITLE;
 }
 
 function formatHubTitle(baseTitle: string, currentUrl: string): string {
@@ -153,11 +163,21 @@ export class CarPackHubWindowController {
   private activeDownloadItem: Electron.DownloadItem | null = null;
   private activeRunDir: string | null = null;
   private isConfirmDialogOpen = false;
+  private isInstalling = false;
   private completedInstall = false;
   private closingByCancel = false;
+  private activePackId: FeaturedCarPackId | undefined = undefined;
+  private activePackTitle: string | undefined = undefined;
+  private activePackUrl: string | undefined = undefined;
+  private currentHubTitle: string = DEFAULT_HUB_TITLE;
+  private activeOnStateChange: ((patch: Partial<CarPackInstallState>) => void) | null = null;
 
   public isOpen(): boolean {
     return Boolean(this.win && !this.win.isDestroyed());
+  }
+
+  public isBusy(): boolean {
+    return Boolean(this.activeDownloadItem || this.isConfirmDialogOpen || this.isInstalling);
   }
 
   public focus(): void {
@@ -170,6 +190,76 @@ export class CarPackHubWindowController {
     } catch {
       // Ignore focus errors if window is closing
     }
+  }
+
+  private emitState(patch: Partial<CarPackInstallState>): void {
+    if (!this.activeOnStateChange) return;
+    if (patch.status === 'idle') {
+      this.activeOnStateChange({
+        ...patch,
+        activePackId: undefined,
+        activePackTitle: undefined,
+        activePackUrl: undefined,
+      });
+      return;
+    }
+    this.activeOnStateChange({
+      activePackId: this.activePackId,
+      activePackTitle: this.activePackTitle,
+      activePackUrl: this.activePackUrl,
+      ...patch,
+    });
+  }
+
+  /**
+   * Navigates an already-open Hub window to a new Car Pack URL if no download/confirm/install
+   * is currently in flight; otherwise focuses the window without aborting active work.
+   */
+  public navigateOrFocus(
+    url: string,
+    title?: string,
+    packId?: FeaturedCarPackId
+  ): boolean {
+    if (!this.isOpen() || !this.win || this.win.isDestroyed()) {
+      return false;
+    }
+
+    if (this.isBusy()) {
+      this.focus();
+      return true;
+    }
+
+    if (!isPublicHttpsUrl(url)) {
+      this.focus();
+      return false;
+    }
+
+    const cleanTitle = typeof title === 'string' && title.trim() ? title.trim() : undefined;
+    this.activePackId = packId;
+    this.activePackTitle = cleanTitle;
+    this.activePackUrl = url;
+    this.currentHubTitle = buildHubBaseTitle(cleanTitle);
+
+    try {
+      this.win.setTitle(formatHubTitle(this.currentHubTitle, url));
+    } catch {
+      // Ignore title update errors
+    }
+
+    this.emitState({
+      status: 'browsing-hub',
+      percent: 0,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      message: BROWSING_HUB_MESSAGE,
+    });
+
+    void this.win.loadURL(url).catch(() => {
+      // Ignore load errors if window is closed or navigation superseded
+    });
+
+    this.focus();
+    return true;
   }
 
   private detachDownloadListener(): void {
@@ -206,6 +296,7 @@ export class CarPackHubWindowController {
   public closeAndCancel(): void {
     this.closingByCancel = true;
     this.isConfirmDialogOpen = false;
+    this.isInstalling = false;
     this.detachDownloadListener();
     this.cancelActiveDownload();
 
@@ -222,7 +313,7 @@ export class CarPackHubWindowController {
 
   public open(options: OpenCarPackHubOptions): void {
     if (this.isOpen()) {
-      this.focus();
+      this.navigateOrFocus(options.initialUrl, options.title, options.packId);
       return;
     }
 
@@ -231,8 +322,16 @@ export class CarPackHubWindowController {
     this.completedInstall = false;
     this.closingByCancel = false;
     this.isConfirmDialogOpen = false;
+    this.isInstalling = false;
 
-    const { parentWindow, initialUrl, title, onStateChange, onInstalled, icon } = options;
+    const { parentWindow, initialUrl, title, packId, onStateChange, onInstalled, icon } = options;
+    const cleanTitle = typeof title === 'string' && title.trim() ? title.trim() : undefined;
+    this.activePackId = packId;
+    this.activePackTitle = cleanTitle;
+    this.activePackUrl = initialUrl;
+    this.currentHubTitle = buildHubBaseTitle(cleanTitle);
+    this.activeOnStateChange = onStateChange;
+
     const resolvePaths = (): AppPaths =>
       options.getPaths
         ? options.getPaths()
@@ -243,14 +342,13 @@ export class CarPackHubWindowController {
             beammpServerExe: '',
           };
 
-    const hubTitle = title?.trim() || DEFAULT_HUB_TITLE;
     const validParent =
       parentWindow && !parentWindow.isDestroyed() ? parentWindow : undefined;
 
     if (!isPublicHttpsUrl(initialUrl)) {
       const errMsg =
         'Apenas URLs HTTPS públicos e seguros são permitidos no Centro de Car Packs.';
-      onStateChange({
+      this.emitState({
         status: 'error',
         percent: 0,
         downloadedBytes: 0,
@@ -268,7 +366,7 @@ export class CarPackHubWindowController {
       minHeight: 600,
       parent: validParent,
       backgroundColor: '#07090D',
-      title: formatHubTitle(hubTitle, initialUrl),
+      title: formatHubTitle(this.currentHubTitle, initialUrl),
       autoHideMenuBar: true,
       ...(icon ? { icon } : {}),
       webPreferences: {
@@ -281,10 +379,12 @@ export class CarPackHubWindowController {
 
     this.win = win;
 
-    const updateTitleForCurrentUrl = (label = hubTitle) => {
+    const updateTitleForCurrentUrl = (label?: string) => {
       if (win.isDestroyed()) return;
       try {
-        win.setTitle(formatHubTitle(label, win.webContents.getURL() || initialUrl));
+        win.setTitle(
+          formatHubTitle(label ?? this.currentHubTitle, win.webContents.getURL() || this.activePackUrl || initialUrl)
+        );
       } catch {
         // Ignore title update errors
       }
@@ -296,14 +396,14 @@ export class CarPackHubWindowController {
     });
 
     win.webContents.on('did-navigate', (_ev, url) => {
-      if (!win.isDestroyed() && !this.activeDownloadItem) {
-        win.setTitle(formatHubTitle(hubTitle, url));
+      if (!win.isDestroyed() && !this.activeDownloadItem && !this.isInstalling) {
+        win.setTitle(formatHubTitle(this.currentHubTitle, url));
       }
     });
 
     win.webContents.on('did-navigate-in-page', (_ev, url) => {
-      if (!win.isDestroyed() && !this.activeDownloadItem) {
-        win.setTitle(formatHubTitle(hubTitle, url));
+      if (!win.isDestroyed() && !this.activeDownloadItem && !this.isInstalling) {
+        win.setTitle(formatHubTitle(this.currentHubTitle, url));
       }
     });
 
@@ -379,7 +479,7 @@ export class CarPackHubWindowController {
         }
         const errMsg =
           'Transferência bloqueada: apenas ligações HTTPS públicas e seguras são permitidas no Centro de Car Packs.';
-        onStateChange({
+        this.emitState({
           status: 'error',
           percent: 0,
           downloadedBytes: 0,
@@ -398,8 +498,8 @@ export class CarPackHubWindowController {
           // Ignore
         }
         const errMsg =
-          'Transferência bloqueada: o ficheiro excede o limite máximo permitido de 3 GB.';
-        onStateChange({
+          'Transferência bloqueada: o ficheiro excede o limite máximo permitido de 4 GB.';
+        this.emitState({
           status: 'error',
           percent: 0,
           downloadedBytes: 0,
@@ -421,7 +521,7 @@ export class CarPackHubWindowController {
           // Ignore
         }
         const errMsg = `Transferência bloqueada por segurança: ficheiros ${ext} não são Car Packs do BeamNG (.zip, .rar ou .7z).`;
-        onStateChange({
+        this.emitState({
           status: 'error',
           percent: 0,
           downloadedBytes: 0,
@@ -440,7 +540,7 @@ export class CarPackHubWindowController {
         }
         const errMsg =
           'Os ficheiros NoHesi.zip e BeamMP*.zip são reservados e não podem ser instalados como Car Pack.';
-        onStateChange({
+        this.emitState({
           status: 'error',
           percent: 0,
           downloadedBytes: 0,
@@ -458,7 +558,7 @@ export class CarPackHubWindowController {
           // Ignore
         }
         const errMsg = `Formato "${ext}" não suportado: apenas ficheiros .zip, .rar e .7z são aceites como Car Packs.`;
-        onStateChange({
+        this.emitState({
           status: 'error',
           percent: 0,
           downloadedBytes: 0,
@@ -508,20 +608,21 @@ export class CarPackHubWindowController {
           return;
         }
 
+        this.isInstalling = true;
         const totalBytes = item.getReceivedBytes() || item.getTotalBytes();
-        onStateChange({
+        this.emitState({
           status: 'installing',
           percent: 100,
           downloadedBytes: totalBytes,
           totalBytes,
           message: `A validar e instalar ${finalZipName} no BeamNG e no Servidor...`,
         });
-        updateTitleForCurrentUrl(`A instalar ${finalZipName}... — Centro de Car Packs NoHesi`);
+        updateTitleForCurrentUrl(`A instalar ${finalZipName}... — ${this.currentHubTitle}`);
 
         try {
           const diskStat = fs.statSync(tmpPath);
           if (diskStat.size > MAX_CARPACK_DOWNLOAD_BYTES) {
-            throw new Error('O ficheiro transferido excede o limite máximo permitido de 3 GB.');
+            throw new Error('O ficheiro transferido excede o limite máximo permitido de 4 GB.');
           }
 
           fs.renameSync(tmpPath, finalPath);
@@ -546,7 +647,7 @@ export class CarPackHubWindowController {
                 ? `${res.packs[0].title} (${totalVehicles} ${totalVehicles === 1 ? 'carro' : 'carros'}) instalado com sucesso!`
                 : `${res.packs.length} Car Packs (${totalVehicles} carros) instalados com sucesso!`;
 
-            onStateChange({
+            this.emitState({
               status: 'done',
               percent: 100,
               downloadedBytes: diskStat.size,
@@ -562,7 +663,7 @@ export class CarPackHubWindowController {
             const errMsg =
               res.error ||
               'O ficheiro transferido não parece ser um Car Pack válido do BeamNG (.zip).';
-            onStateChange({
+            this.emitState({
               status: 'error',
               percent: 0,
               downloadedBytes: 0,
@@ -580,7 +681,7 @@ export class CarPackHubWindowController {
             err instanceof Error && err.message
               ? `Falha ao instalar o Car Pack transferido: ${err.message}`
               : 'O ficheiro transferido não parece ser um Car Pack válido do BeamNG (.zip).';
-          onStateChange({
+          this.emitState({
             status: 'error',
             percent: 0,
             downloadedBytes: 0,
@@ -590,6 +691,7 @@ export class CarPackHubWindowController {
           });
           updateTitleForCurrentUrl();
         } finally {
+          this.isInstalling = false;
           if (this.activeRunDir === runDir) {
             this.activeRunDir = null;
           }
@@ -611,8 +713,8 @@ export class CarPackHubWindowController {
           rejectedForSize = true;
           this.cancelActiveDownload();
           const errMsg =
-            'Transferência cancelada: o ficheiro excedeu o limite máximo permitido de 3 GB.';
-          onStateChange({
+            'Transferência cancelada: o ficheiro excedeu o limite máximo permitido de 4 GB.';
+          this.emitState({
             status: 'error',
             percent: 0,
             downloadedBytes: 0,
@@ -638,7 +740,7 @@ export class CarPackHubWindowController {
             ? `${percent}% (${formatMegabytes(receivedBytes)} / ${formatMegabytes(totalBytes)})`
             : formatMegabytes(receivedBytes);
 
-        onStateChange({
+        this.emitState({
           status: 'downloading',
           percent,
           downloadedBytes: receivedBytes,
@@ -647,7 +749,7 @@ export class CarPackHubWindowController {
         });
 
         updateTitleForCurrentUrl(
-          `A transferir ${finalZipName} (${progressLabel}) — Centro de Car Packs NoHesi`
+          `A transferir ${finalZipName} (${progressLabel}) — ${this.currentHubTitle}`
         );
       });
 
@@ -696,7 +798,7 @@ export class CarPackHubWindowController {
         if (state === 'cancelled') {
           if (this.isOpen()) {
             updateTitleForCurrentUrl();
-            onStateChange({
+            this.emitState({
               status: 'browsing-hub',
               percent: 0,
               downloadedBytes: 0,
@@ -704,7 +806,7 @@ export class CarPackHubWindowController {
               message: BROWSING_HUB_MESSAGE,
             });
           } else {
-            onStateChange({
+            this.emitState({
               status: 'idle',
               percent: 0,
               downloadedBytes: 0,
@@ -718,7 +820,7 @@ export class CarPackHubWindowController {
         // state === 'interrupted'
         const errMsg =
           'A transferência do Car Pack foi interrompida. Tenta clicar novamente no link de download.';
-        onStateChange({
+        this.emitState({
           status: 'error',
           percent: 0,
           downloadedBytes: 0,
@@ -734,7 +836,7 @@ export class CarPackHubWindowController {
       void (async () => {
         try {
           const sizeLabel =
-            initialTotal > 0 ? formatMegabytes(initialTotal) : 'Desconhecido (máx. 3.0 GB)';
+            initialTotal > 0 ? formatMegabytes(initialTotal) : 'Desconhecido (máx. 4.0 GB)';
           const detailLines = [
             `Ficheiro: ${finalZipName}`,
             `Tamanho: ${sizeLabel}`,
@@ -799,7 +901,7 @@ export class CarPackHubWindowController {
 
             if (this.isOpen()) {
               updateTitleForCurrentUrl();
-              onStateChange({
+              this.emitState({
                 status: 'browsing-hub',
                 percent: 0,
                 downloadedBytes: 0,
@@ -807,7 +909,7 @@ export class CarPackHubWindowController {
                 message: BROWSING_HUB_MESSAGE,
               });
             } else {
-              onStateChange({
+              this.emitState({
                 status: 'idle',
                 percent: 0,
                 downloadedBytes: 0,
@@ -832,7 +934,7 @@ export class CarPackHubWindowController {
             safeRemoveDir(runDir);
             const errMsg =
               'A ligação do download expirou antes da confirmação. Clica novamente no link de download.';
-            onStateChange({
+            this.emitState({
               status: 'error',
               percent: 0,
               downloadedBytes: 0,
@@ -848,7 +950,7 @@ export class CarPackHubWindowController {
             safeRemoveDir(runDir);
             if (this.isOpen()) {
               updateTitleForCurrentUrl();
-              onStateChange({
+              this.emitState({
                 status: 'browsing-hub',
                 percent: 0,
                 downloadedBytes: 0,
@@ -856,7 +958,7 @@ export class CarPackHubWindowController {
                 message: BROWSING_HUB_MESSAGE,
               });
             } else {
-              onStateChange({
+              this.emitState({
                 status: 'idle',
                 percent: 0,
                 downloadedBytes: 0,
@@ -872,7 +974,7 @@ export class CarPackHubWindowController {
             return;
           }
 
-          onStateChange({
+          this.emitState({
             status: 'downloading',
             percent: 0,
             downloadedBytes: item.getReceivedBytes(),
@@ -880,7 +982,7 @@ export class CarPackHubWindowController {
             message: `A transferir ${finalZipName}...`,
           });
           updateTitleForCurrentUrl(
-            `A transferir ${finalZipName} (0%) — Centro de Car Packs NoHesi`
+            `A transferir ${finalZipName} (0%) — ${this.currentHubTitle}`
           );
 
           try {
@@ -896,7 +998,7 @@ export class CarPackHubWindowController {
               safeRemoveDir(runDir);
               const errMsg =
                 'A ligação do download expirou antes da confirmação. Clica novamente no link de download.';
-              onStateChange({
+              this.emitState({
                 status: 'error',
                 percent: 0,
                 downloadedBytes: 0,
@@ -919,7 +1021,7 @@ export class CarPackHubWindowController {
     this.activeDownloadHandler = handleWillDownload;
     hubSession.on('will-download', handleWillDownload);
 
-    onStateChange({
+    this.emitState({
       status: 'browsing-hub',
       percent: 0,
       downloadedBytes: 0,
@@ -934,6 +1036,7 @@ export class CarPackHubWindowController {
         this.closingByCancel = true;
       }
       this.isConfirmDialogOpen = false;
+      this.isInstalling = false;
       if (this.win === win) {
         this.win = null;
       }
@@ -941,7 +1044,7 @@ export class CarPackHubWindowController {
       this.cancelActiveDownload();
 
       if (!this.completedInstall && !wasAlreadyCancelling) {
-        onStateChange({
+        this.emitState({
           status: 'idle',
           percent: 0,
           downloadedBytes: 0,

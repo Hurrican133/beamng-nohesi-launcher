@@ -54,7 +54,7 @@ const BALANCED_70_GRAPHICS_PATCH: Record<string, string | number | boolean> = {
   lowFovDetailEnabled: false,
   vsync: false,
   fpsLimitEnabled: false,
-  uiUpscaling: 720,
+  uiUpscaling: 0, // 0 = Native Resolution in BeamNG v0.41 (crisp CEF HUD, no 1440p/ultrawide overlap)
 };
 
 const ULTRA_FPS_GRAPHICS_PATCH: Record<string, string | number | boolean> = {

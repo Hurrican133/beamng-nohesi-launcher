@@ -1,4 +1,4 @@
--- NoHesi v4.4.0 - Highway Slot Traffic Director & Forward-Path Same-Deck Wave Spawner
+-- NoHesi v4.8.0 - Highway Slot Traffic Director & Forward-Path Same-Deck Wave Spawner
 -- BeamNG.drive v0.41 Client GE Lua Extension
 --
 -- Verified against BeamNG.drive v0.41 source:
@@ -61,14 +61,22 @@ local C = {
   -- 20 Hz director loop
   STEP_INTERVAL_SEC = 0.05,
   STEP_MAX_DT_SEC = 0.15,
-  OFF_HIGHWAY_RELEASE_SEC = 0.80,
+  OFF_HIGHWAY_RELEASE_SEC = 2.50,
+  RELOCK_MAX_DIST = 26.0,
+  RELOCK_MAX_DZ = 6.0,
+  RELOCK_MIN_DOT = 0.15,
+  FORK_OVERRIDE_DIST_M = 4.0,
+  LAT_SLEW_MAX_MPS = 0.85,
 
-  -- Pure-pursuit lookahead & curvature
-  LOOKAHEAD_KV = 0.65,
-  LOOKAHEAD_MIN_M = 10.0,
-  LOOKAHEAD_MAX_M = 26.0,
+  -- Pure-pursuit adaptive curve lookahead & macro-chord curvature
+  LOOKAHEAD_KV = 0.40,
+  LOOKAHEAD_MIN_M = 7.5,
+  LOOKAHEAD_MAX_M = 15.0,
+  LOOKAHEAD_MAX_SAGITTA_M = 0.18,
+  CURVE_WALK_MAX_M = 170.0,
   CURVE_LAT_G = 0.75 * 9.81,
   CURVE_DECEL_MPS2 = 3.0,
+  CURVE_CAP_MAX_DROP_MPS2 = 6.0,
 
   -- Same-lane IDM car-following
   IDM_MAX_RANGE_M = 75.0,
@@ -80,26 +88,31 @@ local C = {
   IDM_MAX_ACC = 2.2,
   IDM_COMFORT_DEC = 3.5,
 
-  -- Smooth cosine blinker-telegraphed lane changes
-  LC_SIGNAL_SEC = 1.30,
-  LC_SHIFT_SEC = 2.80,
+  -- Smooth cosine blinker-telegraphed lane changes (early, never on curves/forks)
+  LC_SIGNAL_SEC = 2.30,
+  LC_SHIFT_SEC = 3.20,
   LC_ABORT_RETURN_SEC = 0.90,
   LC_ABORT_MAX_PROGRESS = 0.40,
-  LC_COOLDOWN_MIN_SEC = 12.0,
-  LC_COOLDOWN_MAX_SEC = 22.0,
+  LC_COOLDOWN_MIN_SEC = 8.0,
+  LC_COOLDOWN_MAX_SEC = 16.0,
   LC_REAR_CLEAR_M = 38.0,
   LC_FRONT_CLEAR_M = 28.0,
   LC_PLAYER_CORRIDOR_M = 120.0,
   LC_PLAYER_CLOSING_MPS = 12.0,
   LC_TRIGGER_GAP_M = 38.0,
   LC_TRIGGER_SPEED_RATIO = 0.90,
-  LC_MIN_CURVE_RADIUS_M = 110.0,
+  LC_MIN_CURVE_RADIUS_M = 220.0,
+  LC_FORK_NARROW_LOOKAHEAD_M = 160.0,
   LC_SHUFFLE_PROB_PER_TICK = 0.008,
 
-  -- Proportional braking & acceleration ramp for ai.lua:5053 targetFollowControl
-  BRAKE_GAIN = 0.35,
-  BRAKE_MIN_STEP = 0.15,
-  BRAKE_MAX_STEP = 0.85,
+  -- Coasting deadband & gentle proportional braking for ai.lua:5053 targetFollowControl
+  COAST_DEADBAND_MPS = 1.2,
+  BRAKE_GAIN = 0.06,
+  BRAKE_MIN_STEP = 0.0,
+  BRAKE_MAX_STEP = 0.30,
+  EMERGENCY_BRAKE_GAP_M = 10.0,
+  EMERGENCY_BRAKE_MIN_STEP = 0.75,
+  EMERGENCY_BRAKE_MAX_STEP = 1.0,
   ACCEL_MAX_STEP = 4.5,
 }
 
@@ -137,8 +150,29 @@ local scratch = {
   curvePtsX = {},
   curvePtsY = {},
   curvePtsD = {},
+  curvePtsCount = 0,
+  walkedEdges = {},
+  walkedStartS = {},
+  walkedStartD = {},
+  walkedEndD = {},
+  walkedCount = 0,
   laneCounts = { 0, 0, 0, 0 },
   laneDirs = { 0, 0 },
+}
+
+local POLY_SAMPLE_DISTS = {
+  10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0,
+  95.0, 115.0, 135.0, 155.0, 170.0,
+}
+
+-- 40m macro-chord index triples into ptsX/ptsY/ptsD (1=0m, 3=20m, 5=40m, 7=60m, 9=80m, 10=95m, 11=115m, 12=135m, 13=155m, 14=170m)
+local MACRO_CHORDS = {
+  { 1, 5, 9 },   -- 0 - 40 - 80m
+  { 3, 7, 10 },  -- 20 - 60 - 95m
+  { 5, 9, 11 },  -- 40 - 80 - 115m
+  { 7, 10, 12 }, -- 60 - 95 - 135m
+  { 9, 11, 13 }, -- 80 - 115 - 155m
+  { 10, 12, 14 },-- 95 - 135 - 170m
 }
 
 -- ============================================================================
@@ -353,6 +387,10 @@ local function latNormToLatMeters(latNorm, width, lanes)
   end
   local maxLat = computeSafeMaxLat(width, lanes)
   return clamp(latNorm, -1.0, 1.0) * maxLat
+end
+
+local function laneIdxToLatMeters(laneIdx, width, lanes)
+  return latNormToLatMeters(laneIdxToLatNorm(laneIdx, lanes), width, lanes)
 end
 
 local function latMetersToNearestLane(latOffset, width, lanes)
@@ -1184,17 +1222,40 @@ function M.findForwardWaveSpawn(playerSnap, aiSnapshots, cfg, blockedPoints, loo
 end
 
 -- ============================================================================
--- Forward Lookahead Target & Curvature Speed Cap
+-- Forward Lookahead Target, 40m Macro-Chord Curvature & Road-Ahead Walk (170m)
 -- ============================================================================
 
-local function sampleLookaheadAndCurvature(startEdge, startS, lookaheadDist, blockedPoints, loopActive, playerRefY)
+local function countForwardOutEdges(curEdge)
+  local outs = st.outEdges[curEdge.n2]
+  if not outs or #outs <= 1 then
+    return outs and #outs or 0
+  end
+  local valid = 0
+  for i = 1, #outs do
+    local cand = st.edges[outs[i]]
+    if cand and cand.n2 ~= curEdge.n1 then
+      local dot = curEdge.dir2dX * cand.dir2dX + curEdge.dir2dY * cand.dir2dY
+      if dot >= -0.15 then
+        valid = valid + 1
+      end
+    end
+  end
+  return valid
+end
+
+local function sampleLookaheadAndCurvature(startEdge, startS, spd, slotLanes, blockedPoints, loopActive, playerRefY)
   local ptsX = scratch.curvePtsX
   local ptsY = scratch.curvePtsY
   local ptsD = scratch.curvePtsD
+  local wEdges = scratch.walkedEdges
+  local wStartS = scratch.walkedStartS
+  local wStartD = scratch.walkedStartD
+  local wEndD = scratch.walkedEndD
 
   local cur = startEdge
   local curS = clamp(startS, 0.0, cur.len)
   local walked = 0.0
+  local wCount = 0
 
   -- Sample anchor at d = 0
   local t0 = (cur.len > 1e-4) and (curS / cur.len) or 0.0
@@ -1203,54 +1264,52 @@ local function sampleLookaheadAndCurvature(startEdge, startS, lookaheadDist, blo
   ptsY[1] = cur.y1 + cur.dy * t0
   ptsD[1] = 0.0
 
-  local nextSampleDist = 20.0
-  local targetFound = false
-  local tx0, ty0, tz0 = cur.x1 + cur.dx * t0, cur.y1 + cur.dy * t0, cur.z1 + cur.dz * t0
-  local tRightX, tRightY = cur.rightX, cur.rightY
-  local tWidth = 2.0 * (cur.r1 + (cur.r2 - cur.r1) * t0)
-  local tLanes = computeLaneCount(tWidth)
+  local sampleIdx = 1
+  local nextSampleDist = POLY_SAMPLE_DISTS[1]
+  local maxWalk = C.CURVE_WALK_MAX_M
+  local upcomingForkOrNarrow = false
+  local committedNextEdgeIdx = nil
   local hops = 0
 
-  while walked < 95.0 and hops < 24 do
+  while walked < maxWalk and hops < 44 do
     local rem = math.max(0.0, cur.len - curS)
+    wCount = wCount + 1
+    wEdges[wCount] = cur
+    wStartS[wCount] = curS
+    wStartD[wCount] = walked
+    wEndD[wCount] = walked + rem
 
-    -- Resolve pure-pursuit centerline point if it falls on this edge
-    if not targetFound and (walked + rem) >= lookaheadDist then
-      local sAtTarget = clamp(curS + (lookaheadDist - walked), 0.0, cur.len)
-      local tt = (cur.len > 1e-4) and (sAtTarget / cur.len) or 0.0
-      tx0 = cur.x1 + cur.dx * tt
-      ty0 = cur.y1 + cur.dy * tt
-      tz0 = cur.z1 + cur.dz * tt
-      tRightX = cur.rightX
-      tRightY = cur.rightY
-      tWidth = 2.0 * (cur.r1 + (cur.r2 - cur.r1) * tt)
-      tLanes = computeLaneCount(tWidth)
-      targetFound = true
+    -- Detect lane-count drop or fork within LC_FORK_NARROW_LOOKAHEAD_M (160m)
+    if walked <= C.LC_FORK_NARROW_LOOKAHEAD_M then
+      if slotLanes and cur.lanes < slotLanes then
+        upcomingForkOrNarrow = true
+      end
+      if (walked + rem) <= C.LC_FORK_NARROW_LOOKAHEAD_M and countForwardOutEdges(cur) > 1 then
+        upcomingForkOrNarrow = true
+      end
     end
 
-    -- Collect centerline curvature samples at 20m, 40m, 60m, 80m, 95m
-    while nextSampleDist <= (walked + rem) and nextSampleDist <= 95.0 do
+    -- Collect centerline polyline samples up to 170m
+    while nextSampleDist and nextSampleDist <= (walked + rem) do
       local sAtSamp = clamp(curS + (nextSampleDist - walked), 0.0, cur.len)
       local ts = (cur.len > 1e-4) and (sAtSamp / cur.len) or 0.0
       pCount = pCount + 1
       ptsX[pCount] = cur.x1 + cur.dx * ts
       ptsY[pCount] = cur.y1 + cur.dy * ts
       ptsD[pCount] = nextSampleDist
-      if nextSampleDist < 80.0 then
-        nextSampleDist = nextSampleDist + 20.0
-      elseif nextSampleDist < 95.0 then
-        nextSampleDist = 95.0
-      else
-        nextSampleDist = 999.0
-      end
+      sampleIdx = sampleIdx + 1
+      nextSampleDist = POLY_SAMPLE_DISTS[sampleIdx]
     end
 
     walked = walked + rem
-    if walked >= 95.0 then
+    if walked >= maxWalk then
       break
     end
 
     local nextEdge = pickNextEdge(cur, blockedPoints, loopActive, playerRefY)
+    if hops == 0 then
+      committedNextEdgeIdx = nextEdge and nextEdge.idx or nil
+    end
     if not nextEdge or nextEdge.idx == cur.idx then
       break
     end
@@ -1259,52 +1318,134 @@ local function sampleLookaheadAndCurvature(startEdge, startS, lookaheadDist, blo
     hops = hops + 1
   end
 
-  -- Extrapolate smoothly along last edge tangent if path ends before lookaheadDist
-  if not targetFound then
-    local extra = math.max(0.0, lookaheadDist - walked)
-    tWidth = 2.0 * cur.r2
-    tLanes = computeLaneCount(tWidth)
-    tRightX = cur.rightX
-    tRightY = cur.rightY
-    tx0 = cur.x2 + cur.dirX * extra
-    ty0 = cur.y2 + cur.dirY * extra
-    tz0 = cur.z2 + cur.dirZ * extra
-  end
+  scratch.walkedCount = wCount
+  scratch.curvePtsCount = pCount
 
-  -- Compute smooth chord-based curvature speed cap & minimum radius
+  -- Compute 40m macro-chord curvature (0-40-80m, 20-60-95m, ..., 95-135-170m)
   local curveSpeedCap = 999.0
   local minR = 9999.0
+  local minRClose = 9999.0
 
-  for i = 2, pCount - 1 do
-    local ax, ay = ptsX[i - 1], ptsY[i - 1]
-    local bx, by = ptsX[i], ptsY[i]
-    local cx, cy = ptsX[i + 1], ptsY[i + 1]
+  for cIdx = 1, #MACRO_CHORDS do
+    local mc = MACRO_CHORDS[cIdx]
+    local iA, iB, iC = mc[1], mc[2], mc[3]
+    if iC <= pCount then
+      local ax, ay = ptsX[iA], ptsY[iA]
+      local bx, by = ptsX[iB], ptsY[iB]
+      local cx, cy = ptsX[iC], ptsY[iC]
 
-    local v1x, v1y = bx - ax, by - ay
-    local v2x, v2y = cx - bx, cy - by
-    local l1 = math.sqrt(v1x * v1x + v1y * v1y)
-    local l2 = math.sqrt(v2x * v2x + v2y * v2y)
+      local v1x, v1y = bx - ax, by - ay
+      local v2x, v2y = cx - bx, cy - by
+      local l1 = math.sqrt(v1x * v1x + v1y * v1y)
+      local l2 = math.sqrt(v2x * v2x + v2y * v2y)
 
-    if l1 > 1.0 and l2 > 1.0 then
-      local cosA = clamp((v1x * v2x + v1y * v2y) / (l1 * l2), -1.0, 1.0)
-      local angle = math.acos(cosA)
-      if angle > 0.015 then
-        local chord = 0.5 * (l1 + l2)
-        local R = chord / angle
-        if R < minR then
-          minR = R
-        end
-        local vApex = math.sqrt(C.CURVE_LAT_G * R)
-        local distAhead = math.max(0.0, ptsD[i] - 20.0)
-        local vEntry = math.sqrt(vApex * vApex + 2.0 * C.CURVE_DECEL_MPS2 * distAhead)
-        if vEntry < curveSpeedCap then
-          curveSpeedCap = vEntry
+      if l1 > 5.0 and l2 > 5.0 then
+        local cosA = clamp((v1x * v2x + v1y * v2y) / (l1 * l2), -1.0, 1.0)
+        local angle = math.acos(cosA)
+        if angle > 0.015 then
+          local chord = 0.5 * (l1 + l2)
+          local R = chord / angle
+          if R < minR then
+            minR = R
+          end
+          if ptsD[iB] <= 95.0 then
+            if R < minRClose then
+              minRClose = R
+            end
+            local vApex = math.sqrt(C.CURVE_LAT_G * R)
+            local distAhead = math.max(0.0, ptsD[iB] - 8.0)
+            local vEntry = math.sqrt(vApex * vApex + 2.0 * C.CURVE_DECEL_MPS2 * distAhead)
+            if vEntry < curveSpeedCap then
+              curveSpeedCap = vEntry
+            end
+          end
         end
       end
     end
   end
 
-  return tx0, ty0, tz0, tRightX, tRightY, tWidth, tLanes, curveSpeedCap, minR
+  -- Adaptive curve lookahead clamped so chord sagitta <= 0.18m
+  local lookL = clamp(spd * C.LOOKAHEAD_KV, C.LOOKAHEAD_MIN_M, C.LOOKAHEAD_MAX_M)
+  lookL = math.min(lookL, math.sqrt(math.max(56.0, 8.0 * minRClose * C.LOOKAHEAD_MAX_SAGITTA_M)))
+
+  -- Sample pure-pursuit centerline point at adaptive lookL from walked edges
+  local tx0, ty0, tz0
+  local tRightX, tRightY, tWidth, tLanes
+  local targetFound = false
+  for w = 1, wCount do
+    if lookL <= wEndD[w] then
+      local we = wEdges[w]
+      local sAtTarget = clamp(wStartS[w] + (lookL - wStartD[w]), 0.0, we.len)
+      local tt = (we.len > 1e-4) and (sAtTarget / we.len) or 0.0
+      tx0 = we.x1 + we.dx * tt
+      ty0 = we.y1 + we.dy * tt
+      tz0 = we.z1 + we.dz * tt
+      tRightX = we.rightX
+      tRightY = we.rightY
+      tWidth = 2.0 * (we.r1 + (we.r2 - we.r1) * tt)
+      tLanes = computeLaneCount(tWidth)
+      targetFound = true
+      break
+    end
+  end
+
+  if not targetFound then
+    local lastEdge = wEdges[wCount] or startEdge
+    local extra = math.max(0.0, lookL - walked)
+    tWidth = 2.0 * lastEdge.r2
+    tLanes = computeLaneCount(tWidth)
+    tRightX = lastEdge.rightX
+    tRightY = lastEdge.rightY
+    tx0 = lastEdge.x2 + lastEdge.dirX * extra
+    ty0 = lastEdge.y2 + lastEdge.dirY * extra
+    tz0 = lastEdge.z2 + lastEdge.dirZ * extra
+  end
+
+  return tx0, ty0, tz0, tRightX, tRightY, tWidth, tLanes, curveSpeedCap, minR, upcomingForkOrNarrow, committedNextEdgeIdx
+end
+
+local function projectOntoWalkedPolyline(ox, oy, ptsX, ptsY, ptsD, pCount)
+  if pCount < 2 then
+    return nil, nil, 0.0, 1.0
+  end
+  local bestDistSq = 1e18
+  local bestLongD = 0.0
+  local bestLatD = 0.0
+  local bestDirX = 0.0
+  local bestDirY = 1.0
+
+  for k = 1, pCount - 1 do
+    if ptsD[k] > (C.IDM_MAX_RANGE_M + 10.0) then
+      break
+    end
+    local ax, ay = ptsX[k], ptsY[k]
+    local sdx, sdy = ptsX[k + 1] - ax, ptsY[k + 1] - ay
+    local segLenSq = sdx * sdx + sdy * sdy
+    if segLenSq > 1e-4 then
+      local segT = clamp(((ox - ax) * sdx + (oy - ay) * sdy) / segLenSq, 0.0, 1.0)
+      local px = ax + sdx * segT
+      local py = ay + sdy * segT
+      local ex, ey = ox - px, oy - py
+      local dSq = ex * ex + ey * ey
+      if dSq < bestDistSq then
+        bestDistSq = dSq
+        local segLen = math.sqrt(segLenSq)
+        local invLen = 1.0 / segLen
+        local dirX = sdx * invLen
+        local dirY = sdy * invLen
+        bestDirX = dirX
+        bestDirY = dirY
+        bestLongD = ptsD[k] + segT * segLen
+        -- Right normal: (dirY, -dirX)
+        bestLatD = ex * dirY - ey * dirX
+      end
+    end
+  end
+
+  if bestDistSq >= 1e17 then
+    return nil, nil, 0.0, 1.0
+  end
+  return bestLongD, bestLatD, bestDirX, bestDirY
 end
 
 -- ============================================================================
@@ -1347,6 +1488,9 @@ function M.registerSpawnedSlot(vehId, spawnInfo, cfg)
   local cruiseMps = tonumber(spawnInfo.cruiseMps)
     or computeLaneCruiseMps(laneIdx, lanes, st.isRightHandDrive, cfg, jitter)
 
+  local initLatM = latNormToLatMeters(latNorm, widthAtS, lanes)
+  local targetLatM = laneIdxToLatMeters(laneIdx, widthAtS, lanes)
+
   local slot = {
     vehId = vehId,
     edgeIdx = edge.idx,
@@ -1355,17 +1499,19 @@ function M.registerSpawnedSlot(vehId, spawnInfo, cfg)
     s = s,
     laneIdx = laneIdx,
     lanes = lanes,
-    curLatNorm = latNorm,
-    targetLatNorm = laneIdxToLatNorm(laneIdx, lanes),
+    curLatM = initLatM,
+    targetLatM = targetLatM,
     cruiseMps = cruiseMps,
     jitter = jitter,
+    smoothedCurveCap = 999.0,
+    committedNextEdgeIdx = nil,
 
     lcState = "idle",
     lcTimer = 0.0,
     lcFromLaneIdx = laneIdx,
-    lcFromLatNorm = latNorm,
+    lcFromLatM = initLatM,
     lcTargetLaneIdx = laneIdx,
-    lcAbortFromLatNorm = latNorm,
+    lcAbortFromLatM = initLatM,
     lcDir = 0,
     lcCooldown = C.LC_COOLDOWN_MIN_SEC + math.random() * (C.LC_COOLDOWN_MAX_SEC - C.LC_COOLDOWN_MIN_SEC),
     blinkerDir = 0,
@@ -1382,11 +1528,12 @@ function M.registerSpawnedSlot(vehId, spawnInfo, cfg)
   -- Push initial ai.setSlotTrafficTarget BEFORE fast-physics on the exact same tick!
   local vehObj = getVehicleObj(vehId)
   if vehObj then
-    local lookL = clamp(cruiseMps * C.LOOKAHEAD_KV, C.LOOKAHEAD_MIN_M, C.LOOKAHEAD_MAX_M)
-    local tx0, ty0, tz0, tRightX, tRightY, tWidth, tLanes = sampleLookaheadAndCurvature(
-      edge, s, lookL, nil, false, nil
+    local tx0, ty0, tz0, tRightX, tRightY, tWidth, tLanes, _, _, _, commNext = sampleLookaheadAndCurvature(
+      edge, s, cruiseMps, lanes, nil, false, nil
     )
-    local latM = latNormToLatMeters(latNorm, tWidth, tLanes)
+    slot.committedNextEdgeIdx = commNext
+    local safeMaxLat = computeSafeMaxLat(tWidth, tLanes)
+    local latM = clamp(initLatM, -safeMaxLat, safeMaxLat)
     local tx = tx0 + tRightX * latM
     local ty = ty0 + tRightY * latM
     queueVehLua(vehObj, string.format(
@@ -1439,31 +1586,45 @@ local function advanceSlotOnGraph(slot, vx, vy, vz, vfx, vfy, dt, blockedPoints,
         break
       end
 
-      -- Choose the outgoing edge the vehicle is physically closest to (handles forks naturally)
+      -- Fork consensus: honor committedNextEdgeIdx unless car is physically >4m onto another branch
+      local committedCand = nil
+      local committedDist = 1e18
+      local committedT = 0.0
       local bestNext = nil
       local bestScore = 1e18
       local bestT = 0.0
+
       for i = 1, #outs do
         local cand = st.edges[outs[i]]
         if cand and cand.n2 ~= e.n1 then
           local dot = cand.dir2dX * vfx + cand.dir2dY * vfy
-          if dot >= 0.15 then
-            local ct = clamp(((vx - cand.x1) * cand.dx + (vy - cand.y1) * cand.dy) / cand.len2dSq, 0.0, 1.0)
-            local cx = cand.x1 + cand.dx * ct
-            local cy = cand.y1 + cand.dy * ct
-            local cz = cand.z1 + cand.dz * ct
-            local dz = math.abs(vz - cz)
-            if dz <= 4.5 then
-              local d2 = math.sqrt((vx - cx) * (vx - cx) + (vy - cy) * (vy - cy))
-              local score = d2 + dz * 2.5 + (1.0 - dot) * 4.0
-              if score < bestScore then
-                bestScore = score
-                bestNext = cand
-                bestT = ct
-              end
+          local ct = clamp(((vx - cand.x1) * cand.dx + (vy - cand.y1) * cand.dy) / cand.len2dSq, 0.0, 1.0)
+          local cx = cand.x1 + cand.dx * ct
+          local cy = cand.y1 + cand.dy * ct
+          local cz = cand.z1 + cand.dz * ct
+          local dz = math.abs(vz - cz)
+          local d2 = math.sqrt((vx - cx) * (vx - cx) + (vy - cy) * (vy - cy))
+
+          if slot.committedNextEdgeIdx and cand.idx == slot.committedNextEdgeIdx and dz <= C.RELOCK_MAX_DZ then
+            committedCand = cand
+            committedDist = d2
+            committedT = ct
+          end
+
+          if dot >= 0.15 and dz <= 4.5 then
+            local score = d2 + dz * 2.5 + (1.0 - dot) * 4.0
+            if score < bestScore then
+              bestScore = score
+              bestNext = cand
+              bestT = ct
             end
           end
         end
+      end
+
+      if committedCand and (not bestNext or committedCand.idx == bestNext.idx or committedDist <= C.FORK_OVERRIDE_DIST_M) then
+        bestNext = committedCand
+        bestT = committedT
       end
 
       if not bestNext then
@@ -1476,6 +1637,7 @@ local function advanceSlotOnGraph(slot, vx, vy, vz, vfx, vfy, dt, blockedPoints,
 
       e = bestNext
       t = bestT
+      slot.committedNextEdgeIdx = nil
       if t <= 1.0 then
         break
       end
@@ -1492,7 +1654,13 @@ local function advanceSlotOnGraph(slot, vx, vy, vz, vfx, vfy, dt, blockedPoints,
 
   -- Re-lock if drifted off tracked edge or jumped onto an adjacent carriageway
   if dist2d > (e.width * 0.65 + 5.0) or dz > 4.5 or dot < 0.15 or t < -0.35 or t > 1.35 then
-    local relock = M.findAlignedEdge({ x = vx, y = vy, z = vz }, { x = vfx, y = vfy }, 18.0, 4.5, 0.25)
+    local relock = M.findAlignedEdge(
+      { x = vx, y = vy, z = vz },
+      { x = vfx, y = vfy },
+      C.RELOCK_MAX_DIST,
+      C.RELOCK_MAX_DZ,
+      C.RELOCK_MIN_DOT
+    )
     if relock then
       local row = st.edgeByPair[relock.n1]
       local eIdx = row and row[relock.n2] or nil
@@ -1501,6 +1669,7 @@ local function advanceSlotOnGraph(slot, vx, vy, vz, vfx, vfy, dt, blockedPoints,
         tClamped = (e.len > 1e-4) and clamp(relock.s / e.len, 0.0, 1.0) or 0.0
         projX = e.x1 + e.dx * tClamped
         projY = e.y1 + e.dy * tClamped
+        slot.committedNextEdgeIdx = nil
         slot.offRoadTimer = 0.0
       end
     else
@@ -1552,8 +1721,7 @@ local function isPlayerThreateningLaneChange(hasPlayer, px, py, pz, pvx, pvy, vx
 end
 
 local function isTargetLaneClear(vehId, targetLaneIdx, slot, e, projX, projY, widthAtS, vx, vy, vz, aiList, hasPlayer, px, py, pz)
-  local targetLatNorm = laneIdxToLatNorm(targetLaneIdx, slot.lanes)
-  local targetLatM = latNormToLatMeters(targetLatNorm, widthAtS, slot.lanes)
+  local targetLatM = laneIdxToLatMeters(targetLaneIdx, widthAtS, slot.lanes)
   local laneTol = math.max(2.15, (widthAtS / slot.lanes) * 0.72)
 
   -- Check player occupancy in target lane
@@ -1576,12 +1744,12 @@ local function isTargetLaneClear(vehId, targetLaneIdx, slot, e, projX, projY, wi
       if (ox * ox + oy * oy) <= (46.0 * 46.0) then
         local oLong = ox * e.dir2dX + oy * e.dir2dY
         if oLong > -C.LC_REAR_CLEAR_M and oLong < C.LC_FRONT_CLEAR_M then
-          local oLat = ((o.x or 0.0) - projX) * e.rightX + ((o.y or 0.0) - projY) * e.rightY
+          local oSlot = st.slots[o.id]
+          local oLat = oSlot and oSlot.curLatM or (((o.x or 0.0) - projX) * e.rightX + ((o.y or 0.0) - projY) * e.rightY)
           if math.abs(oLat - targetLatM) < laneTol then
             return false
           end
           -- Prevent simultaneous merges into the same target lane by another nearby AI
-          local oSlot = st.slots[o.id]
           if oSlot and oSlot.lcState ~= "idle" and oSlot.lcTargetLaneIdx == targetLaneIdx then
             return false
           end
@@ -1695,7 +1863,10 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
               local eIdx = row and row[match.n2] or nil
               local edge = eIdx and st.edges[eIdx] or nil
               if edge then
-                local laneIdx, initLatNorm = latMetersToNearestLane(match.latOffset, match.width, match.lanes)
+                local laneIdx = latMetersToNearestLane(match.latOffset, match.width, match.lanes)
+                local maxLat = computeSafeMaxLat(match.width, match.lanes)
+                local initLatM = clamp(match.latOffset, -maxLat, maxLat)
+                local targetLatM = laneIdxToLatMeters(laneIdx, match.width, match.lanes)
                 local jitter = (math.random() * 2.0 - 1.0) * C.VARIANCE_JITTER
                 slot = {
                   vehId = vehId,
@@ -1705,19 +1876,21 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
                   s = match.s,
                   laneIdx = laneIdx,
                   lanes = match.lanes,
-                  curLatNorm = initLatNorm,
-                  targetLatNorm = laneIdxToLatNorm(laneIdx, match.lanes),
+                  curLatM = initLatM,
+                  targetLatM = targetLatM,
                   cruiseMps = computeLaneCruiseMps(laneIdx, match.lanes, isRHD, cfg, jitter),
                   jitter = jitter,
+                  smoothedCurveCap = 999.0,
+                  committedNextEdgeIdx = nil,
 
                   lcState = "idle",
                   lcTimer = 0.0,
                   lcFromLaneIdx = laneIdx,
-                  lcFromLatNorm = initLatNorm,
+                  lcFromLatM = initLatM,
                   lcTargetLaneIdx = laneIdx,
-                  lcAbortFromLatNorm = initLatNorm,
+                  lcAbortFromLatM = initLatM,
                   lcDir = 0,
-                  lcCooldown = 6.0 + math.random() * 14.0,
+                  lcCooldown = 6.0 + math.random() * 10.0,
                   blinkerDir = 0,
 
                   fastPhysApplied = false,
@@ -1739,7 +1912,7 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
               M.releaseSlot(vehId)
               queueVehLua(vehObj, 'if ai and ai.mode == "slotTraffic" then ai.setMode("traffic") end')
             else
-              -- Handle dynamic lane-count transitions (e.g. 10m 3-lane -> 6m 2-lane on C1)
+              -- Handle dynamic lane-count transitions (e.g. 10m 3-lane -> 6m 2-lane on C1) in physical meters
               local newLanes = computeLaneCount(widthAtS)
               if newLanes ~= slot.lanes then
                 local mappedIdx = 1
@@ -1753,72 +1926,119 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
                 end
                 slot.lanes = newLanes
                 slot.laneIdx = mappedIdx
-                if slot.lcState ~= "idle" and newLanes < 2 then
+                if slot.lcState ~= "idle" then
                   if slot.blinkerDir ~= 0 then
                     sendBlinkerCmd(vehObj, 0)
                     slot.blinkerDir = 0
                   end
                   slot.lcState = "idle"
+                  slot.lcCooldown = 4.0 + math.random() * 4.0
                 end
+                slot.targetLatM = laneIdxToLatMeters(mappedIdx, widthAtS, newLanes)
+                slot.cruiseMps = computeLaneCruiseMps(mappedIdx, newLanes, isRHD, cfg, slot.jitter)
+              else
                 if slot.lcState == "idle" then
-                  slot.targetLatNorm = laneIdxToLatNorm(mappedIdx, newLanes)
-                  slot.cruiseMps = computeLaneCruiseMps(mappedIdx, newLanes, isRHD, cfg, slot.jitter)
+                  slot.targetLatM = laneIdxToLatMeters(slot.laneIdx, widthAtS, slot.lanes)
                 end
-              elseif cfgSpeedChanged then
-                slot.cruiseMps = computeLaneCruiseMps(slot.laneIdx, slot.lanes, isRHD, cfg, slot.jitter)
+                if cfgSpeedChanged then
+                  slot.cruiseMps = computeLaneCruiseMps(slot.laneIdx, slot.lanes, isRHD, cfg, slot.jitter)
+                end
               end
 
-              -- 3. Same-Lane-Only IDM Car Following (ZERO adjacent-lane phantom braking!)
+              -- 3. Forward Walk (170m), Adaptive Lookahead, 40m Macro-Chord Curvature & Fork Consensus
+              local tx0, ty0, tz, tRightX, tRightY, tWidth, tLanes, rawCurveCap, minR, upcomingForkOrNarrow, commNext =
+                sampleLookaheadAndCurvature(e, slot.s, spd, slot.lanes, blockedPoints, loopActive, playerRefY)
+              slot.committedNextEdgeIdx = commNext
+
+              -- Slew-rate limit curve speed cap (max drop 6.0 m/s^2) to eliminate 1-tick kink spikes
+              local prevCap = slot.smoothedCurveCap or 999.0
+              if rawCurveCap < prevCap then
+                if prevCap > slot.cruiseMps + 10.0 then
+                  prevCap = math.max(spd, slot.cruiseMps)
+                end
+                slot.smoothedCurveCap = math.max(rawCurveCap, prevCap - C.CURVE_CAP_MAX_DROP_MPS2 * dt)
+              else
+                if rawCurveCap >= 999.0 and prevCap >= slot.cruiseMps then
+                  slot.smoothedCurveCap = 999.0
+                else
+                  slot.smoothedCurveCap = math.min(rawCurveCap, prevCap + 12.0 * dt)
+                end
+              end
+
+              -- 4. Frenet Curve-Aware IDM Car Following (ZERO adjacent-lane curve phantom braking!)
               local hasLead = false
               local leadDist = 999.0
               local leadSpeed = 999.0
+              local ptsX = scratch.curvePtsX
+              local ptsY = scratch.curvePtsY
+              local ptsD = scratch.curvePtsD
+              local pCount = scratch.curvePtsCount
+              local wEdges = scratch.walkedEdges
+              local wStartS = scratch.walkedStartS
+              local wStartD = scratch.walkedStartD
+              local wCount = scratch.walkedCount
 
-              -- Check player strictly when on same deck & directly in our lane ahead
+              -- Check player by projecting onto the walked centerline polyline
               if hasPlayer and math.abs(pz - vz) < C.IDM_DECK_DZ_M then
                 local rx, ry = px - vx, py - vy
                 if (rx * rx + ry * ry) < (78.0 * 78.0) then
-                  local longD = rx * e.dir2dX + ry * e.dir2dY
-                  if longD > 1.5 and longD < C.IDM_MAX_RANGE_M then
-                    local latD = rx * e.rightX + ry * e.rightY
-                    if math.abs(latD) < C.IDM_SAME_LANE_LAT_M then
+                  local pLongD, pLatD, segDirX, segDirY = projectOntoWalkedPolyline(px, py, ptsX, ptsY, ptsD, pCount)
+                  if pLongD and pLongD > 1.5 and pLongD < C.IDM_MAX_RANGE_M then
+                    if math.abs(pLatD - slot.curLatM) < C.IDM_SAME_LANE_LAT_M then
                       hasLead = true
-                      leadDist = longD
-                      leadSpeed = math.max(0.0, pvx * e.dir2dX + pvy * e.dir2dY)
+                      leadDist = pLongD
+                      leadSpeed = math.max(0.0, pvx * segDirX + pvy * segDirY)
                     end
                   end
                 end
               end
 
-              -- Check other AI cars strictly on same deck & same lane ahead
+              -- Check other AI cars: Frenet coords for slotted pairs, polyline projection for non-slotted
               for j = 1, #aiList do
                 local o = aiList[j]
                 if o.id ~= vehId and math.abs((o.z or 0.0) - vz) < C.IDM_DECK_DZ_M then
-                  local rx = (o.x or 0.0) - vx
-                  local ry = (o.y or 0.0) - vy
+                  local ox = o.x or 0.0
+                  local oy = o.y or 0.0
+                  local rx = ox - vx
+                  local ry = oy - vy
                   if (rx * rx + ry * ry) < (78.0 * 78.0) then
-                    local longD = rx * e.dir2dX + ry * e.dir2dY
-                    if longD > 1.5 and longD < leadDist and longD < C.IDM_MAX_RANGE_M then
-                      local latD = rx * e.rightX + ry * e.rightY
-                      if math.abs(latD) < C.IDM_SAME_LANE_LAT_M then
-                        local oSpd = tonumber(o.speedMps) or 0.0
-                        local oVx = tonumber(o.vx) or ((tonumber(o.fx) or 0.0) * oSpd)
-                        local oVy = tonumber(o.vy) or ((tonumber(o.fy) or 1.0) * oSpd)
-                        hasLead = true
-                        leadDist = longD
-                        leadSpeed = math.max(0.0, oVx * e.dir2dX + oVy * e.dir2dY)
+                    local oSlot = st.slots[o.id]
+                    if oSlot then
+                      if math.abs(oSlot.curLatM - slot.curLatM) < C.IDM_SAME_LANE_LAT_M then
+                        for w = 1, wCount do
+                          if wEdges[w].idx == oSlot.edgeIdx then
+                            local longD = wStartD[w] + (oSlot.s - wStartS[w])
+                            if longD > 1.5 and longD < leadDist and longD < C.IDM_MAX_RANGE_M then
+                              local oEdge = wEdges[w]
+                              local oSpd = tonumber(o.speedMps) or 0.0
+                              local oVx = tonumber(o.vx) or ((tonumber(o.fx) or 0.0) * oSpd)
+                              local oVy = tonumber(o.vy) or ((tonumber(o.fy) or 1.0) * oSpd)
+                              hasLead = true
+                              leadDist = longD
+                              leadSpeed = math.max(0.0, oVx * oEdge.dir2dX + oVy * oEdge.dir2dY)
+                            end
+                            break
+                          end
+                        end
+                      end
+                    else
+                      local oLongD, oLatD, segDirX, segDirY = projectOntoWalkedPolyline(ox, oy, ptsX, ptsY, ptsD, pCount)
+                      if oLongD and oLongD > 1.5 and oLongD < leadDist and oLongD < C.IDM_MAX_RANGE_M then
+                        if math.abs(oLatD - slot.curLatM) < C.IDM_SAME_LANE_LAT_M then
+                          local oSpd = tonumber(o.speedMps) or 0.0
+                          local oVx = tonumber(o.vx) or ((tonumber(o.fx) or 0.0) * oSpd)
+                          local oVy = tonumber(o.vy) or ((tonumber(o.fy) or 1.0) * oSpd)
+                          hasLead = true
+                          leadDist = oLongD
+                          leadSpeed = math.max(0.0, oVx * segDirX + oVy * segDirY)
+                        end
                       end
                     end
                   end
                 end
               end
 
-              -- 4. Pure-Pursuit Lookahead Centerline & Smooth Curvature Speed Cap (single forward walk)
-              local lookL = clamp(spd * C.LOOKAHEAD_KV, C.LOOKAHEAD_MIN_M, C.LOOKAHEAD_MAX_M)
-              local tx0, ty0, tz, tRightX, tRightY, tWidth, tLanes, curveSpeedCap, minR = sampleLookaheadAndCurvature(
-                e, slot.s, lookL, blockedPoints, loopActive, playerRefY
-              )
-
-              -- 5. Smooth Cosine Blinker-Telegraphed Lane Changes + Player Corridor Protection
+              -- 5. Early, Rule-Following Blinker-Telegraphed Lane Changes (Never on Curves/Forks)
               local playerThreat = isPlayerThreateningLaneChange(
                 hasPlayer, px, py, pz, pvx, pvy, vx, vy, vz, aiVx, aiVy, e
               )
@@ -1829,11 +2049,11 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
               end
 
               if slot.lcState == "idle" then
-                -- Smoothly settle any adoption or 3->2 lane merge lateral offset
-                local latErr = slot.targetLatNorm - slot.curLatNorm
-                if math.abs(latErr) > 0.002 then
-                  local maxStep = 0.55 * dt
-                  slot.curLatNorm = slot.curLatNorm + clamp(latErr, -maxStep, maxStep)
+                -- Smoothly slew physical curLatM toward targetLatM (<= 0.85 m/s, zero 1-tick jumps)
+                local latErr = slot.targetLatM - slot.curLatM
+                if math.abs(latErr) > 0.005 then
+                  local maxStep = C.LAT_SLEW_MAX_MPS * dt
+                  slot.curLatM = slot.curLatM + clamp(latErr, -maxStep, maxStep)
                 end
 
                 slot.lcCooldown = math.max(0.0, slot.lcCooldown - dt)
@@ -1843,6 +2063,7 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
                   and dmg <= 80.0
                   and spd >= 14.0
                   and minR >= C.LC_MIN_CURVE_RADIUS_M
+                  and not upcomingForkOrNarrow
                   and not playerThreat
                 then
                   local stuckBehind = hasLead
@@ -1874,9 +2095,9 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
                           slot.lcState = "signaling"
                           slot.lcTimer = 0.0
                           slot.lcFromLaneIdx = slot.laneIdx
-                          slot.lcFromLatNorm = slot.curLatNorm
+                          slot.lcFromLatM = slot.curLatM
                           slot.lcTargetLaneIdx = candLane
-                          slot.targetLatNorm = laneIdxToLatNorm(candLane, slot.lanes)
+                          slot.targetLatM = laneIdxToLatMeters(candLane, widthAtS, slot.lanes)
                           slot.lcDir = dirs[dIdx]
                           if signalsOn then
                             sendBlinkerCmd(vehObj, slot.lcDir)
@@ -1898,6 +2119,8 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
                 local stillClear = (not playerThreat)
                   and (slot.lanes >= 2)
                   and (dmg <= 80.0)
+                  and (minR >= C.LC_MIN_CURVE_RADIUS_M)
+                  and (not upcomingForkOrNarrow)
                   and isTargetLaneClear(
                     vehId, slot.lcTargetLaneIdx, slot, e, projX, projY, widthAtS,
                     vx, vy, vz, aiList, hasPlayer, px, py, pz
@@ -1909,11 +2132,13 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
                     slot.blinkerDir = 0
                   end
                   slot.lcState = "idle"
-                  slot.targetLatNorm = slot.lcFromLatNorm
+                  slot.targetLatM = laneIdxToLatMeters(slot.lcFromLaneIdx, widthAtS, slot.lanes)
                   slot.lcCooldown = 5.0 + math.random() * 5.0
                 elseif slot.lcTimer >= C.LC_SIGNAL_SEC then
                   slot.lcState = "shifting"
                   slot.lcTimer = 0.0
+                  slot.lcFromLatM = slot.curLatM
+                  slot.targetLatM = laneIdxToLatMeters(slot.lcTargetLaneIdx, widthAtS, slot.lanes)
                 end
               elseif slot.lcState == "shifting" then
                 slot.lcTimer = slot.lcTimer + dt
@@ -1927,15 +2152,15 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
                   end
                   slot.lcState = "aborting"
                   slot.lcTimer = 0.0
-                  slot.lcAbortFromLatNorm = slot.curLatNorm
-                  slot.targetLatNorm = slot.lcFromLatNorm
+                  slot.lcAbortFromLatM = slot.curLatM
+                  slot.targetLatM = laneIdxToLatMeters(slot.lcFromLaneIdx, widthAtS, slot.lanes)
                   slot.laneIdx = slot.lcFromLaneIdx
                 else
                   local ease = 0.5 * (1.0 - math.cos(math.pi * progress))
-                  slot.curLatNorm = slot.lcFromLatNorm + (slot.targetLatNorm - slot.lcFromLatNorm) * ease
+                  slot.curLatM = slot.lcFromLatM + (slot.targetLatM - slot.lcFromLatM) * ease
 
                   if progress >= 1.0 then
-                    slot.curLatNorm = slot.targetLatNorm
+                    slot.curLatM = slot.targetLatM
                     slot.laneIdx = slot.lcTargetLaneIdx
                     slot.cruiseMps = computeLaneCruiseMps(slot.laneIdx, slot.lanes, isRHD, cfg, slot.jitter)
                     if slot.blinkerDir ~= 0 then
@@ -1951,9 +2176,9 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
                 slot.lcTimer = slot.lcTimer + dt
                 local progress = clamp(slot.lcTimer / C.LC_ABORT_RETURN_SEC, 0.0, 1.0)
                 local ease = 0.5 * (1.0 - math.cos(math.pi * progress))
-                slot.curLatNorm = slot.lcAbortFromLatNorm + (slot.targetLatNorm - slot.lcAbortFromLatNorm) * ease
+                slot.curLatM = slot.lcAbortFromLatM + (slot.targetLatM - slot.lcAbortFromLatM) * ease
                 if progress >= 1.0 then
-                  slot.curLatNorm = slot.targetLatNorm
+                  slot.curLatM = slot.targetLatM
                   slot.lcState = "idle"
                   slot.lcCooldown = 6.0 + math.random() * 6.0
                 end
@@ -1963,13 +2188,14 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
                 activeLcCount = activeLcCount + 1
               end
 
-              -- Project final pure-pursuit target with updated curLatNorm (zero 1-tick lane-change lag)
-              local latM = latNormToLatMeters(slot.curLatNorm, tWidth, tLanes)
+              -- Project final pure-pursuit target with physical curLatM clamped to safe guardrail margin
+              local safeMaxLat = computeSafeMaxLat(tWidth, tLanes)
+              local latM = clamp(slot.curLatM, -safeMaxLat, safeMaxLat)
               local tx = tx0 + tRightX * latM
               local ty = ty0 + tRightY * latM
 
-              -- 6. Combine Cruise Speed, Curvature Cap & Same-Lane IDM Speed
-              local desiredSpeed = math.min(slot.cruiseMps, curveSpeedCap)
+              -- 6. Combine Cruise Speed, Slew-Limited Curvature Cap & Frenet IDM Speed
+              local desiredSpeed = math.min(slot.cruiseMps, slot.smoothedCurveCap)
               local emergencyBrake = false
               if hasLead then
                 local netGap = math.max(0.5, leadDist - C.IDM_VEHICLE_LEN_M)
@@ -1987,20 +2213,26 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
                 if netGap < C.IDM_MIN_GAP_M then
                   local safetyScale = clamp((netGap - 3.0) / (C.IDM_MIN_GAP_M - 3.0), 0.0, 1.0)
                   idmSpeed = math.min(idmSpeed, leadSpeed * safetyScale)
-                  if netGap < 8.5 and relVel > 2.5 then
-                    emergencyBrake = true
-                  end
+                end
+                if netGap < C.EMERGENCY_BRAKE_GAP_M and relVel > 2.5 then
+                  emergencyBrake = true
                 end
                 desiredSpeed = math.min(desiredSpeed, idmSpeed)
               end
               desiredSpeed = math.max(0.0, desiredSpeed)
 
-              -- 7. Silky Proportional Braking Ramp (ai.lua:5053 targetFollowControl clamps speedDif in [0,1])
+              -- 7. Coasting Deadband & Gentle Proportional Braking Ramp (ai.lua:5053 targetFollowControl)
               local cmdSpeed
               if desiredSpeed < spd then
-                local maxBrake = emergencyBrake and 1.0 or C.BRAKE_MAX_STEP
-                local step = clamp((spd - desiredSpeed) * C.BRAKE_GAIN, C.BRAKE_MIN_STEP, maxBrake)
-                cmdSpeed = math.max(desiredSpeed, spd - step)
+                if (spd - desiredSpeed) < C.COAST_DEADBAND_MPS and not emergencyBrake then
+                  cmdSpeed = spd
+                elseif emergencyBrake then
+                  local step = clamp((spd - desiredSpeed) * 0.20, C.EMERGENCY_BRAKE_MIN_STEP, C.EMERGENCY_BRAKE_MAX_STEP)
+                  cmdSpeed = math.max(desiredSpeed, spd - step)
+                else
+                  local step = clamp((spd - desiredSpeed) * C.BRAKE_GAIN, C.BRAKE_MIN_STEP, C.BRAKE_MAX_STEP)
+                  cmdSpeed = math.max(desiredSpeed, spd - step)
+                end
               elseif desiredSpeed > spd then
                 cmdSpeed = math.min(desiredSpeed, spd + C.ACCEL_MAX_STEP)
               else
@@ -2060,7 +2292,7 @@ end
 
 function M.onExtensionLoaded()
   M.reset()
-  logInfo("NoHesi v4.4.0 Highway Slot Traffic Director loaded.")
+  logInfo("NoHesi v4.8.0 Highway Slot Traffic Director loaded.")
 end
 
 function M.onExtensionUnloaded()

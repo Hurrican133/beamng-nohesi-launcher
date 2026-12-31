@@ -2,6 +2,7 @@
   <div
     class="nhp-root"
     :class="{ 'is-paused': !state.active, 'has-drawer': !!ui.drawer }"
+    :style="{ '--nh-hud-scale': hudScale }"
   >
     <!-- Frameless Floating Assetto Corsa NoHesi Telemetry Stage -->
     <div class="nhp-stage">
@@ -390,8 +391,38 @@ const radarLeftRef = ref(null)
 const radarRightRef = ref(null)
 
 const SFX_STORAGE_KEY = "nohesi_hud_sfx"
+const HUD_SCALE_STORAGE_KEY = "nohesi_hud_scale"
+const HUD_SCALE_MIN = 0.85
+const HUD_SCALE_MAX = 1.20
 const SFX_MASTER_GAIN = 0.22
 let audioCtx = null
+
+function parseHudScale(raw) {
+  const n = Number(raw)
+  if (!Number.isFinite(n)) return 1.0
+  return clamp(n, HUD_SCALE_MIN, HUD_SCALE_MAX)
+}
+
+function readHudScale() {
+  try {
+    const saved = window.localStorage?.getItem(HUD_SCALE_STORAGE_KEY)
+    if (saved === null || saved === undefined || saved === "") return 1.0
+    return parseHudScale(saved)
+  } catch (_) {
+    return 1.0
+  }
+}
+
+const hudScale = ref(readHudScale())
+
+function onHudScaleEvent(ev) {
+  hudScale.value = parseHudScale(ev?.detail)
+}
+
+function onHudScaleStorage(ev) {
+  if (ev && ev.key && ev.key !== HUD_SCALE_STORAGE_KEY) return
+  hudScale.value = readHudScale()
+}
 
 function loadSfxPref() {
   try {
@@ -1343,8 +1374,11 @@ function onNoHesiUpdate(data) {
 }
 
 onMounted(() => {
+  hudScale.value = readHudScale()
   events.on("NoHesiUpdate", onNoHesiUpdate)
   window.addEventListener("click", onOutsideClick)
+  window.addEventListener("nohesi-hud-scale", onHudScaleEvent)
+  window.addEventListener("storage", onHudScaleStorage)
   lastFrameTs = 0
   rafId = requestAnimationFrame(renderHudFrame)
   initTimer = setTimeout(() => {
@@ -1355,6 +1389,8 @@ onMounted(() => {
 onUnmounted(() => {
   events.off("NoHesiUpdate", onNoHesiUpdate)
   window.removeEventListener("click", onOutsideClick)
+  window.removeEventListener("nohesi-hud-scale", onHudScaleEvent)
+  window.removeEventListener("storage", onHudScaleStorage)
   hasInitializedMult = false
   hasReceivedFirstUpdate = false
   if (rafId) {
@@ -1392,6 +1428,8 @@ onUnmounted(() => {
   background: transparent;
   pointer-events: none;
   overflow: visible;
+  transform-origin: top center;
+  transform: scale(var(--nh-hud-scale, 1));
 }
 
 /* Frameless Floating Assetto Corsa NoHesi Stage (ZERO dark box container) */

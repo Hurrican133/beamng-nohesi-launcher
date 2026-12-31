@@ -136,6 +136,33 @@
             </div>
           </div>
 
+          <div class="nh-setting-block">
+            <div class="nh-field-row">
+              <span class="nh-field-label">ESCALA DA HUD</span>
+              <span class="nh-field-hint nh-num">{{ Math.round(hudScale * 100) }}%</span>
+            </div>
+            <div class="nh-cap-row" role="radiogroup" aria-label="Escala da HUD">
+              <span
+                class="nh-seg-pill"
+                :class="{ 'is-hidden': hudScaleIndex < 0 }"
+                :style="{ transform: `translate3d(${Math.max(0, hudScaleIndex) * 100}%, 0, 0)` }"
+                aria-hidden="true"
+              />
+              <button
+                v-for="opt in HUD_SCALE_OPTIONS"
+                :key="opt.label"
+                type="button"
+                role="radio"
+                :aria-checked="Math.abs(hudScale - opt.val) < 0.005"
+                class="nh-cap-btn nh-num"
+                :class="{ 'is-active': Math.abs(hudScale - opt.val) < 0.005 }"
+                @click="setHudScale(opt)"
+              >
+                {{ opt.label }}
+              </button>
+            </div>
+          </div>
+
           <div class="nh-system-actions">
             <button type="button" class="nh-primary-btn" @click="applyNoHesiLayout">
               Reativar HUD NoHesi
@@ -211,6 +238,30 @@
                   @click="setMirrorQuality(q.id, q.label)"
                 >
                   {{ q.label }}
+                </button>
+              </div>
+            </div>
+
+            <div class="nh-setting-block" :class="{ 'is-dimmed': mirror.mode === 'off' }">
+              <span class="nh-field-label">TAMANHO</span>
+              <div class="nh-seg3-row" role="radiogroup" aria-label="Tamanho dos Retrovisores Virtuais 3D">
+                <span
+                  class="nh-seg-pill"
+                  :class="{ 'is-hidden': mirrorSizeIndex < 0 }"
+                  :style="{ transform: `translate3d(${Math.max(0, mirrorSizeIndex) * 100}%, 0, 0)` }"
+                  aria-hidden="true"
+                />
+                <button
+                  v-for="sz in MIRROR_SIZES"
+                  :key="sz.id"
+                  type="button"
+                  role="radio"
+                  :aria-checked="mirror.size === sz.id"
+                  class="nh-cap-btn"
+                  :class="{ 'is-active': mirror.size === sz.id }"
+                  @click="setMirrorSize(sz.id, sz.label)"
+                >
+                  {{ sz.label }}
                 </button>
               </div>
             </div>
@@ -423,7 +474,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from "vue"
+import { computed, onMounted, onUnmounted, ref, watch } from "vue"
 import { nohesiMain, nohesiMirror, nohesiOs, toLuaArray } from "../shared/nohesiBridge.js"
 
 const props = defineProps({
@@ -448,6 +499,16 @@ const PERF_PROFILES = [
 
 const TARGET_FPS_OPTIONS = [60, 70, 90, 120]
 
+const HUD_SCALE_STORAGE_KEY = "nohesi_hud_scale"
+const HUD_SCALE_MIN = 0.85
+const HUD_SCALE_MAX = 1.20
+const HUD_SCALE_OPTIONS = [
+  { val: 0.85, label: "85%" },
+  { val: 1.0, label: "100%" },
+  { val: 1.1, label: "110%" },
+  { val: 1.2, label: "120%" },
+]
+
 const MIRROR_MODES = [
   { id: "triple", label: "3 Espelhos" },
   { id: "center", label: "Só Central" },
@@ -458,6 +519,12 @@ const MIRROR_QUALITIES = [
   { id: "low", label: "Leve" },
   { id: "normal", label: "Normal" },
   { id: "high", label: "Nítido" },
+]
+
+const MIRROR_SIZES = [
+  { id: "compact", label: "Compacto" },
+  { id: "normal", label: "Normal" },
+  { id: "large", label: "Grande" },
 ]
 
 const MIRROR_FOVS = [65, 80, 95]
@@ -472,10 +539,31 @@ const updatingPerfProfile = ref(false)
 const updatingTargetFps = ref(false)
 const updatingMirrorMode = ref(false)
 
+function parseHudScale(raw) {
+  const n = Number(raw)
+  if (!Number.isFinite(n)) return 1.0
+  if (n < HUD_SCALE_MIN) return HUD_SCALE_MIN
+  if (n > HUD_SCALE_MAX) return HUD_SCALE_MAX
+  return n
+}
+
+function readHudScale() {
+  try {
+    const saved = window.localStorage?.getItem(HUD_SCALE_STORAGE_KEY)
+    if (saved === null || saved === undefined || saved === "") return 1.0
+    return parseHudScale(saved)
+  } catch (_) {
+    return 1.0
+  }
+}
+
+const hudScale = ref(readHudScale())
+
 const mirror = ref({
   enabled: true,
   mode: "triple",
   quality: "normal",
+  size: "normal",
   fov: 80,
   position: "top_center",
 })
@@ -498,12 +586,20 @@ const trafficCapIndex = computed(() =>
   TRAFFIC_CAPS.findIndex(c => c.val === props.nohesi.perf.localMaxTraffic),
 )
 
+const hudScaleIndex = computed(() =>
+  HUD_SCALE_OPTIONS.findIndex(o => Math.abs(o.val - hudScale.value) < 0.005),
+)
+
 const mirrorModeIndex = computed(() =>
   MIRROR_MODES.findIndex(m => m.id === mirror.value.mode),
 )
 
 const mirrorQualityIndex = computed(() =>
   MIRROR_QUALITIES.findIndex(q => q.id === mirror.value.quality),
+)
+
+const mirrorSizeIndex = computed(() =>
+  MIRROR_SIZES.findIndex(s => s.id === mirror.value.size),
 )
 
 const mirrorFovIndex = computed(() =>
@@ -531,6 +627,7 @@ function syncMirrorFromObj(src) {
     }
   }
   if (typeof src.quality === "string" && src.quality) mirror.value.quality = src.quality
+  if (typeof src.size === "string" && src.size) mirror.value.size = src.size
   if (Number.isFinite(Number(src.fov)) && Number(src.fov) > 0) mirror.value.fov = Math.round(Number(src.fov))
   if (typeof src.position === "string" && src.position) mirror.value.position = src.position
 }
@@ -753,6 +850,28 @@ async function setLocalTrafficCap(val, label) {
   }
 }
 
+function setHudScale(opt) {
+  if (!opt) return
+  const next = parseHudScale(opt.val)
+  hudScale.value = next
+  try {
+    window.localStorage?.setItem(HUD_SCALE_STORAGE_KEY, String(next))
+  } catch (_) {}
+  try {
+    window.dispatchEvent(new CustomEvent("nohesi-hud-scale", { detail: next }))
+  } catch (_) {}
+  emit("toast", { text: `Escala da HUD: ${opt.label}`, kind: "info" })
+}
+
+function onHudScaleEvent(ev) {
+  hudScale.value = parseHudScale(ev?.detail)
+}
+
+function onHudScaleStorage(ev) {
+  if (ev && ev.key && ev.key !== HUD_SCALE_STORAGE_KEY) return
+  hudScale.value = readHudScale()
+}
+
 async function restoreOriginalGraphics() {
   try {
     const res = await nohesiMain.restoreOriginalGraphics()
@@ -842,6 +961,26 @@ async function setMirrorQuality(qualityId, label) {
   }
 }
 
+async function setMirrorSize(sizeId, label) {
+  const prev = mirror.value.size
+  mirror.value.size = sizeId
+  try {
+    const res = await nohesiMirror.setSize(sizeId)
+    if (res === false || res?.ok === false) {
+      mirror.value.size = prev
+      emit("toast", { text: "Não foi possível alterar o tamanho do retrovisor.", kind: "error" })
+      return
+    }
+    if (typeof res?.size === "string" && res.size) {
+      mirror.value.size = res.size
+    }
+    emit("toast", { text: `Retrovisor: tamanho ${label}`, kind: "info" })
+  } catch (err) {
+    mirror.value.size = prev
+    emit("toast", { text: "Não foi possível alterar o tamanho do retrovisor.", kind: "error" })
+  }
+}
+
 async function setMirrorFov(fov) {
   const prev = mirror.value.fov
   mirror.value.fov = fov
@@ -908,8 +1047,16 @@ async function stopDuel() {
 }
 
 onMounted(() => {
+  hudScale.value = readHudScale()
+  window.addEventListener("nohesi-hud-scale", onHudScaleEvent)
+  window.addEventListener("storage", onHudScaleStorage)
   if (props.nohesi?.mirror) syncMirrorFromObj(props.nohesi.mirror)
   loadMirrorState()
+})
+
+onUnmounted(() => {
+  window.removeEventListener("nohesi-hud-scale", onHudScaleEvent)
+  window.removeEventListener("storage", onHudScaleStorage)
 })
 </script>
 

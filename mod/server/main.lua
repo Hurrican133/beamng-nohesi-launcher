@@ -1,4 +1,4 @@
--- NoHesi v4.3.0 Gamemode - BeamMP Server Plugin (Lua 5.3)
+-- NoHesi v4.8.0 Gamemode - BeamMP Server Plugin (Lua 5.3)
 -- Manages shared NoHesi config sync, spawn slot allocation (anti-overlap),
 -- persistent custom spawn zones (spawns.json), persistent records (records.json),
 -- Speed Traps, Timed Point Duels, Host/Admin synced room environment,
@@ -2763,7 +2763,7 @@ function nohesi_onChatMessage(player_id, player_name, message)
   if cmd == "/nohesi" then
     sendChat(
       pid,
-      "[NoHesi v4.3] Comandos: /lb | /records | /traps | /duel <1-15>|stop | /spawns | /setspawn <nome> | /tp <nome> | /car | /traffic"
+      "[NoHesi v4.8] Comandos: /lb | /records | /traps | /duel <1-15>|stop | /spawns | /setspawn <nome> | /tp <nome> | /car | /traffic"
     )
     return 1
   elseif cmd == "/leaderboard" or cmd == "/lb" then
@@ -2949,7 +2949,7 @@ function nohesi_onChatMessage(player_id, player_name, message)
     sendChat(
       pid,
       string.format(
-        "[NoHesi v4.3] Preset: %s | Tráfego: %.0f carros @ %.0f km/h (Estilo %s, Risco %.2f, Modo %s) | Variance: %s | Recycle: %s | Vel. Min: %.0f km/h",
+        "[NoHesi v4.8] Preset: %s | Tráfego: %.0f carros @ %.0f km/h (Estilo %s, Risco %.2f, Modo %s) | Variance: %s | Recycle: %s | Vel. Min: %.0f km/h",
         tostring(config.presetId or "nohesi_classic"),
         config.trafficCount,
         math.floor(config.trafficSpeedKmh),
@@ -2964,6 +2964,29 @@ function nohesi_onChatMessage(player_id, player_name, message)
     return 1
   end
 
+  return 0
+end
+
+-- Defense-in-depth: reject local AI simple_traffic vehicles if any client tries to sync them to BeamMP
+function onNoHesiVehicleSpawnFilter(player_id, vehicle_id, data)
+  if type(data) == "string" then
+    if data:find('"simple_traffic"', 1, true) then
+      local parsed = jsonDecode(data, MAX_FILE_JSON_BYTES)
+      if type(parsed) == "table" then
+        if parsed.jbm == "simple_traffic" then
+          return 1
+        end
+        return 0
+      end
+      if data:find('"jbm"%s*:%s*"simple_traffic"') then
+        return 1
+      end
+    end
+  elseif type(data) == "table" then
+    if data.jbm == "simple_traffic" then
+      return 1
+    end
+  end
   return 0
 end
 
@@ -2982,6 +3005,7 @@ function onInit()
     MP.RegisterEvent("onPlayerJoin", "nohesi_onPlayerJoin")
     MP.RegisterEvent("onPlayerDisconnect", "nohesi_onPlayerDisconnect")
     MP.RegisterEvent("onChatMessage", "nohesi_onChatMessage")
+    MP.RegisterEvent("onVehicleSpawn", "onNoHesiVehicleSpawnFilter")
     MP.RegisterEvent("NoHesi_RequestConfig", "nohesi_onRequestConfig")
     MP.RegisterEvent("NoHesi_Ping", "nohesi_onPing")
     MP.RegisterEvent("NoHesi_ScoreUpdate", "nohesi_onScoreUpdate")
@@ -3027,5 +3051,5 @@ function onInit()
 
   broadcastPlayers()
   broadcastLeaderboard(true)
-  print("[NoHesi] BeamMP v4.3.0 Server plugin initialized.")
+  print("[NoHesi] BeamMP v4.8.0 Server plugin initialized.")
 end

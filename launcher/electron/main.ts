@@ -4,7 +4,9 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import type {
   AppPaths,
+  CarPackHubOpenOptions,
   CarPackInstallState,
+  FeaturedCarPackId,
   InstalledMapInfo,
   InviteMethod,
   LocalPerformanceSettings,
@@ -28,6 +30,8 @@ import {
 } from './services/beamngPerfConfig';
 import { CarPackHubWindowController } from './services/carPackHubWindow';
 import {
+  FEATURED_CAR_PACK_TITLES,
+  FEATURED_CAR_PACK_URLS,
   importCarPackZip,
   JAPAN_CAR_PACK_URL,
   removeCarPack,
@@ -353,6 +357,24 @@ function updateCarPackInstallState(patch: Partial<CarPackInstallState>): void {
   carPackInstallState = {
     ...carPackInstallState,
     ...patch,
+    activePackId:
+      nextStatus === 'idle'
+        ? patch.activePackId
+        : 'activePackId' in patch
+          ? patch.activePackId
+          : carPackInstallState.activePackId,
+    activePackTitle:
+      nextStatus === 'idle'
+        ? patch.activePackTitle
+        : 'activePackTitle' in patch
+          ? patch.activePackTitle
+          : carPackInstallState.activePackTitle,
+    activePackUrl:
+      nextStatus === 'idle'
+        ? patch.activePackUrl
+        : 'activePackUrl' in patch
+          ? patch.activePackUrl
+          : carPackInstallState.activePackUrl,
     error: nextStatus === 'error' ? patch.error ?? carPackInstallState.error : undefined,
     installedPacks:
       nextStatus === 'done'
@@ -678,35 +700,81 @@ function registerIpcHandlers(): void {
 
   handleIpc('carPacks:getInstallState', () => ({ ...carPackInstallState }));
 
-  handleIpc('carPacks:openHub', (_event, url?: string) => {
+  handleIpc('carPacks:openHub', (_event, options?: CarPackHubOpenOptions) => {
     let initialUrl = JAPAN_CAR_PACK_URL;
-    if (url !== undefined && url !== null) {
-      if (typeof url !== 'string') {
+    let packId: FeaturedCarPackId | undefined = 'japan_jdm';
+    let packTitle: string | undefined = FEATURED_CAR_PACK_TITLES.japan_jdm;
+
+    const findFeaturedPackByUrl = (candidateUrl: string): FeaturedCarPackId | undefined => {
+      const normalized = candidateUrl.trim().toLowerCase();
+      for (const [id, featuredUrl] of Object.entries(FEATURED_CAR_PACK_URLS) as Array<
+        [FeaturedCarPackId, string]
+      >) {
+        if (featuredUrl.toLowerCase() === normalized) {
+          return id;
+        }
+      }
+      return undefined;
+    };
+
+    if (options !== undefined && options !== null) {
+      if (typeof options === 'string') {
+        const trimmed = options.trim();
+        if (trimmed) {
+          if (!isPublicHttpsUrl(trimmed)) {
+            return {
+              ok: false,
+              error: 'URL inválido. Apenas ligações HTTPS públicas e seguras são permitidas.',
+            };
+          }
+          initialUrl = new URL(trimmed).toString();
+          const matchedId = findFeaturedPackByUrl(initialUrl);
+          packId = matchedId;
+          packTitle = matchedId ? FEATURED_CAR_PACK_TITLES[matchedId] : undefined;
+        }
+      } else if (typeof options === 'object') {
+        const rawPackId = options.packId;
+        const validPackId =
+          typeof rawPackId === 'string' && rawPackId in FEATURED_CAR_PACK_URLS
+            ? (rawPackId as FeaturedCarPackId)
+            : undefined;
+
+        const rawUrl = typeof options.url === 'string' ? options.url.trim() : '';
+        if (rawUrl) {
+          if (!isPublicHttpsUrl(rawUrl)) {
+            return {
+              ok: false,
+              error: 'URL inválido. Apenas ligações HTTPS públicas e seguras são permitidas.',
+            };
+          }
+          initialUrl = new URL(rawUrl).toString();
+        } else if (validPackId) {
+          initialUrl = FEATURED_CAR_PACK_URLS[validPackId];
+        } else {
+          initialUrl = JAPAN_CAR_PACK_URL;
+        }
+
+        packId = validPackId ?? findFeaturedPackByUrl(initialUrl);
+        const rawTitle = typeof options.title === 'string' ? options.title.trim() : '';
+        packTitle = rawTitle || (packId ? FEATURED_CAR_PACK_TITLES[packId] : undefined);
+      } else {
         return {
           ok: false,
-          error: 'URL inválido. Apenas ligações HTTPS públicas e seguras são permitidas.',
+          error: 'Parâmetros inválidos para abrir o Centro de Car Packs.',
         };
-      }
-      const trimmed = url.trim();
-      if (trimmed) {
-        if (!isPublicHttpsUrl(trimmed)) {
-          return {
-            ok: false,
-            error: 'URL inválido. Apenas ligações HTTPS públicas e seguras são permitidas.',
-          };
-        }
-        initialUrl = new URL(trimmed).toString();
       }
     }
 
     if (carPackHubWindow.isOpen()) {
-      carPackHubWindow.focus();
+      carPackHubWindow.navigateOrFocus(initialUrl, packTitle, packId);
       return { ok: true };
     }
 
     carPackHubWindow.open({
       parentWindow: mainWindow,
       initialUrl,
+      title: packTitle,
+      packId,
       getPaths: () => store.get().paths,
       icon: resolveWindowIcon(),
       onStateChange: updateCarPackInstallState,

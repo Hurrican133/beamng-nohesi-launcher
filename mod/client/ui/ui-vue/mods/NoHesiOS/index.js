@@ -195,7 +195,7 @@ function onNoHesiOsReady(payload) {
 
 function clearGlobalVehicleCache() {
   if (typeof window !== "undefined") {
-    window.__nohesiVehicleCacheV2 = null
+    window.__nohesiVehicleCacheV3 = null
   }
 }
 

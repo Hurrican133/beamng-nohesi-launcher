@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type {
   ActionResult,
   AppPaths,
+  CarPackHubOpenOptions,
   CarPackInstallState,
   DetectionResult,
   DownloadProgress,
@@ -557,7 +558,7 @@ interface AppStoreState {
   ) => Promise<{ ok: boolean; url: string; error?: string }>;
 
   refreshInstalledCarPacks: () => Promise<InstalledCarPackInfo[]>;
-  openCarPackHub: (url?: string) => Promise<ActionResult>;
+  openCarPackHub: (options?: CarPackHubOpenOptions) => Promise<ActionResult>;
   browseAndImportCarPack: () => Promise<ImportCarPackResult>;
   removeCarPack: (zipName: string) => Promise<RemoveCarPackResult>;
   cancelCarPackInstall: () => Promise<void>;
@@ -1927,9 +1928,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
-  openCarPackHub: async (url) => {
+  openCarPackHub: async (options) => {
     const api = window.nohesi;
     if (!api || !api.carPacks) {
+      const normalized =
+        typeof options === 'string'
+          ? { url: options }
+          : options ?? {};
       set({
         carPackInstallState: {
           status: 'browsing-hub',
@@ -1937,17 +1942,20 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           downloadedBytes: 0,
           totalBytes: 0,
           message: 'Clica no download na janela — instala sozinho no BeamNG + Servidor!',
+          activePackId: normalized.packId,
+          activePackTitle: normalized.title || 'Car Pack',
+          activePackUrl: normalized.url,
         },
       });
       get().addToast({
         kind: 'info',
         title: 'Centro de Car Packs aberto! (Preview)',
-        message: 'No Launcher desktop abre a página do Japan Car Pack integrada.',
+        message: `No Launcher desktop abre a página de ${normalized.title || 'Car Packs'} integrada.`,
       });
       return { ok: true };
     }
     try {
-      const res = await api.carPacks.openHub(url);
+      const res = await api.carPacks.openHub(options);
       if (!res.ok) {
         get().addToast({
           kind: 'error',
@@ -1992,6 +2000,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         inBeamngMods: true,
         inServerClient: true,
         isJapanCarPack: true,
+        matchedPackIds: ['japan_jdm'],
       };
       set((s) => ({
         installedCarPacks: [

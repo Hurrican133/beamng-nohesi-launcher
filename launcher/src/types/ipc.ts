@@ -181,6 +181,12 @@ export interface MapInstallState {
   error?: string;
 }
 
+export type FeaturedCarPackId = 'japan_jdm' | 'audi_pack' | 'bmw_pack';
+
+export type CarPackHubOpenOptions =
+  | string
+  | { packId?: FeaturedCarPackId; url?: string; title?: string };
+
 export interface CarPackVehicleInfo {
   key: string;
   name: string;
@@ -198,6 +204,7 @@ export interface InstalledCarPackInfo {
   inBeamngMods: boolean;
   inServerClient: boolean;
   isJapanCarPack: boolean;
+  matchedPackIds?: FeaturedCarPackId[];
 }
 
 export interface ImportCarPackResult {
@@ -229,6 +236,9 @@ export interface CarPackInstallState {
   downloadedBytes: number;
   totalBytes: number;
   message: string;
+  activePackId?: FeaturedCarPackId;
+  activePackTitle?: string;
+  activePackUrl?: string;
   installedPacks?: InstalledCarPackInfo[];
   error?: string;
 }
@@ -432,7 +442,7 @@ export interface NoHesiAPI {
   };
   carPacks: {
     listInstalled: () => Promise<InstalledCarPackInfo[]>;
-    openHub: (url?: string) => Promise<ActionResult>;
+    openHub: (options?: CarPackHubOpenOptions) => Promise<{ ok: boolean; error?: string }>;
     browseAndImportZip: () => Promise<ImportCarPackResult>;
     remove: (zipName: string) => Promise<RemoveCarPackResult>;
     cancelInstall: () => Promise<ActionResult>;

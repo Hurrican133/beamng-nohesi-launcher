@@ -3,6 +3,7 @@ import type {
   ActionResult,
   AppPaths,
   ApplyPreLaunchPerfResult,
+  CarPackHubOpenOptions,
   CarPackInstallState,
   DetectionResult,
   DownloadBeamMPServerResult,
@@ -88,8 +89,8 @@ const api: NoHesiAPI = {
   carPacks: {
     listInstalled: (): Promise<InstalledCarPackInfo[]> =>
       ipcRenderer.invoke('carPacks:listInstalled'),
-    openHub: (url?: string): Promise<ActionResult> =>
-      ipcRenderer.invoke('carPacks:openHub', url),
+    openHub: (options?: CarPackHubOpenOptions): Promise<ActionResult> =>
+      ipcRenderer.invoke('carPacks:openHub', options),
     browseAndImportZip: (): Promise<ImportCarPackResult> =>
       ipcRenderer.invoke('carPacks:browseAndImportZip'),
     remove: (zipName: string): Promise<RemoveCarPackResult> =>

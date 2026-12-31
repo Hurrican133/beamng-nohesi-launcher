@@ -1,5 +1,5 @@
 <template>
-  <div ref="rootRef" class="nhc-root">
+  <div ref="rootRef" class="nhc-root" :style="{ '--nh-hud-scale': hudScale }">
     <!-- Frameless Floating Mini 2D Animated G-Meter (58x58px, pure GPU translate3d @ 144fps+) -->
     <div class="nhc-gmeter" aria-hidden="true">
       <div class="nhc-g-dial">
@@ -135,8 +135,38 @@ const HIGHSPEED_METRIC = 200
 const HIGHSPEED_IMPERIAL = 124
 
 // Minimal reactive state — ONLY updates on car swap or unit switch (structural DOM changes)
+const HUD_SCALE_STORAGE_KEY = "nohesi_hud_scale"
+const HUD_SCALE_MIN = 0.85
+const HUD_SCALE_MAX = 1.20
+
+function parseHudScale(raw) {
+  const n = Number(raw)
+  if (!Number.isFinite(n)) return 1.0
+  return clamp(n, HUD_SCALE_MIN, HUD_SCALE_MAX)
+}
+
+function readHudScale() {
+  try {
+    const saved = window.localStorage?.getItem(HUD_SCALE_STORAGE_KEY)
+    if (saved === null || saved === undefined || saved === "") return 1.0
+    return parseHudScale(saved)
+  } catch (_) {
+    return 1.0
+  }
+}
+
+const hudScale = ref(readHudScale())
 const hasTurbo = ref(false)
 const speedUnitLabel = ref("KM/H")
+
+function onHudScaleEvent(ev) {
+  hudScale.value = parseHudScale(ev?.detail)
+}
+
+function onHudScaleStorage(ev) {
+  if (ev && ev.key && ev.key !== HUD_SCALE_STORAGE_KEY) return
+  hudScale.value = readHudScale()
+}
 
 // Speed unit state (metric KM/H vs imperial MPH)
 let isImperial = false
@@ -864,6 +894,9 @@ useStreams(["electrics", "engineInfo", "forcedInductionInfo"], streams => {
 })
 
 onMounted(() => {
+  hudScale.value = readHudScale()
+  window.addEventListener("nohesi-hud-scale", onHudScaleEvent)
+  window.addEventListener("storage", onHudScaleStorage)
   if (ledStripRef.value) {
     ledEls = Array.from(ledStripRef.value.children)
   }
@@ -888,6 +921,8 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener("nohesi-hud-scale", onHudScaleEvent)
+  window.removeEventListener("storage", onHudScaleStorage)
   events.off("NoHesiUpdate", onNoHesiUpdate)
   events.off("SettingsChanged", onSettingsChanged)
   if (rafId) {
@@ -912,6 +947,8 @@ onUnmounted(() => {
   user-select: none;
   pointer-events: none;
   contain: layout style paint;
+  transform-origin: bottom right;
+  transform: scale(var(--nh-hud-scale, 1));
 }
 
 /* Frameless Floating Mini 2D Animated G-Meter (58x58px, zero bulky box) */

@@ -1,4 +1,4 @@
--- NoHesi v4.4.0 - Hybrid Highway Slot Director & Traffic AI Engine (BeamNG.drive v0.41 Client GE Lua)
+-- NoHesi v4.8.0 - Hybrid Highway Slot Director & Traffic AI Engine (BeamNG.drive v0.41 Client GE Lua)
 -- Features:
 --   * 20 Hz Highway Slot Traffic Director integration (nohesi_traffic_director -> ai.setSlotTrafficTarget)
 --   * Zero-pop rolling forward-path same-deck wave recycling (strict respawn + same-tick thruster velocity)
@@ -220,6 +220,8 @@ local rt = {
   recycleCooldowns = {},
   activeCount = 0,
   isActive = false,
+  isSpawningTraffic = false,
+  localAiVehIds = {},
   varsNeedReapply = false,
   lastCfg = nil,
   scratchPlayerVelDir = { x = 0, y = 1 },
@@ -355,8 +357,155 @@ local function resetTracking()
   rt.hasSlotDirected = false
   rt.dirGraphEnsured = false
   rt.envLightsValid = false
+  rt.isSpawningTraffic = false
+  rt.localAiVehIds = {}
   rt.tracked = {}
   rt.recycleCooldowns = {}
+end
+
+-- ============================================================================
+-- BeamMP Local AI Traffic Sync Filter (prevents AI cars getting friend nametags)
+-- ============================================================================
+
+local MP_TRAFFIC_FILTER_HOOKS = {
+  "onVehicleSpawned",
+  "onVehicleResetted",
+  "onVehicleDestroyed",
+  "onVehicleColorChanged",
+}
+
+local function getMPVehicleGEExt()
+  if type(extensions) == "table" then
+    local ext = rawget(extensions, "MPVehicleGE")
+    if type(ext) == "table" then
+      return ext
+    end
+  end
+  if type(MPVehicleGE) == "table" then
+    return MPVehicleGE
+  end
+  return nil
+end
+
+local function isLocalAiTrafficVehicle(gameVehicleID, allowCachedDestroyed)
+  if type(gameVehicleID) ~= "number" then
+    return false
+  end
+
+  local veh = nil
+  if be and type(be.getObjectByID) == "function" then
+    local okObj, obj = pcall(be.getObjectByID, be, gameVehicleID)
+    if okObj and obj then
+      veh = obj
+    end
+  end
+
+  if not veh then
+    return allowCachedDestroyed == true and rt.localAiVehIds[gameVehicleID] == true
+  end
+
+  -- NEVER touch real remote multiplayer vehicles (MPVehicleGE names all remote vehicles "multiplayerVehicle")
+  if type(veh.getName) == "function" then
+    local okName, vName = pcall(veh.getName, veh)
+    if okName and vName == "multiplayerVehicle" then
+      return false
+    end
+  end
+
+  local isLocalAi = false
+
+  if type(veh.getJBeamFilename) == "function" then
+    local okJbm, jbm = pcall(veh.getJBeamFilename, veh)
+    if okJbm and jbm == "simple_traffic" then
+      isLocalAi = true
+    end
+  end
+
+  if not isLocalAi and type(veh.getDynDataFieldbyName) == "function" then
+    local okDyn, isTraf = pcall(veh.getDynDataFieldbyName, veh, "isTraffic", 0)
+    if okDyn and isTraf == "true" then
+      isLocalAi = true
+    end
+  end
+
+  if not isLocalAi and rt.isSpawningTraffic == true then
+    isLocalAi = true
+  end
+
+  if not isLocalAi and gameplay_traffic and type(gameplay_traffic.getState) == "function" then
+    local okSt, gState = pcall(gameplay_traffic.getState)
+    if okSt and gState == "loading" then
+      isLocalAi = true
+    end
+  end
+
+  if not isLocalAi and gameplay_traffic and type(gameplay_traffic.getTrafficData) == "function" then
+    local okTd, td = pcall(gameplay_traffic.getTrafficData)
+    if okTd and type(td) == "table" and type(td[gameVehicleID]) == "table" and td[gameVehicleID].isAi then
+      isLocalAi = true
+    end
+  end
+
+  if isLocalAi then
+    rt.localAiVehIds[gameVehicleID] = true
+    return true
+  end
+  return false
+end
+
+local function installBeamMPTrafficFilter()
+  local mpVeh = getMPVehicleGEExt()
+  if type(mpVeh) ~= "table" or mpVeh._nohesiTrafficFilterWrapped then
+    return
+  end
+
+  local originals = {}
+  mpVeh._nohesiTrafficFilterOrig = originals
+  mpVeh._nohesiTrafficFilterWrapped = true
+
+  for i = 1, #MP_TRAFFIC_FILTER_HOOKS do
+    local hookName = MP_TRAFFIC_FILTER_HOOKS[i]
+    local origFn = mpVeh[hookName]
+    if type(origFn) == "function" then
+      originals[hookName] = origFn
+      local isDestroyHook = (hookName == "onVehicleDestroyed")
+      mpVeh[hookName] = function(gameVehicleID, ...)
+        if isLocalAiTrafficVehicle(gameVehicleID, isDestroyHook) then
+          if isDestroyHook then
+            rt.localAiVehIds[gameVehicleID] = nil
+          end
+          return
+        end
+        return origFn(gameVehicleID, ...)
+      end
+      if type(extensions) == "table" and type(extensions.hookUpdate) == "function" then
+        pcall(extensions.hookUpdate, hookName)
+      end
+    end
+  end
+end
+
+local function uninstallBeamMPTrafficFilter()
+  local mpVeh = getMPVehicleGEExt()
+  if type(mpVeh) ~= "table" or not mpVeh._nohesiTrafficFilterWrapped then
+    return
+  end
+
+  local originals = mpVeh._nohesiTrafficFilterOrig
+  if type(originals) == "table" then
+    for i = 1, #MP_TRAFFIC_FILTER_HOOKS do
+      local hookName = MP_TRAFFIC_FILTER_HOOKS[i]
+      if type(originals[hookName]) == "function" then
+        mpVeh[hookName] = originals[hookName]
+        if type(extensions) == "table" and type(extensions.hookUpdate) == "function" then
+          pcall(extensions.hookUpdate, hookName)
+        end
+      end
+    end
+  end
+
+  mpVeh._nohesiTrafficFilterOrig = nil
+  mpVeh._nohesiTrafficFilterWrapped = nil
 end
 
 local function shuffleList(list)
@@ -1899,7 +2048,10 @@ function M.spawnTraffic(cfg)
     opts.vehGroup = group
   end
 
+  installBeamMPTrafficFilter()
+  rt.isSpawningTraffic = true
   local ok, res = pcall(gameplay_traffic.setupTraffic, poolCount, opts)
+  rt.isSpawningTraffic = false
   if not ok or res == false then
     logWarn("gameplay_traffic.setupTraffic failed: " .. tostring(res))
     return false, 0
@@ -1932,7 +2084,7 @@ function M.spawnTraffic(cfg)
 
   local style = getStyleProfile(cfg)
   logInfo(string.format(
-    "Spawned NoHesi v4.4.0 traffic: active=%d, pool=%d (req=%d), style=%s, modern=%s, police=%s, simple=%s, director=%s",
+    "Spawned NoHesi v4.8.0 traffic: active=%d, pool=%d (req=%d), style=%s, modern=%s, police=%s, simple=%s, director=%s",
     effectiveCount,
     poolCount,
     requestedCount,
@@ -1962,7 +2114,7 @@ function M.clearTraffic()
     logWarn("gameplay_traffic.deleteVehicles failed: " .. tostring(err))
     return false
   end
-  logInfo("Cleared NoHesi v4.4.0 AI traffic.")
+  logInfo("Cleared NoHesi v4.8.0 AI traffic.")
   return true
 end
 
@@ -2900,10 +3052,12 @@ end
 function M.onExtensionLoaded()
   resetTracking()
   resetDirector()
-  logInfo("NoHesi v4.4.0 realistic highway traffic AI & Slot Director extension loaded.")
+  installBeamMPTrafficFilter()
+  logInfo("NoHesi v4.8.0 realistic highway traffic AI & Slot Director extension loaded.")
 end
 
 function M.onExtensionUnloaded()
+  uninstallBeamMPTrafficFilter()
   resetTracking()
   resetDirector()
   setStockRespawnMode(false, nil)

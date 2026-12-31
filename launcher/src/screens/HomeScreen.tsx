@@ -432,7 +432,7 @@ export const HomeScreen: React.FC = () => {
   const carPacksReadableLabel =
     installedCarPacks.length > 0
       ? `${installedCarPacks.length} ${installedCarPacks.length === 1 ? 'pack' : 'packs'} · ${totalCarPackVehicles} ${totalCarPackVehicles === 1 ? 'carro' : 'carros'}`
-      : 'Instalar JDM & Mods';
+      : 'Instalar JDM, Audi & BMW';
 
   const handleStarterSelectChange = (val: string) => {
     if (val === '__off__') {

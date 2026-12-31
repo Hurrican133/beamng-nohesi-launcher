@@ -1,4 +1,4 @@
--- NoHesi v4.3.1 - Shutoko C1 Infinite Loop Physical 3D Roadblocks & Custom Ramp Blocker
+-- NoHesi v4.8.0 - Shutoko C1 Infinite Loop Physical 3D Roadblocks & Custom Ramp Blocker
 -- BeamNG.drive v0.41 Client GE Lua Extension
 
 local M = {}
@@ -10,6 +10,7 @@ local C = {
 
   SHAPE_CONCRETE = "/art/shapes/race/s_concrete_arrow_barrier.dae",
   SHAPE_ARROWBOARD = "/art/shapes/objects/arrowboard_L.dae",
+  SHAPE_ARROWBOARD_R = "/art/shapes/objects/arrowboard_R.dae",
 
   BARRIER_UNIT_TILE_STEP_M = 2.95,
   BARRIER_UNIT_COLMESH_W_M = 3.0,
@@ -27,37 +28,40 @@ local C = {
   BLOCKED_POINT_RADIUS_M = 28.0,
 }
 
--- 3 Official C1 + Rainbow Bridge + Tatsumi Southbound Exit Roadblocks (0.5m-verified isolated ramps)
+-- 3 Official C1 + Rainbow Bridge + Tatsumi Southbound Exit Roadblocks (exact fork-mouth, >= +0.80m clearance)
 local OFFICIAL_BARRIERS = {
   {
     id = "c1_daiba_sb",
     label = "Daiba / Wangan Sul (Rampa Ponte)",
-    x = 3467.49,
-    y = 3295.68,
-    z = 871.19,
-    width = 4.5,
-    hx = 0.035,
-    hy = -0.999,
+    x = 3312.61,
+    y = 3516.66,
+    z = 876.07,
+    width = 4.0,
+    hx = 0.644,
+    hy = -0.765,
+    arrowSide = "L",
   },
   {
     id = "c1_shibaura_sb",
     label = "Shibaura / Route 1 Sul (Yokohane)",
-    x = 849.08,
-    y = 4486.88,
-    z = 858.79,
-    width = 7.5,
+    x = 1112.27,
+    y = 5140.42,
+    z = 859.99,
+    width = 7.0,
     hx = -0.384,
     hy = -0.923,
+    arrowSide = "L",
   },
   {
     id = "c1_wangan_wb",
     label = "Wangan Oeste (Pós-Rampa Rainbow)",
-    x = 3509.71,
-    y = 3265.72,
-    z = 860.46,
+    x = 3944.60,
+    y = 3554.36,
+    z = 856.43,
     width = 10.0,
-    hx = -0.833,
-    hy = -0.553,
+    hx = -0.834,
+    hy = -0.552,
+    arrowSide = "L",
   },
 }
 
@@ -192,6 +196,8 @@ local function sanitizeBarrierEntry(raw, fallbackIdx)
     and raw.label
     or ("Rampa #" .. tostring(fallbackIdx or 1))
 
+  local arrowSide = (raw.arrowSide == "R") and "R" or "L"
+
   return {
     id = id,
     label = label,
@@ -201,6 +207,7 @@ local function sanitizeBarrierEntry(raw, fallbackIdx)
     width = roundN(width, 2),
     hx = roundN(hx, 3),
     hy = roundN(hy, 3),
+    arrowSide = arrowSide,
   }
 end
 
@@ -433,7 +440,7 @@ local function spawnBarrierRow(group, b, rowIndex)
   end
 
   -- Luminous arrowboard 1.8m behind center of barrier row.
-  -- arrowboard_L.dae glowing LED panel normal is local +X; in quatFromDir(dir, up), +X = dir x up,
+  -- arrowboard_L.dae / arrowboard_R.dae glowing LED panel normal is local +X; in quatFromDir(dir, up), +X = dir x up,
   -- so dir=(hy, -hx, 0) yields +X=(-hx, -hy, 0) pointing straight into incoming traffic.
   local okBoardRot, boardQuat = pcall(quatFromDir, vec3(hy, -hx, 0), vec3(0, 0, 1))
   if okBoardRot and boardQuat then
@@ -441,7 +448,8 @@ local function spawnBarrierRow(group, b, rowIndex)
     local ay = b.y + hy * C.ARROWBOARD_BEHIND_M
     local az = getSurfaceZ(ax, ay, b.z)
     local boardName = prefix .. "_ab"
-    if spawnStaticShape(group, boardName, C.SHAPE_ARROWBOARD, ax, ay, az, boardQuat) then
+    local boardShape = (b.arrowSide == "R") and C.SHAPE_ARROWBOARD_R or C.SHAPE_ARROWBOARD
+    if spawnStaticShape(group, boardName, boardShape, ax, ay, az, boardQuat) then
       spawned = spawned + 1
     end
   end
@@ -853,7 +861,7 @@ function M.onExtensionLoaded()
   if scenetree and scenetree.MissionGroup and isC1Level() then
     scheduleRebuild(C.MISSION_RETRY_DELAY_SEC)
   end
-  logInfo("NoHesi v4.3.1 C1 physical barrier extension loaded.")
+  logInfo("NoHesi v4.8.0 C1 physical barrier extension loaded.")
 end
 
 function M.onExtensionUnloaded()

@@ -69,7 +69,7 @@
 
           <div v-else-if="filteredVehicles.length === 0" class="nh-empty-box">
             <template v-if="garageCategory === 'mods' && !garageSearch.trim()">
-              Nenhum mod de carro instalado ainda. No Launcher NoHesi, clica em 'Instalar Japan Pack' (ecrã inicial ou Definições → Mapas &amp; Carro) e reinicia o jogo/sala.
+              Nenhum mod de carro instalado ainda. Para adicionar veículos, instala Car Packs (JDM, Audi, BMW) no separador Conteúdo do Launcher e reinicia o jogo/sala.
             </template>
             <template v-else>
               Nenhum veículo encontrado para este filtro.
@@ -335,7 +335,7 @@ const INITIAL_VISIBLE_CARS = 12
 const VEHICLES_PAGE_STEP = 16
 const INITIAL_VISIBLE_CONFIGS = 24
 const CONFIGS_PAGE_STEP = 24
-const VEHICLE_CACHE_VERSION = 2
+const VEHICLE_CACHE_VERSION = 3
 
 const HIGHWAY_FALLBACK_KEYS = new Set([
   "etkc",
@@ -358,6 +358,7 @@ const GARAGE_CATEGORIES = [
   { id: "highway", label: "Autoestrada" },
   { id: "sport", label: "Desportivos" },
   { id: "jdm", label: "JDM" },
+  { id: "euro", label: "Euro" },
   { id: "mods", label: "Mods" },
   { id: "all", label: "Todos" },
 ]
@@ -371,19 +372,19 @@ const fallbackVehicleCache = {
 
 function getVehicleCache() {
   if (typeof window !== "undefined") {
-    const existing = window.__nohesiVehicleCacheV2
+    const existing = window.__nohesiVehicleCacheV3
     if (!existing || typeof existing !== "object" || existing.version !== VEHICLE_CACHE_VERSION) {
-      window.__nohesiVehicleCacheV2 = {
+      window.__nohesiVehicleCacheV3 = {
         version: VEHICLE_CACHE_VERSION,
         loaded: false,
         vehicles: [],
         configs: Object.create(null),
       }
     }
-    if (!window.__nohesiVehicleCacheV2.configs || typeof window.__nohesiVehicleCacheV2.configs !== "object") {
-      window.__nohesiVehicleCacheV2.configs = Object.create(null)
+    if (!window.__nohesiVehicleCacheV3.configs || typeof window.__nohesiVehicleCacheV3.configs !== "object") {
+      window.__nohesiVehicleCacheV3.configs = Object.create(null)
     }
-    return window.__nohesiVehicleCacheV2
+    return window.__nohesiVehicleCacheV3
   }
   return fallbackVehicleCache
 }
@@ -409,7 +410,7 @@ let pendingInvalidatedReload = false
 
 function clearVehicleCache() {
   if (typeof window !== "undefined") {
-    window.__nohesiVehicleCacheV2 = null
+    window.__nohesiVehicleCacheV3 = null
   }
   fallbackVehicleCache.loaded = false
   fallbackVehicleCache.vehicles = []
@@ -441,7 +442,8 @@ const filteredVehicles = computed(() => {
   return vehicles.value.filter(car => {
     if (cat === "highway" && !isHighwayCar(car)) return false
     if (cat === "sport" && String(car.category || "").toLowerCase() !== "sport") return false
-    if (cat === "jdm" && String(car.category || "").toLowerCase() !== "jdm") return false
+    if (cat === "jdm" && !(car.isJdm === true || String(car.category || "").toLowerCase() === "jdm")) return false
+    if (cat === "euro" && !(car.isEuro === true || String(car.category || "").toLowerCase() === "euro")) return false
     if (cat === "mods" && !car.isMod) return false
     if (q) {
       const hay = `${car.name || ""} ${car.brand || ""} ${car.key || ""}`.toLowerCase()

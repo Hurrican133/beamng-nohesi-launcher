@@ -1,4 +1,5 @@
 import type {
+  FeaturedCarPackId,
   GameplayPresetId,
   GfxBackend,
   LocalPerformanceSettings,
@@ -288,6 +289,38 @@ export const BUILTIN_MAPS: BuiltinMapDef[] = [
     badge: 'Shutoko / Mod',
     accent: 'violet',
     banner: MAP_BANNERS.custom,
+  },
+];
+
+export interface FeaturedCarPackDef {
+  id: FeaturedCarPackId;
+  title: string;
+  badge: string;
+  models: string;
+  url: string;
+}
+
+export const FEATURED_CAR_PACKS: FeaturedCarPackDef[] = [
+  {
+    id: 'japan_jdm',
+    title: 'Japan Car Pack',
+    badge: 'JDM',
+    models: 'Skyline · Supra · RX-7 · Silvia · 300ZX · Miata',
+    url: 'https://www.modland.net/beamng.drive-mods/cars/japan-car-pack-3.html',
+  },
+  {
+    id: 'audi_pack',
+    title: 'Audi Car Pack',
+    badge: 'EURO · 10 CARROS',
+    models: 'RS6 · RS7 · R8 · RS3 · A4/A6/A8 · TT',
+    url: 'https://www.modland.net/beamng.drive-mods/cars/audi-car-pack-10-cars-2.html',
+  },
+  {
+    id: 'bmw_pack',
+    title: 'BMW Car Pack',
+    badge: 'EURO',
+    models: 'M3 E30/E46/G80 · M4 G82 · M5 E60/F10/G90 · M2',
+    url: 'https://www.modland.net/beamng.drive-mods/cars/bmw-car-pack-11.html',
   },
 ];
 

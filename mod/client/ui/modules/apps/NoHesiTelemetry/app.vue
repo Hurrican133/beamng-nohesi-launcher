@@ -1,5 +1,5 @@
 <template>
-  <div class="nht-root">
+  <div class="nht-root" :style="{ '--nh-hud-scale': hudScale }">
     <div ref="pillEl" class="nht-pill">
       <!-- FPS + Frametime Group -->
       <div class="nht-group">
@@ -36,7 +36,37 @@ const fpsFtEl = ref(null)
 const pingDotEl = ref(null)
 const pingValEl = ref(null)
 
+const HUD_SCALE_STORAGE_KEY = "nohesi_hud_scale"
+const HUD_SCALE_MIN = 0.85
+const HUD_SCALE_MAX = 1.20
+
 const isOnline = ref(false)
+const hudScale = ref(1.0)
+
+function parseHudScale(raw) {
+  const n = Number(raw)
+  if (!Number.isFinite(n)) return 1.0
+  return clamp(n, HUD_SCALE_MIN, HUD_SCALE_MAX)
+}
+
+function readHudScale() {
+  try {
+    const saved = window.localStorage?.getItem(HUD_SCALE_STORAGE_KEY)
+    if (saved === null || saved === undefined || saved === "") return 1.0
+    return parseHudScale(saved)
+  } catch (_) {
+    return 1.0
+  }
+}
+
+function onHudScaleEvent(ev) {
+  hudScale.value = parseHudScale(ev?.detail)
+}
+
+function onHudScaleStorage(ev) {
+  if (ev && ev.key && ev.key !== HUD_SCALE_STORAGE_KEY) return
+  hudScale.value = readHudScale()
+}
 
 const TIER_CLASSES = ["tier-good", "tier-warn", "tier-crit", "tier-solo"]
 const ACCENT_CLASSES = ["accent-warn", "accent-crit"]
@@ -251,12 +281,17 @@ function tick(now) {
 
 onMounted(() => {
   mounted = true
+  hudScale.value = readHudScale()
+  window.addEventListener("nohesi-hud-scale", onHudScaleEvent)
+  window.addEventListener("storage", onHudScaleStorage)
   events.on("NoHesiUpdate", onNoHesiUpdate)
   rafId = requestAnimationFrame(tick)
 })
 
 onUnmounted(() => {
   mounted = false
+  window.removeEventListener("nohesi-hud-scale", onHudScaleEvent)
+  window.removeEventListener("storage", onHudScaleStorage)
   if (rafId) {
     cancelAnimationFrame(rafId)
     rafId = 0
@@ -280,6 +315,8 @@ onUnmounted(() => {
   user-select: none;
   pointer-events: none;
   contain: layout style paint;
+  transform-origin: top right;
+  transform: scale(var(--nh-hud-scale, 1));
 }
 
 .nht-pill {

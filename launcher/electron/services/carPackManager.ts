@@ -10,6 +10,7 @@ import type {
   AppPaths,
   CarPackInstallState,
   CarPackVehicleInfo,
+  FeaturedCarPackId,
   ImportCarPackResult,
   InstalledCarPackInfo,
   RemoveCarPackResult,
@@ -23,8 +24,19 @@ import {
 } from './detector';
 import { parseRelaxedInfoJson } from './mapManager';
 
-export const JAPAN_CAR_PACK_URL =
-  'https://www.modland.net/beamng.drive-mods/cars/japan-car-pack-3.html';
+export const FEATURED_CAR_PACK_URLS: Record<FeaturedCarPackId, string> = {
+  japan_jdm: 'https://www.modland.net/beamng.drive-mods/cars/japan-car-pack-3.html',
+  audi_pack: 'https://www.modland.net/beamng.drive-mods/cars/audi-car-pack-10-cars-2.html',
+  bmw_pack: 'https://www.modland.net/beamng.drive-mods/cars/bmw-car-pack-11.html',
+};
+
+export const FEATURED_CAR_PACK_TITLES: Record<FeaturedCarPackId, string> = {
+  japan_jdm: 'Japan Car Pack',
+  audi_pack: 'Audi Car Pack',
+  bmw_pack: 'BMW Car Pack',
+};
+
+export const JAPAN_CAR_PACK_URL = FEATURED_CAR_PACK_URLS.japan_jdm;
 
 export type { CarPackInstallState };
 
@@ -35,6 +47,232 @@ const NOHESI_MOD_REGEX = /^lua\/ge\/extensions\/nohesi\//i;
 const BEAMMP_ZIP_REGEX = /^beammp.*\.zip$/i;
 const JAPAN_CAR_PACK_REGEX =
   /japan[\s_-]*car[\s_-]*pack|japan[\s_-]*pack|japancarpack|jdm[\s_-]*pack/i;
+const AUDI_CAR_PACK_REGEX =
+  /audi[\s_-]*car[\s_-]*pack|audi[\s_-]*pack|audicarpack/i;
+const BMW_CAR_PACK_REGEX =
+  /bmw[\s_-]*car[\s_-]*pack|bmw[\s_-]*pack|bmwcarpack/i;
+
+const JDM_BRAND_TOKENS = new Set([
+  'nissan',
+  'toyota',
+  'honda',
+  'mazda',
+  'subaru',
+  'mitsubishi',
+  'lexus',
+  'acura',
+  'infiniti',
+  'datsun',
+  'suzuki',
+  'daihatsu',
+  'nismo',
+  'trd',
+  'isuzu',
+  'mitsuoka',
+]);
+
+const JDM_MODEL_TOKENS = new Set([
+  'skyline',
+  'silvia',
+  'supra',
+  'chaser',
+  'rx7',
+  'rx8',
+  'civic',
+  'nsx',
+  's2000',
+  'impreza',
+  'wrx',
+  'lancer',
+  'evo',
+  'gtr',
+  'ae86',
+  's13',
+  's14',
+  's15',
+  'r32',
+  'r33',
+  'r34',
+  'r35',
+  'jzx90',
+  'jzx100',
+  'fd3s',
+  'fc3s',
+  'ek9',
+  'eg6',
+  'dc2',
+  'dc5',
+  '350z',
+  '370z',
+  '180sx',
+  '240sx',
+  '300zx',
+  'miata',
+  'mx5',
+  'gt86',
+  'gr86',
+  'brz',
+  'lfa',
+  'celica',
+  'mr2',
+  'crx',
+  'integra',
+  'prelude',
+  'soarer',
+  'aristo',
+  'fairlady',
+  'cefiro',
+  'laurel',
+  'stagea',
+  'hakosuka',
+  'kenmeri',
+]);
+
+const JDM_COMPOUND_REGEX = /\b(rx[-_\s]?7|rx[-_\s]?8|gt[-_\s]?r|mx[-_\s]?5)\b/i;
+
+const AUDI_BRAND_TOKENS = new Set(['audi', 'quattro', 'audisport']);
+
+const AUDI_UNAMBIGUOUS_TOKENS = new Set([
+  'rs2',
+  'rs3',
+  'rs4',
+  'rs5',
+  'rs6',
+  'rs7',
+  'rsq3',
+  'rsq8',
+  'ttrs',
+  'tts',
+  'sq5',
+  'sq7',
+  'sq8',
+  'r8',
+  'etron',
+  'allroad',
+  'avant',
+  'urquattro',
+  'sportquattro',
+  'audir8',
+  'auditt',
+  'rs6c7',
+  'rs6c8',
+  'rs7c7',
+  'rs7c8',
+  'rs4b9',
+  'rs4b8',
+  'rs38v',
+  'rs38y',
+]);
+
+// Only matched when brand is empty or explicitly Audi (avoids false positives on non-Audi mods)
+const AUDI_SERIES_TOKENS = new Set([
+  'a3',
+  'a4',
+  'a5',
+  'a6',
+  'a7',
+  'a8',
+  's3',
+  's4',
+  's5',
+  's6',
+  's7',
+  's8',
+  'q3',
+  'q5',
+  'q7',
+  'q8',
+]);
+
+const AUDI_COMPOUND_REGEX = /\b(audi[\s_-]*sport|e[-_\s]?tron|audi[\s_-]*tt|rs[2-7][\s_-]*c[6-8])\b/i;
+
+const BMW_BRAND_TOKENS = new Set(['bmw', 'alpina', 'bimmer', 'mpower']);
+
+const BMW_UNAMBIGUOUS_TOKENS = new Set([
+  'e24',
+  'e28',
+  'e30',
+  'e31',
+  'e34',
+  'e36',
+  'e38',
+  'e39',
+  'e46',
+  'e60',
+  'e61',
+  'e63',
+  'e64',
+  'e70',
+  'e82',
+  'e90',
+  'e91',
+  'e92',
+  'e93',
+  'f10',
+  'f11',
+  'f20',
+  'f22',
+  'f30',
+  'f32',
+  'f80',
+  'f82',
+  'f87',
+  'f90',
+  'f92',
+  'f95',
+  'g20',
+  'g30',
+  'g80',
+  'g82',
+  'g87',
+  'g90',
+  'm1',
+  'm2',
+  'm3',
+  'm4',
+  'm5',
+  'm6',
+  'm8',
+  'x5m',
+  'x6m',
+  'z3',
+  'z4',
+  'z8',
+  'i8',
+  '325i',
+  '328i',
+  '330i',
+  '335i',
+  '340i',
+  'm340i',
+  'm440i',
+  'm550i',
+  'm850i',
+  '525i',
+  '530i',
+  '535i',
+  '540i',
+  '750i',
+  '850i',
+  'e30m3',
+  'e36m3',
+  'e46m3',
+  'e60m5',
+  'e92m3',
+  'f80m3',
+  'f82m4',
+  'f87m2',
+  'f90m5',
+  'm5f90',
+  'm3g80',
+  'm4g82',
+  'm2g87',
+  'bmwm3',
+  'bmwm4',
+  'bmwm5',
+]);
+
+const BMW_COMPOUND_REGEX = /\b(m[\s_-]*power)\b/i;
 
 const IGNORED_VEHICLE_KEYS = new Set([
   'common',
@@ -1219,6 +1457,105 @@ function isJapanPackMatch(zipName: string, title: string): boolean {
   return JAPAN_CAR_PACK_REGEX.test(zipName) || JAPAN_CAR_PACK_REGEX.test(title);
 }
 
+function tokenizeLower(text: string): string[] {
+  return String(text ?? '')
+    .toLowerCase()
+    .match(/[a-z0-9]+/g) ?? [];
+}
+
+function hasAnyToken(tokens: string[], set: ReadonlySet<string>): boolean {
+  for (const tok of tokens) {
+    if (set.has(tok)) return true;
+  }
+  return false;
+}
+
+function detectMatchedPackIds(
+  zipName: string,
+  title: string,
+  vehicles: CarPackVehicleInfo[]
+): FeaturedCarPackId[] {
+  const matched = new Set<FeaturedCarPackId>();
+
+  const zipStem = String(zipName ?? '').replace(/\.zip$/i, '');
+  const headerText = `${zipStem} ${title}`;
+  const headerTokens = tokenizeLower(headerText);
+
+  // 1. Pack-name & header-level checks
+  if (
+    isJapanPackMatch(zipName, title) ||
+    hasAnyToken(headerTokens, JDM_BRAND_TOKENS) ||
+    hasAnyToken(headerTokens, JDM_MODEL_TOKENS) ||
+    JDM_COMPOUND_REGEX.test(headerText)
+  ) {
+    matched.add('japan_jdm');
+  }
+
+  if (
+    AUDI_CAR_PACK_REGEX.test(zipName) ||
+    AUDI_CAR_PACK_REGEX.test(title) ||
+    hasAnyToken(headerTokens, AUDI_BRAND_TOKENS) ||
+    hasAnyToken(headerTokens, AUDI_UNAMBIGUOUS_TOKENS) ||
+    AUDI_COMPOUND_REGEX.test(headerText)
+  ) {
+    matched.add('audi_pack');
+  }
+
+  if (
+    BMW_CAR_PACK_REGEX.test(zipName) ||
+    BMW_CAR_PACK_REGEX.test(title) ||
+    hasAnyToken(headerTokens, BMW_BRAND_TOKENS) ||
+    hasAnyToken(headerTokens, BMW_UNAMBIGUOUS_TOKENS) ||
+    BMW_COMPOUND_REGEX.test(headerText)
+  ) {
+    matched.add('bmw_pack');
+  }
+
+  // 2. Vehicle-level checks ({ brand, name, key })
+  for (const v of vehicles) {
+    const brandText = String(v.brand ?? '').trim();
+    const nameText = String(v.name ?? '').trim();
+    const keyText = String(v.key ?? '').trim();
+    const combinedText = `${brandText} ${nameText} ${keyText}`;
+
+    const brandTokens = tokenizeLower(brandText);
+    const vehicleTokens = tokenizeLower(combinedText);
+
+    const isJdmVeh =
+      hasAnyToken(vehicleTokens, JDM_BRAND_TOKENS) ||
+      hasAnyToken(vehicleTokens, JDM_MODEL_TOKENS) ||
+      JDM_COMPOUND_REGEX.test(combinedText);
+    if (isJdmVeh) {
+      matched.add('japan_jdm');
+    }
+
+    const brandIsAudiOrEmpty =
+      brandTokens.length === 0 || hasAnyToken(brandTokens, AUDI_BRAND_TOKENS);
+    const isAudiVeh =
+      hasAnyToken(vehicleTokens, AUDI_BRAND_TOKENS) ||
+      hasAnyToken(vehicleTokens, AUDI_UNAMBIGUOUS_TOKENS) ||
+      AUDI_COMPOUND_REGEX.test(combinedText) ||
+      (brandIsAudiOrEmpty && !isJdmVeh && hasAnyToken(vehicleTokens, AUDI_SERIES_TOKENS));
+    if (isAudiVeh) {
+      matched.add('audi_pack');
+    }
+
+    const isBmwVeh =
+      hasAnyToken(vehicleTokens, BMW_BRAND_TOKENS) ||
+      hasAnyToken(vehicleTokens, BMW_UNAMBIGUOUS_TOKENS) ||
+      BMW_COMPOUND_REGEX.test(combinedText);
+    if (isBmwVeh) {
+      matched.add('bmw_pack');
+    }
+  }
+
+  const ordered: FeaturedCarPackId[] = [];
+  if (matched.has('japan_jdm')) ordered.push('japan_jdm');
+  if (matched.has('audi_pack')) ordered.push('audi_pack');
+  if (matched.has('bmw_pack')) ordered.push('bmw_pack');
+  return ordered;
+}
+
 function derivePackTitle(zipName: string, vehicles: CarPackVehicleInfo[]): string {
   const formattedFile = formatReadableName(zipName);
   if (isJapanPackMatch(zipName, formattedFile)) {
@@ -1725,7 +2062,8 @@ function buildInstalledCarPackInfo(
   const sourcePath = path.resolve(zipPath);
   const zipName = path.basename(sourcePath);
   const title = derivePackTitle(zipName, vehicles);
-  const isJapanCarPack = isJapanPackMatch(zipName, title);
+  const matchedPackIds = detectMatchedPackIds(zipName, title, vehicles);
+  const isJapanCarPack = matchedPackIds.includes('japan_jdm');
 
   return {
     id: makePackId(zipName),
@@ -1738,6 +2076,7 @@ function buildInstalledCarPackInfo(
     inBeamngMods,
     inServerClient,
     isJapanCarPack,
+    matchedPackIds,
   };
 }
 
@@ -1768,6 +2107,7 @@ function inspectCarPackCached(zipPath: string): InstalledCarPackInfo | null {
       ? {
           ...cached,
           vehicles: cached.vehicles.map((v) => ({ ...v })),
+          matchedPackIds: cached.matchedPackIds ? [...cached.matchedPackIds] : [],
         }
       : null;
   }
@@ -1787,6 +2127,7 @@ function inspectCarPackCached(zipPath: string): InstalledCarPackInfo | null {
     ? {
         ...value,
         vehicles: value.vehicles.map((v) => ({ ...v })),
+        matchedPackIds: value.matchedPackIds ? [...value.matchedPackIds] : [],
       }
     : null;
 }
@@ -1829,6 +2170,13 @@ function scanDirectoryForCarPacks(
       if (!existing.isJapanCarPack && pack.isJapanCarPack) {
         existing.isJapanCarPack = true;
       }
+      if (pack.matchedPackIds && pack.matchedPackIds.length > 0) {
+        const merged = new Set<FeaturedCarPackId>([
+          ...(existing.matchedPackIds ?? []),
+          ...pack.matchedPackIds,
+        ]);
+        existing.matchedPackIds = Array.from(merged);
+      }
     } else {
       byZipName.set(lowerName, {
         ...pack,
@@ -1859,8 +2207,10 @@ export function scanInstalledCarPacks(paths: AppPaths): InstalledCarPackInfo[] {
   }
 
   return Array.from(byZipName.values()).sort((a, b) => {
-    if (a.isJapanCarPack !== b.isJapanCarPack) {
-      return a.isJapanCarPack ? -1 : 1;
+    const aFeatured = (a.matchedPackIds?.length ?? 0) > 0 || a.isJapanCarPack;
+    const bFeatured = (b.matchedPackIds?.length ?? 0) > 0 || b.isJapanCarPack;
+    if (aFeatured !== bFeatured) {
+      return aFeatured ? -1 : 1;
     }
     return a.title.localeCompare(b.title);
   });
@@ -2080,7 +2430,8 @@ async function installValidatedCarPackFile(
   pack.zipName = safeZipName;
   pack.id = makePackId(safeZipName);
   pack.title = derivePackTitle(safeZipName, vehicles);
-  pack.isJapanCarPack = isJapanPackMatch(safeZipName, pack.title);
+  pack.matchedPackIds = detectMatchedPackIds(safeZipName, pack.title, vehicles);
+  pack.isJapanCarPack = pack.matchedPackIds.includes('japan_jdm');
 
   return {
     pack,

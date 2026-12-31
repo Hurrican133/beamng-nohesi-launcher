@@ -1,4 +1,4 @@
--- NoHesi v4.6.0 - Triple 3D GPU Virtual Mirrors with Blind-Spot LEDs (BeamNG.drive v0.41 Client GE Lua)
+-- NoHesi v4.8.0 - Triple 3D GPU Virtual Mirrors with Blind-Spot LEDs (BeamNG.drive v0.41 Client GE Lua)
 -- Renders Center + Left Wing + Right Wing backward-facing RenderViews with per-view GPU RenderSettings
 -- overrides, synced main-view exposure, and ImGui DrawList Blind-Spot Warning LED strips.
 
@@ -52,6 +52,12 @@ local VALID_POSITIONS = {
   top_right = true,
 }
 
+local SIZE_MULTIPLIERS = {
+  compact = 0.85,
+  normal = 1.00,
+  large = 1.15,
+}
+
 local PAUSE_ROUTE_KEYWORDS = {
   "nohesios",
   "nohesioptions",
@@ -84,6 +90,7 @@ local DEFAULT_CFG = {
   lastActiveMode = "triple",
   enabled = true,
   quality = "normal",
+  size = "normal",
   fov = 80,
   position = "top_center",
 }
@@ -93,6 +100,7 @@ local cfg = {
   lastActiveMode = DEFAULT_CFG.lastActiveMode,
   enabled = DEFAULT_CFG.enabled,
   quality = DEFAULT_CFG.quality,
+  size = DEFAULT_CFG.size,
   fov = DEFAULT_CFG.fov,
   position = DEFAULT_CFG.position,
 }
@@ -278,6 +286,7 @@ local function persistSettings()
     mode = mode,
     lastActiveMode = lastActive,
     quality = CENTER_PRESETS[cfg.quality] and cfg.quality or DEFAULT_CFG.quality,
+    size = SIZE_MULTIPLIERS[cfg.size] and cfg.size or DEFAULT_CFG.size,
     fov = math.floor(clamp(tonumber(cfg.fov) or DEFAULT_CFG.fov, FOV_MIN, FOV_MAX) + 0.5),
     position = VALID_POSITIONS[cfg.position] and cfg.position or DEFAULT_CFG.position,
   }
@@ -294,6 +303,7 @@ local function loadSettings()
   cfg.lastActiveMode = DEFAULT_CFG.lastActiveMode
   cfg.enabled = DEFAULT_CFG.enabled
   cfg.quality = DEFAULT_CFG.quality
+  cfg.size = DEFAULT_CFG.size
   cfg.fov = DEFAULT_CFG.fov
   cfg.position = DEFAULT_CFG.position
 
@@ -327,6 +337,12 @@ local function loadSettings()
       local q = loaded.quality:lower()
       if CENTER_PRESETS[q] then
         cfg.quality = q
+      end
+    end
+    if type(loaded.size) == "string" then
+      local s = loaded.size:lower()
+      if SIZE_MULTIPLIERS[s] then
+        cfg.size = s
       end
     end
     if tonumber(loaded.fov) then
@@ -803,9 +819,16 @@ local function drawMirrorOverlays(includeSides)
     im.WindowFlags_NoDocking or 0
   )
 
+  local sizeMult = SIZE_MULTIPLIERS[cfg.size] or 1.00
+
+  -- Dynamic CEF-aware rightY so right mirror never overlaps NoHesiTelemetry on 1080p/1440p/3440x1440/4K
+  local uiMaxH = tonumber(settings and settings.getValue and settings.getValue("uiUpscaling")) or 0
+  local cefScale = (uiMaxH > 0 and vpH > uiMaxH) and (vpH / uiMaxH) or 1.0
+  local rightY = vpY + math.max(50, math.ceil(44 * cefScale) + 6)
+
   -- Center Mirror: cap dispH <= 90px at posY = vpY + 8 so bottom <= vpY + 104px (above NoHesiHUD at 108px)
-  local dispH = math.min(90, math.floor(90 * scale + 0.5))
-  local dispW = math.floor(dispH * 4.35 + 0.5)
+  local dispH = math.min(90, math.floor(90 * scale * sizeMult + 0.5))
+  local dispW = math.min(450, math.floor(90 * scale * sizeMult * 4.35 + 0.5))
   local centerWinW = dispW + pad * 2
 
   local centerX, centerY
@@ -818,7 +841,7 @@ local function drawMirrorOverlays(includeSides)
     centerY = vpY + 8
   elseif cfg.position == "top_right" then
     centerX = vpX + vpW - centerWinW - math.floor(20 * scale + 0.5)
-    centerY = vpY + math.max(46, math.floor(48 * scale + 0.5))
+    centerY = rightY
   else
     centerX = vpX + math.floor((vpW - centerWinW) * 0.5 + 0.5)
     centerY = vpY + 8
@@ -832,7 +855,7 @@ local function drawMirrorOverlays(includeSides)
     local leftDist = bs and tonumber(bs.leftDist) or -1
     local rightDist = bs and tonumber(bs.rightDist) or -1
 
-    local sideH = math.min(104, math.floor(104 * scale + 0.5))
+    local sideH = math.min(120, math.floor(104 * scale * sizeMult + 0.5))
     local sideW = math.floor(sideH * 2.0 + 0.5)
     local sideWinW = sideW + pad * 2
     local marginX = math.floor(18 * scale + 0.5)
@@ -841,9 +864,8 @@ local function drawMirrorOverlays(includeSides)
     local leftY = vpY + math.floor(14 * scale + 0.5)
     drawMirrorWindow(im, utils, flags, views.left, leftX, leftY, sideW, sideH, pad, "left", leftDist)
 
-    -- Right Wing positioned cleanly below NoHesiTelemetry (top: 14px; height: 28px -> bottom 42px)
+    -- Right Wing positioned cleanly below NoHesiTelemetry regardless of uiUpscaling
     local rightX = vpX + vpW - sideWinW - marginX
-    local rightY = vpY + math.max(46, math.floor(48 * scale + 0.5))
     drawMirrorWindow(im, utils, flags, views.right, rightX, rightY, sideW, sideH, pad, "right", rightDist)
   end
 end
@@ -858,6 +880,7 @@ function M.getState()
     enabled = (cfg.mode ~= "off"),
     mode = cfg.mode,
     quality = cfg.quality,
+    size = cfg.size,
     fov = cfg.fov,
     position = cfg.position,
     width = preset.w,
@@ -921,6 +944,18 @@ function M.setQuality(q)
   persistSettings()
   logInfo("Virtual mirrors quality=" .. cfg.quality)
   return cfg.quality
+end
+
+function M.setSize(size)
+  local clean = tostring(size or ""):lower()
+  if not SIZE_MULTIPLIERS[clean] then
+    logWarn("Invalid mirror size: " .. tostring(size))
+    return { ok = false, size = cfg.size }
+  end
+  cfg.size = clean
+  persistSettings()
+  logInfo("Virtual mirrors size=" .. cfg.size)
+  return { ok = true, size = cfg.size }
 end
 
 function M.setFov(f)
@@ -1024,6 +1059,7 @@ function M.onSerialize()
     mode = cfg.mode,
     lastActiveMode = cfg.lastActiveMode,
     quality = cfg.quality,
+    size = cfg.size,
     fov = cfg.fov,
     position = cfg.position,
   }
@@ -1036,10 +1072,11 @@ end
 function M.onExtensionLoaded()
   loadSettings()
   logInfo(string.format(
-    "NoHesi v4.6.0 triple virtual mirrors loaded (mode=%s, enabled=%s, quality=%s, fov=%d, position=%s).",
+    "NoHesi v4.8.0 triple virtual mirrors loaded (mode=%s, enabled=%s, quality=%s, size=%s, fov=%d, position=%s).",
     tostring(cfg.mode),
     tostring(cfg.enabled),
     tostring(cfg.quality),
+    tostring(cfg.size),
     cfg.fov,
     tostring(cfg.position)
   ))
@@ -1047,7 +1084,7 @@ end
 
 function M.onExtensionUnloaded()
   destroyAllViews()
-  logInfo("NoHesi v4.6.0 triple virtual mirrors unloaded.")
+  logInfo("NoHesi v4.8.0 triple virtual mirrors unloaded.")
 end
 
 return M
