@@ -5,54 +5,55 @@
   "apps": [
     {
       "appName": "noHesiHud",
-      "appVersion": 6,
+      "appVersion": 7,
       "placement": {
-        "top": "112px",
+        "top": "108px",
         "left": "0",
         "right": "0",
         "margin": "auto",
         "position": "absolute",
-        "width": "480px",
+        "width": "440px",
         "height": "220px"
       }
     },
     {
       "appName": "noHesiSpeedo",
-      "appVersion": 5,
+      "appVersion": 6,
       "placement": {
         "bottom": "20px",
         "right": "22px",
         "position": "absolute",
-        "width": "336px",
-        "height": "148px"
+        "width": "340px",
+        "height": "158px"
       }
     },
     {
       "appName": "noHesiTelemetry",
-      "appVersion": 1,
+      "appVersion": 2,
       "placement": {
-        "bottom": "20px",
-        "left": "317px",
+        "top": "14px",
+        "right": "20px",
         "position": "absolute",
-        "width": "196px",
-        "height": "52px"
+        "width": "216px",
+        "height": "28px"
       }
     },
     {
       "appName": "navigation",
-      "appVersion": 5,
+      "appVersion": 6,
       "placement": {
-        "bottom": "5px",
-        "left": "5px",
-        "width": "300px",
-        "height": "350px"
+        "bottom": "20px",
+        "left": "22px",
+        "position": "absolute",
+        "width": "248px",
+        "height": "248px"
       }
     },
     {
       "appName": "topCenterApps",
       "appVersion": 1,
       "placement": {
-        "top": "340px",
+        "top": "336px",
         "left": "0",
         "right": "0",
         "margin": "auto",

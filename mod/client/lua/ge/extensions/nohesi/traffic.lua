@@ -265,8 +265,11 @@ local function getPerfExt()
 end
 
 local function getDirectorExt()
-  if type(extensions) == "table" and type(extensions.nohesi_traffic_director) == "table" then
-    return extensions.nohesi_traffic_director
+  if type(extensions) == "table" then
+    local ext = rawget(extensions, "nohesi_traffic_director")
+    if type(ext) == "table" then
+      return ext
+    end
   end
   if type(nohesi_traffic_director) == "table" then
     return nohesi_traffic_director

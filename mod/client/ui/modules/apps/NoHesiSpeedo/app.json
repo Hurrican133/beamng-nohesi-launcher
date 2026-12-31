@@ -1,8 +1,8 @@
 {
   "name": "NoHesi Speedo",
   "author": "NoHesi",
-  "version": "3.1",
-  "description": "NoHesi Motorsport Minimalista Digital RPM Bar, Speedometer, Gear & Pedal Telemetry Cluster",
+  "version": "4.5",
+  "description": "NoHesi Frameless GT3 Motorsport Digital RPM Taper, Speedometer, Gear, Pedals & Live Telemetry Cluster",
   "directive": "noHesiSpeedo",
   "domElement": "<no-hesi-speedo></no-hesi-speedo>",
   "vue": true,
@@ -15,8 +15,8 @@
   "interactive": "no",
   "preserveAspectRatio": false,
   "css": {
-    "width": "336px",
-    "height": "148px",
+    "width": "340px",
+    "height": "158px",
     "bottom": "20px",
     "right": "22px"
   }

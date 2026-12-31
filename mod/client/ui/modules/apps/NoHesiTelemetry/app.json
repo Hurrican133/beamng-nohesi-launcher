@@ -2,8 +2,8 @@
   "name": "NoHesi Telemetry",
   "appName": "noHesiTelemetry",
   "author": "NoHesi",
-  "version": "3.6",
-  "description": "NoHesi Motorsport Minimalista Compact FPS & Ping Telemetry HUD",
+  "version": "4.5",
+  "description": "NoHesi Motorsport Minimalista Ultra-Discreet FPS & Ping Telemetry Strip",
   "directive": "noHesiTelemetry",
   "domElement": "<no-hesi-telemetry></no-hesi-telemetry>",
   "vue": true,
@@ -15,9 +15,9 @@
   "interactive": "no",
   "preserveAspectRatio": false,
   "css": {
-    "width": "196px",
-    "height": "52px",
-    "bottom": "20px",
-    "left": "316px"
+    "width": "216px",
+    "height": "28px",
+    "top": "14px",
+    "right": "20px"
   }
 }

@@ -3,43 +3,42 @@
     class="nhp-root"
     :class="{ 'is-paused': !state.active, 'has-drawer': !!ui.drawer }"
   >
-    <!-- AAA Motorsport Carbon Capsule Telemetry -->
+    <!-- Frameless Floating Assetto Corsa NoHesi Telemetry Stage -->
     <div class="nhp-stage">
-      <div class="nhp-capsule-wrap">
-        <!-- Pure GPU Blind-Spot Proximity Radar Bars (opacity + scaleY, zero layout shift) -->
+      <div class="nhp-hero-cluster">
+        <!-- Pure GPU Flanking Blind-Spot Proximity Radar Bars (opacity + scaleY, zero layout shift) -->
         <div ref="radarLeftRef" class="nhp-radar-bar nhp-radar-left" aria-hidden="true"></div>
         <div ref="radarRightRef" class="nhp-radar-bar nhp-radar-right" aria-hidden="true"></div>
 
-        <div class="nhp-capsule">
-          <!-- 2px Top Accent Hairline (shifts cleanly with multiplier tier) -->
-          <div class="nhp-accent-line" :class="multTierClass" aria-hidden="true"></div>
-
-          <div class="nhp-score-row">
-            <div class="nhp-side-stat nhp-side-left">
-              <span class="nhp-stat-lbl">MELHOR</span>
-              <span ref="bestScoreRef" class="nhp-stat-val">0</span>
-            </div>
-
-            <div class="nhp-hero-center">
-              <span ref="scoreNumRef" class="nhp-score-num">0</span>
-              <span ref="multTagRef" class="nhp-mult-tag" :class="multTierClass">{{ formatMult(state.multiplier, true) }}</span>
-            </div>
-
-            <div class="nhp-side-stat nhp-side-right">
-              <span class="nhp-stat-lbl">PASSES</span>
-              <span class="nhp-stat-val">{{ state.nearMisses }}</span>
-            </div>
-          </div>
-
-          <!-- Razor-Thin 3px Bottom GPU-Composited 144fps+ Combo Decay Bar -->
-          <div class="nhp-combo-track">
-            <div
-              ref="comboFillRef"
-              class="nhp-combo-fill"
-              :class="multTierClass"
-            ></div>
-          </div>
+        <div class="nhp-side-stat nhp-side-left">
+          <span class="nhp-stat-lbl">MELHOR</span>
+          <span ref="bestScoreRef" class="nhp-stat-val">0</span>
         </div>
+
+        <span class="nhp-hairline-sep" aria-hidden="true"></span>
+
+        <div class="nhp-hero-center">
+          <span ref="scoreNumRef" class="nhp-score-num">0</span>
+          <span ref="multTagRef" class="nhp-mult-tag" :class="multTierClass">
+            <span class="nhp-mult-txt">{{ formatMult(state.multiplier, true) }}</span>
+          </span>
+        </div>
+
+        <span class="nhp-hairline-sep" aria-hidden="true"></span>
+
+        <div class="nhp-side-stat nhp-side-right">
+          <span class="nhp-stat-lbl">PASSES</span>
+          <span class="nhp-stat-val">{{ state.nearMisses }}</span>
+        </div>
+      </div>
+
+      <!-- Sleek Skewed Floating 144fps+ Combo Decay Bar -->
+      <div class="nhp-combo-track">
+        <div
+          ref="comboFillRef"
+          class="nhp-combo-fill"
+          :class="multTierClass"
+        ></div>
       </div>
 
       <!-- Compact Timed Duel Pill (Only when a duel is active) -->
@@ -393,7 +392,7 @@ function updateRadarBar(el, dist) {
   const d = Number(dist)
   if (!Number.isFinite(d) || d < 0 || d > 12) {
     el.style.opacity = "0"
-    el.style.transform = "scaleY(0.15)"
+    el.style.transform = "skewX(-12deg) scaleY(0.15)"
     return
   }
   const proximity = clamp(1 - d / 12, 0.2, 1)
@@ -401,7 +400,7 @@ function updateRadarBar(el, dist) {
   const op = isDanger ? clamp(0.78 + proximity * 0.22, 0.78, 1) : clamp(0.42 + proximity * 0.43, 0.42, 0.85)
   el.style.backgroundColor = isDanger ? "#E11D48" : "#F59E0B"
   el.style.opacity = op.toFixed(3)
-  el.style.transform = `scaleY(${proximity.toFixed(3)})`
+  el.style.transform = `skewX(-12deg) scaleY(${proximity.toFixed(3)})`
 }
 
 let toastTimer = null
@@ -803,7 +802,7 @@ function renderHudFrame(now) {
     }
   }
 
-  // 4. GPU Impact Spring Micro-Punch on Multiplier Badge (preserves skewX(-10deg))
+  // 4. GPU Impact Spring Micro-Punch on Multiplier Badge (preserves skewX(-12deg))
   if (multSpringActive && multTagRef.value) {
     const steps = dt > 0.016 ? 2 : 1
     const h = dt / steps
@@ -817,14 +816,14 @@ function renderHudFrame(now) {
       multScale = 1.0
       multScaleVel = 0.0
       multSpringActive = false
-      multTagRef.value.style.transform = "skewX(-10deg) scale3d(1, 1, 1)"
+      multTagRef.value.style.transform = "skewX(-12deg) scale3d(1, 1, 1)"
     } else {
       const ms = multScale.toFixed(4)
-      multTagRef.value.style.transform = `skewX(-10deg) scale3d(${ms}, ${ms}, 1)`
+      multTagRef.value.style.transform = `skewX(-12deg) scale3d(${ms}, ${ms}, 1)`
     }
   }
 
-  // 5. GPU Micro-Pop on Consecutive Callout Toast Replacement
+  // 5. GPU Micro-Pop on Consecutive Callout Toast Replacement (preserves skewX(-8deg))
   if (toastSpringActive) {
     if (!calloutRef.value) {
       toastScale = 1.0
@@ -843,10 +842,10 @@ function renderHudFrame(now) {
         toastScale = 1.0
         toastScaleVel = 0.0
         toastSpringActive = false
-        calloutRef.value.style.transform = "scale3d(1, 1, 1)"
+        calloutRef.value.style.transform = "skewX(-8deg) scale3d(1, 1, 1)"
       } else {
         const ts = toastScale.toFixed(4)
-        calloutRef.value.style.transform = `scale3d(${ts}, ${ts}, 1)`
+        calloutRef.value.style.transform = `skewX(-8deg) scale3d(${ts}, ${ts}, 1)`
       }
     }
   }
@@ -1082,219 +1081,219 @@ onUnmounted(() => {
   flex-direction: column;
   align-items: center;
   font-family: 'Segoe UI', Inter, Roboto, Arial, sans-serif;
-  color: #F4F6F8;
+  color: #FFFFFF;
   user-select: none;
   background: transparent;
   pointer-events: none;
   overflow: visible;
 }
 
-/* AAA Motorsport Carbon Capsule Stage */
+/* Frameless Floating Assetto Corsa NoHesi Stage (ZERO dark box container) */
 .nhp-stage {
   position: relative;
   width: 100%;
   max-width: 440px;
+  padding: 2px 0 4px 0;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
   align-items: center;
+  background: transparent;
+  border: 0;
   pointer-events: auto;
   flex-shrink: 0;
 }
 
-.nhp-capsule-wrap {
+/* Tight Hugging Floating Hero Cluster */
+.nhp-hero-cluster {
   position: relative;
-  width: 100%;
-  box-sizing: border-box;
-}
-
-.nhp-capsule {
-  position: relative;
-  width: 100%;
-  box-sizing: border-box;
-  padding: 8px 16px 10px 16px;
-  background: rgba(9, 11, 14, 0.90);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 8px;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
+  display: inline-flex;
   align-items: center;
+  justify-content: center;
+  gap: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  background: transparent;
 }
 
-/* 2px Top Accent Hairline (shifts color cleanly with multiplier tier) */
-.nhp-accent-line {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 2px;
-  background: #475569;
-  pointer-events: none;
-  transition: background-color 0.14s ease;
-}
-
-.nhp-accent-line.tier-base {
-  background: #475569;
-}
-
-.nhp-accent-line.tier-white {
-  background: #FFFFFF;
-}
-
-.nhp-accent-line.tier-crimson {
-  background: #E11D48;
-}
-
-.nhp-accent-line.tier-max {
-  background: #F59E0B;
-}
-
-/* Blind-Spot Proximity Radar Bars flanking left & right edges of capsule (100% GPU opacity + scaleY) */
+/* Flanking Blind-Spot Proximity Radar Bars (5x44px skewed, pure GPU opacity + scaleY) */
 .nhp-radar-bar {
   position: absolute;
-  top: 6px;
-  bottom: 6px;
-  width: 4px;
-  border-radius: 2px;
+  top: 50%;
+  width: 5px;
+  height: 44px;
+  margin-top: -22px;
+  border-radius: 1px;
   background-color: #F59E0B;
   opacity: 0;
   transform-origin: center center;
-  transform: scaleY(0.15);
+  transform: skewX(-12deg) scaleY(0.15);
   will-change: opacity, transform;
   transition: opacity 0.12s ease-out, transform 0.1s ease-out, background-color 0.1s ease;
   pointer-events: none;
 }
 
 .nhp-radar-left {
-  left: -8px;
+  left: -14px;
 }
 
 .nhp-radar-right {
-  right: -8px;
+  right: -14px;
 }
 
-.nhp-score-row {
-  width: 100%;
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
-  align-items: center;
-}
-
+/* Compact Flanking Micro-Stats (MELHOR left, PASSES right) */
 .nhp-side-stat {
   display: flex;
   flex-direction: column;
   justify-content: center;
   gap: 1px;
+  min-width: 50px;
   font-variant-numeric: tabular-nums;
-  padding-top: 1px;
-  padding-bottom: 1px;
+  flex-shrink: 0;
 }
 
 .nhp-side-left {
   align-items: flex-end;
   text-align: right;
-  padding-right: 12px;
-  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  padding-right: 11px;
 }
 
 .nhp-side-right {
   align-items: flex-start;
   text-align: left;
-  padding-left: 12px;
-  border-left: 1px solid rgba(255, 255, 255, 0.08);
+  padding-left: 11px;
+}
+
+.nhp-hairline-sep {
+  display: inline-block;
+  width: 1px;
+  height: 26px;
+  background: rgba(255, 255, 255, 0.22);
+  transform: skewX(-12deg);
+  flex-shrink: 0;
+  pointer-events: none;
 }
 
 .nhp-stat-lbl {
-  font-size: 8.5px;
-  font-weight: 700;
+  font-size: 9px;
+  line-height: 1.1;
+  font-weight: 800;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: #7C8594;
+  color: #CBD5E1;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.92), 0 1px 2px rgba(0, 0, 0, 0.98);
+  white-space: nowrap;
 }
 
 .nhp-stat-val {
-  font-size: 13px;
-  font-weight: 700;
-  font-family: Consolas, 'Courier New', monospace;
-  color: #CBD5E1;
+  font-size: 14px;
+  line-height: 1.15;
+  font-weight: 900;
+  font-style: italic;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: #FFFFFF;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.92), 0 1px 2px rgba(0, 0, 0, 0.98);
+  white-space: nowrap;
+  padding-right: 2px;
 }
 
+/* Center Hero Live Score + Skewed Multiplier Badge */
 .nhp-hero-center {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 9px;
-  padding: 0 14px;
+  gap: 8px;
+  padding: 0 13px;
 }
 
 .nhp-score-num {
   display: inline-block;
-  font-size: 28px;
-  line-height: 1;
+  font-size: 42px;
+  line-height: 0.96;
   font-weight: 900;
-  letter-spacing: -0.5px;
-  font-family: Consolas, 'Courier New', monospace;
+  font-style: italic;
+  letter-spacing: -0.04em;
   font-variant-numeric: tabular-nums;
   color: #FFFFFF;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.92), 0 1px 2px rgba(0, 0, 0, 0.98);
+  padding-right: 3px;
   transform-origin: center center;
   transform: scale3d(1, 1, 1);
   will-change: transform;
+  white-space: nowrap;
 }
 
 .nhp-root.is-paused .nhp-score-num {
   opacity: 0.5;
 }
 
-/* Crisp Angled Motorsport Multiplier Badge */
+/* Sharp Skewed Motorsport Multiplier Badge */
 .nhp-mult-tag {
-  display: inline-block;
-  padding: 3px 8px;
-  border-radius: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 10px;
+  border-radius: 2px;
   transform-origin: center center;
-  transform: skewX(-10deg) scale3d(1, 1, 1);
+  transform: skewX(-12deg) scale3d(1, 1, 1);
   will-change: transform;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.05;
   font-weight: 900;
-  font-family: Consolas, 'Courier New', monospace;
+  font-style: italic;
+  letter-spacing: -0.01em;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 
+.nhp-mult-txt {
+  display: inline-block;
+  transform: skewX(4deg);
+  font-style: italic;
+}
+
 .nhp-mult-tag.tier-base {
-  background: rgba(71, 85, 105, 0.35);
-  border: 1px solid rgba(148, 163, 184, 0.32);
-  color: #CBD5E1;
+  background: rgba(10, 14, 20, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #FFFFFF;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
 }
 
 .nhp-mult-tag.tier-white {
   background: #FFFFFF;
   border: 1px solid #FFFFFF;
-  color: #090B0E;
+  color: #07090D;
+  text-shadow: none;
 }
 
 .nhp-mult-tag.tier-crimson {
   background: #E11D48;
-  border: 1px solid #FDA4AF;
+  border: 1px solid rgba(255, 255, 255, 0.24);
   color: #FFFFFF;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
 }
 
 .nhp-mult-tag.tier-max {
-  background: #1A1307;
-  border: 1px solid #F59E0B;
-  color: #FCD34D;
-  letter-spacing: 0.04em;
+  background: #F59E0B;
+  border: 1px solid #FDE68A;
+  color: #07090D;
+  text-shadow: none;
+  letter-spacing: 0.02em;
 }
 
-/* Razor-Thin 3px Bottom Edge GPU-Composited 144fps+ Combo Decay Bar */
+/* Sleek Skewed Floating 144fps+ Combo Decay Bar (260x4px) */
 .nhp-combo-track {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 3px;
-  background: rgba(255, 255, 255, 0.08);
+  position: relative;
+  width: 260px;
+  height: 4px;
+  margin-top: 7px;
+  background: rgba(7, 9, 13, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 1px;
+  transform: skewX(-12deg);
   overflow: hidden;
   contain: layout style paint;
 }
@@ -1302,11 +1301,15 @@ onUnmounted(() => {
 .nhp-combo-fill {
   width: 100%;
   height: 100%;
-  background: #64748B;
+  background: #FFFFFF;
   transform-origin: center center;
   transform: scale3d(0, 1, 1);
   will-change: transform;
   transition: background-color 0.14s ease;
+}
+
+.nhp-combo-fill.tier-base {
+  background: rgba(248, 250, 252, 0.88);
 }
 
 .nhp-combo-fill.tier-white {
@@ -1321,23 +1324,26 @@ onUnmounted(() => {
   background: #F59E0B;
 }
 
-/* Compact Timed Duel Pill */
+/* Compact Skewed Timed Duel Pill */
 .nhp-duel-pill {
-  margin-top: 5px;
+  margin-top: 6px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 2px 9px;
+  padding: 2px 10px;
   border-radius: 2px;
-  background: rgba(15, 18, 24, 0.88);
-  border: 1px solid rgba(225, 29, 72, 0.65);
+  background: rgba(7, 9, 13, 0.78);
+  border: 1px solid rgba(225, 29, 72, 0.45);
   border-left: 3px solid #E11D48;
+  transform: skewX(-8deg);
   font-size: 9.5px;
   font-weight: 800;
+  font-style: italic;
   letter-spacing: 0.1em;
   text-transform: uppercase;
   font-variant-numeric: tabular-nums;
   color: #F8FAFC;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
 }
 
 .nhp-duel-tag {
@@ -1349,7 +1355,6 @@ onUnmounted(() => {
 }
 
 .nhp-duel-time {
-  font-family: Consolas, 'Courier New', monospace;
   color: #FCD34D;
 }
 
@@ -1361,9 +1366,9 @@ onUnmounted(() => {
   text-overflow: ellipsis;
 }
 
-/* Active Flags */
+/* Active Driving State Flags */
 .nhp-flags-row {
-  margin-top: 5px;
+  margin-top: 6px;
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
@@ -1372,47 +1377,53 @@ onUnmounted(() => {
 
 .nhp-flag {
   font-size: 9px;
-  font-weight: 800;
-  letter-spacing: 0.14em;
-  padding: 2px 8px;
+  font-weight: 900;
+  font-style: italic;
+  letter-spacing: 0.12em;
+  padding: 2px 9px;
   border-radius: 2px;
+  transform: skewX(-8deg);
   text-transform: uppercase;
 }
 
 .nhp-flag.flag-warn {
   background: #F59E0B;
-  color: #090B0E;
+  color: #07090D;
 }
 
 .nhp-flag.flag-crimson {
   background: #E11D48;
   color: #FFFFFF;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
 }
 
 .nhp-flag.flag-tandem {
-  background: rgba(6, 78, 59, 0.88);
-  border: 1px solid #10B981;
-  color: #A7F3D0;
+  background: rgba(7, 9, 13, 0.78);
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  border-left: 3px solid #10B981;
+  color: #6EE7B7;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
 }
 
 .nhp-flag.flag-muted {
-  background: rgba(15, 18, 24, 0.85);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  color: #94A3B8;
+  background: rgba(7, 9, 13, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #CBD5E1;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
 }
 
-/* Hover-Only Discreet Controls Strip (100% GPU opacity + translate3d, ZERO max-height reflow) */
+/* Hover-Only Discreet Carbon Action Strip (100% invisible while driving; pure GPU reveal) */
 .nhp-hover-controls {
   position: absolute;
-  top: calc(100% + 4px);
+  top: 100%;
   left: 50%;
   width: 100%;
   max-width: 440px;
-  padding: 4px 8px;
+  padding: 4px 7px;
   box-sizing: border-box;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 6px;
-  background: rgba(9, 11, 14, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 5px;
+  background: rgba(7, 9, 13, 0.92);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1425,6 +1436,15 @@ onUnmounted(() => {
   z-index: 20;
 }
 
+.nhp-hover-controls::before {
+  content: "";
+  position: absolute;
+  top: -8px;
+  left: 0;
+  right: 0;
+  height: 8px;
+}
+
 .nhp-root:hover .nhp-hover-controls,
 .nhp-root.has-drawer .nhp-hover-controls {
   opacity: 1;
@@ -1434,10 +1454,10 @@ onUnmounted(() => {
 
 .nhp-hover-meta {
   font-size: 8.5px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
+  font-weight: 700;
+  letter-spacing: 0.05em;
   font-family: Consolas, 'Courier New', monospace;
-  color: #7C8594;
+  color: #94A3B8;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1454,9 +1474,9 @@ onUnmounted(() => {
 .nhp-micro-btn {
   height: 20px;
   padding: 0 6px;
-  border-radius: 4px;
+  border-radius: 3px;
   border: 1px solid rgba(255, 255, 255, 0.14);
-  background: #12161E;
+  background: #11161F;
   color: #CBD5E1;
   font-size: 9px;
   font-weight: 700;
@@ -1477,12 +1497,12 @@ onUnmounted(() => {
 }
 
 .nhp-micro-btn:hover {
-  border-color: rgba(255, 255, 255, 0.45);
+  border-color: rgba(255, 255, 255, 0.48);
   color: #FFFFFF;
 }
 
 .nhp-micro-btn.is-open {
-  background: #1E2430;
+  background: #1E2533;
   border-color: #FFFFFF;
   color: #FFFFFF;
 }
@@ -1490,20 +1510,21 @@ onUnmounted(() => {
 .nhp-micro-btn.is-primary {
   background: #FFFFFF;
   border-color: #FFFFFF;
-  color: #090B0E;
+  color: #07090D;
+  font-weight: 800;
 }
 
 .nhp-micro-btn.is-primary:hover {
   background: #E2E8F0;
 }
 
-/* Floating Callouts & Rival Line (GPU-composited slide on hover + spring entrance/exit) */
+/* Electric Floating Italic Callouts & Rival Delta (GPU-composited slide on hover) */
 .nhp-below-stack {
-  margin-top: 6px;
+  margin-top: 7px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   width: 100%;
   max-width: 440px;
   pointer-events: none;
@@ -1513,7 +1534,7 @@ onUnmounted(() => {
 }
 
 .nhp-root:hover .nhp-below-stack {
-  transform: translate3d(0, 34px, 0);
+  transform: translate3d(0, 32px, 0);
 }
 
 .nhp-callout-wrap {
@@ -1543,41 +1564,45 @@ onUnmounted(() => {
 .nhp-callout {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 12px;
-  border-radius: 6px;
-  background: #0D1016;
-  border: 1px solid rgba(255, 255, 255, 0.28);
+  gap: 9px;
+  padding: 4px 12px 4px 10px;
+  border-radius: 2px;
+  background: rgba(7, 9, 13, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-left: 3px solid #FFFFFF;
   font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.1em;
+  line-height: 1.15;
+  font-weight: 900;
+  font-style: italic;
+  letter-spacing: 0.09em;
   text-transform: uppercase;
   font-variant-numeric: tabular-nums;
-  transform: scale3d(1, 1, 1);
+  transform: skewX(-8deg) scale3d(1, 1, 1);
   will-change: transform;
 }
 
 .nhp-callout.kind-close_call,
 .nhp-callout.kind-crash,
 .nhp-callout.kind-speed_demon {
-  border-color: #E11D48;
+  border-left-color: #E11D48;
 }
 
 .nhp-callout.kind-wrong_way,
 .nhp-callout.kind-thread_needle {
-  border-color: #F59E0B;
+  border-left-color: #F59E0B;
 }
 
 .nhp-callout.kind-speed_trap {
-  border-color: #38BDF8;
+  border-left-color: #38BDF8;
 }
 
 .nhp-callout.kind-tandem {
-  border-color: #10B981;
+  border-left-color: #10B981;
 }
 
 .nhp-callout-label {
   color: #FFFFFF;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
 }
 
 .nhp-callout.kind-crash .nhp-callout-label {
@@ -1585,8 +1610,11 @@ onUnmounted(() => {
 }
 
 .nhp-callout-pts {
-  font-family: Consolas, 'Courier New', monospace;
-  color: #E2E8F0;
+  font-weight: 900;
+  font-style: italic;
+  letter-spacing: 0.02em;
+  color: #FFFFFF;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
 }
 
 .nhp-callout.kind-close_call .nhp-callout-pts,
@@ -1594,6 +1622,7 @@ onUnmounted(() => {
   color: #FDA4AF;
 }
 
+.nhp-callout.kind-wrong_way .nhp-callout-pts,
 .nhp-callout.kind-thread_needle .nhp-callout-pts {
   color: #FCD34D;
 }
@@ -1607,35 +1636,37 @@ onUnmounted(() => {
 }
 
 .nhp-rival-line {
-  font-size: 10px;
-  font-weight: 600;
-  color: #CBD5E1;
-  background: rgba(9, 11, 14, 0.86);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 4px;
-  padding: 2px 9px;
+  font-size: 10.5px;
+  font-weight: 700;
+  font-style: italic;
+  letter-spacing: 0.02em;
+  color: #E2E8F0;
+  background: transparent;
+  padding: 1px 6px;
   font-variant-numeric: tabular-nums;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.92), 0 1px 2px rgba(0, 0, 0, 0.98);
 }
 
 .nhp-rival-line strong {
   color: #FFFFFF;
+  font-weight: 900;
 }
 
-/* Carbon Minimalista Drawers (GPU-composited entrance/exit) */
+/* Carbon Minimalista Drawers (GPU-composited entrance/exit, sized cleanly for 440px) */
 .nhp-drawer {
   position: relative;
   width: 100%;
-  max-width: 480px;
+  max-width: 440px;
   box-sizing: border-box;
-  margin-top: 32px;
-  padding: 7px 10px;
-  border-radius: 8px;
+  margin-top: 35px;
+  padding: 7px 8px;
+  border-radius: 6px;
   pointer-events: auto;
-  background: rgba(9, 11, 14, 0.94);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(7, 9, 13, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   flex: 0 1 auto;
   min-height: 0;
-  max-height: 128px;
+  max-height: 118px;
   overflow-y: auto;
   overflow-x: hidden;
   will-change: transform, opacity;
@@ -1654,7 +1685,7 @@ onUnmounted(() => {
 }
 
 .nhp-drawer::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.18);
   border-radius: 999px;
 }
 
@@ -1676,12 +1707,12 @@ onUnmounted(() => {
   display: flex;
   justify-content: space-between;
   font-size: 9px;
-  font-weight: 700;
+  font-weight: 800;
   letter-spacing: 0.12em;
-  color: #64748B;
-  margin-bottom: 6px;
+  color: #94A3B8;
+  margin-bottom: 5px;
   padding-bottom: 4px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .nhp-lb-row {
@@ -1689,7 +1720,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   font-size: 11px;
-  line-height: 1.65;
+  line-height: 1.6;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1702,9 +1733,9 @@ onUnmounted(() => {
 
 .nhp-lb-rank {
   width: 16px;
-  font-weight: 800;
+  font-weight: 900;
+  font-style: italic;
   color: #94A3B8;
-  font-family: Consolas, 'Courier New', monospace;
 }
 
 .nhp-lb-name {
@@ -1712,13 +1743,13 @@ onUnmounted(() => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 220px;
+  max-width: 190px;
 }
 
 .nhp-lb-right {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   font-family: Consolas, 'Courier New', monospace;
 }
 
@@ -1729,17 +1760,17 @@ onUnmounted(() => {
 .nhp-empty-lb {
   display: flex;
   justify-content: space-around;
-  padding: 6px 0;
+  padding: 5px 0;
   font-size: 9.5px;
   letter-spacing: 0.08em;
-  color: #64748B;
+  color: #94A3B8;
 }
 
 .nhp-empty-lb strong {
   display: block;
   font-size: 14px;
+  font-style: italic;
   color: #FFFFFF;
-  font-family: Consolas, 'Courier New', monospace;
   text-align: center;
   margin-top: 2px;
 }
@@ -1753,25 +1784,25 @@ onUnmounted(() => {
 .nhp-menu-row {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   flex-wrap: nowrap;
 }
 
 .nhp-row-tag {
   font-size: 8.5px;
-  font-weight: 700;
-  letter-spacing: 0.1em;
+  font-weight: 800;
+  letter-spacing: 0.09em;
   color: #64748B;
-  min-width: 52px;
+  min-width: 48px;
   flex-shrink: 0;
 }
 
 .nhp-btn {
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 4px;
+  height: 21px;
+  padding: 0 7px;
+  border-radius: 3px;
   border: 1px solid rgba(255, 255, 255, 0.12);
-  background: #141821;
+  background: #121721;
   color: #CBD5E1;
   font-size: 9.5px;
   font-weight: 700;
@@ -1781,14 +1812,14 @@ onUnmounted(() => {
 }
 
 .nhp-btn:hover {
-  border-color: rgba(255, 255, 255, 0.35);
+  border-color: rgba(255, 255, 255, 0.38);
   color: #FFFFFF;
 }
 
 .nhp-btn.is-active {
   background: #FFFFFF;
   border-color: #FFFFFF;
-  color: #090B0E;
+  color: #07090D;
 }
 
 .nhp-btn.is-danger {
@@ -1807,29 +1838,29 @@ onUnmounted(() => {
 .nhp-stepper {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  background: #090B0E;
+  gap: 2px;
+  background: #07090D;
   border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 4px;
-  padding: 1px 3px;
+  border-radius: 3px;
+  padding: 1px 2px;
 }
 
 .nhp-stepper-val {
   font-family: Consolas, 'Courier New', monospace;
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 700;
   color: #F4F6F8;
-  min-width: 44px;
+  min-width: 40px;
   text-align: center;
 }
 
 .nhp-step-btn {
-  width: 18px;
-  height: 18px;
+  width: 17px;
+  height: 17px;
   padding: 0;
-  border-radius: 3px;
+  border-radius: 2px;
   border: 1px solid rgba(255, 255, 255, 0.1);
-  background: #141821;
+  background: #121721;
   color: #E2E8F0;
   font-size: 11px;
   font-weight: 800;
@@ -1846,27 +1877,27 @@ onUnmounted(() => {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   flex: 1.2;
-  min-width: 130px;
-  max-width: 190px;
+  min-width: 112px;
+  max-width: 158px;
 }
 
 .nhp-spawn-trigger {
   flex: 1;
   min-width: 0;
-  height: 22px;
-  padding: 0 6px;
-  border-radius: 4px;
+  height: 21px;
+  padding: 0 5px;
+  border-radius: 3px;
   border: 1px solid rgba(255, 255, 255, 0.12);
-  background: #090B0E;
+  background: #07090D;
   color: #F4F6F8;
   font-size: 9.5px;
   font-weight: 600;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 4px;
+  gap: 3px;
   cursor: pointer;
   outline: none;
 }
@@ -1896,12 +1927,12 @@ onUnmounted(() => {
   right: 0;
   bottom: calc(100% + 4px);
   top: auto;
-  max-height: 118px;
+  max-height: 114px;
   overflow-y: auto;
   padding: 3px;
-  border-radius: 5px;
+  border-radius: 4px;
   border: 1px solid rgba(255, 255, 255, 0.22);
-  background: #0D1016;
+  background: #0B0E14;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1944,20 +1975,20 @@ onUnmounted(() => {
 
 .nhp-spawn-opt.is-active {
   background: #FFFFFF;
-  color: #090B0E;
+  color: #07090D;
 }
 
 .nhp-input {
-  height: 22px;
+  height: 21px;
   box-sizing: border-box;
-  border-radius: 4px;
+  border-radius: 3px;
   border: 1px solid rgba(255, 255, 255, 0.12);
-  background: #090B0E;
+  background: #07090D;
   color: #F4F6F8;
   font-size: 9.5px;
-  padding: 0 6px;
+  padding: 0 5px;
   outline: none;
-  width: 82px;
+  width: 72px;
 }
 
 .nhp-input:focus {

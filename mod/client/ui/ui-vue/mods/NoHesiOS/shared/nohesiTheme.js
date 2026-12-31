@@ -186,6 +186,39 @@ body,
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
+
+/* 4. Sleek Frameless Minimap (BeamNG v0.41 Navigation Vue App) */
+[data-app-name="navigation"].ui-app-host {
+  overflow: visible !important;
+}
+
+[data-app-name="navigation"] .minimap-container-additional-info.top {
+  display: none !important;
+}
+
+[data-app-name="navigation"] .minimap-container {
+  background: rgba(7, 9, 13, 0.58) !important;
+  border: 1.5px solid rgba(255, 255, 255, 0.18) !important;
+  box-sizing: border-box !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+[data-app-name="navigation"] .minimap-container-additional-info.bottom {
+  background: rgba(7, 9, 13, 0.82) !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  border-left: 2px solid #e11d48 !important;
+  border-radius: 6px !important;
+  color: #f4f6f8 !important;
+  font-family: "Inter", "Segoe UI", Roboto, Arial, sans-serif !important;
+  font-variant-numeric: tabular-nums !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+[data-app-name="navigation"] .minimap-container-additional-info.bottom:empty {
+  display: none !important;
+}
 `
 
 export function installNoHesiGlobalTheme() {

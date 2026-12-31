@@ -1,8 +1,8 @@
 {
   "name": "NoHesi HUD",
   "author": "NoHesi",
-  "version": "4.0",
-  "description": "NoHesi Pro Minimalista Floating Score, Combo Multiplier, Callouts & Hover Quick Panel",
+  "version": "4.5",
+  "description": "NoHesi Frameless Floating Motorsport Score, Combo Multiplier, Blind-Spot Radar & Hover Quick Panel",
   "directive": "noHesiHud",
   "domElement": "<no-hesi-hud></no-hesi-hud>",
   "vue": true,
@@ -14,9 +14,9 @@
   "interactive": "yes",
   "preserveAspectRatio": false,
   "css": {
-    "width": "480px",
+    "width": "440px",
     "height": "220px",
-    "top": "112px",
+    "top": "108px",
     "left": "50%"
   }
 }

@@ -1,46 +1,54 @@
 <template>
   <div ref="rootRef" class="nhc-root">
-    <div class="nhc-plate">
-      <!-- Top Segmented LED RPM Rev-Bar + Continuous 144fps+ Smooth Rev Ribbon -->
+    <div class="nhc-cluster">
+      <!-- Top Progressive Rising Taper 32-LED RPM Strip + Micro Italic Readout -->
       <div class="nhc-rpm-section">
+        <div class="nhc-rpm-meta">
+          <span class="nhc-rpm-readout"><span ref="rpmValRef">0</span> <em>RPM</em></span>
+        </div>
         <div ref="ledStripRef" class="nhc-led-strip">
           <span
-            v-for="idx in SEGMENT_INDICES"
-            :key="idx"
+            v-for="seg in SEGMENT_ITEMS"
+            :key="seg.idx"
             class="nhc-led zone-base"
+            :style="{ height: seg.heightPx }"
           ></span>
         </div>
         <div class="nhc-rpm-ribbon-track">
-          <div ref="rpmRibbonRef" class="nhc-rpm-ribbon-fill"></div>
-        </div>
-        <div class="nhc-rpm-scale">
-          <div class="nhc-ticks">
-            <span v-for="t in rpmTicks" :key="t">{{ t }}</span>
-          </div>
-          <span class="nhc-rpm-readout"><span ref="rpmValRef">0</span> <em>RPM</em></span>
+          <div ref="rpmRibbonRef" class="nhc-rpm-ribbon-fill zone-base"></div>
         </div>
       </div>
 
-      <!-- Main Digital Cluster Row: Gear + Speed + Vertical Pedals -->
+      <!-- Center Hero Row: Slanted Gear Badge + Massive Italic Speed + Vertical Pedals -->
       <div class="nhc-main-row">
-        <div ref="gearBoxRef" class="nhc-gear-box">
-          <span class="nhc-gear-lbl">GEAR</span>
+        <div ref="gearBoxRef" class="nhc-gear-badge gear-neutral">
+          <span ref="gearBgRef" class="nhc-gear-bg"></span>
+          <span class="nhc-gear-cap">GEAR</span>
           <span ref="gearValRef" class="nhc-gear-val">N</span>
         </div>
 
         <div class="nhc-speed-block">
           <span ref="speedValRef" class="nhc-speed-val">0</span>
-          <span class="nhc-speed-unit">{{ speedUnitLabel }}</span>
+          <div class="nhc-speed-unit-col">
+            <span class="nhc-unit-accent"></span>
+            <span class="nhc-speed-unit">{{ speedUnitLabel }}</span>
+          </div>
         </div>
 
         <div class="nhc-pedals">
-          <div class="nhc-pedal-col">
+          <div ref="clutchColRef" class="nhc-pedal-col nhc-pedal-clutch is-idle">
+            <div class="nhc-pedal-track">
+              <div ref="clutchFillRef" class="nhc-pedal-fill nhc-fill-clt"></div>
+            </div>
+            <span class="nhc-pedal-lbl">C</span>
+          </div>
+          <div ref="brakeColRef" class="nhc-pedal-col nhc-pedal-brake">
             <div class="nhc-pedal-track">
               <div ref="brakeFillRef" class="nhc-pedal-fill nhc-fill-brk"></div>
             </div>
             <span class="nhc-pedal-lbl">B</span>
           </div>
-          <div class="nhc-pedal-col">
+          <div ref="throttleColRef" class="nhc-pedal-col nhc-pedal-throttle">
             <div class="nhc-pedal-track">
               <div ref="throttleFillRef" class="nhc-pedal-fill nhc-fill-thr"></div>
             </div>
@@ -49,13 +57,26 @@
         </div>
       </div>
 
-      <!-- Conditional Slim Turbo Boost Telemetry (Turbo cars only) -->
+      <!-- Bottom Live Vehicle Telemetry Strip (Zero New Streams) -->
+      <div class="nhc-telem-row">
+        <span ref="sigLeftRef" class="nhc-sig nhc-sig-left">◀</span>
+        <div class="nhc-ind-group">
+          <span ref="indAbsRef" class="nhc-ind ind-amber">ABS</span>
+          <span ref="indTcsRef" class="nhc-ind ind-amber">TCS</span>
+          <span ref="indEscRef" class="nhc-ind ind-amber">ESC</span>
+          <span ref="indHbRef" class="nhc-ind ind-crimson">HB</span>
+          <span ref="indLightRef" class="nhc-ind ind-light">LIGHT</span>
+        </div>
+        <span ref="sigRightRef" class="nhc-sig nhc-sig-right">▶</span>
+      </div>
+
+      <!-- Conditional Skewed Turbo Boost Strip (Turbo Cars Only) -->
       <div v-if="hasTurbo" class="nhc-turbo-row">
         <span class="nhc-turbo-lbl">BOOST</span>
         <div class="nhc-turbo-track">
           <div ref="turboFillRef" class="nhc-turbo-fill"></div>
         </div>
-        <span class="nhc-turbo-val"><span ref="turboValRef">+0.00</span> <em>BAR</em></span>
+        <span ref="turboReadoutRef" class="nhc-turbo-val"><span ref="turboValRef">+0.00</span> <em>BAR</em></span>
       </div>
     </div>
   </div>
@@ -68,17 +89,22 @@ import { useStreams } from "@/services/events"
 
 const { api, events } = useBridge()
 
-const SEGMENT_COUNT = 28
-const SEGMENT_INDICES = Array.from({ length: SEGMENT_COUNT }, (_, i) => i + 1)
+const SEGMENT_COUNT = 32
+const LED_MIN_HEIGHT_PX = 6
+const LED_MAX_HEIGHT_PX = 15
+const SEGMENT_ITEMS = Array.from({ length: SEGMENT_COUNT }, (_, i) => ({
+  idx: i + 1,
+  heightPx: (LED_MIN_HEIGHT_PX + ((LED_MAX_HEIGHT_PX - LED_MIN_HEIGHT_PX) * i) / (SEGMENT_COUNT - 1)).toFixed(2) + "px"
+}))
+
 const PSI_PER_BAR = 14.5038
 const METRIC_SPEED_MULT = 3.6
 const IMPERIAL_SPEED_MULT = 2.23694
 const HIGHSPEED_METRIC = 200
 const HIGHSPEED_IMPERIAL = 124
 
-// Minimal reactive state — ONLY updates on car switch or unit change (structural DOM changes)
+// Minimal reactive state — ONLY updates on car swap or unit switch (structural DOM changes)
 const hasTurbo = ref(false)
-const rpmTicks = ref([0, 1, 2, 3, 4, 5, 6, 7, 8])
 const speedUnitLabel = ref("KM/H")
 
 // Speed unit state (metric KM/H vs imperial MPH)
@@ -86,36 +112,60 @@ let isImperial = false
 let speedMultiplier = METRIC_SPEED_MULT
 let lastRawSpeedMs = 0
 
-// Direct DOM refs — driven natively at 144–240+ FPS inside rAF (zero Vue overhead)
+// Direct DOM refs — driven natively at 144–240+ FPS inside rAF (zero per-frame Vue reactivity)
 const rootRef = ref(null)
 const ledStripRef = ref(null)
 const rpmRibbonRef = ref(null)
 const rpmValRef = ref(null)
 const gearBoxRef = ref(null)
+const gearBgRef = ref(null)
 const gearValRef = ref(null)
 const speedValRef = ref(null)
+const clutchColRef = ref(null)
+const clutchFillRef = ref(null)
+const brakeColRef = ref(null)
 const brakeFillRef = ref(null)
+const throttleColRef = ref(null)
 const throttleFillRef = ref(null)
+const sigLeftRef = ref(null)
+const sigRightRef = ref(null)
+const indAbsRef = ref(null)
+const indTcsRef = ref(null)
+const indEscRef = ref(null)
+const indHbRef = ref(null)
+const indLightRef = ref(null)
 const turboFillRef = ref(null)
 const turboValRef = ref(null)
+const turboReadoutRef = ref(null)
 
 // Plain non-reactive telemetry targets (updated by StreamsManager at ~30–60Hz)
 let targetRpm = 0
 let targetSpeed = 0
 let targetThrottle = 0
 let targetBrake = 0
+let targetClutch = 0
 let targetBoostBar = 0
 let targetBoostRatio = 0
 let targetMaxRpm = 8000
-let targetRedline = 7000
+let targetRedline = 6960
 let targetRedlineRatio = 0.87
 let targetGear = "N"
+
+// Plain non-reactive indicator targets (from existing electrics stream)
+let targetSigLeft = false
+let targetSigRight = false
+let targetAbs = false
+let targetTcs = false
+let targetEsc = false
+let targetHb = false
+let targetLightMode = 0 // 0 = off, 1 = lowbeam, 2 = highbeam
 
 // Plain non-reactive animated values (interpolated at 144–240+ FPS in rAF)
 let animRpm = 0
 let animSpeed = 0
 let animThrottle = 0
 let animBrake = 0
+let animClutch = 0
 let animBoostBar = 0
 let animBoostRatio = 0
 
@@ -130,7 +180,6 @@ let wasRedlinePulsing = false
 
 // Cached DOM state to skip redundant writes
 let ledEls = []
-let lastMaxK = 8
 let lastRedIdx = -1
 let lastWarnIdx = -1
 let lastLitCount = 0
@@ -138,14 +187,27 @@ let lastRibbonRatio = -1
 let lastRibbonZone = "zone-base"
 let lastSpeedInt = -1
 let lastRpmInt = -1
-let lastGear = "N"
+let lastGear = ""
+let lastGearKind = "gear-neutral"
+let lastGearWide = false
 let lastRedline = false
 let lastHighspeed = false
+let lastClutchTransform = -1
 let lastBrakeTransform = -1
 let lastThrottleTransform = -1
+let lastClutchIdle = true
+let lastBrakeActive = false
+let lastThrottleActive = false
 let lastBoostTransform = -1
 let lastBoostText = ""
 let lastOverboost = false
+let lastSigLeft = false
+let lastSigRight = false
+let lastAbs = false
+let lastTcs = false
+let lastEsc = false
+let lastHb = false
+let lastLightMode = 0
 
 let rafId = 0
 let lastFrameTs = 0
@@ -165,14 +227,15 @@ function formatThousands(n) {
   return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",")
 }
 
-function buildTicks(maxK) {
-  const step = maxK > 10 ? 2 : 1
-  const out = []
-  for (let k = 0; k <= maxK; k += step) {
-    out.push(k)
-  }
-  if (out[out.length - 1] !== maxK) out.push(maxK)
-  return out
+function isFlagActive(val) {
+  if (val === true) return true
+  return typeof val === "number" && Number.isFinite(val) && val > 0.5
+}
+
+function getGearKind(gearStr) {
+  if (!gearStr || gearStr === "N" || gearStr === "P") return "gear-neutral"
+  if (gearStr.charAt(0) === "R") return "gear-reverse"
+  return "gear-active"
 }
 
 function applyUnitLength(rawUnit) {
@@ -233,6 +296,15 @@ function formatGear(electrics, engineInfo) {
   return String(Math.floor(idx))
 }
 
+function computeZoneIndices(redlineRatio) {
+  // Default 0.87 maps cleanly to: 0–72% white (1..23), 72–87% amber (24..27), 87–100% crimson (28..32)
+  // so segment 28 lights & pulses crimson right as redline (0.87) engages, adapting per vehicle.
+  const redIdx = Math.max(22, Math.min(SEGMENT_COUNT - 2, Math.round(redlineRatio * SEGMENT_COUNT)))
+  const warnRatio = Math.max(0.56, redlineRatio - 0.15)
+  const warnIdx = Math.max(16, Math.min(redIdx - 3, Math.round(warnRatio * SEGMENT_COUNT) + 1))
+  return { redIdx, warnIdx }
+}
+
 function syncLedZones(redIdx, warnIdx) {
   if (ledEls.length !== SEGMENT_COUNT) return
   for (let i = 0; i < SEGMENT_COUNT; i++) {
@@ -273,6 +345,9 @@ function renderFrame(now) {
   const brkDiff = targetBrake - animBrake
   animBrake = Math.abs(brkDiff) < 0.0004 ? targetBrake : animBrake + brkDiff * aPed
 
+  const cltDiff = targetClutch - animClutch
+  animClutch = Math.abs(cltDiff) < 0.0004 ? targetClutch : animClutch + cltDiff * aPed
+
   const bstRatioDiff = targetBoostRatio - animBoostRatio
   animBoostRatio = Math.abs(bstRatioDiff) < 0.0004 ? targetBoostRatio : animBoostRatio + bstRatioDiff * aBst
 
@@ -280,8 +355,7 @@ function renderFrame(now) {
   animBoostBar = Math.abs(bstBarDiff) < 0.001 ? targetBoostBar : animBoostBar + bstBarDiff * aBst
 
   // Compute LED zone thresholds (only touch DOM classes if car redline ratio changed)
-  const redIdx = Math.max(20, Math.min(SEGMENT_COUNT - 2, Math.round(targetRedlineRatio * SEGMENT_COUNT)))
-  const warnIdx = Math.max(14, redIdx - 4)
+  const { redIdx, warnIdx } = computeZoneIndices(targetRedlineRatio)
   if (redIdx !== lastRedIdx || warnIdx !== lastWarnIdx) {
     syncLedZones(redIdx, warnIdx)
   }
@@ -291,7 +365,7 @@ function renderFrame(now) {
   const isRedline = animRpm >= targetRedline && targetMaxRpm > 0
   const warnRatio = (warnIdx - 1) / SEGMENT_COUNT
 
-  // 1. Update 28-segment LED RPM bar via direct classList.toggle (changed range only)
+  // 1. Update 32-segment progressive rising LED RPM bar via direct classList.toggle
   const litCount = rpmRatio <= 0.01 ? 0 : Math.max(1, Math.min(SEGMENT_COUNT, Math.round(rpmRatio * SEGMENT_COUNT)))
   if (litCount !== lastLitCount && ledEls.length === SEGMENT_COUNT) {
     const start = Math.min(litCount, lastLitCount)
@@ -326,17 +400,21 @@ function renderFrame(now) {
     if (gearBoxRef.value) gearBoxRef.value.classList.toggle("is-shift", isRedline)
   }
 
+  const gearBgEl = gearBgRef.value
   if (isRedline) {
     wasRedlinePulsing = true
     redlinePulsePhase += dt * 26.0
     const wave = 0.5 + 0.5 * Math.cos(redlinePulsePhase)
-    const ledAlpha = (0.46 + 0.54 * wave).toFixed(3)
+    const ledAlpha = (0.44 + 0.56 * wave).toFixed(3)
     const redStart = Math.max(0, redIdx - 1)
     for (let i = redStart; i < litCount; i++) {
       if (ledEls[i]) ledEls[i].style.opacity = ledAlpha
     }
     if (ribbonEl) {
-      ribbonEl.style.opacity = (0.64 + 0.36 * wave).toFixed(3)
+      ribbonEl.style.opacity = (0.62 + 0.38 * wave).toFixed(3)
+    }
+    if (gearBgEl) {
+      gearBgEl.style.opacity = (0.58 + 0.42 * wave).toFixed(3)
     }
   } else if (wasRedlinePulsing) {
     wasRedlinePulsing = false
@@ -346,15 +424,35 @@ function renderFrame(now) {
       if (ledEls[i]) ledEls[i].style.opacity = ""
     }
     if (ribbonEl) ribbonEl.style.opacity = ""
+    if (gearBgEl) gearBgEl.style.opacity = ""
   }
 
-  // 4. Gear readout + crisp GPU spring pop (scale 1.12 -> 1.0) on gear change
+  // 4. Oversized Gear readout + accent color state + crisp GPU spring pop (1.12 -> 1.0)
   if (targetGear !== lastGear) {
+    const hadPrevious = lastGear !== ""
     lastGear = targetGear
     if (gearValRef.value) gearValRef.value.textContent = targetGear
-    gearScale = 1.12
-    gearScaleVel = 0.0
-    gearAnimating = true
+
+    const gearEl = gearBoxRef.value
+    if (gearEl) {
+      const nextKind = getGearKind(targetGear)
+      if (nextKind !== lastGearKind) {
+        gearEl.classList.remove("gear-active", "gear-reverse", "gear-neutral")
+        gearEl.classList.add(nextKind)
+        lastGearKind = nextKind
+      }
+      const nextWide = targetGear.length > 1
+      if (nextWide !== lastGearWide) {
+        gearEl.classList.toggle("is-wide", nextWide)
+        lastGearWide = nextWide
+      }
+    }
+
+    if (hadPrevious) {
+      gearScale = 1.12
+      gearScaleVel = 0.0
+      gearAnimating = true
+    }
   }
 
   if (gearAnimating && gearBoxRef.value) {
@@ -395,18 +493,71 @@ function renderFrame(now) {
     if (rpmValRef.value) rpmValRef.value.textContent = formatThousands(rpmInt)
   }
 
-  // 6. Pedals (B / T) via GPU-composited scaleY (ZERO height reflow)
+  // 6. Pedals (C / B / T) via GPU-composited scaleY (ZERO height reflow)
+  if (clutchFillRef.value && Math.abs(animClutch - lastClutchTransform) > 0.0004) {
+    clutchFillRef.value.style.transform = `scale3d(1, ${animClutch.toFixed(4)}, 1)`
+    lastClutchTransform = animClutch
+  }
+  const clutchIdle = animClutch <= 0.015
+  if (clutchIdle !== lastClutchIdle) {
+    lastClutchIdle = clutchIdle
+    if (clutchColRef.value) clutchColRef.value.classList.toggle("is-idle", clutchIdle)
+  }
+
   if (brakeFillRef.value && Math.abs(animBrake - lastBrakeTransform) > 0.0004) {
     brakeFillRef.value.style.transform = `scale3d(1, ${animBrake.toFixed(4)}, 1)`
     lastBrakeTransform = animBrake
+  }
+  const brakeActive = animBrake > 0.02
+  if (brakeActive !== lastBrakeActive) {
+    lastBrakeActive = brakeActive
+    if (brakeColRef.value) brakeColRef.value.classList.toggle("is-active", brakeActive)
   }
 
   if (throttleFillRef.value && Math.abs(animThrottle - lastThrottleTransform) > 0.0004) {
     throttleFillRef.value.style.transform = `scale3d(1, ${animThrottle.toFixed(4)}, 1)`
     lastThrottleTransform = animThrottle
   }
+  const throttleActive = animThrottle > 0.02
+  if (throttleActive !== lastThrottleActive) {
+    lastThrottleActive = throttleActive
+    if (throttleColRef.value) throttleColRef.value.classList.toggle("is-active", throttleActive)
+  }
 
-  // 7. Conditional Turbo Boost bar via GPU-composited scaleX (ZERO width reflow)
+  // 7. Live Vehicle Telemetry Indicators (dirty-checked direct classList toggles)
+  if (targetSigLeft !== lastSigLeft) {
+    lastSigLeft = targetSigLeft
+    if (sigLeftRef.value) sigLeftRef.value.classList.toggle("is-on", targetSigLeft)
+  }
+  if (targetSigRight !== lastSigRight) {
+    lastSigRight = targetSigRight
+    if (sigRightRef.value) sigRightRef.value.classList.toggle("is-on", targetSigRight)
+  }
+  if (targetAbs !== lastAbs) {
+    lastAbs = targetAbs
+    if (indAbsRef.value) indAbsRef.value.classList.toggle("is-on", targetAbs)
+  }
+  if (targetTcs !== lastTcs) {
+    lastTcs = targetTcs
+    if (indTcsRef.value) indTcsRef.value.classList.toggle("is-on", targetTcs)
+  }
+  if (targetEsc !== lastEsc) {
+    lastEsc = targetEsc
+    if (indEscRef.value) indEscRef.value.classList.toggle("is-on", targetEsc)
+  }
+  if (targetHb !== lastHb) {
+    lastHb = targetHb
+    if (indHbRef.value) indHbRef.value.classList.toggle("is-on", targetHb)
+  }
+  if (targetLightMode !== lastLightMode) {
+    lastLightMode = targetLightMode
+    if (indLightRef.value) {
+      indLightRef.value.classList.toggle("is-low", targetLightMode === 1)
+      indLightRef.value.classList.toggle("is-high", targetLightMode === 2)
+    }
+  }
+
+  // 8. Conditional Turbo Boost bar via GPU-composited scaleX (ZERO width reflow)
   if (hasTurbo.value && turboFillRef.value) {
     if (Math.abs(animBoostRatio - lastBoostTransform) > 0.0004) {
       turboFillRef.value.style.transform = `scale3d(${animBoostRatio.toFixed(4)}, 1, 1)`
@@ -416,8 +567,10 @@ function renderFrame(now) {
     if (overboost !== lastOverboost) {
       lastOverboost = overboost
       turboFillRef.value.classList.toggle("is-overboost", overboost)
+      if (turboReadoutRef.value) turboReadoutRef.value.classList.toggle("is-overboost", overboost)
     }
-    const boostTxt = (animBoostBar >= 0 ? "+" : "") + animBoostBar.toFixed(2)
+    const displayBar = Math.abs(animBoostBar) < 0.005 ? 0 : animBoostBar
+    const boostTxt = (displayBar >= 0 ? "+" : "") + displayBar.toFixed(2)
     if (boostTxt !== lastBoostText && turboValRef.value) {
       lastBoostText = boostTxt
       turboValRef.value.textContent = boostTxt
@@ -443,7 +596,7 @@ useStreams(["electrics", "engineInfo"], streams => {
   const rawShiftUp = eng ? safeNum(eng[2], NaN) : NaN
   const redline = Number.isFinite(rawShiftUp) && rawShiftUp > 1000 && rawShiftUp < maxRpm
     ? rawShiftUp
-    : Math.round(maxRpm * 0.86)
+    : Math.round(maxRpm * 0.87)
 
   let rawRpm = e ? safeNum(e.rpmTacho, NaN) : NaN
   if (!Number.isFinite(rawRpm) && e) rawRpm = safeNum(e.rpm, NaN)
@@ -456,7 +609,8 @@ useStreams(["electrics", "engineInfo"], streams => {
   lastRawSpeedMs = Math.abs(Number.isFinite(rawSpeedMs) ? rawSpeedMs : 0)
   const displaySpeed = lastRawSpeedMs * speedMultiplier
 
-  const rawBoostPsi = e ? safeNum(e.turboBoost, NaN) : NaN
+  let rawBoostPsi = e ? safeNum(e.turboBoost, NaN) : NaN
+  if (!Number.isFinite(rawBoostPsi) && e) rawBoostPsi = safeNum(e.boost, NaN)
   const rawMaxPsi = e ? safeNum(e.boostMax, NaN) : NaN
   const turboPresent = (Number.isFinite(rawMaxPsi) && rawMaxPsi > 1.0)
     || (Number.isFinite(rawBoostPsi) && rawBoostPsi > 0.15)
@@ -477,17 +631,39 @@ useStreams(["electrics", "engineInfo"], streams => {
   targetSpeed = displaySpeed
   targetThrottle = clamp(e ? safeNum(e.throttle, 0) : 0, 0, 1)
   targetBrake = clamp(e ? safeNum(e.brake, 0) : 0, 0, 1)
+  targetClutch = clamp(e ? safeNum(e.clutch, safeNum(e.clutch_input, 0)) : 0, 0, 1)
   targetBoostBar = boostBar
   targetBoostRatio = boostRatio
   targetGear = formatGear(e, eng)
 
-  // Infrequent structural updates only (car swap)
-  const maxK = Math.max(4, Math.min(18, Math.round(maxRpm / 1000)))
-  if (maxK !== lastMaxK) {
-    lastMaxK = maxK
-    rpmTicks.value = buildTicks(maxK)
+  // Live electrics indicators (already in electrics stream — zero extra perf cost)
+  if (e) {
+    const hazardOn = isFlagActive(e.hazard)
+    targetSigLeft = isFlagActive(e.signal_L) || hazardOn
+    targetSigRight = isFlagActive(e.signal_R) || hazardOn
+    targetAbs = isFlagActive(e.abs) || isFlagActive(e.absActive)
+    targetTcs = isFlagActive(e.tcs) || isFlagActive(e.tcsActive)
+    targetEsc = isFlagActive(e.esc) || isFlagActive(e.escActive)
+    const rawHbLight = safeNum(e.parkingbrakelight, NaN)
+    targetHb = Number.isFinite(rawHbLight) ? rawHbLight > 0.5 : safeNum(e.parkingbrake, 0) > 0.5
+    if (isFlagActive(e.highbeam)) {
+      targetLightMode = 2
+    } else if (isFlagActive(e.lowbeam)) {
+      targetLightMode = 1
+    } else {
+      targetLightMode = 0
+    }
+  } else {
+    targetSigLeft = false
+    targetSigRight = false
+    targetAbs = false
+    targetTcs = false
+    targetEsc = false
+    targetHb = false
+    targetLightMode = 0
   }
 
+  // Infrequent structural update only (car swap to/from turbo vehicle)
   if (turboPresent !== hasTurbo.value) {
     hasTurbo.value = turboPresent
     lastBoostTransform = -1
@@ -500,8 +676,7 @@ onMounted(() => {
   if (ledStripRef.value) {
     ledEls = Array.from(ledStripRef.value.children)
   }
-  const redIdx = Math.max(20, Math.min(SEGMENT_COUNT - 2, Math.round(targetRedlineRatio * SEGMENT_COUNT)))
-  const warnIdx = Math.max(14, redIdx - 4)
+  const { redIdx, warnIdx } = computeZoneIndices(targetRedlineRatio)
   syncLedZones(redIdx, warnIdx)
 
   events.on("NoHesiUpdate", onNoHesiUpdate)
@@ -539,76 +714,116 @@ onUnmounted(() => {
   display: flex;
   align-items: flex-end;
   justify-content: flex-end;
+  background: transparent;
   font-family: 'Segoe UI', Inter, Roboto, Arial, sans-serif;
-  color: #F4F6F8;
+  color: #FFFFFF;
   user-select: none;
   pointer-events: none;
   contain: layout style paint;
 }
 
-.nhc-plate {
+/* Frameless Floating Open Motorsport Cluster — zero boxy dark rectangle, zero hard border */
+.nhc-cluster {
   width: 100%;
   box-sizing: border-box;
-  padding: 11px 14px 10px 14px;
-  border-radius: 8px;
-  background: linear-gradient(180deg, rgba(11, 13, 18, 0.86) 0%, rgba(8, 10, 14, 0.92) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  border-left: 2px solid rgba(255, 255, 255, 0.22);
+  padding: 5px 11px 6px 11px;
+  border-radius: 0 0 10px 0;
+  background: linear-gradient(135deg, transparent 15%, rgba(7, 9, 13, 0.42) 100%);
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  transition: border-color 0.14s ease;
+  gap: 6px;
 }
 
-.nhc-root.is-redline .nhc-plate {
-  border-left-color: #E11D48;
-  border-color: rgba(225, 29, 72, 0.45);
-}
-
-/* Top Segmented LED RPM Bar + Continuous Smooth Rev Ribbon */
+/* Top Rising Taper 32-LED RPM Strip */
 .nhc-rpm-section {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
+}
+
+.nhc-rpm-meta {
+  display: flex;
+  justify-content: flex-end;
+  align-items: baseline;
+  height: 13px;
+  padding-right: 1px;
+}
+
+.nhc-rpm-readout {
+  font-size: 10.5px;
+  font-weight: 800;
+  font-style: italic;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  color: #E2E8F0;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.92), 0 1px 2px rgba(0, 0, 0, 0.98);
+  white-space: nowrap;
+}
+
+.nhc-rpm-readout em {
+  font-style: italic;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: #94A3B8;
+  margin-left: 1px;
+}
+
+.nhc-root.is-redline .nhc-rpm-readout {
+  color: #FB7185;
 }
 
 .nhc-led-strip {
   display: grid;
-  grid-template-columns: repeat(28, 1fr);
+  grid-template-columns: repeat(32, 1fr);
+  align-items: flex-end;
   gap: 2px;
-  height: 10px;
-  padding: 0 2px;
+  height: 15px;
+  padding: 0 1px;
 }
 
 .nhc-led {
-  height: 100%;
+  width: 100%;
   border-radius: 1px;
+  box-sizing: border-box;
   transform: skewX(-14deg) translateZ(0);
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(7, 9, 13, 0.56);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
   will-change: opacity;
 }
 
+.nhc-led.zone-amber {
+  background: rgba(24, 17, 6, 0.60);
+  border-bottom-color: rgba(245, 158, 11, 0.28);
+}
+
 .nhc-led.zone-red {
-  background: rgba(225, 29, 72, 0.18);
+  background: rgba(36, 8, 15, 0.64);
+  border-bottom-color: rgba(225, 29, 72, 0.45);
 }
 
 .nhc-led.is-lit.zone-base {
-  background: #F4F6F8;
+  background: #F8FAFC;
+  border-bottom-color: #FFFFFF;
 }
 
 .nhc-led.is-lit.zone-amber {
   background: #F59E0B;
+  border-bottom-color: #FCD34D;
 }
 
 .nhc-led.is-lit.zone-red {
   background: #E11D48;
+  border-bottom-color: #FB7185;
 }
 
 .nhc-rpm-ribbon-track {
   width: 100%;
   height: 2px;
   border-radius: 1px;
-  background: rgba(255, 255, 255, 0.07);
+  background: rgba(7, 9, 13, 0.58);
+  transform: skewX(-14deg) translateZ(0);
   overflow: hidden;
   contain: layout style paint;
 }
@@ -616,8 +831,7 @@ onUnmounted(() => {
 .nhc-rpm-ribbon-fill {
   width: 100%;
   height: 100%;
-  border-radius: 1px;
-  background: #FFFFFF;
+  background: #F8FAFC;
   transform-origin: left center;
   transform: scale3d(0, 1, 1);
   will-change: transform, opacity;
@@ -631,55 +845,22 @@ onUnmounted(() => {
   background: #E11D48;
 }
 
-.nhc-rpm-scale {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding-top: 1px;
-}
-
-.nhc-ticks {
-  flex: 1;
-  display: flex;
-  justify-content: space-between;
-  font-size: 9px;
-  font-weight: 600;
-  font-family: Consolas, 'Courier New', monospace;
-  font-variant-numeric: tabular-nums;
-  color: #64748B;
-}
-
-.nhc-rpm-readout {
-  font-size: 10px;
-  font-weight: 700;
-  font-family: Consolas, 'Courier New', monospace;
-  font-variant-numeric: tabular-nums;
-  color: #94A3B8;
-  white-space: nowrap;
-}
-
-.nhc-rpm-readout em {
-  font-style: normal;
-  font-size: 8px;
-  letter-spacing: 0.08em;
-  color: #64748B;
-}
-
-/* Main Telemetry Row */
+/* Main Hero Row: Gear + Massive Italic Speed + Slim Pedals */
 .nhc-main-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
+  min-height: 56px;
 }
 
-.nhc-gear-box {
-  width: 52px;
+/* Oversized Slanted Gear Badge */
+.nhc-gear-badge {
+  position: relative;
+  min-width: 56px;
   height: 54px;
-  border-radius: 6px;
-  background: #141821;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  padding: 2px 10px 2px 11px;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -687,73 +868,136 @@ onUnmounted(() => {
   flex-shrink: 0;
   transform: scale3d(1, 1, 1);
   will-change: transform;
-  transition: background-color 0.12s ease, border-color 0.12s ease;
 }
 
-.nhc-gear-box.is-shift {
-  background: #E11D48;
-  border-color: #FB7185;
+.nhc-gear-bg {
+  position: absolute;
+  inset: 0;
+  transform: skewX(-10deg) translateZ(0);
+  background: linear-gradient(90deg, rgba(7, 9, 13, 0.72) 0%, rgba(7, 9, 13, 0.24) 76%, transparent 100%);
+  border-left: 3px solid #64748B;
+  pointer-events: none;
+  z-index: 0;
+  will-change: opacity;
+  transition: border-color 0.1s ease;
 }
 
-.nhc-gear-lbl {
-  font-size: 7.5px;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  color: #64748B;
+.nhc-gear-badge.gear-active .nhc-gear-bg {
+  border-left-color: #E11D48;
+}
+
+.nhc-gear-badge.gear-reverse .nhc-gear-bg {
+  border-left-color: #F59E0B;
+}
+
+.nhc-gear-badge.gear-neutral .nhc-gear-bg {
+  border-left-color: #64748B;
+}
+
+.nhc-gear-badge.is-shift .nhc-gear-bg {
+  background: linear-gradient(90deg, rgba(225, 29, 72, 0.88) 0%, rgba(225, 29, 72, 0.34) 78%, transparent 100%);
+  border-left-color: #FB7185;
+}
+
+.nhc-gear-cap {
+  position: relative;
+  z-index: 1;
+  font-size: 7px;
+  font-weight: 800;
+  font-style: italic;
+  letter-spacing: 0.16em;
   line-height: 1;
-  margin-bottom: 2px;
+  color: #94A3B8;
+  margin-bottom: 1px;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
 }
 
-.nhc-gear-box.is-shift .nhc-gear-lbl {
-  color: rgba(255, 255, 255, 0.85);
+.nhc-gear-badge.is-shift .nhc-gear-cap {
+  color: rgba(255, 255, 255, 0.92);
 }
 
 .nhc-gear-val {
-  font-size: 30px;
-  line-height: 1;
+  position: relative;
+  z-index: 1;
+  font-size: 48px;
+  line-height: 0.86;
   font-weight: 900;
-  font-family: Consolas, 'Courier New', monospace;
+  font-style: italic;
   font-variant-numeric: tabular-nums;
   color: #FFFFFF;
+  padding-right: 3px;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.92), 0 1px 2px rgba(0, 0, 0, 0.98);
 }
 
+.nhc-gear-badge.is-wide .nhc-gear-val {
+  font-size: 36px;
+  line-height: 1.05;
+}
+
+/* Massive Italic Digital Speed + Stacked Unit Tag */
 .nhc-speed-block {
   flex: 1;
   display: flex;
-  align-items: baseline;
+  align-items: flex-end;
   justify-content: flex-end;
   gap: 6px;
   padding-right: 4px;
 }
 
 .nhc-speed-val {
-  font-size: 52px;
-  line-height: 0.9;
-  font-weight: 800;
-  letter-spacing: -2px;
-  font-family: Consolas, 'Courier New', monospace;
+  font-size: 64px;
+  line-height: 0.82;
+  font-weight: 900;
+  font-style: italic;
+  letter-spacing: -0.05em;
   font-variant-numeric: tabular-nums;
   color: #FFFFFF;
+  padding-right: 4px;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.92), 0 1px 2px rgba(0, 0, 0, 0.98);
 }
 
 .nhc-root.is-highspeed .nhc-speed-val {
-  color: #F8FAFC;
+  color: #FFF1F2;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.94), 0 1px 2px rgba(0, 0, 0, 0.98), 0 0 10px rgba(225, 29, 72, 0.52);
+}
+
+.nhc-speed-unit-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding-bottom: 2px;
+  flex-shrink: 0;
+}
+
+.nhc-unit-accent {
+  width: 14px;
+  height: 2px;
+  background: rgba(255, 255, 255, 0.36);
+  transform: skewX(-14deg) translateZ(0);
+}
+
+.nhc-root.is-highspeed .nhc-unit-accent {
+  background: #E11D48;
 }
 
 .nhc-speed-unit {
   font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  color: #64748B;
+  font-weight: 800;
+  font-style: italic;
+  letter-spacing: 0.08em;
+  line-height: 1;
+  color: #CBD5E1;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.92), 0 1px 2px rgba(0, 0, 0, 0.98);
 }
 
-/* Vertical GT7-Style Pedal Bars (100% GPU-Composited scaleY) */
+/* Ultra-Slim Vertical Skewed Pedal Trace Bars (C / B / T) */
 .nhc-pedals {
   display: flex;
   align-items: flex-end;
-  gap: 6px;
-  padding-left: 10px;
-  border-left: 1px solid rgba(255, 255, 255, 0.08);
+  gap: 5px;
+  padding-left: 8px;
+  border-left: 1px solid rgba(255, 255, 255, 0.12);
   flex-shrink: 0;
 }
 
@@ -762,13 +1006,19 @@ onUnmounted(() => {
   flex-direction: column;
   align-items: center;
   gap: 3px;
+  transition: opacity 0.14s ease;
+}
+
+.nhc-pedal-clutch.is-idle {
+  opacity: 0.26;
 }
 
 .nhc-pedal-track {
-  width: 6px;
+  width: 5px;
   height: 44px;
-  border-radius: 2px;
-  background: rgba(255, 255, 255, 0.09);
+  border-radius: 1px;
+  background: rgba(7, 9, 13, 0.65);
+  transform: skewX(-10deg) translateZ(0);
   overflow: hidden;
   contain: layout style paint;
 }
@@ -776,10 +1026,13 @@ onUnmounted(() => {
 .nhc-pedal-fill {
   width: 100%;
   height: 100%;
-  border-radius: 2px;
   transform-origin: bottom center;
   transform: scale3d(1, 0, 1);
   will-change: transform;
+}
+
+.nhc-fill-clt {
+  background: #38BDF8;
 }
 
 .nhc-fill-brk {
@@ -787,39 +1040,126 @@ onUnmounted(() => {
 }
 
 .nhc-fill-thr {
-  background: #22C55E;
+  background: #10B981;
 }
 
 .nhc-pedal-lbl {
   font-size: 8px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  color: #64748B;
+  font-weight: 800;
+  font-style: italic;
+  letter-spacing: 0.04em;
   line-height: 1;
+  color: #94A3B8;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.96);
 }
 
-/* Conditional Slim Turbo Strip (100% GPU-Composited scaleX) */
+.nhc-pedal-clutch:not(.is-idle) .nhc-pedal-lbl {
+  color: #7DD3FC;
+}
+
+.nhc-pedal-brake.is-active .nhc-pedal-lbl {
+  color: #FB7185;
+}
+
+.nhc-pedal-throttle.is-active .nhc-pedal-lbl {
+  color: #34D399;
+}
+
+/* Bottom Live Vehicle Telemetry Strip */
+.nhc-telem-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.10);
+  min-height: 15px;
+}
+
+.nhc-sig {
+  font-size: 10px;
+  line-height: 1;
+  color: rgba(255, 255, 255, 0.18);
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.92);
+  flex-shrink: 0;
+}
+
+.nhc-sig.is-on {
+  color: #F59E0B;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.96), 0 0 6px rgba(245, 158, 11, 0.55);
+}
+
+.nhc-ind-group {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+}
+
+.nhc-ind {
+  font-size: 8.5px;
+  font-weight: 800;
+  font-style: italic;
+  letter-spacing: 0.08em;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 2px;
+  color: #CBD5E1;
+  opacity: 0.18;
+  transform: skewX(-10deg) translateZ(0);
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.95);
+  white-space: nowrap;
+}
+
+.nhc-ind.ind-amber.is-on {
+  opacity: 1;
+  color: #F59E0B;
+  background: rgba(245, 158, 11, 0.16);
+}
+
+.nhc-ind.ind-crimson.is-on {
+  opacity: 1;
+  color: #E11D48;
+  background: rgba(225, 29, 72, 0.18);
+}
+
+.nhc-ind.ind-light.is-low {
+  opacity: 1;
+  color: #FFFFFF;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.nhc-ind.ind-light.is-high {
+  opacity: 1;
+  color: #38BDF8;
+  background: rgba(56, 189, 248, 0.18);
+}
+
+/* Conditional Slim Skewed Turbo Boost Strip (100% GPU-Composited scaleX) */
 .nhc-turbo-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding-top: 6px;
-  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  min-height: 13px;
 }
 
 .nhc-turbo-lbl {
-  font-size: 8.5px;
-  font-weight: 700;
+  font-size: 8px;
+  font-weight: 800;
+  font-style: italic;
   letter-spacing: 0.14em;
-  color: #64748B;
+  color: #94A3B8;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.95);
   flex-shrink: 0;
 }
 
 .nhc-turbo-track {
   flex: 1;
-  height: 3px;
-  border-radius: 2px;
-  background: rgba(255, 255, 255, 0.09);
+  height: 4px;
+  border-radius: 1px;
+  background: rgba(7, 9, 13, 0.65);
+  transform: skewX(-14deg) translateZ(0);
   overflow: hidden;
   contain: layout style paint;
 }
@@ -827,11 +1167,11 @@ onUnmounted(() => {
 .nhc-turbo-fill {
   width: 100%;
   height: 100%;
-  background: #E2E8F0;
+  background: #F8FAFC;
   transform-origin: left center;
   transform: scale3d(0, 1, 1);
   will-change: transform;
-  transition: background-color 0.12s ease;
+  transition: background-color 0.1s ease;
 }
 
 .nhc-turbo-fill.is-overboost {
@@ -839,18 +1179,28 @@ onUnmounted(() => {
 }
 
 .nhc-turbo-val {
-  font-size: 10px;
-  font-weight: 700;
-  font-family: Consolas, 'Courier New', monospace;
+  font-size: 10.5px;
+  font-weight: 800;
+  font-style: italic;
   font-variant-numeric: tabular-nums;
-  color: #CBD5E1;
-  min-width: 58px;
+  color: #F8FAFC;
+  min-width: 64px;
   text-align: right;
+  line-height: 1;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.92), 0 1px 2px rgba(0, 0, 0, 0.98);
+  white-space: nowrap;
+}
+
+.nhc-turbo-val.is-overboost {
+  color: #FB7185;
 }
 
 .nhc-turbo-val em {
-  font-style: normal;
+  font-style: italic;
   font-size: 8px;
-  color: #64748B;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #94A3B8;
+  margin-left: 1px;
 }
 </style>

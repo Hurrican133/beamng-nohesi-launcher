@@ -462,92 +462,100 @@ function M.ensureGraph()
         if type(link) == "table"
           and (tonumber(link.drivability) or 0.0) >= C.MIN_DRIVABILITY
           and link.oneWay == true
-          and link.inNode == n1
+          and link.inNode ~= nil
         then
-          local node2 = nodes[n2]
-          local p1 = link.inPos or node1.pos
-          local p2 = link.outPos or (node2 and node2.pos)
-          if p1 ~= nil and p2 ~= nil then
-            local x1, y1, z1 = tonumber(p1.x) or 0.0, tonumber(p1.y) or 0.0, tonumber(p1.z) or 0.0
-            local x2, y2, z2 = tonumber(p2.x) or 0.0, tonumber(p2.y) or 0.0, tonumber(p2.z) or 0.0
-            local dx, dy, dz = x2 - x1, y2 - y1, z2 - z1
-            local len2dSq = dx * dx + dy * dy
-            local len3dSq = len2dSq + dz * dz
+          -- BeamNG map.lua convertToSingleSided() stores each link only on outNode.links[inNode]
+          -- (so link.inNode == n2, link.outNode == n1). Resolve directed inId -> outId and dedupe.
+          local inId = link.inNode
+          local outId = link.outNode or ((inId == n1) and n2 or n1)
+          local existingRow = edgeByPair[inId]
+          if outId ~= nil and inId ~= outId and not (existingRow and existingRow[outId]) then
+            local inNodeObj = nodes[inId]
+            local outNodeObj = nodes[outId]
+            local p1 = link.inPos or (inNodeObj and inNodeObj.pos)
+            local p2 = link.outPos or (outNodeObj and outNodeObj.pos)
+            if p1 ~= nil and p2 ~= nil then
+              local x1, y1, z1 = tonumber(p1.x) or 0.0, tonumber(p1.y) or 0.0, tonumber(p1.z) or 0.0
+              local x2, y2, z2 = tonumber(p2.x) or 0.0, tonumber(p2.y) or 0.0, tonumber(p2.z) or 0.0
+              local dx, dy, dz = x2 - x1, y2 - y1, z2 - z1
+              local len2dSq = dx * dx + dy * dy
+              local len3dSq = len2dSq + dz * dz
 
-            if len2dSq > 0.01 and len3dSq > 0.04 then
-              local len2d = math.sqrt(len2dSq)
-              local len3d = math.sqrt(len3dSq)
-              local inv2d = 1.0 / len2d
-              local inv3d = 1.0 / len3d
-              local dir2dX = dx * inv2d
-              local dir2dY = dy * inv2d
+              if len2dSq > 0.01 and len3dSq > 0.04 then
+                local len2d = math.sqrt(len2dSq)
+                local len3d = math.sqrt(len3dSq)
+                local inv2d = 1.0 / len2d
+                local inv3d = 1.0 / len3d
+                local dir2dX = dx * inv2d
+                local dir2dY = dy * inv2d
 
-              local r1 = tonumber(link.inRadius) or tonumber(node1.radius) or 3.0
-              local r2 = tonumber(link.outRadius) or (node2 and tonumber(node2.radius)) or r1
-              if r1 < 1.25 then r1 = 1.25 end
-              if r2 < 1.25 then r2 = 1.25 end
-              local avgWidth = r1 + r2
+                local r1 = tonumber(link.inRadius) or (inNodeObj and tonumber(inNodeObj.radius)) or 3.0
+                local r2 = tonumber(link.outRadius) or (outNodeObj and tonumber(outNodeObj.radius)) or r1
+                if r1 < 1.25 then r1 = 1.25 end
+                if r2 < 1.25 then r2 = 1.25 end
+                local avgWidth = r1 + r2
 
-              edgeCount = edgeCount + 1
-              local edge = {
-                idx = edgeCount,
-                n1 = n1,
-                n2 = n2,
-                p1 = p1,
-                p2 = p2,
-                x1 = x1, y1 = y1, z1 = z1,
-                x2 = x2, y2 = y2, z2 = z2,
-                dx = dx, dy = dy, dz = dz,
-                minZ = (z1 < z2) and z1 or z2,
-                maxZ = (z1 > z2) and z1 or z2,
-                len = len3d,
-                len2d = len2d,
-                len2dSq = len2dSq,
-                dirX = dx * inv3d,
-                dirY = dy * inv3d,
-                dirZ = dz * inv3d,
-                dir2dX = dir2dX,
-                dir2dY = dir2dY,
-                rightX = dir2dY,   -- BeamNG horizontal forward x (0, 0, 1)
-                rightY = -dir2dX,
-                r1 = r1,
-                r2 = r2,
-                width = avgWidth,
-                lanes = computeLaneCount(avgWidth),
-              }
-              edges[edgeCount] = edge
+                edgeCount = edgeCount + 1
+                local edge = {
+                  idx = edgeCount,
+                  n1 = inId,
+                  n2 = outId,
+                  p1 = p1,
+                  p2 = p2,
+                  x1 = x1, y1 = y1, z1 = z1,
+                  x2 = x2, y2 = y2, z2 = z2,
+                  dx = dx, dy = dy, dz = dz,
+                  minZ = (z1 < z2) and z1 or z2,
+                  maxZ = (z1 > z2) and z1 or z2,
+                  len = len3d,
+                  len2d = len2d,
+                  len2dSq = len2dSq,
+                  dirX = dx * inv3d,
+                  dirY = dy * inv3d,
+                  dirZ = dz * inv3d,
+                  dir2dX = dir2dX,
+                  dir2dY = dir2dY,
+                  rightX = dir2dY,   -- BeamNG horizontal forward x (0, 0, 1)
+                  rightY = -dir2dX,
+                  r1 = r1,
+                  r2 = r2,
+                  width = avgWidth,
+                  lanes = computeLaneCount(avgWidth),
+                }
+                edges[edgeCount] = edge
 
-              local outs = outEdges[n1]
-              if not outs then
-                outs = {}
-                outEdges[n1] = outs
-              end
-              outs[#outs + 1] = edgeCount
+                local outs = outEdges[inId]
+                if not outs then
+                  outs = {}
+                  outEdges[inId] = outs
+                end
+                outs[#outs + 1] = edgeCount
 
-              local row = edgeByPair[n1]
-              if not row then
-                row = {}
-                edgeByPair[n1] = row
-              end
-              row[n2] = edgeCount
+                local row = edgeByPair[inId]
+                if not row then
+                  row = {}
+                  edgeByPair[inId] = row
+                end
+                row[outId] = edgeCount
 
-              local minGx = math.floor(((x1 < x2) and x1 or x2) / cellSize)
-              local maxGx = math.floor(((x1 > x2) and x1 or x2) / cellSize)
-              local minGy = math.floor(((y1 < y2) and y1 or y2) / cellSize)
-              local maxGy = math.floor(((y1 > y2) and y1 or y2) / cellSize)
+                local minGx = math.floor(((x1 < x2) and x1 or x2) / cellSize)
+                local maxGx = math.floor(((x1 > x2) and x1 or x2) / cellSize)
+                local minGy = math.floor(((y1 < y2) and y1 or y2) / cellSize)
+                local maxGy = math.floor(((y1 > y2) and y1 or y2) / cellSize)
 
-              if (maxGx - minGx) > C.GRID_MAX_SPAN then maxGx = minGx + C.GRID_MAX_SPAN end
-              if (maxGy - minGy) > C.GRID_MAX_SPAN then maxGy = minGy + C.GRID_MAX_SPAN end
+                if (maxGx - minGx) > C.GRID_MAX_SPAN then maxGx = minGx + C.GRID_MAX_SPAN end
+                if (maxGy - minGy) > C.GRID_MAX_SPAN then maxGy = minGy + C.GRID_MAX_SPAN end
 
-              for gx = minGx, maxGx do
-                for gy = minGy, maxGy do
-                  local key = gridCellKey(gx, gy)
-                  local bucket = grid[key]
-                  if not bucket then
-                    bucket = {}
-                    grid[key] = bucket
+                for gx = minGx, maxGx do
+                  for gy = minGy, maxGy do
+                    local key = gridCellKey(gx, gy)
+                    local bucket = grid[key]
+                    if not bucket then
+                      bucket = {}
+                      grid[key] = bucket
+                    end
+                    bucket[#bucket + 1] = edgeCount
                   end
-                  bucket[#bucket + 1] = edgeCount
                 end
               end
             end

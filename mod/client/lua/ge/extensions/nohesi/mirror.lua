@@ -1,4 +1,4 @@
--- NoHesi v4.3.0 - Real 3D GPU Virtual Rearview Mirror (BeamNG.drive v0.41 Client GE Lua)
+-- NoHesi v4.5.0 - Real 3D GPU Virtual Rearview Mirror (BeamNG.drive v0.41 Client GE Lua)
 -- Renders a backward-facing RenderView with synced main-view exposure
 -- directly into a frameless, non-interactive ImGui overlay with horizontal mirror flip.
 
@@ -424,12 +424,12 @@ local function drawMirrorOverlay()
     end
   end
 
-  -- Cap dispH <= 92px and keep posY = vpY + 8 so posY + winH <= vpY + 104 (<= 106),
-  -- cleanly above NoHesiHUD (top: 112px) on 1080p, 1440p, and 4K.
+  -- Cap dispH <= 90px and keep posY = vpY + 8 with pad = 3 so posY + winH <= vpY + 104,
+  -- cleanly above NoHesiHUD (top: 108px) on 1080p, 1440p, and 4K.
   local scale = clamp(vpH / 1080.0, 0.75, 1.0)
-  local dispH = math.min(92, math.floor(92 * scale + 0.5))
-  local dispW = math.floor(dispH * (360.0 / 92.0) + 0.5)
-  local pad = 2
+  local dispH = math.min(90, math.floor(90 * scale + 0.5))
+  local dispW = math.floor(dispH * 4.35 + 0.5)
+  local pad = 3
   local winW = dispW + pad * 2
   local winH = dispH + pad * 2
 
@@ -441,7 +441,7 @@ local function drawMirrorOverlay()
     posX = vpX + vpW - winW - math.floor(20 * scale + 0.5)
     posY = vpY + 8
   else
-    -- top_center: positioned cleanly above NoHesiHUD (top: 112px)
+    -- top_center: positioned cleanly above NoHesiHUD (top: 108px)
     posX = vpX + math.floor((vpW - winW) * 0.5 + 0.5)
     posY = vpY + 8
   end
@@ -466,10 +466,10 @@ local function drawMirrorOverlay()
 
   im.PushStyleVar2(im.StyleVar_WindowPadding, im.ImVec2(pad, pad))
   im.PushStyleVar1(im.StyleVar_WindowBorderSize, 1.0)
-  im.PushStyleVar1(im.StyleVar_WindowRounding, 6.0)
-  -- Crisp 1px dark carbon automotive frame (#090B0E housing + #2A313D border)
-  im.PushStyleColor2(im.Col_WindowBg, im.ImVec4(9 / 255, 11 / 255, 14 / 255, 0.96))
-  im.PushStyleColor2(im.Col_Border, im.ImVec4(42 / 255, 49 / 255, 61 / 255, 0.95))
+  im.PushStyleVar1(im.StyleVar_WindowRounding, 10.0)
+  -- Matte deep-carbon automotive housing (#06080B) with ultra-subtle dark gunmetal rim
+  im.PushStyleColor2(im.Col_WindowBg, im.ImVec4(6 / 255, 8 / 255, 11 / 255, 0.96))
+  im.PushStyleColor2(im.Col_Border, im.ImVec4(255 / 255, 255 / 255, 255 / 255, 0.12))
 
   local okBegin, opened = pcall(im.Begin, "##NoHesiRearMirror", nil, flags)
   if okBegin then
@@ -598,7 +598,7 @@ end
 function M.onExtensionLoaded()
   loadSettings()
   logInfo(string.format(
-    "NoHesi v4.3.0 rearview mirror loaded (enabled=%s, quality=%s, fov=%d, position=%s).",
+    "NoHesi v4.5.0 rearview mirror loaded (enabled=%s, quality=%s, fov=%d, position=%s).",
     tostring(cfg.enabled),
     tostring(cfg.quality),
     cfg.fov,
@@ -608,7 +608,7 @@ end
 
 function M.onExtensionUnloaded()
   destroyRenderView()
-  logInfo("NoHesi v4.3.0 rearview mirror unloaded.")
+  logInfo("NoHesi v4.5.0 rearview mirror unloaded.")
 end
 
 return M
