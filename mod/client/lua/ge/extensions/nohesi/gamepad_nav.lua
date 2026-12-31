@@ -497,8 +497,12 @@ function M.onExtensionLoaded()
   S.loaded = true
   S.deviceCache = {}
   clearAllInputState()
+  local inMission = (type(getMissionFilename) == "function") and (tostring(getMissionFilename() or "") ~= "")
+  if not inMission then
+    S.isOpen = true
+  end
   setRawInputForwarding(true)
-  logInfo("NoHesi OS v5.3.0 gamepad/wheel navigation backend loaded (DualSense + Logitech G29).")
+  logInfo("NoHesi OS v5.6.0 gamepad/wheel navigation backend loaded (DualSense + Logitech G29, isOpen=" .. tostring(S.isOpen) .. ").")
 end
 
 function M.onExtensionUnloaded()

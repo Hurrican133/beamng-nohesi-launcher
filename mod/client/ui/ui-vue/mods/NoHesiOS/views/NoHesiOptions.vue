@@ -5,7 +5,7 @@
       <div class="nho-bg-scrim" />
     </div>
 
-    <div class="nho-shell" role="dialog" aria-label="Opções NoHesi OS" @click.stop="resMenuOpen = false">
+    <div ref="shellRef" class="nho-shell" role="dialog" aria-label="Opções NoHesi OS" @click.stop="resMenuOpen = false">
       <!-- Header -->
       <header class="nho-header">
         <div class="nho-header-left">
@@ -16,6 +16,10 @@
           </div>
 
           <span class="nho-sep" aria-hidden="true" />
+
+          <span v-if="inputMode !== 'keyboard'" class="nho-gp-bumper" aria-hidden="true">
+            {{ inputMode === "g29" ? "L1/Patilha" : "L1" }}
+          </span>
 
           <nav class="nho-tabs" aria-label="Categorias de Opções">
             <button
@@ -29,11 +33,15 @@
               {{ tab.label }}
             </button>
           </nav>
+
+          <span v-if="inputMode !== 'keyboard'" class="nho-gp-bumper" aria-hidden="true">
+            {{ inputMode === "g29" ? "R1/Patilha" : "R1" }}
+          </span>
         </div>
 
         <button type="button" class="nho-close-btn" @click="goBack">
           <span>Voltar</span>
-          <kbd>ESC</kbd>
+          <kbd>{{ inputMode === "keyboard" ? "ESC" : "○" }}</kbd>
         </button>
       </header>
 
@@ -1424,6 +1432,8 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref } from "vue"
 import { nohesiMain, nohesiOs, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
+import { inputMode, useGamepadNav } from "../shared/useGamepadNav.js"
+import { playUiTab } from "../shared/uiSfx.js"
 import ControlsPanel from "../components/ControlsPanel.vue"
 
 const BG_MAIN_URL = "/ui/ui-vue/mods/NoHesiOS/assets/bg-main.jpg"
@@ -1665,7 +1675,31 @@ function normalizeSearchText(str) {
     .trim()
 }
 
+const shellRef = ref(null)
+const isOptionsOpen = ref(true)
 const activeTab = ref("display")
+
+function stepOptionsTab(delta) {
+  const idx = TABS.findIndex(t => t.id === activeTab.value)
+  const baseIdx = idx >= 0 ? idx : 0
+  const nextIdx = (baseIdx + delta + TABS.length) % TABS.length
+  selectTab(TABS[nextIdx].id)
+  playUiTab()
+}
+
+useGamepadNav({
+  rootRef: shellRef,
+  activeTabRef: activeTab,
+  isOpenRef: isOptionsOpen,
+  onTabStep: stepOptionsTab,
+  onBack: () => {
+    if (resMenuOpen.value) {
+      resMenuOpen.value = false
+      return
+    }
+    goBack()
+  },
+})
 const loading = ref(true)
 const inMission = ref(false)
 const resMenuOpen = ref(false)
@@ -3359,5 +3393,27 @@ onUnmounted(() => {
 
 .nho-foot-btn.is-strong:hover {
   background: #e2e8f0;
+}
+
+.nho-gp-bumper {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.08);
+  color: #e2e8f0;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nho-shell :deep(.nh-gp-focus) {
+  outline: 2px solid #e11d48;
+  outline-offset: 2px;
+  border-color: rgba(255, 255, 255, 0.72) !important;
 }
 </style>

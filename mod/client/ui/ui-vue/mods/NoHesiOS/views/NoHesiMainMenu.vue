@@ -121,6 +121,7 @@
 
           <div v-if="inputMode !== 'keyboard'" class="nh-gp-prompt-bar" aria-label="Atalhos de comando ou volante">
             <span class="nh-gp-chip"><kbd>D-Pad</kbd> Navegar</span>
+            <span class="nh-gp-chip"><kbd>{{ inputMode === "g29" ? "L1/R1 · Patilhas" : "L1/R1" }}</kbd> Online · Solo</span>
             <span class="nh-gp-chip"><kbd>✕</kbd> Selecionar</span>
             <span class="nh-gp-chip"><kbd>○</kbd> Voltar</span>
           </div>
@@ -574,6 +575,9 @@ let userSwitchedSection = false
 useGamepadNav({
   rootRef,
   isOpenRef: isMainMenuOpen,
+  onTabStep: () => {
+    setSection(activeSection.value === "online" ? "solo" : "online")
+  },
   onBack: () => {
     if (spawnMenuOpen.value) {
       spawnMenuOpen.value = false
