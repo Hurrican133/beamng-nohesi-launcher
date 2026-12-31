@@ -1,0 +1,1604 @@
+<template>
+  <section class="nh-panel nh-world-panel">
+    <div class="nh-world-grid">
+      <!-- LEFT COLUMN: TRÁFEGO & IA -->
+      <div class="nh-col">
+        <div class="nh-card">
+          <div class="nh-card-head">
+            <div>
+              <span class="nh-kicker">TRÁFEGO DA AUTOESTRADA</span>
+              <h3>Presets &amp; Fluxo</h3>
+            </div>
+            <span class="nh-status-pill nh-num" :class="{ 'is-live': nohesi.trafficActive }">
+              <span class="nh-dot" :class="{ 'is-live': nohesi.trafficActive }" aria-hidden="true" />
+              <span>{{ nohesi.trafficActive ? `${nohesi.trafficCount} ativos` : "Inativo" }}</span>
+            </span>
+          </div>
+
+          <div class="nh-preset-grid">
+            <button
+              v-for="preset in TRAFFIC_PRESETS"
+              :key="preset.id"
+              type="button"
+              class="nh-preset-btn"
+              :class="{ 'is-active': nohesi.presetId === preset.id }"
+              @click="applyPreset(preset)"
+            >
+              <div class="nh-preset-top">
+                <strong>{{ preset.title }}</strong>
+                <span v-if="nohesi.presetId === preset.id" class="nh-tag-active">ATIVO</span>
+                <span v-else class="nh-tag-muted">{{ preset.tag }}</span>
+              </div>
+              <span class="nh-preset-meta nh-num">{{ preset.cars }} carros · {{ preset.speed }} km/h</span>
+            </button>
+          </div>
+
+          <!-- Unified Compact Controls: Carros + Velocidade -->
+          <div class="nh-stepper-pair">
+            <div class="nh-mini-box">
+              <span class="nh-label">CARROS</span>
+              <div class="nh-stepper">
+                <button type="button" class="nh-step" @click="adjustTrafficCount(-2)">−2</button>
+                <button type="button" class="nh-step" @click="adjustTrafficCount(-1)">−1</button>
+                <strong class="nh-step-val nh-num">{{ nohesi.configuredTrafficCount }}</strong>
+                <button type="button" class="nh-step" @click="adjustTrafficCount(1)">+1</button>
+                <button type="button" class="nh-step" @click="adjustTrafficCount(2)">+2</button>
+              </div>
+            </div>
+
+            <div class="nh-mini-box">
+              <span class="nh-label">VELOCIDADE</span>
+              <div class="nh-stepper">
+                <button type="button" class="nh-step" @click="adjustTrafficSpeed(-20)">−20</button>
+                <button type="button" class="nh-step" @click="adjustTrafficSpeed(-10)">−10</button>
+                <strong class="nh-step-val nh-num">{{ nohesi.trafficSpeedKmh }}</strong>
+                <button type="button" class="nh-step" @click="adjustTrafficSpeed(10)">+10</button>
+                <button type="button" class="nh-step" @click="adjustTrafficSpeed(20)">+20</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Local PC Traffic Cap (moved here from Sistema so traffic isn't split) -->
+          <div class="nh-cap-line">
+            <span class="nh-label">
+              LIMITE PC
+              <template v-if="nohesi.perf.localMaxTraffic === 0 && nohesi.perf.effectiveTrafficCap > 0">
+                <em class="nh-hint nh-num">(Auto → {{ nohesi.perf.effectiveTrafficCap }})</em>
+              </template>
+            </span>
+            <div class="nh-seg4">
+              <button
+                v-for="cap in TRAFFIC_CAPS"
+                :key="cap.val"
+                type="button"
+                class="nh-seg-btn nh-num"
+                :class="{ 'is-active': nohesi.perf.localMaxTraffic === cap.val }"
+                @click="setLocalTrafficCap(cap.val, cap.label)"
+              >
+                {{ cap.label }}
+              </button>
+            </div>
+          </div>
+
+          <!-- Primary Traffic Actions -->
+          <div class="nh-btn-row">
+            <button type="button" class="nh-btn-primary" @click="spawnTraffic">Gerar Tráfego</button>
+            <button type="button" class="nh-btn-danger" @click="clearTraffic">Limpar</button>
+            <button type="button" class="nh-btn-ghost" @click="resetRun">Reiniciar Run</button>
+          </div>
+        </div>
+
+        <!-- Collapsible Advanced: Regras & Comportamento da IA -->
+        <div class="nh-adv-card">
+          <button
+            type="button"
+            class="nh-adv-head"
+            :aria-expanded="advAiOpen"
+            @click="advAiOpen = !advAiOpen"
+          >
+            <div class="nh-adv-copy">
+              <strong>Regras da IA</strong>
+              <span>{{ currentAiStyleLabel }} · Frota {{ nohesi.modernTrafficFleet ? "Moderna" : "Mista" }} · Piscas {{ nohesi.trafficSignalsAndLights ? "ON" : "OFF" }}</span>
+            </div>
+            <span class="nh-adv-pill">
+              {{ advAiOpen ? "Ocultar" : "Avançado" }}
+              <span class="nh-chev" :class="{ 'is-open': advAiOpen }" aria-hidden="true">▾</span>
+            </span>
+          </button>
+
+          <Transition name="nh-adv-reveal">
+            <div v-if="advAiOpen" class="nh-adv-body">
+              <div class="nh-seg3">
+                <button
+                  v-for="style in TRAFFIC_AI_STYLES"
+                  :key="style.id"
+                  type="button"
+                  class="nh-seg-btn"
+                  :class="{ 'is-active': nohesi.trafficAiStyle === style.id }"
+                  @click="setTrafficAiStyle(style)"
+                >
+                  {{ style.label }}
+                </button>
+              </div>
+
+              <div class="nh-toggle-list">
+                <button
+                  type="button"
+                  role="switch"
+                  :aria-checked="nohesi.modernTrafficFleet"
+                  :disabled="updatingFleet"
+                  class="nh-toggle-row"
+                  :class="{ 'is-on': nohesi.modernTrafficFleet }"
+                  @click="toggleModernTrafficFleet"
+                >
+                  <span>Frota Moderna (sem clássicos dos anos 60)</span>
+                  <span class="nh-sw" :class="{ 'is-on': nohesi.modernTrafficFleet }"><span class="nh-sw-thumb" /></span>
+                </button>
+
+                <button
+                  type="button"
+                  role="switch"
+                  :aria-checked="nohesi.trafficSignalsAndLights"
+                  class="nh-toggle-row"
+                  :class="{ 'is-on': nohesi.trafficSignalsAndLights }"
+                  @click="toggleTrafficSignalsAndLights"
+                >
+                  <span>Piscas, 4 Piscas &amp; Faróis Automáticos</span>
+                  <span class="nh-sw" :class="{ 'is-on': nohesi.trafficSignalsAndLights }"><span class="nh-sw-thumb" /></span>
+                </button>
+
+                <button
+                  type="button"
+                  role="switch"
+                  :aria-checked="nohesi.trafficPoliceEnabled"
+                  :disabled="updatingPolice"
+                  class="nh-toggle-row"
+                  :class="{ 'is-on': nohesi.trafficPoliceEnabled }"
+                  @click="toggleTrafficPolice"
+                >
+                  <span>Polícia IA (patrulhas &amp; perseguições)</span>
+                  <span class="nh-sw is-crimson" :class="{ 'is-on': nohesi.trafficPoliceEnabled }"><span class="nh-sw-thumb" /></span>
+                </button>
+              </div>
+            </div>
+          </Transition>
+        </div>
+      </div>
+
+      <!-- RIGHT COLUMN: AMBIENTE & SPAWNS -->
+      <div class="nh-col">
+        <!-- Compact Ambiente & Hora Card -->
+        <div class="nh-card">
+          <div class="nh-card-head">
+            <div>
+              <span class="nh-kicker">ATMOSFERA &amp; RELÓGIO</span>
+              <h3>Ambiente &amp; Hora</h3>
+            </div>
+            <div class="nh-env-head-right">
+              <strong class="nh-clock nh-num">{{ formattedClock }}</strong>
+              <button
+                type="button"
+                role="switch"
+                :aria-checked="localPlay"
+                class="nh-mini-toggle"
+                :class="{ 'is-on': localPlay }"
+                title="Ativar ou pausar passagem dinâmica do tempo"
+                @click="toggleTimePlay"
+              >
+                <span class="nh-dot" :class="{ 'is-live': localPlay }" aria-hidden="true" />
+                <span>{{ localPlay ? "Dinâmico" : "Fixo" }}</span>
+              </button>
+              <button
+                v-if="props.isMultiplayer"
+                type="button"
+                role="switch"
+                :aria-checked="syncWithRoom"
+                class="nh-mini-toggle"
+                :class="{ 'is-on': syncWithRoom }"
+                title="Sincronizar clima e hora para toda a sala (Host/Admin)"
+                @click="toggleRoomSync"
+              >
+                <span>Sala {{ syncWithRoom ? "ON" : "OFF" }}</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="nh-env-pills">
+            <button
+              v-for="preset in ENV_PRESETS"
+              :key="preset.id"
+              type="button"
+              class="nh-env-pill"
+              :class="['env-' + preset.id, { 'is-active': activeEnvPreset === preset.id }]"
+              @click="applyEnvPreset(preset)"
+            >
+              <span class="nh-env-bar" aria-hidden="true" />
+              <strong>{{ preset.title }}</strong>
+              <span class="nh-num">{{ preset.clock }}</span>
+            </button>
+          </div>
+
+          <input
+            v-model.number="localHour24"
+            type="range"
+            class="nh-slider"
+            min="0"
+            max="23.95"
+            step="0.05"
+            aria-label="Hora do dia"
+            @input="onTimeSliderInput"
+            @change="onTimeSliderCommit"
+          />
+        </div>
+
+        <!-- Spawns & Teleporte Card -->
+        <div class="nh-card nh-spawns-card">
+          <div class="nh-card-head">
+            <div>
+              <span class="nh-kicker">TELEPORTE RÁPIDO</span>
+              <h3>Spawns &amp; Pontos de Encontro</h3>
+            </div>
+            <span class="nh-count-pill nh-num">{{ displaySpawnZones.length }} locais</span>
+          </div>
+
+          <!-- Multiplayer Friends Direct Teleport -->
+          <div v-if="nohesi.isMultiplayer && otherPlayers.length > 0" class="nh-friends-strip">
+            <div v-for="player in otherPlayers" :key="`${player.vehId || player.name}`" class="nh-friend-item">
+              <div class="nh-friend-info">
+                <span class="nh-dot is-live" aria-hidden="true" />
+                <strong>{{ player.name || "Piloto" }}</strong>
+                <span class="nh-num">{{ Math.floor(Number(player.speedKmh) || 0) }} km/h</span>
+              </div>
+              <button
+                type="button"
+                class="nh-tp-btn is-emerald"
+                :disabled="teleportingFriendId === player.vehId"
+                @click="teleportToFriend(player)"
+              >
+                {{ teleportingFriendId === player.vehId ? "..." : "Ir para Amigo" }}
+              </button>
+            </div>
+          </div>
+
+          <div class="nh-save-row">
+            <input
+              v-model.trim="newSpawnName"
+              type="text"
+              maxlength="32"
+              placeholder="Guardar posição atual (ex: Reta Principal)..."
+              autocomplete="off"
+              spellcheck="false"
+              @focus="setCEFTyping(true)"
+              @blur="setCEFTyping(false)"
+              @keydown.enter="saveCurrentSpawn"
+            />
+            <button type="button" class="nh-btn-primary nh-save-btn" @click="saveCurrentSpawn">
+              Guardar
+            </button>
+          </div>
+
+          <div class="nh-spawn-list">
+            <div
+              v-for="zone in displaySpawnZones"
+              :key="zone.id"
+              class="nh-spawn-row"
+              :class="{ 'is-active': nohesi.activeSpawnZoneId === zone.id }"
+            >
+              <div class="nh-spawn-copy">
+                <strong>{{ zone.name }}</strong>
+                <span>{{ nohesi.activeSpawnZoneId === zone.id ? "Zona ativa" : (zone.custom ? "Guardado por ti" : "Ponto de encontro") }}</span>
+              </div>
+              <button
+                type="button"
+                class="nh-tp-btn"
+                @click="teleportToSpawn(zone.id, zone.name)"
+              >
+                Teleportar
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Collapsible Advanced: Barreiras Loop Infinito C1 -->
+        <div v-if="barriers.isC1" class="nh-adv-card">
+          <button
+            type="button"
+            class="nh-adv-head"
+            :aria-expanded="advBarriersOpen"
+            @click="advBarriersOpen = !advBarriersOpen"
+          >
+            <div class="nh-adv-copy">
+              <strong>Barreiras Loop C1</strong>
+              <span>{{ barriers.loopEnabled ? `Ativo · ${barriers.officialCount || 3} saídas bloqueadas` : "Desativado" }}</span>
+            </div>
+            <span class="nh-adv-pill">
+              {{ advBarriersOpen ? "Ocultar" : "Avançado" }}
+              <span class="nh-chev" :class="{ 'is-open': advBarriersOpen }" aria-hidden="true">▾</span>
+            </span>
+          </button>
+
+          <Transition name="nh-adv-reveal">
+            <div v-if="advBarriersOpen" class="nh-adv-body">
+              <button
+                type="button"
+                role="switch"
+                :aria-checked="barriers.loopEnabled"
+                :disabled="barrierBusy"
+                class="nh-toggle-row"
+                :class="{ 'is-on': barriers.loopEnabled }"
+                @click="toggleLoopBarriers"
+              >
+                <span>Loop Infinito C1 + Tatsumi</span>
+                <span class="nh-sw" :class="{ 'is-on': barriers.loopEnabled }"><span class="nh-sw-thumb" /></span>
+              </button>
+
+              <div class="nh-btn-row">
+                <button type="button" class="nh-btn-primary" :disabled="barrierBusy" @click="placeBarrierAtPlayer">
+                  Bloquear Rampa Aqui
+                </button>
+                <button
+                  v-if="barriers.customCount > 0"
+                  type="button"
+                  class="nh-btn-ghost"
+                  :disabled="barrierBusy"
+                  @click="undoLastCustomBarrier"
+                >
+                  Desfazer ({{ barriers.customCount }})
+                </button>
+                <button
+                  v-if="barriers.customCount > 0"
+                  type="button"
+                  class="nh-btn-danger"
+                  :disabled="barrierBusy"
+                  @click="clearAllCustomBarriers"
+                >
+                  Limpar Extras
+                </button>
+              </div>
+            </div>
+          </Transition>
+        </div>
+      </div>
+    </div>
+  </section>
+</template>
+
+<script setup>
+import { computed, onMounted, onUnmounted, ref, watch } from "vue"
+import { useBridge } from "@/bridge"
+import { nohesiBarriers, nohesiMain, nohesiOs, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
+
+const props = defineProps({
+  nohesi: { type: Object, required: true },
+  env: { type: Object, required: true },
+  isMultiplayer: { type: Boolean, default: false },
+})
+
+const emit = defineEmits(["toast", "patch-nohesi", "lock-field", "update-env", "close"])
+
+const bridge = useBridge()
+const events = bridge?.events
+
+const TRAFFIC_PRESETS = [
+  { id: "chill_cruise", title: "Chill Cruise", tag: "FLUIDO", cars: 8, speed: 90, aiStyle: "realistic" },
+  { id: "nohesi_classic", title: "NoHesi Classic", tag: "CLÁSSICO", cars: 12, speed: 110, aiStyle: "highway_flow" },
+  { id: "insane_traffic", title: "Insane Traffic", tag: "DENSO", cars: 18, speed: 135, aiStyle: "highway_flow" },
+  { id: "wrong_way_chaos", title: "Wrong-Way Chaos", tag: "EXTREMO", cars: 20, speed: 150, aiStyle: "aggressive" },
+]
+
+const TRAFFIC_CAPS = [
+  { val: 0, label: "Auto" },
+  { val: 6, label: "6" },
+  { val: 8, label: "8" },
+  { val: 12, label: "12" },
+]
+
+const TRAFFIC_AI_STYLES = [
+  { id: "realistic", label: "Realista" },
+  { id: "highway_flow", label: "Fluido C1" },
+  { id: "aggressive", label: "Agressivo" },
+]
+
+const ENV_PRESETS = [
+  { id: "midnight", title: "Meia-Noite", clock: "00:00", hour: 0.0 },
+  { id: "sunset", title: "Pôr do Sol", clock: "18:00", hour: 18.0 },
+  { id: "day", title: "Dia Claro", clock: "12:00", hour: 12.0 },
+  { id: "rain", title: "Chuva", clock: "23:30", hour: 23.5 },
+]
+
+const advAiOpen = ref(false)
+const advBarriersOpen = ref(false)
+
+// Traffic refs
+const updatingAiStyle = ref(false)
+const updatingFleet = ref(false)
+const updatingSignals = ref(false)
+const updatingPolice = ref(false)
+
+// Environment refs
+const localHour24 = ref(Number(props.env?.hour24) || 0)
+const localPlay = ref(!!props.env?.play)
+const activeEnvPreset = ref("")
+const syncWithRoom = ref(!!props.isMultiplayer)
+const userToggledSync = ref(false)
+let timeSliderTimer = null
+
+// Spawns & Barriers refs
+const newSpawnName = ref("")
+const teleportingFriendId = ref(null)
+const barrierBusy = ref(false)
+const barriers = ref({ isC1: false, loopEnabled: false, officialCount: 0, customCount: 0 })
+
+watch(
+  () => props.env,
+  next => {
+    if (!next) return
+    if (Number.isFinite(Number(next.hour24))) localHour24.value = Number(next.hour24)
+    localPlay.value = !!next.play
+  },
+  { deep: true },
+)
+
+watch(
+  () => props.isMultiplayer,
+  isMp => {
+    if (!isMp) {
+      syncWithRoom.value = false
+      userToggledSync.value = false
+    } else if (!userToggledSync.value) {
+      syncWithRoom.value = true
+    }
+  },
+)
+
+const currentAiStyleLabel = computed(() => {
+  const found = TRAFFIC_AI_STYLES.find(s => s.id === props.nohesi.trafficAiStyle)
+  return found ? found.label : "Fluido C1"
+})
+
+const effectiveRoomSync = computed(() => !!props.isMultiplayer && syncWithRoom.value)
+
+const formattedClock = computed(() => {
+  const raw = Number(localHour24.value) || 0
+  const wrapped = ((raw % 24) + 24) % 24
+  const hh = Math.floor(wrapped)
+  const mm = Math.floor((wrapped - hh) * 60)
+  return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`
+})
+
+const otherPlayers = computed(() => {
+  const list = toLuaArray(props.nohesi?.onlinePlayers)
+  return list.filter(p => p && !p.isLocal)
+})
+
+const displaySpawnZones = computed(() => {
+  const list = toLuaArray(props.nohesi?.spawnZones)
+  if (list.length > 0) return list
+  return [{ id: "default", name: "Spawn Padrão", custom: false }]
+})
+
+// ==================== Traffic Handlers ====================
+async function applyPreset(preset) {
+  const prevPresetId = props.nohesi.presetId
+  const prevAiStyle = props.nohesi.trafficAiStyle
+  const patch = { presetId: preset.id }
+  if (preset.aiStyle) patch.trafficAiStyle = preset.aiStyle
+  emit("patch-nohesi", patch)
+  try {
+    const res = await nohesiMain.applyPreset(preset.id)
+    if (res === false || res?.ok === false) {
+      emit("patch-nohesi", { presetId: prevPresetId, trafficAiStyle: prevAiStyle })
+      emit("toast", { text: "Não foi possível aplicar o preset.", kind: "error" })
+      return
+    }
+    emit("toast", { text: `Preset: ${preset.title}`, kind: "success" })
+  } catch (err) {
+    emit("patch-nohesi", { presetId: prevPresetId, trafficAiStyle: prevAiStyle })
+    emit("toast", { text: "Não foi possível aplicar o preset.", kind: "error" })
+  }
+}
+
+async function adjustTrafficCount(delta) {
+  try {
+    await nohesiMain.adjustTrafficCount(delta)
+  } catch (err) {
+    emit("toast", { text: "Não foi possível ajustar o número de carros.", kind: "error" })
+  }
+}
+
+async function adjustTrafficSpeed(delta) {
+  try {
+    await nohesiMain.adjustTrafficSpeed(delta)
+  } catch (err) {
+    emit("toast", { text: "Não foi possível ajustar a velocidade.", kind: "error" })
+  }
+}
+
+async function setLocalTrafficCap(val, label) {
+  const prev = props.nohesi.perf.localMaxTraffic
+  emit("patch-nohesi", { perf: { localMaxTraffic: val } })
+  try {
+    const res = await nohesiMain.setLocalTrafficCap(val)
+    if (res === false || res?.ok === false) {
+      emit("patch-nohesi", { perf: { localMaxTraffic: prev } })
+      emit("toast", { text: "Não foi possível definir o limite de tráfego.", kind: "error" })
+      return
+    }
+    emit("toast", { text: `Limite local de tráfego: ${label}`, kind: "info" })
+  } catch (err) {
+    emit("patch-nohesi", { perf: { localMaxTraffic: prev } })
+    emit("toast", { text: "Não foi possível definir o limite de tráfego.", kind: "error" })
+  }
+}
+
+async function spawnTraffic() {
+  try {
+    await nohesiMain.spawnTraffic()
+    emit("toast", { text: "A gerar tráfego na autoestrada...", kind: "info" })
+  } catch (err) {
+    emit("toast", { text: "Não foi possível gerar tráfego.", kind: "error" })
+  }
+}
+
+async function clearTraffic() {
+  try {
+    await nohesiMain.clearTraffic()
+    emit("toast", { text: "Tráfego limpo.", kind: "info" })
+  } catch (err) {
+    emit("toast", { text: "Não foi possível limpar o tráfego.", kind: "error" })
+  }
+}
+
+async function resetRun() {
+  try {
+    await nohesiMain.resetRun()
+    emit("toast", { text: "Run reiniciada.", kind: "info" })
+  } catch (err) {
+    emit("toast", { text: "Não foi possível reiniciar a run.", kind: "error" })
+  }
+}
+
+async function setTrafficAiStyle(style) {
+  if (updatingAiStyle.value) return
+  const prev = props.nohesi.trafficAiStyle
+  updatingAiStyle.value = true
+  emit("lock-field", { field: "trafficAiStyle", locked: true })
+  emit("patch-nohesi", { trafficAiStyle: style.id })
+  try {
+    const res = await nohesiMain.setTrafficAiStyle(style.id)
+    if (res === false || res?.ok === false) {
+      emit("patch-nohesi", { trafficAiStyle: prev })
+      emit("toast", { text: "Não foi possível alterar o perfil da IA.", kind: "error" })
+      return
+    }
+    emit("toast", { text: `Perfil IA: ${style.label}`, kind: "success" })
+  } catch (err) {
+    emit("patch-nohesi", { trafficAiStyle: prev })
+    emit("toast", { text: "Não foi possível alterar o perfil da IA.", kind: "error" })
+  } finally {
+    updatingAiStyle.value = false
+    emit("lock-field", { field: "trafficAiStyle", locked: false })
+  }
+}
+
+async function toggleModernTrafficFleet() {
+  if (updatingFleet.value) return
+  const prev = props.nohesi.modernTrafficFleet
+  const next = !prev
+  updatingFleet.value = true
+  emit("lock-field", { field: "modernTrafficFleet", locked: true })
+  emit("patch-nohesi", { modernTrafficFleet: next })
+  try {
+    const res = await nohesiMain.setModernTrafficFleet(next)
+    if (res === false || res?.ok === false) {
+      emit("patch-nohesi", { modernTrafficFleet: prev })
+      emit("toast", { text: "Não foi possível alterar a frota.", kind: "error" })
+      return
+    }
+    emit("toast", { text: next ? "Frota moderna ativada." : "Frota mista ativada.", kind: "info" })
+  } catch (err) {
+    emit("patch-nohesi", { modernTrafficFleet: prev })
+    emit("toast", { text: "Não foi possível alterar a frota.", kind: "error" })
+  } finally {
+    updatingFleet.value = false
+    emit("lock-field", { field: "modernTrafficFleet", locked: false })
+  }
+}
+
+async function toggleTrafficSignalsAndLights() {
+  if (updatingSignals.value) return
+  const prev = props.nohesi.trafficSignalsAndLights
+  const next = !prev
+  updatingSignals.value = true
+  emit("lock-field", { field: "trafficSignalsAndLights", locked: true })
+  emit("patch-nohesi", { trafficSignalsAndLights: next })
+  try {
+    const res = await nohesiMain.setTrafficSignalsAndLights(next)
+    if (res === false || res?.ok === false) {
+      emit("patch-nohesi", { trafficSignalsAndLights: prev })
+      emit("toast", { text: "Não foi possível alterar piscas e luzes.", kind: "error" })
+      return
+    }
+    emit("toast", { text: next ? "Piscas & faróis IA ativados." : "Piscas & faróis IA desligados.", kind: "info" })
+  } catch (err) {
+    emit("patch-nohesi", { trafficSignalsAndLights: prev })
+    emit("toast", { text: "Não foi possível alterar piscas e luzes.", kind: "error" })
+  } finally {
+    updatingSignals.value = false
+    emit("lock-field", { field: "trafficSignalsAndLights", locked: false })
+  }
+}
+
+async function toggleTrafficPolice() {
+  if (updatingPolice.value) return
+  const prev = props.nohesi.trafficPoliceEnabled
+  const next = !prev
+  updatingPolice.value = true
+  emit("lock-field", { field: "trafficPoliceEnabled", locked: true })
+  emit("patch-nohesi", { trafficPoliceEnabled: next })
+  try {
+    const res = await nohesiMain.setTrafficPolice(next)
+    if (res === false || res?.ok === false) {
+      emit("patch-nohesi", { trafficPoliceEnabled: prev })
+      emit("toast", { text: "Não foi possível alterar a Polícia IA.", kind: "error" })
+      return
+    }
+    emit("toast", { text: next ? "Polícia IA ativada." : "Polícia IA desligada.", kind: "info" })
+  } catch (err) {
+    emit("patch-nohesi", { trafficPoliceEnabled: prev })
+    emit("toast", { text: "Não foi possível alterar a Polícia IA.", kind: "error" })
+  } finally {
+    updatingPolice.value = false
+    emit("lock-field", { field: "trafficPoliceEnabled", locked: false })
+  }
+}
+
+// ==================== Environment Handlers ====================
+function toggleRoomSync() {
+  if (!props.isMultiplayer) return
+  userToggledSync.value = true
+  syncWithRoom.value = !syncWithRoom.value
+  emit("toast", {
+    text: syncWithRoom.value ? "Sincronização com a sala ativada." : "Alterações de ambiente apenas locais.",
+    kind: "info",
+  })
+}
+
+async function refreshEnvironment() {
+  try {
+    const state = await nohesiOs.getEnvironmentState()
+    if (state && typeof state === "object") {
+      const hour24 = Number.isFinite(Number(state.hour24)) ? Number(state.hour24) : 0
+      const play = !!state.play
+      const time = Number.isFinite(Number(state.time)) ? Number(state.time) : 0.5
+      localHour24.value = hour24
+      localPlay.value = play
+      emit("update-env", { hour24, play, time })
+    }
+  } catch (err) {
+    // ignore
+  }
+}
+
+async function syncRoomEnvIfEnabled(payload) {
+  if (!effectiveRoomSync.value || typeof nohesiMain.syncRoomEnvironment !== "function") return
+  try {
+    await nohesiMain.syncRoomEnvironment(payload)
+  } catch (err) {
+    // ignore
+  }
+}
+
+async function applyEnvPreset(preset) {
+  activeEnvPreset.value = preset.id
+  localHour24.value = preset.hour
+  localPlay.value = false
+  try {
+    const nextEnv = await nohesiOs.applyEnvironmentPreset(preset.id)
+    if (nextEnv === false || nextEnv?.ok === false) {
+      emit("toast", { text: "Não foi possível alterar o ambiente.", kind: "error" })
+      return
+    }
+    const hour24 = Number.isFinite(Number(nextEnv?.hour24)) ? Number(nextEnv.hour24) : preset.hour
+    const play = typeof nextEnv?.play === "boolean" ? nextEnv.play : false
+    const time = Number.isFinite(Number(nextEnv?.time)) ? Number(nextEnv.time) : props.env?.time ?? 0.5
+    localHour24.value = hour24
+    localPlay.value = play
+    emit("update-env", { hour24, play, time })
+    await syncRoomEnvIfEnabled({ presetId: preset.id, hour24, play })
+    emit("toast", { text: `Ambiente: ${preset.title}`, kind: "success" })
+  } catch (err) {
+    emit("toast", { text: "Não foi possível alterar o ambiente.", kind: "error" })
+  }
+}
+
+function sendTimeHour(commit = false) {
+  activeEnvPreset.value = ""
+  const hour24 = Number(localHour24.value) || 0
+  const play = !!localPlay.value
+  emit("update-env", { hour24, play })
+  nohesiOs.setTimeHour(hour24, play).catch(() => {})
+  if (commit) syncRoomEnvIfEnabled({ presetId: null, hour24, play })
+}
+
+function onTimeSliderInput() {
+  if (timeSliderTimer) return
+  timeSliderTimer = setTimeout(() => {
+    timeSliderTimer = null
+    sendTimeHour(false)
+  }, 60)
+}
+
+function onTimeSliderCommit() {
+  if (timeSliderTimer) {
+    clearTimeout(timeSliderTimer)
+    timeSliderTimer = null
+  }
+  sendTimeHour(true)
+}
+
+function toggleTimePlay() {
+  localPlay.value = !localPlay.value
+  sendTimeHour(true)
+  emit("toast", { text: localPlay.value ? "Tempo dinâmico ativado." : "Hora fixa.", kind: "info" })
+}
+
+// ==================== Spawns & Barriers Handlers ====================
+function applyBarriersState(state) {
+  if (!state || typeof state !== "object") return
+  barriers.value = {
+    isC1: Boolean(state.isC1),
+    loopEnabled: Boolean(state.loopEnabled),
+    officialCount: Math.max(0, Number(state.officialCount) || 0),
+    customCount: Math.max(0, Number(state.customCount) || 0),
+  }
+}
+
+function onBarriersUpdated(payload) {
+  if (payload && typeof payload === "object") applyBarriersState(payload)
+  else refreshBarriersState()
+}
+
+async function refreshBarriersState() {
+  try {
+    const state = await nohesiBarriers.getState()
+    applyBarriersState(state)
+  } catch (err) {
+    // ignore on non-C1 maps
+  }
+}
+
+async function toggleLoopBarriers() {
+  if (barrierBusy.value) return
+  barrierBusy.value = true
+  const next = !barriers.value.loopEnabled
+  try {
+    const res = await nohesiBarriers.setLoopEnabled(next)
+    if (res == null || res?.ok === false) {
+      await refreshBarriersState()
+      emit("toast", { text: "Não foi possível alterar o Loop C1.", kind: "error" })
+      return
+    }
+    barriers.value.loopEnabled = Boolean(res?.enabled ?? next)
+    await refreshBarriersState()
+    emit("toast", { text: barriers.value.loopEnabled ? "Loop C1 ativado." : "Loop C1 desativado.", kind: "success" })
+  } catch (err) {
+    emit("toast", { text: "Não foi possível alterar o Loop C1.", kind: "error" })
+  } finally {
+    barrierBusy.value = false
+  }
+}
+
+async function placeBarrierAtPlayer() {
+  if (barrierBusy.value) return
+  barrierBusy.value = true
+  try {
+    const res = await nohesiBarriers.addCustomBarrierAtPlayer()
+    await refreshBarriersState()
+    if (res == null || res === false || res?.ok === false) {
+      emit("toast", { text: "Não foi possível colocar a barreira.", kind: "error" })
+      return
+    }
+    emit("toast", { text: "Barreira colocada na rampa!", kind: "success" })
+  } catch (err) {
+    emit("toast", { text: "Não foi possível colocar a barreira.", kind: "error" })
+  } finally {
+    barrierBusy.value = false
+  }
+}
+
+async function undoLastCustomBarrier() {
+  if (barrierBusy.value) return
+  barrierBusy.value = true
+  try {
+    await nohesiBarriers.removeLastCustomBarrier()
+    await refreshBarriersState()
+    emit("toast", { text: "Última barreira removida.", kind: "info" })
+  } catch (err) {
+    emit("toast", { text: "Falha ao remover barreira.", kind: "error" })
+  } finally {
+    barrierBusy.value = false
+  }
+}
+
+async function clearAllCustomBarriers() {
+  if (barrierBusy.value) return
+  barrierBusy.value = true
+  try {
+    await nohesiBarriers.clearCustomBarriers()
+    await refreshBarriersState()
+    emit("toast", { text: "Barreiras extras limpas.", kind: "info" })
+  } catch (err) {
+    emit("toast", { text: "Falha ao limpar barreiras.", kind: "error" })
+  } finally {
+    barrierBusy.value = false
+  }
+}
+
+async function teleportToSpawn(zoneId, zoneName) {
+  setCEFTyping(false)
+  try {
+    const res = await nohesiMain.teleportToSpawn(zoneId)
+    if (res === false || res?.ok === false) {
+      emit("toast", { text: "Não foi possível teleportar.", kind: "error" })
+      return
+    }
+    emit("toast", { text: `Teleportado para ${zoneName || zoneId}`, kind: "success" })
+    emit("close")
+  } catch (err) {
+    emit("toast", { text: "Não foi possível teleportar.", kind: "error" })
+  }
+}
+
+async function teleportToFriend(player) {
+  if (!player || teleportingFriendId.value !== null) return
+  teleportingFriendId.value = player.vehId
+  try {
+    const res = await nohesiMain.teleportToPlayer(player.vehId)
+    if (res === false || res?.ok === false) {
+      emit("toast", { text: `Não foi possível ir para ${player.name || "amigo"}.`, kind: "error" })
+      return
+    }
+    emit("toast", { text: `Teleportado para ${player.name || "amigo"}!`, kind: "success" })
+    emit("close")
+  } catch (err) {
+    emit("toast", { text: "Não foi possível teleportar para o amigo.", kind: "error" })
+  } finally {
+    teleportingFriendId.value = null
+  }
+}
+
+async function saveCurrentSpawn() {
+  const name = String(newSpawnName.value || "").trim()
+  if (!name) {
+    emit("toast", { text: "Escreve um nome para o local.", kind: "error" })
+    return
+  }
+  setCEFTyping(false)
+  try {
+    const res = await nohesiMain.saveCurrentSpawn(name)
+    if (res === false || res?.ok === false) {
+      emit("toast", { text: "Não foi possível guardar o local.", kind: "error" })
+      return
+    }
+    newSpawnName.value = ""
+    emit("toast", { text: `Local "${name}" guardado!`, kind: "success" })
+  } catch (err) {
+    emit("toast", { text: "Não foi possível guardar o local.", kind: "error" })
+  }
+}
+
+onMounted(() => {
+  refreshEnvironment()
+  refreshBarriersState()
+  if (events && typeof events.on === "function") {
+    events.on("NoHesiBarriersUpdated", onBarriersUpdated)
+  }
+})
+
+onUnmounted(() => {
+  if (timeSliderTimer) {
+    clearTimeout(timeSliderTimer)
+    timeSliderTimer = null
+  }
+  if (events && typeof events.off === "function") {
+    events.off("NoHesiBarriersUpdated", onBarriersUpdated)
+  }
+})
+</script>
+
+<style scoped>
+.nh-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.nh-world-grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: 14px;
+}
+
+.nh-col {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.nh-card {
+  background: #10141c;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nh-spawns-card {
+  flex: 1;
+  min-height: 0;
+}
+
+.nh-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.nh-kicker {
+  display: block;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.13em;
+  color: #64748b;
+  text-transform: uppercase;
+}
+
+.nh-card-head h3 {
+  margin: 1px 0 0;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: #f4f6f8;
+}
+
+.nh-num {
+  font-variant-numeric: tabular-nums;
+}
+
+.nh-status-pill,
+.nh-count-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #94a3b8;
+  background: #161b26;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.nh-status-pill.is-live {
+  color: #34d399;
+  border-color: rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.nh-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #64748b;
+}
+
+.nh-dot.is-live {
+  background: #10b981;
+}
+
+/* Traffic Presets 2x2 */
+.nh-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.nh-preset-btn {
+  text-align: left;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: #151a24;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #f4f6f8;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.nh-preset-btn:hover {
+  border-color: rgba(255, 255, 255, 0.25);
+  background: #1a2130;
+}
+
+.nh-preset-btn.is-active {
+  border-color: #e11d48;
+  background: rgba(225, 29, 72, 0.12);
+}
+
+.nh-preset-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.nh-preset-top strong {
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.nh-tag-muted {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: #64748b;
+}
+
+.nh-tag-active {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: #ffffff;
+  background: #e11d48;
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+
+.nh-preset-meta {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+/* Steppers */
+.nh-stepper-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.nh-mini-box {
+  background: #151a24;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nh-label {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  color: #8292a8;
+  text-transform: uppercase;
+}
+
+.nh-hint {
+  font-style: normal;
+  font-weight: 600;
+  color: #64748b;
+  margin-left: 4px;
+}
+
+.nh-stepper {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.nh-step {
+  height: 26px;
+  min-width: 32px;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: #0d1117;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.nh-step:hover {
+  background: #1e2636;
+  color: #ffffff;
+}
+
+.nh-step-val {
+  font-size: 15px;
+  font-weight: 700;
+  color: #ffffff;
+  min-width: 34px;
+  text-align: center;
+}
+
+/* Cap & Segmented */
+.nh-cap-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.nh-seg4,
+.nh-seg3 {
+  display: grid;
+  gap: 4px;
+  background: #0b0e14;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 7px;
+  padding: 3px;
+}
+
+.nh-seg4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  min-width: 210px;
+}
+
+.nh-seg3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.nh-seg-btn {
+  height: 26px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.nh-seg-btn:hover {
+  color: #ffffff;
+}
+
+.nh-seg-btn.is-active {
+  background: #ffffff;
+  color: #07090d;
+  font-weight: 700;
+}
+
+/* Buttons */
+.nh-btn-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nh-btn-primary,
+.nh-btn-danger,
+.nh-btn-ghost {
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.nh-btn-primary {
+  background: #ffffff;
+  color: #07090d;
+  border: 1px solid #ffffff;
+}
+
+.nh-btn-primary:hover:not(:disabled) {
+  background: #e2e8f0;
+}
+
+.nh-btn-danger {
+  background: rgba(225, 29, 72, 0.12);
+  color: #fda4af;
+  border: 1px solid rgba(225, 29, 72, 0.4);
+}
+
+.nh-btn-danger:hover:not(:disabled) {
+  background: rgba(225, 29, 72, 0.22);
+  color: #ffffff;
+}
+
+.nh-btn-ghost {
+  background: #151a24;
+  color: #cbd5e1;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.nh-btn-ghost:hover:not(:disabled) {
+  background: #1d2433;
+  color: #ffffff;
+}
+
+/* Collapsible Advanced */
+.nh-adv-card {
+  background: #0e121a;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.nh-adv-head {
+  width: 100%;
+  background: transparent;
+  border: none;
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: #f4f6f8;
+  cursor: pointer;
+  text-align: left;
+}
+
+.nh-adv-head:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.nh-adv-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.nh-adv-copy strong {
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.nh-adv-copy span {
+  font-size: 11px;
+  color: #8292a8;
+}
+
+.nh-adv-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #cbd5e1;
+  background: #161c28;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+
+.nh-chev {
+  display: inline-block;
+  transition: transform 0.16s ease;
+}
+
+.nh-chev.is-open {
+  transform: rotate(180deg);
+}
+
+.nh-adv-body {
+  padding: 0 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nh-toggle-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nh-toggle-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: #151a24;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  color: #cbd5e1;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.nh-toggle-row.is-on {
+  border-color: rgba(16, 185, 129, 0.35);
+  color: #f4f6f8;
+}
+
+.nh-sw {
+  width: 30px;
+  height: 16px;
+  border-radius: 999px;
+  background: #283244;
+  position: relative;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease;
+}
+
+.nh-sw.is-on {
+  background: #10b981;
+}
+
+.nh-sw.is-crimson.is-on {
+  background: #e11d48;
+}
+
+.nh-sw-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: #ffffff;
+  transition: transform 0.15s ease;
+}
+
+.nh-sw.is-on .nh-sw-thumb {
+  transform: translate3d(14px, 0, 0);
+}
+
+/* Environment */
+.nh-env-head-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nh-clock {
+  font-size: 15px;
+  font-weight: 700;
+  color: #ffffff;
+  margin-right: 2px;
+}
+
+.nh-mini-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: #151a24;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #94a3b8;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.nh-mini-toggle.is-on {
+  color: #34d399;
+  border-color: rgba(16, 185, 129, 0.35);
+}
+
+.nh-env-pills {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.nh-env-pill {
+  position: relative;
+  overflow: hidden;
+  padding: 8px 8px 7px;
+  border-radius: 7px;
+  background: #151a24;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.nh-env-pill:hover {
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.nh-env-pill.is-active {
+  border-color: #ffffff;
+  background: #1b2230;
+}
+
+.nh-env-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+}
+
+.env-midnight .nh-env-bar { background: #1e3a8a; }
+.env-sunset .nh-env-bar { background: #ea580c; }
+.env-day .nh-env-bar { background: #38bdf8; }
+.env-rain .nh-env-bar { background: #64748b; }
+
+.nh-env-pill strong {
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.nh-env-pill span {
+  font-size: 10px;
+  color: #8292a8;
+}
+
+.nh-slider {
+  width: 100%;
+  accent-color: #ffffff;
+  cursor: pointer;
+  margin: 2px 0 0;
+}
+
+/* Spawns */
+.nh-friends-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.nh-friend-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: rgba(16, 185, 129, 0.08);
+  border: 1px solid rgba(16, 185, 129, 0.28);
+}
+
+.nh-friend-info {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: #f4f6f8;
+}
+
+.nh-friend-info span {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.nh-save-row {
+  display: flex;
+  gap: 7px;
+}
+
+.nh-save-row input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 7px;
+  background: #0b0e14;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #f4f6f8;
+  font-size: 12px;
+  outline: none;
+}
+
+.nh-save-row input:focus {
+  border-color: rgba(255, 255, 255, 0.4);
+}
+
+.nh-save-btn {
+  flex-shrink: 0;
+}
+
+.nh-spawn-list {
+  flex: 1;
+  min-height: 0;
+  max-height: 225px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-right: 2px;
+}
+
+.nh-spawn-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: #151a24;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-left: 2.5px solid transparent;
+}
+
+.nh-spawn-row.is-active {
+  border-left-color: #e11d48;
+  background: #181d29;
+}
+
+.nh-spawn-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.nh-spawn-copy strong {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #f4f6f8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nh-spawn-copy span {
+  font-size: 10.5px;
+  color: #8292a8;
+}
+
+.nh-tp-btn {
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 6px;
+  background: #0d1117;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #e2e8f0;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.nh-tp-btn:hover {
+  background: #ffffff;
+  color: #07090d;
+  border-color: #ffffff;
+}
+
+.nh-tp-btn.is-emerald {
+  background: #10b981;
+  color: #04130d;
+  border-color: #10b981;
+  font-weight: 700;
+}
+
+.nh-adv-reveal-enter-active,
+.nh-adv-reveal-leave-active {
+  transition: opacity 0.15s ease;
+}
+
+.nh-adv-reveal-enter-from,
+.nh-adv-reveal-leave-to {
+  opacity: 0;
+}
+</style>

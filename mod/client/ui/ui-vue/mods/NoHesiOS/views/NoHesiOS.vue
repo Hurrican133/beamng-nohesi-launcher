@@ -76,41 +76,30 @@
             @toast="onTabToast"
             @close="closeHub"
           />
-          <TrafficTab
-            v-else-if="activeTab === 'traffic'"
-            key="traffic"
+          <WorldTab
+            v-else-if="activeTab === 'world'"
+            key="world"
             :nohesi="nohesi"
-            @toast="onTabToast"
-            @patch-nohesi="patchNoHesi"
-            @lock-field="setFieldLock"
-          />
-          <EnvironmentTab
-            v-else-if="activeTab === 'environment'"
-            key="environment"
             :env="env"
             :is-multiplayer="nohesi.isMultiplayer"
             @toast="onTabToast"
+            @patch-nohesi="patchNoHesi"
+            @lock-field="setFieldLock"
             @update-env="updateEnv"
-          />
-          <SpawnsTab
-            v-else-if="activeTab === 'spawns'"
-            key="spawns"
-            :nohesi="nohesi"
-            @toast="onTabToast"
             @close="closeHub"
           />
-          <BeamNGTab
-            v-else-if="activeTab === 'beamng'"
-            key="beamng"
-            @toast="onTabToast"
-          />
-          <SystemTab
-            v-else-if="activeTab === 'system'"
-            key="system"
+          <HudMirrorsTab
+            v-else-if="activeTab === 'hud'"
+            key="hud"
             :nohesi="nohesi"
             @toast="onTabToast"
             @patch-nohesi="patchNoHesi"
-            @lock-field="setFieldLock"
+          />
+          <RaceToolsTab
+            v-else-if="activeTab === 'race'"
+            key="race"
+            :nohesi="nohesi"
+            @toast="onTabToast"
           />
         </Transition>
       </main>
@@ -163,24 +152,20 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from "vue"
 import { useBridge } from "@/bridge"
 import { nohesiMap, nohesiOs, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
 import GarageTab from "../tabs/GarageTab.vue"
-import TrafficTab from "../tabs/TrafficTab.vue"
-import EnvironmentTab from "../tabs/EnvironmentTab.vue"
-import SpawnsTab from "../tabs/SpawnsTab.vue"
-import BeamNGTab from "../tabs/BeamNGTab.vue"
-import SystemTab from "../tabs/SystemTab.vue"
+import WorldTab from "../tabs/WorldTab.vue"
+import HudMirrorsTab from "../tabs/HudMirrorsTab.vue"
+import RaceToolsTab from "../tabs/RaceToolsTab.vue"
 
 const { events } = useBridge()
 
 const NOHESI_UPDATE_THROTTLE_MS = 400
-const STATIC_TABS = new Set(["garage", "environment", "beamng"])
+const STATIC_TABS = new Set(["garage"])
 
 const TABS = [
   { id: "garage", label: "Garagem" },
-  { id: "traffic", label: "Tráfego" },
-  { id: "environment", label: "Ambiente" },
-  { id: "spawns", label: "Spawns" },
-  { id: "beamng", label: "BeamNG" },
-  { id: "system", label: "Sistema" },
+  { id: "world", label: "Mundo" },
+  { id: "hud", label: "HUD & Espelhos" },
+  { id: "race", label: "Corrida & Ferramentas" },
 ]
 
 const PRESET_LABELS = {
@@ -395,19 +380,19 @@ function applyNoHesiPayload(data, options = {}) {
   state.isMultiplayer = !!data.isMultiplayer
 
   const forceLists = options.forceLists === true
-  if (data.spawnZones !== undefined && (forceLists || activeTab.value === "spawns")) {
+  if (data.spawnZones !== undefined && (forceLists || activeTab.value === "world")) {
     state.spawnZones = toLuaArray(data.spawnZones)
   }
-  if (data.onlinePlayers !== undefined && (forceLists || activeTab.value === "spawns")) {
+  if (data.onlinePlayers !== undefined && (forceLists || activeTab.value === "world")) {
     state.onlinePlayers = toLuaArray(data.onlinePlayers)
   }
-  if (data.leaderboard !== undefined && (forceLists || activeTab.value === "system")) {
+  if (data.leaderboard !== undefined && (forceLists || activeTab.value === "race")) {
     state.leaderboard = toLuaArray(data.leaderboard)
   }
-  if (data.speedTraps !== undefined && (forceLists || activeTab.value === "system")) {
+  if (data.speedTraps !== undefined && (forceLists || activeTab.value === "race")) {
     state.speedTraps = data.speedTraps
   }
-  if (data.duel && typeof data.duel === "object" && (forceLists || activeTab.value === "system")) {
+  if (data.duel && typeof data.duel === "object" && (forceLists || activeTab.value === "race")) {
     state.duel = {
       active: !!data.duel.active,
       remainingSec: Math.floor(Number(data.duel.remainingSec) || 0),
@@ -418,7 +403,7 @@ function applyNoHesiPayload(data, options = {}) {
       winnerScore: Math.floor(Number(data.duel.winnerScore) || 0),
     }
   }
-  if (data.mirror && typeof data.mirror === "object" && (forceLists || activeTab.value === "system")) {
+  if (data.mirror && typeof data.mirror === "object" && (forceLists || activeTab.value === "hud")) {
     state.mirror = data.mirror
   }
 
