@@ -52,9 +52,9 @@
         </div>
       </header>
 
-      <!-- Main Body Stage (only active tab mounted via v-if) -->
+      <!-- Main Body Stage (GarageTab cached via KeepAlive for instant 0ms switches) -->
       <main class="nh-stage">
-        <Transition :name="tabTransitionName" mode="out-in">
+        <KeepAlive include="GarageTab">
           <NoHesiMap
             v-if="activeTab === 'map'"
             key="map"
@@ -107,7 +107,7 @@
             :nohesi="nohesi"
             @toast="onTabToast"
           />
-        </Transition>
+        </KeepAlive>
       </main>
 
       <!-- Minimalist Footer (44px) -->
@@ -869,18 +869,6 @@ onUnmounted(() => {
   height: 18px;
   background: #e11d48;
   border-radius: 1px;
-  animation: nh-brand-breathe 3.2s ease-in-out infinite;
-}
-
-@keyframes nh-brand-breathe {
-  0%, 100% {
-    opacity: 0.78;
-    transform: scaleY(0.92);
-  }
-  50% {
-    opacity: 1;
-    transform: scaleY(1.06);
-  }
 }
 
 .nh-brand-wordmark {
@@ -1044,28 +1032,6 @@ onUnmounted(() => {
   transform: translate3d(12px, 0, 0);
 }
 
-/* Global AAA Motorsport Micro-Polish for All 7 Tabs (GPU-only, 0 FPS impact) */
-.nh-shell :deep(.nh-card) {
-  position: relative;
-  transition: border-color 160ms ease, background-color 160ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.nh-shell :deep(.nh-card:hover) {
-  border-color: rgba(255, 255, 255, 0.16);
-}
-
-.nh-shell :deep(.nh-card-head h3) {
-  letter-spacing: -0.01em;
-}
-
-.nh-shell :deep(button) {
-  transition: transform 110ms cubic-bezier(0.22, 1, 0.36, 1), border-color 140ms ease, background-color 140ms ease, color 140ms ease, opacity 140ms ease;
-}
-
-.nh-shell :deep(button:active:not(:disabled)) {
-  transform: scale(0.975);
-}
-
 .nh-foot-btn.nh-sfx-btn.is-muted {
   color: #64748b;
   border-color: rgba(255, 255, 255, 0.05);
@@ -1101,32 +1067,6 @@ onUnmounted(() => {
   border-radius: 50%;
   background: #10b981;
   flex-shrink: 0;
-}
-
-.nh-live-dot::after {
-  content: "";
-  position: absolute;
-  inset: -3px;
-  border-radius: 50%;
-  background: #10b981;
-  opacity: 0;
-  pointer-events: none;
-  animation: nh-pulse-dot 2.1s cubic-bezier(0.22, 1, 0.36, 1) infinite;
-}
-
-@keyframes nh-pulse-dot {
-  0% {
-    opacity: 0.55;
-    transform: scale(0.55);
-  }
-  70% {
-    opacity: 0;
-    transform: scale(1.65);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(1.65);
-  }
 }
 
 .nh-dot-sep {

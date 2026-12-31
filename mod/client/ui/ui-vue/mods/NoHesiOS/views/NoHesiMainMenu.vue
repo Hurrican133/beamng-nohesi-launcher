@@ -1596,17 +1596,6 @@ onUnmounted(() => {
   object-fit: cover;
   object-position: center;
   display: block;
-  will-change: transform;
-  animation: nh-bg-drift 28s ease-in-out infinite alternate;
-}
-
-@keyframes nh-bg-drift {
-  0% {
-    transform: scale(1.02) translate3d(0, 0, 0);
-  }
-  100% {
-    transform: scale(1.065) translate3d(-1.2%, -0.8%, 0);
-  }
 }
 
 .nh-bg-scrim {

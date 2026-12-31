@@ -632,9 +632,8 @@ export function useGamepadNav(options = {}) {
       })
     }
 
-    if (typeof requestAnimationFrame === "function") {
-      rafId = requestAnimationFrame(pollFallbackTick)
-    }
+    // Native Lua gamepad_nav.lua drives DualSense & G29 via onRawInputChanged
+    // with zero CEF main-thread navigator.getGamepads() polling overhead.
   })
 
   onUnmounted(() => {

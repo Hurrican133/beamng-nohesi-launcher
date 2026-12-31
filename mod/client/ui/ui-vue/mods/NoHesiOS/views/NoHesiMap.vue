@@ -3065,10 +3065,24 @@ function drawCanvasTelemetryHud(c) {
 }
 
 let lastFrameTs = 0
+let lastIdleDrawTs = 0
 
 function renderFrame(now) {
   if (isUnmounted) return
   rafId = requestAnimationFrame(renderFrame)
+
+  const camMoving =
+    isDragging.value ||
+    Math.abs(targetX - camX) > 0.25 ||
+    Math.abs(targetY - camY) > 0.25 ||
+    Math.abs(targetZoom - camZoom) > 0.0005
+
+  // When map camera is idle, throttle canvas redraws to ~12 FPS (83ms) so CEF
+  // does not upload a full-screen texture to D3D12 180 times/sec; full 180 FPS on drag/zoom.
+  if (!camMoving && lastIdleDrawTs > 0 && now - lastIdleDrawTs < 83) {
+    return
+  }
+  lastIdleDrawTs = now
 
   const dt = lastFrameTs > 0 ? clamp((now - lastFrameTs) / 1000, 0.001, 0.05) : 1 / 144
   lastFrameTs = now
@@ -4430,16 +4444,7 @@ onUnmounted(() => {
   opacity: 0;
 }
 
-/* Signature Map Tab Animations (GPS beacon pulse + tactical item slide) */
-.nh-loop-pill .nh-pulse-dot {
-  animation: nhMapBeacon 1.9s ease-in-out infinite;
-}
-
-@keyframes nhMapBeacon {
-  0%, 100% { opacity: 0.6; transform: scale(0.85); }
-  50% { opacity: 1; transform: scale(1.35); }
-}
-
+/* Signature Map Tab Interactions (0 idle repaints) */
 .nh-map-root :deep(.nh-side-item) {
   transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), background-color 140ms ease, border-color 140ms ease;
 }

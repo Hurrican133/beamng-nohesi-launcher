@@ -1414,18 +1414,12 @@ onMounted(() => {
   border-radius: 1px;
   background: currentColor;
   transform-origin: bottom center;
-  animation: nhGpuPulse 1.1s ease-in-out infinite alternate;
 }
 
-.nh-gpu-bar.b1 { animation-delay: 0ms; }
-.nh-gpu-bar.b2 { animation-delay: 180ms; }
-.nh-gpu-bar.b3 { animation-delay: 360ms; }
-.nh-gpu-bar.b4 { animation-delay: 540ms; }
-
-@keyframes nhGpuPulse {
-  0% { transform: scaleY(0.28); opacity: 0.5; }
-  100% { transform: scaleY(1); opacity: 1; }
-}
+.nh-gpu-bar.b1 { transform: scaleY(0.42); opacity: 0.65; }
+.nh-gpu-bar.b2 { transform: scaleY(0.72); opacity: 0.82; }
+.nh-gpu-bar.b3 { transform: scaleY(0.58); opacity: 0.75; }
+.nh-gpu-bar.b4 { transform: scaleY(1); opacity: 1; }
 
 .nh-vulkan-dot {
   width: 6px;

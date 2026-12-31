@@ -1284,12 +1284,6 @@ onUnmounted(() => {
   border: 1px dashed rgba(148, 163, 184, 0.38);
   border-top-color: #e11d48;
   pointer-events: none;
-  animation: nhRadarSpin 8s linear infinite;
-}
-
-@keyframes nhRadarSpin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
 }
 
 .nh-pv-map-label {
@@ -1306,12 +1300,6 @@ onUnmounted(() => {
   height: 5px;
   border-radius: 999px;
   background: #10b981;
-  animation: nhPvDotBlink 1.9s ease-in-out infinite;
-}
-
-@keyframes nhPvDotBlink {
-  0%, 100% { opacity: 0.55; transform: scale(0.85); }
-  50% { opacity: 1; transform: scale(1.25); }
 }
 
 .nh-pv-rpm {
@@ -1320,14 +1308,6 @@ onUnmounted(() => {
   border-radius: 2px;
   background: linear-gradient(90deg, #ffffff 0%, #f59e0b 70%, #e11d48 100%);
   margin-bottom: 2px;
-  transform-origin: left center;
-  animation: nhPvRpmRev 2.6s cubic-bezier(0.4, 0, 0.2, 1) infinite alternate;
-}
-
-@keyframes nhPvRpmRev {
-  0% { transform: scaleX(0.48); opacity: 0.85; }
-  75% { transform: scaleX(0.96); opacity: 1; }
-  100% { transform: scaleX(0.76); opacity: 0.92; }
 }
 .nh-pv-speedo-row { display: flex; align-items: baseline; gap: 4px; }
 .nh-pv-gear { font-size: 9px; font-weight: 800; color: #e11d48; }
@@ -1459,11 +1439,7 @@ onUnmounted(() => {
 }
 
 .nh-dot-pulse {
-  position: absolute;
-  inset: 0;
-  border-radius: 999px;
-  background: #10b981;
-  animation: nhDotPulse 1.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  display: none;
 }
 
 .nh-dot {

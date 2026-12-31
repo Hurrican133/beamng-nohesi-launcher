@@ -1547,15 +1547,6 @@ onUnmounted(() => {
   gap: 10px;
 }
 
-.nhc-dot.is-live {
-  animation: nhcSignalPulse 1.8s ease-in-out infinite;
-}
-
-@keyframes nhcSignalPulse {
-  0%, 100% { opacity: 0.6; transform: scale(0.85); }
-  50% { opacity: 1; transform: scale(1.3); }
-}
-
 .nhc-fade-enter-active,
 .nhc-fade-leave-active {
   transition: opacity 0.16s ease;
