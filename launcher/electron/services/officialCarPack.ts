@@ -359,13 +359,126 @@ function validateTrustedGitHubHttpsUrl(rawUrl: string): URL {
 function resolveTargetDirs(paths: AppPaths): {
   beamngModsDir: string | null;
   serverClientDir: string | null;
+  beammpCacheDir: string | null;
 } {
   const userDir = (paths.beamngUserDir || '').trim();
   const serverExe = (paths.beammpServerExe || '').trim();
+  const launcherExe = (paths.beammpLauncherExe || '').trim();
+  const launcherDir = launcherExe && fs.existsSync(launcherExe) ? path.dirname(launcherExe) : '';
   return {
     beamngModsDir: userDir ? path.join(userDir, 'mods') : null,
     serverClientDir: serverExe ? path.join(path.dirname(serverExe), 'Resources', 'Client') : null,
+    beammpCacheDir: launcherDir ? path.join(launcherDir, 'Resources') : null,
   };
+}
+
+export function getBeamMPCacheFileName(zipName: string, sha256: string): string {
+  const base = zipName.replace(/\.zip$/i, '');
+  return `${base}-${sha256.slice(0, 8).toLowerCase()}.zip`;
+}
+
+function findBeamMPCacheMatch(
+  beammpCacheDir: string | null,
+  item: OfficialCarManifestItem
+): { path: string; isCanonical: boolean; sizeBytes: number } | null {
+  if (!beammpCacheDir || !fs.existsSync(beammpCacheDir)) {
+    return null;
+  }
+  const canonicalName = getBeamMPCacheFileName(item.zipName, item.sha256);
+  const candidates = [
+    canonicalName,
+    ...item.legacyAliases.map((a) => getBeamMPCacheFileName(a, item.sha256)),
+  ];
+  for (let i = 0; i < candidates.length; i++) {
+    const candidatePath = path.join(beammpCacheDir, candidates[i]);
+    try {
+      const stat = fs.statSync(candidatePath);
+      if (stat.isFile() && stat.size === item.sizeBytes) {
+        return {
+          path: candidatePath,
+          isCanonical: i === 0,
+          sizeBytes: stat.size,
+        };
+      }
+    } catch {
+      // Continue scanning aliases
+    }
+  }
+  return null;
+}
+
+async function linkOrCopyAtomicAsync(srcPath: string, destPath: string): Promise<void> {
+  const destDir = path.dirname(destPath);
+  await fs.promises.mkdir(destDir, { recursive: true });
+  const tmpPath = `${destPath}.${process.pid}.${Date.now()}.nohesi.tmp`;
+  try {
+    try {
+      await fs.promises.link(srcPath, tmpPath);
+    } catch {
+      await fs.promises.copyFile(srcPath, tmpPath);
+    }
+    await fs.promises.rename(tmpPath, destPath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) {
+        await fs.promises.unlink(tmpPath);
+      }
+    } catch {
+      // Ignore cleanup error
+    }
+    throw err;
+  }
+}
+
+function updateBeamMPModsJson(
+  beammpCacheDir: string | null,
+  entries: Array<{ zipName: string; hashedName: string }>
+): void {
+  if (!beammpCacheDir || entries.length === 0) return;
+  try {
+    fs.mkdirSync(beammpCacheDir, { recursive: true });
+    const modsJsonPath = path.join(beammpCacheDir, 'mods.json');
+    let data: Record<string, number> = {};
+    if (fs.existsSync(modsJsonPath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(modsJsonPath, 'utf-8'));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          data = parsed as Record<string, number>;
+        }
+      } catch {
+        data = {};
+      }
+    }
+    const now = Date.now();
+    for (const entry of entries) {
+      data[entry.zipName] = now;
+      data[entry.hashedName] = now;
+    }
+    const tmpPath = `${modsJsonPath}.${process.pid}.${now}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(data), 'utf-8');
+    fs.renameSync(tmpPath, modsJsonPath);
+  } catch {
+    // Non-fatal: BeamMP-Launcher still checks the hashed zip filename on disk directly
+  }
+}
+
+function cleanupLegacyBeamMPCacheInDir(
+  beammpCacheDir: string | null,
+  item: OfficialCarManifestItem
+): void {
+  if (!beammpCacheDir || !fs.existsSync(beammpCacheDir)) return;
+  const canonicalName = getBeamMPCacheFileName(item.zipName, item.sha256);
+  if (!fs.existsSync(path.join(beammpCacheDir, canonicalName))) return;
+  for (const alias of item.legacyAliases) {
+    const legacyHashed = getBeamMPCacheFileName(alias, item.sha256);
+    if (legacyHashed.toLowerCase() === canonicalName.toLowerCase()) continue;
+    const p = path.join(beammpCacheDir, legacyHashed);
+    try {
+      if (fs.existsSync(p)) fs.unlinkSync(p);
+    } catch {
+      // ignore
+    }
+  }
 }
 
 function findMatchingZipInDir(
@@ -506,7 +619,7 @@ export class OfficialCarPackManager extends EventEmitter {
   }
 
   private buildIdleState(paths: AppPaths): OfficialCarPackState {
-    const { beamngModsDir, serverClientDir } = resolveTargetDirs(paths);
+    const { beamngModsDir, serverClientDir, beammpCacheDir } = resolveTargetDirs(paths);
     const cacheDir = getCacheDir();
 
     let installedCount = 0;
@@ -516,14 +629,18 @@ export class OfficialCarPackManager extends EventEmitter {
     const items: OfficialCarItemStatus[] = OFFICIAL_CAR_PACK_MANIFEST.map((item) => {
       const modMatch = findMatchingZipInDir(beamngModsDir, item);
       const srvMatch = findMatchingZipInDir(serverClientDir, item);
+      const mpCacheMatch = findBeamMPCacheMatch(beammpCacheDir, item);
       const inBeamngMods = Boolean(modMatch);
       const inServerClient = Boolean(srvMatch);
+      const inBeamMPCache = Boolean(mpCacheMatch && mpCacheMatch.isCanonical);
       const needsMods = Boolean(beamngModsDir);
       const needsServer = Boolean(serverClientDir);
+      const needsCache = Boolean(beammpCacheDir);
       const installed =
         (needsMods || needsServer) &&
         (!needsMods || inBeamngMods) &&
-        (!needsServer || inServerClient);
+        (!needsServer || inServerClient) &&
+        (!needsCache || inBeamMPCache);
 
       const partBytes = installed ? 0 : Math.min(item.sizeBytes, getPartialBytes(cacheDir, item.zipName));
       if (installed) {
@@ -905,7 +1022,7 @@ export class OfficialCarPackManager extends EventEmitter {
       return { ok: true };
     }
 
-    const { beamngModsDir, serverClientDir } = resolveTargetDirs(paths);
+    const { beamngModsDir, serverClientDir, beammpCacheDir } = resolveTargetDirs(paths);
     if (!beamngModsDir && !serverClientDir) {
       const msg =
         'Configura primeiro a pasta de utilizador do BeamNG ou o Servidor BeamMP em Setup & Mod.';
@@ -948,6 +1065,7 @@ export class OfficialCarPackManager extends EventEmitter {
         await fs.promises.mkdir(cacheDir, { recursive: true });
         if (beamngModsDir) await fs.promises.mkdir(beamngModsDir, { recursive: true });
         if (serverClientDir) await fs.promises.mkdir(serverClientDir, { recursive: true });
+        if (beammpCacheDir) await fs.promises.mkdir(beammpCacheDir, { recursive: true });
 
         let workingState = this.buildIdleState(paths);
         this.state = {
@@ -964,16 +1082,20 @@ export class OfficialCarPackManager extends EventEmitter {
           const item = OFFICIAL_CAR_PACK_MANIFEST[idx];
           const modMatch = findMatchingZipInDir(beamngModsDir, item);
           const srvMatch = findMatchingZipInDir(serverClientDir, item);
+          const mpCacheMatch = findBeamMPCacheMatch(beammpCacheDir, item);
           const needsMods = Boolean(beamngModsDir);
           const needsServer = Boolean(serverClientDir);
+          const needsCache = Boolean(beammpCacheDir);
 
-          // Already canonical in all required targets
+          // Already canonical in all required targets (Mods + Server + BeamMP-Launcher cache)
           if (
             (!needsMods || (modMatch && modMatch.isCanonical)) &&
-            (!needsServer || (srvMatch && srvMatch.isCanonical))
+            (!needsServer || (srvMatch && srvMatch.isCanonical)) &&
+            (!needsCache || (mpCacheMatch && mpCacheMatch.isCanonical))
           ) {
             cleanupLegacyAliasesInDir(beamngModsDir, item);
             cleanupLegacyAliasesInDir(serverClientDir, item);
+            cleanupLegacyBeamMPCacheInDir(beammpCacheDir, item);
             continue;
           }
 
@@ -983,9 +1105,9 @@ export class OfficialCarPackManager extends EventEmitter {
             break;
           }
 
-          // Fast local reuse! If the car already exists (canonical or legacy alias) in either mods/ or Resources/Client/,
+          // Fast local reuse! If the car already exists in Mods, Server, or BeamMP cache,
           // verify SHA-256 once and mirror locally without downloading a single byte!
-          const localReuse = modMatch || srvMatch;
+          const localReuse = modMatch || srvMatch || mpCacheMatch;
           let localReuseVerifiedPath: string | null = null;
           if (localReuse) {
             this.state = {
@@ -1122,9 +1244,11 @@ export class OfficialCarPackManager extends EventEmitter {
 
           if (beamngModsDir) {
             const targetModPath = path.join(beamngModsDir, item.zipName);
+            const alreadyModCanonical = Boolean(modMatch && modMatch.isCanonical);
             if (
+              !alreadyModCanonical &&
               path.resolve(sourceZipPath).toLowerCase() !==
-              path.resolve(targetModPath).toLowerCase()
+                path.resolve(targetModPath).toLowerCase()
             ) {
               await copyFileAtomicAsync(sourceZipPath, targetModPath);
             }
@@ -1134,13 +1258,32 @@ export class OfficialCarPackManager extends EventEmitter {
 
           if (serverClientDir) {
             const targetSrvPath = path.join(serverClientDir, item.zipName);
+            const alreadySrvCanonical = Boolean(srvMatch && srvMatch.isCanonical);
             if (
+              !alreadySrvCanonical &&
               path.resolve(sourceZipPath).toLowerCase() !==
-              path.resolve(targetSrvPath).toLowerCase()
+                path.resolve(targetSrvPath).toLowerCase()
             ) {
-              await copyFileAtomicAsync(sourceZipPath, targetSrvPath);
+              await linkOrCopyAtomicAsync(sourceZipPath, targetSrvPath);
             }
             cleanupLegacyAliasesInDir(serverClientDir, item);
+          }
+
+          // Pre-seed BeamMP-Launcher/Resources/<base>-<sha256_8>.zip so joining ANY NoHesi server
+          // hits 100% local cache (0 bytes downloaded over BeamMP TCP!).
+          if (beammpCacheDir) {
+            const hashedName = getBeamMPCacheFileName(item.zipName, item.sha256);
+            const targetCachePath = path.join(beammpCacheDir, hashedName);
+            const alreadyCacheCanonical = Boolean(mpCacheMatch && mpCacheMatch.isCanonical);
+            if (
+              !alreadyCacheCanonical &&
+              path.resolve(sourceZipPath).toLowerCase() !==
+                path.resolve(targetCachePath).toLowerCase()
+            ) {
+              await linkOrCopyAtomicAsync(sourceZipPath, targetCachePath);
+            }
+            cleanupLegacyBeamMPCacheInDir(beammpCacheDir, item);
+            updateBeamMPModsJson(beammpCacheDir, [{ zipName: item.zipName, hashedName }]);
           }
 
           if (sourceZipPath === partPath) {
@@ -1305,7 +1448,7 @@ export class OfficialCarPackManager extends EventEmitter {
       };
     }
 
-    const { beamngModsDir, serverClientDir } = resolveTargetDirs(paths);
+    const { beamngModsDir, serverClientDir, beammpCacheDir } = resolveTargetDirs(paths);
     const dirs = [beamngModsDir, serverClientDir].filter((d): d is string => Boolean(d));
     for (const dir of dirs) {
       if (!fs.existsSync(dir)) continue;
@@ -1313,6 +1456,24 @@ export class OfficialCarPackManager extends EventEmitter {
         const names = [item.zipName, ...item.legacyAliases];
         for (const name of names) {
           const target = path.join(dir, name);
+          try {
+            if (fs.existsSync(target)) {
+              fs.unlinkSync(target);
+            }
+          } catch {
+            // ignore locked
+          }
+        }
+      }
+    }
+    if (beammpCacheDir && fs.existsSync(beammpCacheDir)) {
+      for (const item of OFFICIAL_CAR_PACK_MANIFEST) {
+        const hashedNames = [
+          getBeamMPCacheFileName(item.zipName, item.sha256),
+          ...item.legacyAliases.map((a) => getBeamMPCacheFileName(a, item.sha256)),
+        ];
+        for (const name of hashedNames) {
+          const target = path.join(beammpCacheDir, name);
           try {
             if (fs.existsSync(target)) {
               fs.unlinkSync(target);

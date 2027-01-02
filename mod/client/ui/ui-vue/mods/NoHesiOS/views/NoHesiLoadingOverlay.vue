@@ -65,7 +65,7 @@
             <div v-else class="nh-load-sweep"></div>
           </div>
 
-          <ul class="nh-load-stages" aria-label="Etapas de carregamento">
+          <ul v-if="!mpSyncActive" class="nh-load-stages" aria-label="Etapas de carregamento">
             <li
               v-for="stage in stageItems"
               :key="stage.key"
@@ -153,6 +153,8 @@ const isVisible = ref(false)
 const isActive = ref(false)
 const isFadingOut = ref(false)
 const bgError = ref(false)
+const mapLoadingActive = ref(false)
+const mpSyncActive = ref(false)
 
 const infobox = ref("")
 const cancelling = ref(false)
@@ -170,10 +172,12 @@ let tipIntervalId = null
 let fadeTimeoutId = null
 let coverReleaseTimeoutId = null
 let cancelFallbackTimerId = null
+let mpSyncPollTimerId = null
+let mpSyncIdleChecks = 0
 let stopScreenCoverWatch = null
 let loadSessionCount = 0
 
-const showCancelButton = computed(() => infobox.value === "multiplayer_cancel")
+const showCancelButton = computed(() => mpSyncActive.value || infobox.value === "multiplayer_cancel")
 
 const currentTip = computed(() => NOHESI_TIPS[tipIndex.value % NOHESI_TIPS.length])
 
@@ -412,9 +416,59 @@ function activateOverlay(nextInfobox = "") {
   }
 }
 
+function stopMpSyncPoll() {
+  if (mpSyncPollTimerId !== null) {
+    clearInterval(mpSyncPollTimerId)
+    mpSyncPollTimerId = null
+  }
+  mpSyncIdleChecks = 0
+}
+
+function startMpSyncPoll() {
+  if (mpSyncPollTimerId !== null) return
+  mpSyncIdleChecks = 0
+  mpSyncPollTimerId = setInterval(async () => {
+    if (!mpSyncActive.value || mapLoadingActive.value) {
+      stopMpSyncPoll()
+      return
+    }
+    try {
+      const state = await nohesiOs.getBeamMPJoinState()
+      if (!mpSyncActive.value || mapLoadingActive.value) {
+        stopMpSyncPoll()
+        return
+      }
+      if (!state || typeof state !== "object") return
+      if (state.inMission === true) {
+        mpSyncActive.value = false
+        stopMpSyncPoll()
+        deactivateOverlay()
+        return
+      }
+      if (state.isGoingMpSession === true) {
+        mpSyncIdleChecks = 0
+        return
+      }
+      mpSyncIdleChecks += 1
+      if (mpSyncIdleChecks >= 2) {
+        mpSyncActive.value = false
+        stopMpSyncPoll()
+        if (!mapLoadingActive.value) {
+          deactivateOverlay()
+        }
+      }
+    } catch (err) {
+      // ignore transient Lua bridge polling errors while mods reload
+    }
+  }, 1500)
+}
+
 function deactivateOverlay() {
   isActive.value = false
+  mpSyncActive.value = false
+  mapLoadingActive.value = false
   stopTipTimer()
+  stopMpSyncPoll()
   clearCancelFallbackTimer()
   cancelling.value = false
   infobox.value = ""
@@ -436,7 +490,8 @@ function deactivateOverlay() {
 
 function onLoadingScreen(data) {
   if (!data || typeof data !== "object") {
-    if (isActive.value || isVisible.value) {
+    mapLoadingActive.value = false
+    if (!mpSyncActive.value && (isActive.value || isVisible.value)) {
       deactivateOverlay()
     }
     return
@@ -444,16 +499,138 @@ function onLoadingScreen(data) {
   // Scope strictly to progress loading; let custom fade-to-black screens pass through untouched,
   // but always deactivate our overlay first if it was active/visible to prevent permanent deadlock.
   if (data.custom) {
-    if (isActive.value || isVisible.value) {
+    mapLoadingActive.value = false
+    if (!mpSyncActive.value && (isActive.value || isVisible.value)) {
       deactivateOverlay()
     }
     return
   }
 
   if (data.active) {
+    mapLoadingActive.value = true
+    mpSyncActive.value = false
+    stopMpSyncPoll()
     activateOverlay(data.infobox)
   } else {
+    mapLoadingActive.value = false
+    if (!mpSyncActive.value) {
+      deactivateOverlay()
+    }
+  }
+}
+
+function onBeamMpLoadingInfo(payload) {
+  if (mapLoadingActive.value) return
+  const rawMsg = typeof payload === "string" ? payload : (payload?.message || "")
+  const msg = String(rawMsg || "").trim()
+  if (!msg) return
+
+  const lower = msg.toLowerCase()
+
+  const isErrorOrCancel =
+    /\b(error|failed|fail|not found|cancel|cancelled|canceled|denied|rejected|disconnected|lost|timeout|timed out|refused|kick|kicked|banned|full|invalid|mismatch|terminated|aborted|closed|unreachable|unable|cannot|could not|version|wrong)\b/i.test(
+      lower
+    )
+  if (isErrorOrCancel) {
+    mpSyncActive.value = false
+    stopMpSyncPoll()
+    if (!mapLoadingActive.value && (isActive.value || isVisible.value)) {
+      deactivateOverlay()
+    }
+    return
+  }
+
+  if (lower === "done") {
+    mpSyncActive.value = true
+    mpSyncIdleChecks = 0
+    activateOverlay("multiplayer_cancel")
+    rawStageName.value = "Recursos sincronizados"
+    rawSubDetail.value = "A ativar mods do servidor e a preparar o mapa..."
+    progressPercent.value = 100
+    hasDeterminateProgress.value = true
+    startMpSyncPoll()
+    return
+  }
+
+  const dlMatch = msg.match(
+    /^Downloading Resource\s+(\d+\/\d+):\s*(.+?)\s*\((\d+(?:\.\d+)?)%\)(?:\s+at\s+(.+))?$/i
+  )
+  if (dlMatch) {
+    const [, idx, modName, pctStr, speed] = dlMatch
+    const pctNum = Number(pctStr)
+    mpSyncActive.value = true
+    mpSyncIdleChecks = 0
+    activateOverlay("multiplayer_cancel")
+    rawStageName.value = `A sincronizar mods (${idx})`
+    rawSubDetail.value = speed ? `${modName.trim()} · ${speed.trim()}` : modName.trim()
+    if (Number.isFinite(pctNum)) {
+      progressPercent.value = Math.max(0, Math.min(100, Math.round(pctNum)))
+      hasDeterminateProgress.value = true
+    }
+    startMpSyncPoll()
+    return
+  }
+
+  mpSyncActive.value = true
+  mpSyncIdleChecks = 0
+  activateOverlay("multiplayer_cancel")
+  if (lower === "start" || lower.startsWith("connecting")) {
+    rawStageName.value = "A ligar ao servidor"
+    rawSubDetail.value = "A autenticar sessão BeamMP e a verificar recursos..."
+    hasDeterminateProgress.value = false
+  } else if (lower.startsWith("checking resources") || lower.startsWith("checking")) {
+    rawStageName.value = "A verificar recursos"
+    rawSubDetail.value = "A comparar mods em cache com o servidor..."
+    hasDeterminateProgress.value = false
+  } else if (lower.startsWith("syncing")) {
+    rawStageName.value = "A sincronizar mods"
+    rawSubDetail.value = "A carregar o Pack Oficial NoHesi e mapa do servidor..."
+    hasDeterminateProgress.value = false
+  } else if (lower.startsWith("downloading resource")) {
+    rawStageName.value = "A transferir recursos"
+    rawSubDetail.value = msg.replace(/^downloading resource/i, "Recurso")
+    hasDeterminateProgress.value = false
+  } else {
+    rawStageName.value = "A sincronizar servidor"
+    rawSubDetail.value = msg
+    hasDeterminateProgress.value = false
+  }
+  startMpSyncPoll()
+}
+
+function onBeamMpServerJoined() {
+  mpSyncActive.value = false
+  stopMpSyncPoll()
+  if (!mapLoadingActive.value && (isActive.value || isVisible.value)) {
     deactivateOverlay()
+  }
+}
+
+function onBeamMpServerLeave() {
+  mpSyncActive.value = false
+  stopMpSyncPoll()
+  if (!mapLoadingActive.value && (isActive.value || isVisible.value)) {
+    deactivateOverlay()
+  }
+}
+
+async function hydrateMpSyncState() {
+  if (mapLoadingActive.value) return
+  try {
+    const state = await nohesiOs.getBeamMPJoinState()
+    if (mapLoadingActive.value) return
+    if (state && state.isGoingMpSession === true && state.inMission !== true) {
+      mpSyncActive.value = true
+      mpSyncIdleChecks = 0
+      activateOverlay("multiplayer_cancel")
+      if (!rawStageName.value) {
+        rawStageName.value = "A sincronizar mods do servidor"
+        rawSubDetail.value = "A preparar carros oficiais e recursos da sessão BeamMP..."
+      }
+      startMpSyncPoll()
+    }
+  } catch (err) {
+    // ignore startup hydration error
   }
 }
 
@@ -559,7 +736,13 @@ async function cancelMultiplayerJoin() {
     }
   }
 
-  if (!cancelled) {
+  if (cancelled) {
+    mpSyncActive.value = false
+    stopMpSyncPoll()
+    if (!mapLoadingActive.value) {
+      deactivateOverlay()
+    }
+  } else {
     clearCancelFallbackTimer()
     cancelling.value = false
   }
@@ -581,6 +764,8 @@ function hydrateInitialState() {
         !document.querySelector("dialog.loading-screen.loading-screen-progress"))
 
     if (active && !isCustom) {
+      mapLoadingActive.value = true
+      mpSyncActive.value = false
       activateOverlay(state?.infobox || "")
     }
   } catch (err) {
@@ -596,10 +781,14 @@ function setupScreenCoverWatcher() {
       () => ("value" in ls ? ls.value : ls),
       (state) => {
         if (!state || typeof state !== "object" || state.custom || !state.active) {
-          if (isActive.value || isVisible.value) {
+          mapLoadingActive.value = false
+          if (!mpSyncActive.value && (isActive.value || isVisible.value)) {
             deactivateOverlay()
           }
-        } else if (state.active && !state.custom && !isActive.value) {
+        } else if (state.active && !state.custom && !mapLoadingActive.value) {
+          mapLoadingActive.value = true
+          mpSyncActive.value = false
+          stopMpSyncPoll()
           activateOverlay(state.infobox || "")
         }
       },
@@ -614,12 +803,17 @@ onMounted(() => {
   ensureCoverStyleTag()
   events.on("LoadingScreen", onLoadingScreen)
   events.on("UpdateLoadingProgressV2", onProgressUpdate)
+  events.on("LoadingInfo", onBeamMpLoadingInfo)
+  events.on("onBeamMPServerJoined", onBeamMpServerJoined)
+  events.on("onBeamMPServerLeave", onBeamMpServerLeave)
   hydrateInitialState()
+  hydrateMpSyncState()
   setupScreenCoverWatcher()
 })
 
 onUnmounted(() => {
   stopTipTimer()
+  stopMpSyncPoll()
   clearFadeTimer()
   clearCoverReleaseTimer()
   clearCancelFallbackTimer()
@@ -629,6 +823,9 @@ onUnmounted(() => {
   }
   events.off("LoadingScreen", onLoadingScreen)
   events.off("UpdateLoadingProgressV2", onProgressUpdate)
+  events.off("LoadingInfo", onBeamMpLoadingInfo)
+  events.off("onBeamMPServerJoined", onBeamMpServerJoined)
+  events.off("onBeamMPServerLeave", onBeamMpServerLeave)
   setBodyCover(false)
   removeCoverStyleTag()
 })

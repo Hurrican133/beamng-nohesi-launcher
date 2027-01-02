@@ -839,6 +839,37 @@ export function syncModAll(
       );
     }
 
+    // 3. Pre-seed BeamMP-Launcher/Resources/NoHesi-<sha256_8>.zip for instant cache hit on server join
+    if (paths.beammpLauncherExe && safeExists(paths.beammpLauncherExe)) {
+      try {
+        const mpResDir = path.join(path.dirname(paths.beammpLauncherExe), 'Resources');
+        fs.mkdirSync(mpResDir, { recursive: true });
+        const zipSha8 = crypto.createHash('sha256').update(zipBuffer).digest('hex').slice(0, 8);
+        const cachedName = `NoHesi-${zipSha8}.zip`;
+        const cachedPath = path.join(mpResDir, cachedName);
+        writeBufferAtomicIfChanged(cachedPath, zipBuffer);
+
+        const modsJsonPath = path.join(mpResDir, 'mods.json');
+        let modsData: Record<string, number> = {};
+        if (safeExists(modsJsonPath)) {
+          try {
+            const parsed = JSON.parse(fs.readFileSync(modsJsonPath, 'utf-8'));
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              modsData = parsed as Record<string, number>;
+            }
+          } catch {
+            modsData = {};
+          }
+        }
+        const ts = Date.now();
+        modsData['NoHesi.zip'] = ts;
+        modsData[cachedName] = ts;
+        writeUtf8NoBomAtomic(modsJsonPath, JSON.stringify(modsData));
+      } catch {
+        // Non-fatal cache seed
+      }
+    }
+
     const now = Date.now();
     const status = getModSyncStatus(paths, now, effectiveSettings, options?.hostAdminIdentity);
     if (pendingServerRestart) {

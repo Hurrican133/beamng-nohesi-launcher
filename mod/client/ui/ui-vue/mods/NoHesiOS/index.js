@@ -151,8 +151,8 @@ function getRouter() {
 async function maybeAutoOpenNoHesiMain(routeName) {
   if (redirectingToMain) return false
   const router = getRouter()
-  const activeName = routeName || router?.currentRoute?.value?.name
-  if (activeName !== "menu") return false
+  const activeName = routeName || router?.currentRoute?.value?.name || ""
+  if (activeName !== "menu" && activeName !== "" && activeName !== "unknown") return false
 
   redirectingToMain = true
   try {

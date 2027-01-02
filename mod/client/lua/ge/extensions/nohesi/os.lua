@@ -510,6 +510,7 @@ local C = {
 local S = {
   useVanillaMenu = false,
   vueRoutesReady = false,
+  routesUnregistering = false,
   pendingRedirectToMain = false,
   redirectRetries = 0,
   redirectDelay = 0,
@@ -1312,14 +1313,25 @@ end
 
 function M.onVueRoutesRegistered()
   S.vueRoutesReady = true
+  S.routesUnregistering = false
   S.redirectRetries = 0
   S.redirectDelay = 0
+
+  -- If BeamMP hot-reloaded NoHesi.zip while joining a server, never stay stuck on blank/vanilla menu
+  local mpNet = getBeamMPNet()
+  if mpNet and type(mpNet.isGoingMPSession) == "function" then
+    local okGoing, isGoing = pcall(mpNet.isGoingMPSession)
+    if okGoing and isGoing == true then
+      S.useVanillaMenu = false
+    end
+  end
 
   if isInMission() then
     setPauseRoute("nohesiOS")
   else
     clearMissionPauseRoute()
-    if getCurrentRouteName() == "menu" and M.shouldAutoOpenNoHesiMain() then
+    local curRoute = getCurrentRouteName()
+    if (curRoute == "menu" or curRoute == "" or curRoute == "unknown") and M.shouldAutoOpenNoHesiMain() then
       S.pendingRedirectToMain = true
       S.redirectRetries = 0
       S.redirectDelay = 0
@@ -1336,6 +1348,7 @@ end
 
 function M.onVueRoutesUnregistered()
   S.vueRoutesReady = false
+  S.routesUnregistering = true
   S.pendingRedirectToMain = false
   S.redirectRetries = 0
   S.redirectDelay = 0
@@ -1561,6 +1574,14 @@ function M.cancelMultiplayerJoin()
   if cancelled then
     clearPendingPlayNav()
     S.useVanillaMenu = false
+    if (not isInMission()) and S.vueRoutesReady then
+      local curRoute = getCurrentRouteName()
+      if curRoute ~= "nohesiMain" then
+        S.pendingRedirectToMain = true
+        S.redirectRetries = 0
+        S.redirectDelay = 0.05
+      end
+    end
     logInfo("Cancelled multiplayer join session.")
     return { ok = true }
   end
@@ -5378,8 +5399,14 @@ function M.onAfterRouteChange(entry)
         pcall(gp.setUiState, false, false)
       end
     end
-    if fromName == "nohesiMain" then
-      -- Infinite-loop guard: stay on vanilla menu when leaving nohesiMain intentionally
+    local mpJoining = false
+    local mpNet = getBeamMPNet()
+    if mpNet and type(mpNet.isGoingMPSession) == "function" then
+      local okGoing, isGoing = pcall(mpNet.isGoingMPSession)
+      mpJoining = (okGoing and isGoing == true)
+    end
+    if fromName == "nohesiMain" and (not S.routesUnregistering) and S.vueRoutesReady and (not mpJoining) then
+      -- Infinite-loop guard: stay on vanilla menu only when user intentionally left nohesiMain
       S.useVanillaMenu = true
       S.pendingRedirectToMain = false
       S.redirectRetries = 0
@@ -5548,7 +5575,8 @@ function M.onUpdate(dtReal)
     then
       local okRoute, routeDef = pcall(extensions.ui_router_routeManager.getRoute, "nohesiMain")
       if okRoute and routeDef ~= nil then
-        if getCurrentRouteName() == "menu" and M.shouldAutoOpenNoHesiMain() then
+        local curRoute = getCurrentRouteName()
+        if (curRoute == "menu" or curRoute == "" or curRoute == "unknown") and M.shouldAutoOpenNoHesiMain() then
           if extensions.ui_router and type(extensions.ui_router.navigate) == "function" then
             local okNav, res = pcall(extensions.ui_router.navigate, "nohesiMain", {})
             if okNav
