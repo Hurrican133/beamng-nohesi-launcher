@@ -593,6 +593,12 @@ function mergeConfig(raw: Partial<PersistedAppConfig> | null | undefined): Persi
       typeof raw.shutokoDownloadUrl === 'string' ? raw.shutokoDownloadUrl.trim() : '',
     autoSyncOfficialCarPack:
       typeof raw.autoSyncOfficialCarPack === 'boolean' ? raw.autoSyncOfficialCarPack : true,
+    officialCarServerIds: Array.isArray(raw.officialCarServerIds)
+      ? raw.officialCarServerIds
+          .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+          .map((id) => id.trim().slice(0, 64))
+          .slice(0, 64)
+      : undefined,
   };
 }
 
@@ -817,6 +823,23 @@ export class ConfigStore {
     return this.save({
       ...current,
       autoSyncOfficialCarPack: Boolean(enabled),
+    });
+  }
+
+  public saveOfficialCarServerIds(carIds: string[]): PersistedAppConfig {
+    const current = this.get();
+    const clean = Array.isArray(carIds)
+      ? Array.from(
+          new Set(
+            carIds
+              .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+              .map((id) => id.trim().slice(0, 64))
+          )
+        ).slice(0, 64)
+      : [];
+    return this.save({
+      ...current,
+      officialCarServerIds: clean,
     });
   }
 }

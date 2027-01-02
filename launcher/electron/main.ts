@@ -16,6 +16,7 @@ import type {
   NetworkStatus,
   NoHesiSettings,
   OfficialCarPackState,
+  OfficialCarServerPresetId,
   PersistedAppConfig,
   RecentServer,
   SavePathsResult,
@@ -1022,6 +1023,30 @@ function registerIpcHandlers(): void {
     return officialCarPack.setAutoSyncEnabled(flag);
   });
 
+  handleIpc('officialCars:setServerCars', async (_event, carIds: string[]) => {
+    const cfg = store.get();
+    const cleanIds = Array.isArray(carIds)
+      ? carIds.filter((id): id is string => typeof id === 'string')
+      : [];
+    const res = await officialCarPack.applyServerSelection(cfg.paths, cleanIds);
+    if (res.ok) {
+      store.saveOfficialCarServerIds(officialCarPack.getServerEnabledCarIds());
+    }
+    return res;
+  });
+
+  handleIpc(
+    'officialCars:applyServerPreset',
+    async (_event, presetId: Exclude<OfficialCarServerPresetId, 'custom'>) => {
+      const cfg = store.get();
+      const res = await officialCarPack.applyServerPreset(cfg.paths, presetId);
+      if (res.ok) {
+        store.saveOfficialCarServerIds(officialCarPack.getServerEnabledCarIds());
+      }
+      return res;
+    }
+  );
+
   handleIpc('officialCars:removeAll', () => {
     const cfg = store.get();
     return officialCarPack.removeAll(cfg.paths);
@@ -1399,11 +1424,13 @@ if (!gotLock) {
 
       officialCarPack = new OfficialCarPackManager(
         cfg.updateRepo,
-        cfg.autoSyncOfficialCarPack !== false
+        cfg.autoSyncOfficialCarPack !== false,
+        cfg.officialCarServerIds
       );
       officialCarPack.on('stateChanged', (state: OfficialCarPackState) => {
         sendToRenderer('officialCars:stateChanged', state);
       });
+      void officialCarPack.deduplicateSameDriveHardlinks(cfg.paths).catch(() => {});
 
       // Auto-detect once on initial boot if no paths have been set yet
       const allPathsEmpty =

@@ -113,11 +113,14 @@ export const ContentScreen: React.FC = () => {
   const pauseOfficialCarPack = useAppStore((s) => s.pauseOfficialCarPack);
   const cancelOfficialCarPack = useAppStore((s) => s.cancelOfficialCarPack);
   const setAutoSyncOfficialCarPack = useAppStore((s) => s.setAutoSyncOfficialCarPack);
+  const setServerOfficialCars = useAppStore((s) => s.setServerOfficialCars);
+  const applyOfficialCarServerPreset = useAppStore((s) => s.applyOfficialCarServerPreset);
   const removeAllOfficialCars = useAppStore((s) => s.removeAllOfficialCars);
 
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [importingCarPack, setImportingCarPack] = useState(false);
   const [showOfficialCarList, setShowOfficialCarList] = useState(false);
+  const [updatingServerCars, setUpdatingServerCars] = useState(false);
   const [confirmRemoveOfficial, setConfirmRemoveOfficial] = useState(false);
   const [removingOfficial, setRemovingOfficial] = useState(false);
   const [removingMapZip, setRemovingMapZip] = useState<string | null>(null);
@@ -1061,6 +1064,61 @@ export const ContentScreen: React.FC = () => {
                 </div>
               )}
 
+              {/* Fast Server Car Selection Bar (Speeds up BeamMP joins without deleting Solo/Cache cars) */}
+              <div className="mt-3 rounded-lg border border-white/[0.07] bg-[#0D1117] p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[11px] font-semibold text-[#CBD5E1]">
+                    Carros ativos na sala BeamMP{' '}
+                    <span className="telemetry-num text-[#94A3B8]">
+                      ({op.serverEnabledCount}/{op.totalCount} ·{' '}
+                      {formatSizeGbOrMb(op.serverEnabledBytes)})
+                    </span>
+                  </div>
+                  <span className="text-[10px] text-[#8292A8]">
+                    Menos GB na sala = entrada muito mais rápida (todos os 22 ficam guardados no Solo e cache)
+                  </span>
+                </div>
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'fast_8', label: 'Rápido · 8 Favoritos (~1,3 GB)' },
+                      { id: 'audi_jdm', label: 'Audi + JDM · 17 (~2,2 GB)' },
+                      { id: 'bmw_jdm', label: 'BMW + JDM · 10 (~3,1 GB)' },
+                      { id: 'full_22', label: 'Pack Completo · 22 (4,6 GB)' },
+                    ] as const
+                  ).map((preset) => {
+                    const active = op.serverPreset === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        disabled={isBusyOfficial || updatingServerCars}
+                        onClick={async () => {
+                          setUpdatingServerCars(true);
+                          try {
+                            await applyOfficialCarServerPreset(preset.id);
+                          } finally {
+                            setUpdatingServerCars(false);
+                          }
+                        }}
+                        className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-50 ${
+                          active
+                            ? 'border-white bg-white text-[#07090D]'
+                            : 'border-white/[0.1] bg-[#131923] text-[#CBD5E1] hover:border-white/25 hover:text-white'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                  {op.serverPreset === 'custom' && (
+                    <span className="rounded-md border border-[#E11D48]/35 bg-[#E11D48]/10 px-2 py-1 text-[10px] font-bold text-[#FB7185]">
+                      Personalizado
+                    </span>
+                  )}
+                </div>
+              </div>
+
               {/* Expandable Official Car Checklist */}
               <div className="mt-3 border-t border-white/[0.06] pt-2.5">
                 <button
@@ -1076,7 +1134,7 @@ export const ContentScreen: React.FC = () => {
                   <span>
                     {showOfficialCarList
                       ? 'Ocultar lista de carros oficiais'
-                      : `Ver todos os ${op.totalCount} carros incluídos no Pack Oficial`}
+                      : `Escolher carros individualmente (${op.serverEnabledCount}/${op.totalCount} ativos na sala)`}
                   </span>
                 </button>
 
@@ -1090,7 +1148,9 @@ export const ContentScreen: React.FC = () => {
                           className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-[11px] ${
                             isCurrent
                               ? 'border-white/30 bg-[#131923]'
-                              : 'border-white/[0.06] bg-[#0D1117]'
+                              : car.enabledOnServer
+                                ? 'border-white/[0.09] bg-[#0D1117]'
+                                : 'border-white/[0.04] bg-[#090C11] opacity-75'
                           }`}
                         >
                           <div className="min-w-0 flex-1">
@@ -1107,29 +1167,67 @@ export const ContentScreen: React.FC = () => {
                               <span className="truncate font-semibold text-[#F4F6F8]">
                                 {car.title}
                               </span>
+                              {car.isHeavy && (
+                                <span
+                                  title="Ficheiro grande (>400 MB) — desativar na sala acelera bastante a entrada no servidor"
+                                  className="shrink-0 rounded bg-amber-500/15 px-1 py-0.5 text-[9px] font-bold text-amber-300"
+                                >
+                                  Pesado
+                                </span>
+                              )}
                             </div>
                             <div className="telemetry-num mt-0.5 text-[10px] text-[#8292A8]">
-                              {formatSizeMb(car.sizeBytes)} · {car.configCount} configs
+                              {formatSizeMb(car.sizeBytes)} · {car.configCount} configs ·{' '}
+                              <span
+                                className={
+                                  car.installed
+                                    ? 'text-[#10B981]'
+                                    : isCurrent
+                                      ? 'text-white'
+                                      : 'text-[#64748B]'
+                                }
+                              >
+                                {car.installed
+                                  ? 'Pronto'
+                                  : isCurrent
+                                    ? `${Math.round(op.currentCarPercent ?? 0)}%`
+                                    : car.partialBytes > 0
+                                      ? `${Math.round((car.partialBytes / car.sizeBytes) * 100)}%`
+                                      : 'Pendente'}
+                              </span>
                             </div>
                           </div>
 
-                          <span
-                            className={`shrink-0 text-[10px] font-bold ${
-                              car.installed
-                                ? 'text-[#10B981]'
-                                : isCurrent
-                                  ? 'text-white'
-                                  : 'text-[#64748B]'
+                          <button
+                            type="button"
+                            disabled={isBusyOfficial || updatingServerCars}
+                            title={
+                              car.enabledOnServer
+                                ? 'Desativar este carro no Servidor BeamMP (mantém em Solo e cache)'
+                                : 'Ativar este carro no Servidor BeamMP'
+                            }
+                            onClick={async () => {
+                              setUpdatingServerCars(true);
+                              try {
+                                const currentIds = op.items
+                                  .filter((c) => c.enabledOnServer)
+                                  .map((c) => c.id);
+                                const nextIds = car.enabledOnServer
+                                  ? currentIds.filter((id) => id !== car.id)
+                                  : [...currentIds, car.id];
+                                await setServerOfficialCars(nextIds);
+                              } finally {
+                                setUpdatingServerCars(false);
+                              }
+                            }}
+                            className={`shrink-0 rounded border px-2 py-0.5 text-[10px] font-bold transition-colors disabled:opacity-50 ${
+                              car.enabledOnServer
+                                ? 'border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981] hover:bg-[#10B981]/20'
+                                : 'border-white/[0.1] bg-[#131923] text-[#94A3B8] hover:border-white/25 hover:text-white'
                             }`}
                           >
-                            {car.installed
-                              ? 'OK'
-                              : isCurrent
-                                ? `${Math.round(op.currentCarPercent ?? 0)}%`
-                                : car.partialBytes > 0
-                                  ? `${Math.round((car.partialBytes / car.sizeBytes) * 100)}%`
-                                  : 'Pendente'}
-                          </span>
+                            {car.enabledOnServer ? 'Sala ON' : 'Sala OFF'}
+                          </button>
                         </div>
                       );
                     })}

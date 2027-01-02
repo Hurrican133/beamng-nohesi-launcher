@@ -258,6 +258,13 @@ export interface CarPackInstallState {
 
 export type OfficialCarCategory = 'euro' | 'jdm';
 
+export type OfficialCarServerPresetId =
+  | 'fast_8'
+  | 'audi_jdm'
+  | 'bmw_jdm'
+  | 'full_22'
+  | 'custom';
+
 export interface OfficialCarItemStatus {
   id: string;
   title: string;
@@ -270,6 +277,8 @@ export interface OfficialCarItemStatus {
   installed: boolean;
   inBeamngMods: boolean;
   inServerClient: boolean;
+  enabledOnServer: boolean;
+  isHeavy?: boolean;
   partialBytes: number;
 }
 
@@ -292,6 +301,9 @@ export interface OfficialCarPackState {
   totalBytes: number;
   downloadedBytes: number;
   percent: number;
+  serverPreset: OfficialCarServerPresetId;
+  serverEnabledCount: number;
+  serverEnabledBytes: number;
   currentCarId?: string;
   currentCarTitle?: string;
   currentCarPercent?: number;
@@ -359,6 +371,7 @@ export interface PersistedAppConfig {
   updateRepo: string;
   shutokoDownloadUrl: string;
   autoSyncOfficialCarPack?: boolean;
+  officialCarServerIds?: string[];
 }
 
 export interface ModSyncStatus {
@@ -525,6 +538,12 @@ export interface NoHesiAPI {
     pause: () => Promise<ActionResult>;
     cancel: () => Promise<ActionResult>;
     setAutoSync: (enabled: boolean) => Promise<OfficialCarPackState>;
+    setServerCars: (
+      carIds: string[]
+    ) => Promise<ActionResult & { state?: OfficialCarPackState }>;
+    applyServerPreset: (
+      presetId: Exclude<OfficialCarServerPresetId, 'custom'>
+    ) => Promise<ActionResult & { state?: OfficialCarPackState }>;
     removeAll: () => Promise<ActionResult>;
     onStateChanged: (cb: (state: OfficialCarPackState) => void) => () => void;
   };

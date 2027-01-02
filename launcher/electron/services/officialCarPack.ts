@@ -11,6 +11,7 @@ import type {
   OfficialCarCategory,
   OfficialCarItemStatus,
   OfficialCarPackState,
+  OfficialCarServerPresetId,
 } from '../../src/types/ipc';
 import {
   activateModsInBeamngDb,
@@ -321,6 +322,45 @@ export const OFFICIAL_CAR_PACK_TOTAL_BYTES = OFFICIAL_CAR_PACK_MANIFEST.reduce(
   0
 );
 
+export const HEAVY_CAR_THRESHOLD_BYTES = 400_000_000;
+
+export const OFFICIAL_CAR_SERVER_PRESETS: Readonly<
+  Record<Exclude<OfficialCarServerPresetId, 'custom'>, ReadonlyArray<string>>
+> = {
+  fast_8: [
+    'bmw_m2_g87',
+    'bmw_1_f21',
+    'audi_r8',
+    'audi_rs6_c8',
+    'audi_rs7',
+    'audi_rs3_8y',
+    'nissan_r34',
+    'toyota_supra_mk4',
+  ],
+  audi_jdm: OFFICIAL_CAR_PACK_MANIFEST.filter(
+    (c) => c.brand === 'Audi' || c.category === 'jdm'
+  ).map((c) => c.id),
+  bmw_jdm: OFFICIAL_CAR_PACK_MANIFEST.filter(
+    (c) => c.brand === 'BMW' || c.category === 'jdm'
+  ).map((c) => c.id),
+  full_22: OFFICIAL_CAR_PACK_MANIFEST.map((c) => c.id),
+};
+
+const VALID_CAR_IDS = new Set(OFFICIAL_CAR_PACK_MANIFEST.map((c) => c.id));
+
+function detectServerPreset(enabledIds: Set<string>): OfficialCarServerPresetId {
+  for (const key of ['fast_8', 'audi_jdm', 'bmw_jdm', 'full_22'] as const) {
+    const presetIds = OFFICIAL_CAR_SERVER_PRESETS[key];
+    if (
+      enabledIds.size === presetIds.length &&
+      presetIds.every((id) => enabledIds.has(id))
+    ) {
+      return key;
+    }
+  }
+  return 'custom';
+}
+
 function getElectronModule(): typeof import('electron') | null {
   try {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -572,6 +612,7 @@ function cleanupLegacyAliasesInDir(
 export class OfficialCarPackManager extends EventEmitter {
   private repo: string;
   private autoSyncEnabled: boolean;
+  private serverEnabledIds: Set<string>;
   private state: OfficialCarPackState;
   private runningPromise: Promise<ActionResult> | null = null;
   private activeRequest: http.ClientRequest | null = null;
@@ -581,16 +622,27 @@ export class OfficialCarPackManager extends EventEmitter {
   private cancelRequested = false;
   private clearCacheOnCancel = false;
 
-  constructor(repo?: string, autoSyncEnabled = true) {
+  constructor(repo?: string, autoSyncEnabled = true, initialServerCarIds?: string[]) {
     super();
     this.repo = normalizeGitHubRepo(repo || '') || DEFAULT_OFFICIAL_CAR_PACK_REPO;
     this.autoSyncEnabled = autoSyncEnabled !== false;
+    this.serverEnabledIds = new Set(
+      Array.isArray(initialServerCarIds)
+        ? initialServerCarIds.filter((id) => VALID_CAR_IDS.has(id))
+        : OFFICIAL_CAR_SERVER_PRESETS.full_22
+    );
     this.state = this.buildIdleState({
       beamngInstallDir: '',
       beamngUserDir: '',
       beammpLauncherExe: '',
       beammpServerExe: '',
     });
+  }
+
+  public getServerEnabledCarIds(): string[] {
+    return OFFICIAL_CAR_PACK_MANIFEST.filter((c) => this.serverEnabledIds.has(c.id)).map(
+      (c) => c.id
+    );
   }
 
   public setRepo(repo?: string): void {
@@ -625,6 +677,8 @@ export class OfficialCarPackManager extends EventEmitter {
     let installedCount = 0;
     let installedBytes = 0;
     let partialBytesTotal = 0;
+    let serverEnabledCount = 0;
+    let serverEnabledBytes = 0;
 
     const items: OfficialCarItemStatus[] = OFFICIAL_CAR_PACK_MANIFEST.map((item) => {
       const modMatch = findMatchingZipInDir(beamngModsDir, item);
@@ -633,14 +687,20 @@ export class OfficialCarPackManager extends EventEmitter {
       const inBeamngMods = Boolean(modMatch);
       const inServerClient = Boolean(srvMatch);
       const inBeamMPCache = Boolean(mpCacheMatch && mpCacheMatch.isCanonical);
+      const enabledOnServer = this.serverEnabledIds.has(item.id);
       const needsMods = Boolean(beamngModsDir);
-      const needsServer = Boolean(serverClientDir);
+      const needsServer = Boolean(serverClientDir) && enabledOnServer;
       const needsCache = Boolean(beammpCacheDir);
       const installed =
-        (needsMods || needsServer) &&
+        (needsMods || Boolean(serverClientDir)) &&
         (!needsMods || inBeamngMods) &&
         (!needsServer || inServerClient) &&
         (!needsCache || inBeamMPCache);
+
+      if (enabledOnServer) {
+        serverEnabledCount++;
+        serverEnabledBytes += item.sizeBytes;
+      }
 
       const partBytes = installed ? 0 : Math.min(item.sizeBytes, getPartialBytes(cacheDir, item.zipName));
       if (installed) {
@@ -662,6 +722,8 @@ export class OfficialCarPackManager extends EventEmitter {
         installed,
         inBeamngMods,
         inServerClient,
+        enabledOnServer,
+        isHeavy: item.sizeBytes >= HEAVY_CAR_THRESHOLD_BYTES,
         partialBytes: partBytes,
       };
     });
@@ -679,6 +741,8 @@ export class OfficialCarPackManager extends EventEmitter {
         ? 'paused'
         : 'idle';
 
+    const serverPreset = detectServerPreset(this.serverEnabledIds);
+
     return {
       status,
       releaseTag: OFFICIAL_CAR_PACK_RELEASE_TAG,
@@ -689,10 +753,13 @@ export class OfficialCarPackManager extends EventEmitter {
       totalBytes: OFFICIAL_CAR_PACK_TOTAL_BYTES,
       downloadedBytes: effectiveBytes,
       percent: allInstalled ? 100 : percent,
+      serverPreset,
+      serverEnabledCount,
+      serverEnabledBytes,
       speedBytesPerSec: 0,
       items,
       message: allInstalled
-        ? `Todos os ${OFFICIAL_CAR_PACK_MANIFEST.length} carros oficiais NoHesi estão instalados e prontos.`
+        ? `Todos os ${OFFICIAL_CAR_PACK_MANIFEST.length} carros prontos (${serverEnabledCount} ativos no servidor).`
         : partialBytesTotal > 0
           ? `Transferência pausada (${installedCount}/${OFFICIAL_CAR_PACK_MANIFEST.length} carros prontos).`
           : `${installedCount}/${OFFICIAL_CAR_PACK_MANIFEST.length} carros oficiais instalados.`,
@@ -1083,18 +1150,31 @@ export class OfficialCarPackManager extends EventEmitter {
           const modMatch = findMatchingZipInDir(beamngModsDir, item);
           const srvMatch = findMatchingZipInDir(serverClientDir, item);
           const mpCacheMatch = findBeamMPCacheMatch(beammpCacheDir, item);
+          const enabledOnServer = this.serverEnabledIds.has(item.id);
           const needsMods = Boolean(beamngModsDir);
-          const needsServer = Boolean(serverClientDir);
+          const needsServer = Boolean(serverClientDir) && enabledOnServer;
           const needsCache = Boolean(beammpCacheDir);
 
-          // Already canonical in all required targets (Mods + Server + BeamMP-Launcher cache)
+          // If disabled on server, ensure it is not left behind in Resources/Client/
+          if (!enabledOnServer && serverClientDir && srvMatch && !isBeamMPServerRunning()) {
+            for (const name of [item.zipName, ...item.legacyAliases]) {
+              const p = path.join(serverClientDir, name);
+              try {
+                if (fs.existsSync(p)) fs.unlinkSync(p);
+              } catch {
+                // ignore
+              }
+            }
+          }
+
+          // Already canonical in all required targets (Mods + enabled Server + BeamMP-Launcher cache)
           if (
             (!needsMods || (modMatch && modMatch.isCanonical)) &&
             (!needsServer || (srvMatch && srvMatch.isCanonical)) &&
             (!needsCache || (mpCacheMatch && mpCacheMatch.isCanonical))
           ) {
             cleanupLegacyAliasesInDir(beamngModsDir, item);
-            cleanupLegacyAliasesInDir(serverClientDir, item);
+            if (enabledOnServer) cleanupLegacyAliasesInDir(serverClientDir, item);
             cleanupLegacyBeamMPCacheInDir(beammpCacheDir, item);
             continue;
           }
@@ -1256,7 +1336,7 @@ export class OfficialCarPackManager extends EventEmitter {
             newlyActivatedNames.push(item.zipName);
           }
 
-          if (serverClientDir) {
+          if (serverClientDir && enabledOnServer) {
             const targetSrvPath = path.join(serverClientDir, item.zipName);
             const alreadySrvCanonical = Boolean(srvMatch && srvMatch.isCanonical);
             if (
@@ -1432,6 +1512,121 @@ export class OfficialCarPackManager extends EventEmitter {
       this.emitState();
     }
     return { ok: true };
+  }
+
+  public async applyServerSelection(
+    paths: AppPaths,
+    carIds: string[]
+  ): Promise<ActionResult & { state?: OfficialCarPackState }> {
+    if (this.runningPromise) {
+      return {
+        ok: false,
+        error: 'Aguarda o fim da transferência antes de alterar os carros ativos no servidor.',
+      };
+    }
+    if (isBeamMPServerRunning()) {
+      return {
+        ok: false,
+        error: 'Para o Servidor BeamMP antes de alterar os carros ativos na sala.',
+      };
+    }
+
+    const nextIds = new Set(
+      Array.isArray(carIds) ? carIds.filter((id) => VALID_CAR_IDS.has(id)) : []
+    );
+    this.serverEnabledIds = nextIds;
+
+    const { beamngModsDir, serverClientDir, beammpCacheDir } = resolveTargetDirs(paths);
+    if (serverClientDir) {
+      try {
+        await fs.promises.mkdir(serverClientDir, { recursive: true });
+        for (const item of OFFICIAL_CAR_PACK_MANIFEST) {
+          const enabled = nextIds.has(item.id);
+          const srvMatch = findMatchingZipInDir(serverClientDir, item);
+          if (enabled) {
+            if (!srvMatch || !srvMatch.isCanonical) {
+              const source =
+                findMatchingZipInDir(beamngModsDir, item) ||
+                findBeamMPCacheMatch(beammpCacheDir, item);
+              if (source) {
+                const targetSrvPath = path.join(serverClientDir, item.zipName);
+                await linkOrCopyAtomicAsync(source.path, targetSrvPath);
+                cleanupLegacyAliasesInDir(serverClientDir, item);
+              }
+            }
+          } else {
+            for (const name of [item.zipName, ...item.legacyAliases]) {
+              const p = path.join(serverClientDir, name);
+              try {
+                if (fs.existsSync(p)) {
+                  fs.unlinkSync(p);
+                }
+              } catch {
+                // ignore locked
+              }
+            }
+          }
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.state = this.buildIdleState(paths);
+        this.emitState();
+        return { ok: false, error: msg, state: this.getState() };
+      }
+    }
+
+    this.state = this.buildIdleState(paths);
+    this.emitState();
+    return { ok: true, state: this.getState() };
+  }
+
+  public async applyServerPreset(
+    paths: AppPaths,
+    presetId: Exclude<OfficialCarServerPresetId, 'custom'>
+  ): Promise<ActionResult & { state?: OfficialCarPackState }> {
+    const ids = OFFICIAL_CAR_SERVER_PRESETS[presetId];
+    if (!ids) {
+      return { ok: false, error: `Preset de carros inválido: ${String(presetId)}` };
+    }
+    return this.applyServerSelection(paths, [...ids]);
+  }
+
+  /**
+   * Converts duplicate physical copies between `BeamNG/mods/` and `BeamMP-Server/Resources/Client/`
+   * on the same NTFS volume into zero-space HardLinks (frees ~4.6 GB on C: without losing any file!).
+   */
+  public async deduplicateSameDriveHardlinks(paths: AppPaths): Promise<{ linkedCount: number; savedBytes: number }> {
+    if (isBeamNGRunning() || isBeamMPServerRunning()) {
+      return { linkedCount: 0, savedBytes: 0 };
+    }
+    const { beamngModsDir, serverClientDir } = resolveTargetDirs(paths);
+    if (!beamngModsDir || !serverClientDir) return { linkedCount: 0, savedBytes: 0 };
+    if (!fs.existsSync(beamngModsDir) || !fs.existsSync(serverClientDir)) {
+      return { linkedCount: 0, savedBytes: 0 };
+    }
+    const rootA = path.parse(path.resolve(beamngModsDir)).root.toLowerCase();
+    const rootB = path.parse(path.resolve(serverClientDir)).root.toLowerCase();
+    if (!rootA || rootA !== rootB) return { linkedCount: 0, savedBytes: 0 };
+
+    let linkedCount = 0;
+    let savedBytes = 0;
+    for (const item of OFFICIAL_CAR_PACK_MANIFEST) {
+      const modPath = path.join(beamngModsDir, item.zipName);
+      const srvPath = path.join(serverClientDir, item.zipName);
+      if (!fs.existsSync(modPath) || !fs.existsSync(srvPath)) continue;
+      try {
+        const stA = fs.statSync(modPath);
+        const stB = fs.statSync(srvPath);
+        if (stA.size !== item.sizeBytes || stB.size !== item.sizeBytes) continue;
+        if (stA.ino && stB.ino && stA.ino === stB.ino && stA.dev === stB.dev) continue;
+        await linkOrCopyAtomicAsync(modPath, srvPath);
+        linkedCount++;
+        savedBytes += item.sizeBytes;
+      } catch {
+        // non-fatal
+      }
+    }
+    return { linkedCount, savedBytes };
   }
 
   public removeAll(paths: AppPaths): ActionResult {

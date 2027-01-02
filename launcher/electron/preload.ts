@@ -27,6 +27,7 @@ import type {
   NoHesiPerfAPI,
   NoHesiSettings,
   OfficialCarPackState,
+  OfficialCarServerPresetId,
   PerfBackupStatus,
   PersistedAppConfig,
   RecentServer,
@@ -122,6 +123,14 @@ const api: NoHesiAPI = {
     cancel: (): Promise<ActionResult> => ipcRenderer.invoke('officialCars:cancel'),
     setAutoSync: (enabled: boolean): Promise<OfficialCarPackState> =>
       ipcRenderer.invoke('officialCars:setAutoSync', enabled),
+    setServerCars: (
+      carIds: string[]
+    ): Promise<ActionResult & { state?: OfficialCarPackState }> =>
+      ipcRenderer.invoke('officialCars:setServerCars', carIds),
+    applyServerPreset: (
+      presetId: Exclude<OfficialCarServerPresetId, 'custom'>
+    ): Promise<ActionResult & { state?: OfficialCarPackState }> =>
+      ipcRenderer.invoke('officialCars:applyServerPreset', presetId),
     removeAll: (): Promise<ActionResult> => ipcRenderer.invoke('officialCars:removeAll'),
     onStateChanged: (cb: (state: OfficialCarPackState) => void): (() => void) => {
       const listener = (_event: Electron.IpcRendererEvent, state: OfficialCarPackState) =>

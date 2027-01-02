@@ -541,6 +541,9 @@ local S = {
     port = C.DEFAULT_PORT,
     name = C.DEFAULT_NAME,
   },
+  mpActivatedMods = {},
+  mpActivatedCount = 0,
+  mpLastModName = "",
 }
 
 -- ============================================================================
@@ -1574,6 +1577,9 @@ function M.cancelMultiplayerJoin()
   if cancelled then
     clearPendingPlayNav()
     S.useVanillaMenu = false
+    S.mpActivatedMods = {}
+    S.mpActivatedCount = 0
+    S.mpLastModName = ""
     if (not isInMission()) and S.vueRoutesReady then
       local curRoute = getCurrentRouteName()
       if curRoute ~= "nohesiMain" then
@@ -1688,6 +1694,37 @@ function M.getBeamMPJoinState()
     end
   end
 
+  local totalServerMods = 0
+  local copiedMods = 0
+  local lastModName = S.mpLastModName or ""
+  if isGoingMpSession or isMpSession then
+    local mpModMgr = (type(extensions) == "table" and rawget(extensions, "MPModManager")) or rawget(_G, "MPModManager")
+    if type(mpModMgr) == "table" and type(mpModMgr.getServerMods) == "function" then
+      local okMods, srvMods = pcall(mpModMgr.getServerMods)
+      if okMods and type(srvMods) == "table" then
+        totalServerMods = #srvMods
+      end
+    end
+    if FS and type(FS.findFiles) == "function" then
+      local okFiles, mpFiles = pcall(FS.findFiles, FS, "/mods/multiplayer", "*.zip", 0, false, false)
+      if okFiles and type(mpFiles) == "table" then
+        for _, fPath in ipairs(mpFiles) do
+          local base = tostring(fPath or ""):match("([^/\\]+)$") or ""
+          if base ~= "" and base:lower() ~= "beammp.zip" then
+            copiedMods = copiedMods + 1
+            if lastModName == "" then
+              lastModName = base
+            end
+          end
+        end
+      end
+    end
+  end
+  local syncedMods = math.max(S.mpActivatedCount or 0, copiedMods)
+  if totalServerMods > 0 and syncedMods > totalServerMods then
+    syncedMods = totalServerMods
+  end
+
   return {
     available = available,
     launcherConnected = launcherConnected,
@@ -1695,7 +1732,32 @@ function M.getBeamMPJoinState()
     isMpSession = isMpSession,
     isGoingMpSession = isGoingMpSession,
     inMission = isInMission(),
+    totalServerMods = totalServerMods,
+    syncedMods = syncedMods,
+    lastModName = lastModName,
   }
+end
+
+function M.onModActivated(modData)
+  if type(modData) ~= "table" then
+    return
+  end
+  local dirname = tostring(modData.dirname or ""):lower()
+  local modname = tostring(modData.modname or ""):lower()
+  if dirname ~= "/mods/multiplayer/" and modname:sub(1, 11) ~= "multiplayer" then
+    return
+  end
+  if modname == "multiplayerbeammp" then
+    return
+  end
+  if modname ~= "" and not S.mpActivatedMods[modname] then
+    S.mpActivatedMods[modname] = true
+    S.mpActivatedCount = (S.mpActivatedCount or 0) + 1
+  end
+  local fname = tostring(modData.filename or modData.modname or "")
+  if fname ~= "" then
+    S.mpLastModName = fname
+  end
 end
 
 function M.getClipboardText()
@@ -1775,6 +1837,9 @@ function M.connectBeamMP(ip, port, name)
   local mpNet = getBeamMPNet()
   if mpNet and type(mpNet.connectToServer) == "function" then
     S.useVanillaMenu = false
+    S.mpActivatedMods = {}
+    S.mpActivatedCount = 0
+    S.mpLastModName = ""
     if (not isInMission()) and type(mpNet.isGoingMPSession) == "function" then
       local okGoing, isGoing = pcall(mpNet.isGoingMPSession)
       if okGoing and isGoing == true and type(mpNet.leaveServer) == "function" then
@@ -5441,6 +5506,9 @@ end
 
 function M.onClientStartMission()
   S.useVanillaMenu = false
+  S.mpActivatedMods = {}
+  S.mpActivatedCount = 0
+  S.mpLastModName = ""
   S.allowVanillaBigMap = false
   S.pendingRedirectToMain = false
   S.redirectRetries = 0

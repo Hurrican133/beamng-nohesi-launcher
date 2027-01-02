@@ -22,6 +22,7 @@ import type {
   NetworkStatus,
   NoHesiSettings,
   OfficialCarPackState,
+  OfficialCarServerPresetId,
   PersistedAppConfig,
   RecentServer,
   RemoveCarPackResult,
@@ -181,6 +182,9 @@ const DEFAULT_OFFICIAL_CAR_PACK_STATE: OfficialCarPackState = {
   totalBytes: 0,
   downloadedBytes: 0,
   percent: 0,
+  serverPreset: 'full_22',
+  serverEnabledCount: 0,
+  serverEnabledBytes: 0,
   speedBytesPerSec: 0,
   items: [],
   message: '',
@@ -591,6 +595,10 @@ interface AppStoreState {
   pauseOfficialCarPack: () => Promise<void>;
   cancelOfficialCarPack: () => Promise<void>;
   setAutoSyncOfficialCarPack: (enabled: boolean) => Promise<void>;
+  setServerOfficialCars: (carIds: string[]) => Promise<ActionResult>;
+  applyOfficialCarServerPreset: (
+    presetId: Exclude<OfficialCarServerPresetId, 'custom'>
+  ) => Promise<ActionResult>;
   removeAllOfficialCars: () => Promise<ActionResult>;
 
   startServer: (navigateToConsole?: boolean) => Promise<boolean>;
@@ -2503,6 +2511,74 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         ? 'Os carros oficiais NoHesi sincronizam automaticamente no arranque.'
         : 'Podes sincronizar manualmente quando quiseres em Conteúdo.',
     });
+  },
+
+  setServerOfficialCars: async (carIds: string[]) => {
+    const api = window.nohesi;
+    if (!api?.officialCars?.setServerCars) {
+      return { ok: false, error: 'Disponível apenas na aplicação Desktop.' };
+    }
+    const res = await api.officialCars.setServerCars(carIds);
+    if (res.ok) {
+      const nextState =
+        res.state || (await api.officialCars.getState().catch(() => get().officialCarPackState));
+      const refreshedPacks = await api.carPacks
+        .listInstalled()
+        .catch(() => get().installedCarPacks);
+      set({
+        officialCarPackState: nextState,
+        installedCarPacks: refreshedPacks,
+      });
+      get().addToast({
+        kind: 'success',
+        title: 'Carros do Servidor atualizados',
+        message: `${nextState.serverEnabledCount}/${nextState.totalCount} carros ativos na sala (${(
+          nextState.serverEnabledBytes /
+          (1024 * 1024 * 1024)
+        ).toFixed(2)} GB).`,
+      });
+    } else if (res.error) {
+      get().addToast({
+        kind: 'error',
+        title: 'Não foi possível alterar os carros do servidor',
+        message: res.error,
+      });
+    }
+    return res;
+  },
+
+  applyOfficialCarServerPreset: async (presetId) => {
+    const api = window.nohesi;
+    if (!api?.officialCars?.applyServerPreset) {
+      return { ok: false, error: 'Disponível apenas na aplicação Desktop.' };
+    }
+    const res = await api.officialCars.applyServerPreset(presetId);
+    if (res.ok) {
+      const nextState =
+        res.state || (await api.officialCars.getState().catch(() => get().officialCarPackState));
+      const refreshedPacks = await api.carPacks
+        .listInstalled()
+        .catch(() => get().installedCarPacks);
+      set({
+        officialCarPackState: nextState,
+        installedCarPacks: refreshedPacks,
+      });
+      get().addToast({
+        kind: 'success',
+        title: 'Preset de Servidor aplicado',
+        message: `${nextState.serverEnabledCount}/${nextState.totalCount} carros ativos na sala (${(
+          nextState.serverEnabledBytes /
+          (1024 * 1024 * 1024)
+        ).toFixed(2)} GB) — 0 bytes re-baixados.`,
+      });
+    } else if (res.error) {
+      get().addToast({
+        kind: 'error',
+        title: 'Não foi possível aplicar o preset de carros',
+        message: res.error,
+      });
+    }
+    return res;
   },
 
   removeAllOfficialCars: async () => {

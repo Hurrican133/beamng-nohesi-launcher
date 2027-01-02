@@ -665,8 +665,8 @@ const cancellingMp = ref(false)
 let receivedLoadingInfoThisJoin = false
 const mpFeedback = ref({ kind: "info", text: "", showLoginHint: false })
 
-const JOIN_WATCHDOG_MS = 15000
-const JOIN_POLL_MS = 2000
+const JOIN_WATCHDOG_MS = 45000
+const JOIN_POLL_MS = 1200
 let joinWatchdogTimer = null
 let joinPollTimer = null
 let joinPollInFlight = false
@@ -1006,9 +1006,31 @@ function clearJoinTimers() {
 function armJoinWatchdog(timeoutMs = JOIN_WATCHDOG_MS) {
   clearJoinWatchdog()
   const attemptId = joinAttemptId
-  joinWatchdogTimer = setTimeout(() => {
+  joinWatchdogTimer = setTimeout(async () => {
     joinWatchdogTimer = null
     if (isUnmounted || !joiningMp.value || attemptId !== joinAttemptId) return
+    // Never abort a healthy BeamMP mod copy/activation session!
+    try {
+      const liveState = await nohesiOs.getBeamMPJoinState()
+      if (isUnmounted || !joiningMp.value || attemptId !== joinAttemptId) return
+      if (liveState?.inMission === true) {
+        clearJoinTimers()
+        joiningMp.value = false
+        connectingMp.value = false
+        cancellingMp.value = false
+        return
+      }
+      if (liveState?.isGoingMpSession === true && liveState?.launcherConnected !== false) {
+        armJoinWatchdog(JOIN_WATCHDOG_MS)
+        return
+      }
+    } catch (err) {
+      // If bridge briefly failed during NoHesi.zip hot-reload, give BeamMP another window instead of aborting
+      if (!isUnmounted && joiningMp.value && attemptId === joinAttemptId) {
+        armJoinWatchdog(JOIN_WATCHDOG_MS)
+      }
+      return
+    }
     clearJoinTimers()
     suppressCancelEchoUntil = Date.now() + 2500
     joiningMp.value = false
@@ -1016,7 +1038,7 @@ function armJoinWatchdog(timeoutMs = JOIN_WATCHDOG_MS) {
     cancellingMp.value = false
     mpFeedback.value = {
       kind: "error",
-      text: "A ligação ao servidor encravou ou foi interrompida antes de carregar os recursos. Verifica se o servidor está ativo e tenta novamente.",
+      text: "A ligação ao servidor não respondeu a tempo. Verifica se o servidor está ativo e tenta novamente.",
       showLoginHint: beammp.value.available,
     }
     nohesiOs.cancelMultiplayerJoin().catch(() => {})
@@ -1050,6 +1072,20 @@ async function pollBeamMPJoinState() {
         showLoginHint: false,
       }
       return
+    }
+
+    // Keep watchdog alive while BeamMP is actively copying/activating cached server mods
+    if (state.isGoingMpSession === true) {
+      armJoinWatchdog(JOIN_WATCHDOG_MS)
+      if (state.totalServerMods > 0 && state.syncedMods >= 0) {
+        const pct = Math.min(99, Math.round((state.syncedMods / state.totalServerMods) * 100))
+        const modLabel = state.lastModName ? ` · ${state.lastModName}` : ""
+        mpFeedback.value = {
+          kind: "info",
+          text: `A preparar mods do servidor (${state.syncedMods}/${state.totalServerMods} · ${pct}%)${modLabel}`,
+          showLoginHint: false,
+        }
+      }
     }
 
     if (typeof state.available === "boolean") {

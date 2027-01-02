@@ -174,6 +174,7 @@ let coverReleaseTimeoutId = null
 let cancelFallbackTimerId = null
 let mpSyncPollTimerId = null
 let mpSyncIdleChecks = 0
+let lastNetworkDownloadTs = 0
 let stopScreenCoverWatch = null
 let loadSessionCount = 0
 
@@ -424,6 +425,23 @@ function stopMpSyncPoll() {
   mpSyncIdleChecks = 0
 }
 
+function applyMpModCountProgress(state) {
+  if (!state || typeof state !== "object") return
+  const total = Number(state.totalServerMods) || 0
+  const synced = Number(state.syncedMods) || 0
+  if (total <= 0) return
+  // Don't clobber an active TCP network download percentage updated within the last 3s
+  if (Date.now() - lastNetworkDownloadTs < 3000) return
+  const clamped = Math.max(0, Math.min(total, synced))
+  const pct = Math.min(99, Math.round((clamped / total) * 100))
+  rawStageName.value = `A preparar mods (${clamped}/${total})`
+  rawSubDetail.value = state.lastModName
+    ? `Ativo: ${state.lastModName}`
+    : "A carregar cache local de carros e mapa..."
+  progressPercent.value = pct
+  hasDeterminateProgress.value = true
+}
+
 function startMpSyncPoll() {
   if (mpSyncPollTimerId !== null) return
   mpSyncIdleChecks = 0
@@ -447,10 +465,11 @@ function startMpSyncPoll() {
       }
       if (state.isGoingMpSession === true) {
         mpSyncIdleChecks = 0
+        applyMpModCountProgress(state)
         return
       }
       mpSyncIdleChecks += 1
-      if (mpSyncIdleChecks >= 2) {
+      if (mpSyncIdleChecks >= 3) {
         mpSyncActive.value = false
         stopMpSyncPoll()
         if (!mapLoadingActive.value) {
@@ -460,7 +479,7 @@ function startMpSyncPoll() {
     } catch (err) {
       // ignore transient Lua bridge polling errors while mods reload
     }
-  }, 1500)
+  }, 850)
 }
 
 function deactivateOverlay() {
@@ -558,10 +577,11 @@ function onBeamMpLoadingInfo(payload) {
   if (dlMatch) {
     const [, idx, modName, pctStr, speed] = dlMatch
     const pctNum = Number(pctStr)
+    lastNetworkDownloadTs = Date.now()
     mpSyncActive.value = true
     mpSyncIdleChecks = 0
     activateOverlay("multiplayer_cancel")
-    rawStageName.value = `A sincronizar mods (${idx})`
+    rawStageName.value = `A transferir mods (${idx})`
     rawSubDetail.value = speed ? `${modName.trim()} · ${speed.trim()}` : modName.trim()
     if (Number.isFinite(pctNum)) {
       progressPercent.value = Math.max(0, Math.min(100, Math.round(pctNum)))
@@ -623,9 +643,11 @@ async function hydrateMpSyncState() {
       mpSyncActive.value = true
       mpSyncIdleChecks = 0
       activateOverlay("multiplayer_cancel")
-      if (!rawStageName.value) {
-        rawStageName.value = "A sincronizar mods do servidor"
-        rawSubDetail.value = "A preparar carros oficiais e recursos da sessão BeamMP..."
+      if (state.totalServerMods > 0) {
+        applyMpModCountProgress(state)
+      } else if (!rawStageName.value) {
+        rawStageName.value = "A preparar mods do servidor"
+        rawSubDetail.value = "A carregar carros oficiais e mapa da sessão BeamMP..."
       }
       startMpSyncPoll()
     }
