@@ -48,6 +48,7 @@ export interface OfficialCarManifestItem {
   sizeBytes: number;
   sha256: string;
   legacyAliases: string[];
+  obsoleteZips?: string[];
 }
 
 export const OFFICIAL_CAR_PACK_MANIFEST: ReadonlyArray<OfficialCarManifestItem> = [
@@ -209,15 +210,16 @@ export const OFFICIAL_CAR_PACK_MANIFEST: ReadonlyArray<OfficialCarManifestItem> 
   },
   {
     id: 'audi_r8',
-    title: 'Audi R8 (V8 / V10)',
+    title: 'Audi R8 V10 (2020 PBR)',
     brand: 'Audi',
     category: 'euro',
     vehicleDir: 'r8',
-    configCount: 16,
-    zipName: 'NoHesi_Audi_R8.zip',
-    sizeBytes: 74_282_377,
-    sha256: '7711fd9c8054431f1dd51c815978d8f4c7ee656378af4d752e0f46da773ac125',
-    legacyAliases: ['Audi R8.zip', 'Audi_R8.zip'],
+    configCount: 2,
+    zipName: 'NoHesi_Audi_R8_2020.zip',
+    sizeBytes: 91_294_023,
+    sha256: '42ed9e0bc8a27b55529c806e1968d903841f44dfc05aa91ff9282d5bd0b5171d',
+    legacyAliases: ['Audi R8 2020 Update.zip', 'Audi_R8_2020_Update.zip'],
+    obsoleteZips: ['NoHesi_Audi_R8.zip', 'Audi R8.zip', 'Audi_R8.zip'],
   },
   {
     id: 'audi_rs6_c8',
@@ -509,15 +511,29 @@ function cleanupLegacyBeamMPCacheInDir(
   if (!beammpCacheDir || !fs.existsSync(beammpCacheDir)) return;
   const canonicalName = getBeamMPCacheFileName(item.zipName, item.sha256);
   if (!fs.existsSync(path.join(beammpCacheDir, canonicalName))) return;
-  for (const alias of item.legacyAliases) {
-    const legacyHashed = getBeamMPCacheFileName(alias, item.sha256);
-    if (legacyHashed.toLowerCase() === canonicalName.toLowerCase()) continue;
-    const p = path.join(beammpCacheDir, legacyHashed);
-    try {
-      if (fs.existsSync(p)) fs.unlinkSync(p);
-    } catch {
-      // ignore
+  const namesToClean = [...item.legacyAliases, ...(item.obsoleteZips || [])];
+  const basePrefixes = namesToClean
+    .map((n) => n.replace(/\.zip$/i, '').toLowerCase())
+    .filter((b) => b.length > 0);
+  try {
+    for (const file of fs.readdirSync(beammpCacheDir)) {
+      const low = file.toLowerCase();
+      if (low === canonicalName.toLowerCase() || !low.endsWith('.zip')) continue;
+      const matchesOld =
+        namesToClean.some((n) => low === n.toLowerCase()) ||
+        basePrefixes.some(
+          (bp) => low.startsWith(`${bp}-`) && /^[0-9a-f]{8}\.zip$/i.test(low.slice(bp.length + 1))
+        );
+      if (matchesOld) {
+        try {
+          fs.unlinkSync(path.join(beammpCacheDir, file));
+        } catch {
+          // ignore
+        }
+      }
     }
+  } catch {
+    // ignore
   }
 }
 
@@ -596,7 +612,8 @@ function cleanupLegacyAliasesInDir(
   const canonicalPath = path.join(dirPath, item.zipName);
   if (!fs.existsSync(canonicalPath)) return;
 
-  for (const alias of item.legacyAliases) {
+  const namesToClean = [...item.legacyAliases, ...(item.obsoleteZips || [])];
+  for (const alias of namesToClean) {
     if (alias.toLowerCase() === item.zipName.toLowerCase()) continue;
     const aliasPath = path.join(dirPath, alias);
     try {
@@ -1156,8 +1173,8 @@ export class OfficialCarPackManager extends EventEmitter {
           const needsCache = Boolean(beammpCacheDir);
 
           // If disabled on server, ensure it is not left behind in Resources/Client/
-          if (!enabledOnServer && serverClientDir && srvMatch && !isBeamMPServerRunning()) {
-            for (const name of [item.zipName, ...item.legacyAliases]) {
+          if (!enabledOnServer && serverClientDir && !isBeamMPServerRunning()) {
+            for (const name of [item.zipName, ...item.legacyAliases, ...(item.obsoleteZips || [])]) {
               const p = path.join(serverClientDir, name);
               try {
                 if (fs.existsSync(p)) fs.unlinkSync(p);
@@ -1555,7 +1572,7 @@ export class OfficialCarPackManager extends EventEmitter {
               }
             }
           } else {
-            for (const name of [item.zipName, ...item.legacyAliases]) {
+            for (const name of [item.zipName, ...item.legacyAliases, ...(item.obsoleteZips || [])]) {
               const p = path.join(serverClientDir, name);
               try {
                 if (fs.existsSync(p)) {
