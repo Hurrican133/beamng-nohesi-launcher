@@ -60,11 +60,11 @@
         <div class="nhc-capture-left">
           <span class="nhc-pulse-dot" aria-hidden="true" />
           <div>
-            <strong>A escutar entrada para "{{ capturingAction.label }}"...</strong>
-            <span>Prime a tecla, botão do volante ou move o pedal/eixo (ESC cancela).</span>
+            <strong>A escutar entrada para "{{ capturingAction.label }}"... <span class="nhc-num">({{ captureSecondsLeft }}s)</span></strong>
+            <span>Prime a tecla, botão do volante ou move o pedal/eixo (ESC ou Cancelar para sair).</span>
           </div>
         </div>
-        <button type="button" class="nhc-danger-btn" @click="cancelCapture">Cancelar</button>
+        <button type="button" class="nhc-danger-btn" @click="cancelCapture(true)">Cancelar</button>
       </div>
     </Transition>
 
@@ -553,6 +553,8 @@ const CURATED_ACTIONS = [
   { id: "recover_vehicle", cat: "system", label: "Recuperar para Estrada", desc: "Repõe o veículo na faixa de rodagem." },
   { id: "reset_physics", cat: "system", label: "Reparar no Local", desc: "Repara danos sem mover o veículo." },
   { id: "toggleBigMap", cat: "system", label: "Mapa Interativo NoHesi", desc: "Abre ou fecha o mapa vetorial (M)." },
+  { id: "nohesi_toggle_hub", cat: "system", label: "Abrir / Fechar NoHesi OS", desc: "Alterna o menu principal NoHesi OS em jogo (ESC / F9)." },
+  { id: "nohesi_cycle_mirrors", cat: "system", label: "Retrovisores Virtuais 3D", desc: "Alterna entre 3 Espelhos, Só Central e Desligado (Alt + M)." },
 ]
 
 const PRIMARY_AXES = [
@@ -593,9 +595,13 @@ const bindings = ref([])
 const ffbDevices = ref([])
 const selectedFfbDevname = ref("")
 
+const CAPTURE_TIMEOUT_SEC = 12
 const capturingAction = ref(null)
+const captureSecondsLeft = ref(0)
 const captureBaselines = new Map()
 const lastRawSignal = ref(null)
+let captureCountdownTimer = null
+let suppressEscUntil = 0
 
 const liveAxisValues = reactive({
   steering: 0,
@@ -708,17 +714,60 @@ async function refreshAll() {
 }
 
 // ==================== Interactive Rebinding ====================
+function clearCaptureCountdown() {
+  if (captureCountdownTimer) {
+    clearInterval(captureCountdownTimer)
+    captureCountdownTimer = null
+  }
+  captureSecondsLeft.value = 0
+}
+
+function onCaptureKeyDown(event) {
+  if (event.key !== "Escape" && event.code !== "Escape") return
+  if (capturingAction.value) {
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    event.stopPropagation()
+    suppressEscUntil = performance.now() + 300
+    cancelCapture(true)
+    return
+  }
+  if (performance.now() < suppressEscUntil) {
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    event.stopPropagation()
+  }
+}
+
 function startCapture(act) {
+  clearCaptureCountdown()
   captureBaselines.clear()
   capturingAction.value = act
+  captureSecondsLeft.value = CAPTURE_TIMEOUT_SEC
   setGamepadRebinding(true)
+  captureCountdownTimer = setInterval(() => {
+    if (!capturingAction.value) {
+      clearCaptureCountdown()
+      return
+    }
+    captureSecondsLeft.value -= 1
+    if (captureSecondsLeft.value <= 0) {
+      cancelCapture(false)
+      emit("status", { msg: "Captura cancelada por tempo limite.", kind: "info" })
+    }
+  }, 1000)
   emit("status", { msg: `Prime a tecla/botão ou move o eixo para "${act.label}"...`, kind: "info" })
 }
 
-function cancelCapture() {
+function cancelCapture(announce = false) {
+  const wasCapturing = Boolean(capturingAction.value)
+  clearCaptureCountdown()
   capturingAction.value = null
   captureBaselines.clear()
   setGamepadRebinding(false)
+  if (announce && wasCapturing) {
+    emit("status", { msg: "Captura cancelada.", kind: "info" })
+  }
 }
 
 async function commitCapture(devName, control) {
@@ -822,8 +871,11 @@ function onRawInputChanged(data) {
 
   // 2. Capture mode for 1-click rebinding
   if (capturingAction.value) {
+    // Ignore all mouse buttons/wheel during capture so clicking "Cancelar" never binds mouse0:button0
+    if (devName.toLowerCase().startsWith("mouse")) return
     if (control.toLowerCase() === "escape" && val > 0.5) {
-      cancelCapture()
+      suppressEscUntil = performance.now() + 300
+      cancelCapture(true)
       return
     }
     const isAxis = String(data.controlType || "").toLowerCase() === "axis" || control.toLowerCase().includes("axis")
@@ -940,13 +992,15 @@ async function onFfbSliderCommit(field, ev, isInt, label) {
 
 onMounted(() => {
   refreshAll()
+  window.addEventListener("keydown", onCaptureKeyDown, true)
   nohesiOs.setRawInputForwarding(true).catch(() => {})
   events?.on?.("RawInputChanged", onRawInputChanged)
 })
 
 onUnmounted(() => {
-  cancelCapture()
+  cancelCapture(false)
   setGamepadRebinding(false)
+  window.removeEventListener("keydown", onCaptureKeyDown, true)
   if (resetTimer) clearTimeout(resetTimer)
   events?.off?.("RawInputChanged", onRawInputChanged)
   nohesiOs.setRawInputForwarding(false).catch(() => {})
@@ -957,11 +1011,6 @@ onUnmounted(() => {
 @keyframes nhcIn {
   from { opacity: 0; transform: translate3d(0, 7px, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
-}
-
-@keyframes nhcPulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.45; transform: scale(1.3); }
 }
 
 .nhc-wrap {
@@ -1119,7 +1168,6 @@ onUnmounted(() => {
   height: 9px;
   border-radius: 999px;
   background: #e11d48;
-  animation: nhcPulse 1s ease-in-out infinite;
   flex-shrink: 0;
 }
 

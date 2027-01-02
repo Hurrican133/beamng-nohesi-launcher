@@ -218,9 +218,7 @@ const PRESET_LABELS = {
 }
 
 const activeTab = ref("map")
-const tabDirection = ref("next")
 const tabSweepKey = ref(0)
-const tabTransitionName = computed(() => (tabDirection.value === "prev" ? "nh-tab-prev" : "nh-tab-next"))
 const shellRef = ref(null)
 const isHubOpen = ref(true)
 const garageTabRef = ref(null)
@@ -542,10 +540,7 @@ function onNoHesiUpdate(data) {
 
 function selectTab(tabId, { silent = false } = {}) {
   if (!VALID_TAB_IDS.has(tabId)) return
-  const prevIdx = TABS.findIndex(t => t.id === activeTab.value)
-  const nextIdx = TABS.findIndex(t => t.id === tabId)
-  if (prevIdx >= 0 && nextIdx >= 0 && prevIdx !== nextIdx) {
-    tabDirection.value = nextIdx > prevIdx ? "next" : "prev"
+  if (activeTab.value !== tabId) {
     tabSweepKey.value += 1
     if (!silent) playUiTab()
   }
@@ -581,6 +576,10 @@ function handleGamepadBack() {
 }
 
 function handleToggleMap() {
+  if (activeTab.value === "map") {
+    closeHub()
+    return
+  }
   selectTab("map")
 }
 
@@ -1014,37 +1013,6 @@ onUnmounted(() => {
   min-height: 0;
   overflow-y: auto;
   padding-right: 4px;
-}
-
-/* Directional Tab Stage Transitions (144 FPS GPU-composited) */
-.nh-tab-next-enter-active,
-.nh-tab-prev-enter-active {
-  transition: opacity 150ms cubic-bezier(0.22, 1, 0.36, 1), transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.nh-tab-next-leave-active,
-.nh-tab-prev-leave-active {
-  transition: opacity 105ms ease-in, transform 105ms ease-in;
-}
-
-.nh-tab-next-enter-from {
-  opacity: 0;
-  transform: translate3d(16px, 0, 0);
-}
-
-.nh-tab-next-leave-to {
-  opacity: 0;
-  transform: translate3d(-12px, 0, 0);
-}
-
-.nh-tab-prev-enter-from {
-  opacity: 0;
-  transform: translate3d(-16px, 0, 0);
-}
-
-.nh-tab-prev-leave-to {
-  opacity: 0;
-  transform: translate3d(12px, 0, 0);
 }
 
 .nh-foot-btn.nh-sfx-btn.is-muted {

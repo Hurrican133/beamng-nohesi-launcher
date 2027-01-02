@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -9,16 +10,31 @@ import type {
   NoHesiSettings,
 } from '../../src/types/ipc';
 import { scanInstalledCarPacks } from './carPackManager';
-import { isBeamMPServerRunning, isBeamNGRunning } from './detector';
+import {
+  activateModsInBeamngDb,
+  isBeamMPServerRunning,
+  isBeamNGRunning,
+} from './detector';
 import { inspectMapZip, scanInstalledMaps } from './mapManager';
 
 const BEAMMP_ZIP_RE = /^beammp.*\.zip$/i;
+const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F]/g;
+const SYNC_META_ZIP_ENTRY = 'settings/nohesi_sync_meta.json';
+const SERVER_SYNC_META_FILENAME = '.nohesi_sync_meta.json';
 const PRESERVED_SERVER_RUNTIME_FILES = new Set([
   'records.json',
   'barriers.json',
   'spawns.json',
   'config.json',
+  SERVER_SYNC_META_FILENAME,
 ]);
+
+interface ModSyncMeta {
+  version: string;
+  modHash: string;
+  settingsHash: string;
+  fingerprint: string;
+}
 
 function safeExists(targetPath: string): boolean {
   if (!targetPath) return false;
@@ -166,11 +182,228 @@ function walkFilesSorted(rootDir: string, currentDir: string = rootDir): string[
   return files;
 }
 
+function readLauncherPackageVersion(): string {
+  const candidates: string[] = [];
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const electron = require('electron') as typeof import('electron');
+    if (electron?.app?.getVersion) {
+      const ver = electron.app.getVersion();
+      if (ver) return ver;
+    }
+    if (electron?.app?.getAppPath) {
+      candidates.push(path.join(electron.app.getAppPath(), 'package.json'));
+    }
+  } catch {
+    // ignore outside Electron
+  }
+
+  candidates.push(
+    path.resolve(__dirname, '../../../package.json'),
+    path.resolve(__dirname, '../../package.json'),
+    path.resolve(process.cwd(), 'package.json')
+  );
+
+  for (const candidate of candidates) {
+    try {
+      if (safeExists(candidate)) {
+        const parsed = JSON.parse(fs.readFileSync(candidate, 'utf-8')) as { version?: string };
+        if (typeof parsed?.version === 'string' && parsed.version.trim()) {
+          return parsed.version.trim();
+        }
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  return '0.0.0';
+}
+
+function canonicalizeForHash(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeForHash(item));
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const v = (value as Record<string, unknown>)[key];
+      if (v !== undefined) {
+        out[key] = canonicalizeForHash(v);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * Normalizes and deduplicates `adminPlayers` (supporting both player names and `beammp:<id>`),
+ * prepending the configured host admin identity when provided.
+ */
+export function resolveEffectiveAdminPlayers(
+  settings?: Partial<NoHesiSettings> | null,
+  hostAdminIdentity?: string
+): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  const addEntry = (raw: unknown) => {
+    if (typeof raw !== 'string') return;
+    const cleaned = raw.replace(CONTROL_CHARS_RE, '').trim().slice(0, 48);
+    if (!cleaned) return;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    result.push(cleaned);
+  };
+
+  const envHostAdmin = (process.env.NOHESI_HOST_ADMIN || '').trim();
+  if (hostAdminIdentity) {
+    addEntry(hostAdminIdentity);
+  } else if (envHostAdmin) {
+    addEntry(envHostAdmin);
+  }
+
+  if (Array.isArray(settings?.adminPlayers)) {
+    for (const entry of settings.adminPlayers) {
+      if (result.length >= 16) break;
+      addEntry(entry);
+    }
+  }
+
+  return result;
+}
+
+function computeModSourceHash(modRoot: string): string {
+  const hash = crypto.createHash('sha256');
+  const version = readLauncherPackageVersion();
+  hash.update(`ver:${version}\n`);
+
+  const clientDir = path.join(modRoot, 'client');
+  if (safeExists(clientDir)) {
+    for (const fullPath of walkFilesSorted(clientDir)) {
+      const rel = path.relative(clientDir, fullPath).split(path.sep).join('/');
+      if (rel.toLowerCase() === 'settings/nohesi_config.json') continue;
+      hash.update(`c:${rel}\0`);
+      hash.update(fs.readFileSync(fullPath));
+      hash.update('\0');
+    }
+  }
+
+  const serverDir = path.join(modRoot, 'server');
+  if (safeExists(serverDir)) {
+    for (const fullPath of walkFilesSorted(serverDir)) {
+      const rel = path.relative(serverDir, fullPath).split(path.sep).join('/');
+      if (rel.toLowerCase() === 'config.json') continue;
+      hash.update(`s:${rel}\0`);
+      hash.update(fs.readFileSync(fullPath));
+      hash.update('\0');
+    }
+  }
+
+  return hash.digest('hex');
+}
+
+function computeSettingsHash(
+  settings?: NoHesiSettings,
+  hostAdminIdentity?: string
+): string {
+  if (!settings) return '';
+  const effective: Record<string, unknown> = {
+    ...settings,
+    adminPlayers: resolveEffectiveAdminPlayers(settings, hostAdminIdentity),
+  };
+  delete effective.ipcToken;
+  const serialized = JSON.stringify(canonicalizeForHash(effective));
+  return crypto.createHash('sha256').update(serialized, 'utf-8').digest('hex');
+}
+
+export function computeModSyncMeta(
+  modRoot: string,
+  settings?: NoHesiSettings,
+  hostAdminIdentity?: string
+): ModSyncMeta {
+  const version = readLauncherPackageVersion();
+  const modHash = computeModSourceHash(modRoot);
+  const settingsHash = computeSettingsHash(settings, hostAdminIdentity);
+  const fingerprint = crypto
+    .createHash('sha256')
+    .update(`${version}|${modHash}|${settingsHash}`, 'utf-8')
+    .digest('hex');
+  return { version, modHash, settingsHash, fingerprint };
+}
+
+function parseModSyncMeta(rawText: string | null): ModSyncMeta | null {
+  if (!rawText) return null;
+  try {
+    const parsed = JSON.parse(rawText.replace(/^\uFEFF/, '')) as Partial<ModSyncMeta>;
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      typeof parsed.version === 'string' &&
+      typeof parsed.modHash === 'string' &&
+      typeof parsed.fingerprint === 'string'
+    ) {
+      return {
+        version: parsed.version,
+        modHash: parsed.modHash,
+        settingsHash: typeof parsed.settingsHash === 'string' ? parsed.settingsHash : '',
+        fingerprint: parsed.fingerprint,
+      };
+    }
+  } catch {
+    // Malformed or legacy file
+  }
+  return null;
+}
+
+function readZipSyncMeta(zipPath: string): ModSyncMeta | null {
+  if (!safeExists(zipPath)) return null;
+  try {
+    const zip = new AdmZip(zipPath);
+    const entry = zip.getEntry(SYNC_META_ZIP_ENTRY);
+    if (!entry) return null;
+    return parseModSyncMeta(entry.getData().toString('utf-8'));
+  } catch {
+    return null;
+  }
+}
+
+function readServerPluginSyncMeta(serverPluginDir: string): ModSyncMeta | null {
+  const metaPath = path.join(serverPluginDir, SERVER_SYNC_META_FILENAME);
+  if (!safeExists(metaPath)) return null;
+  try {
+    return parseModSyncMeta(fs.readFileSync(metaPath, 'utf-8'));
+  } catch {
+    return null;
+  }
+}
+
+function doesSyncMetaMatch(
+  actual: ModSyncMeta | null,
+  expected: ModSyncMeta,
+  hasSettings: boolean
+): boolean {
+  if (!actual) return false;
+  if (actual.version !== expected.version || actual.modHash !== expected.modHash) {
+    return false;
+  }
+  if (hasSettings && actual.fingerprint !== expected.fingerprint) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Pure testable helper: packages `clientModDir` into a BeamNG-compatible ZIP buffer
- * using forward-slash (`/`) entry paths and injects serialized `settings/nohesi_config.json`.
+ * using forward-slash (`/`) entry paths and injects serialized `settings/nohesi_config.json`
+ * plus `settings/nohesi_sync_meta.json`.
  */
-export function buildClientModZip(clientModDir: string, settings: NoHesiSettings): Buffer {
+export function buildClientModZip(
+  clientModDir: string,
+  settings: NoHesiSettings,
+  syncMeta?: ModSyncMeta
+): Buffer {
   if (!safeExists(clientModDir)) {
     throw new Error(`Diretório do mod cliente não encontrado: ${clientModDir}`);
   }
@@ -182,8 +415,11 @@ export function buildClientModZip(clientModDir: string, settings: NoHesiSettings
     const relativePath = path.relative(clientModDir, fullPath);
     const zipEntryPath = relativePath.split(path.sep).join('/');
 
-    // Skip template config; we inject the live serialized settings below
-    if (zipEntryPath.toLowerCase() === 'settings/nohesi_config.json') {
+    // Skip template config / meta; we inject the live serialized settings below
+    if (
+      zipEntryPath.toLowerCase() === 'settings/nohesi_config.json' ||
+      zipEntryPath.toLowerCase() === SYNC_META_ZIP_ENTRY
+    ) {
       continue;
     }
 
@@ -191,8 +427,17 @@ export function buildClientModZip(clientModDir: string, settings: NoHesiSettings
     zip.addFile(zipEntryPath, content);
   }
 
-  const configBuffer = Buffer.from(JSON.stringify(settings, null, 2) + '\n', 'utf-8');
+  const normalizedSettings: NoHesiSettings = {
+    ...settings,
+    adminPlayers: resolveEffectiveAdminPlayers(settings),
+  };
+  const configBuffer = Buffer.from(JSON.stringify(normalizedSettings, null, 2) + '\n', 'utf-8');
   zip.addFile('settings/nohesi_config.json', configBuffer);
+
+  if (syncMeta) {
+    const metaBuffer = Buffer.from(JSON.stringify(syncMeta, null, 2) + '\n', 'utf-8');
+    zip.addFile(SYNC_META_ZIP_ENTRY, metaBuffer);
+  }
 
   return zip.toBuffer();
 }
@@ -270,15 +515,21 @@ function cleanObsoleteServerLuaFiles(srcDir: string, destDir: string): void {
   pruneStale(destDir);
 }
 
-export function getModSyncStatus(paths: AppPaths, lastSyncedAt?: number): ModSyncStatus {
+export function getModSyncStatus(
+  paths: AppPaths,
+  lastSyncedAt?: number,
+  settings?: NoHesiSettings,
+  hostAdminIdentity?: string
+): ModSyncStatus {
   const serverDir = paths.beammpServerExe ? path.dirname(paths.beammpServerExe) : '';
 
   const serverClientZipPath = serverDir
     ? path.join(serverDir, 'Resources', 'Client', 'NoHesi.zip')
     : '';
-  const serverPluginPath = serverDir
-    ? path.join(serverDir, 'Resources', 'Server', 'NoHesi', 'main.lua')
+  const serverPluginDir = serverDir
+    ? path.join(serverDir, 'Resources', 'Server', 'NoHesi')
     : '';
+  const serverPluginPath = serverPluginDir ? path.join(serverPluginDir, 'main.lua') : '';
   const beamngSoloZipPath = paths.beamngUserDir
     ? path.join(paths.beamngUserDir, 'mods', 'NoHesi.zip')
     : '';
@@ -288,14 +539,51 @@ export function getModSyncStatus(paths: AppPaths, lastSyncedAt?: number): ModSyn
   const beamngSoloZipExists = safeExists(beamngSoloZipPath);
 
   const hasAnyTarget = Boolean(serverDir || paths.beamngUserDir);
-  const serverOk = !serverDir || (serverClientZipExists && serverPluginExists);
-  const soloOk = !paths.beamngUserDir || beamngSoloZipExists;
+  const modRoot = resolveModRoot();
+  const expectedMeta = computeModSyncMeta(modRoot, settings, hostAdminIdentity);
+  const hasSettings = Boolean(settings);
+
+  const serverFilesExist = !serverDir || (serverClientZipExists && serverPluginExists);
+  const soloFileExists = !paths.beamngUserDir || beamngSoloZipExists;
+
+  const serverClientMatches =
+    !serverDir ||
+    (serverClientZipExists &&
+      doesSyncMetaMatch(readZipSyncMeta(serverClientZipPath), expectedMeta, hasSettings));
+  const serverPluginMatches =
+    !serverDir ||
+    (serverPluginExists &&
+      doesSyncMetaMatch(readServerPluginSyncMeta(serverPluginDir), expectedMeta, hasSettings));
+  const soloMatches =
+    !paths.beamngUserDir ||
+    (beamngSoloZipExists &&
+      doesSyncMetaMatch(readZipSyncMeta(beamngSoloZipPath), expectedMeta, hasSettings));
+
+  const serverOk = serverClientMatches && serverPluginMatches;
+  const soloOk = soloMatches;
+  const pendingServerRestart = Boolean(serverDir && !serverOk && isBeamMPServerRunning());
+  const inSync = hasAnyTarget && serverOk && soloOk && !pendingServerRestart;
+
+  let outOfSyncReason: string | undefined;
+  if (!inSync) {
+    if (!hasAnyTarget) {
+      outOfSyncReason = 'Configura as pastas do BeamNG ou BeamMP-Server em Setup.';
+    } else if (pendingServerRestart) {
+      outOfSyncReason = 'Reinicia o servidor para aplicar alterações.';
+    } else if (!serverFilesExist || !soloFileExists) {
+      outOfSyncReason = 'Ficheiros do mod ainda não instalados em todos os destinos.';
+    } else {
+      outOfSyncReason = 'Configurações ou versão do mod alteradas — sincroniza para aplicar.';
+    }
+  }
 
   return {
     serverClientZip: { exists: serverClientZipExists, path: serverClientZipPath },
     serverPlugin: { exists: serverPluginExists, path: serverPluginPath },
     beamngSoloZip: { exists: beamngSoloZipExists, path: beamngSoloZipPath },
-    inSync: hasAnyTarget && serverOk && soloOk,
+    inSync,
+    pendingServerRestart,
+    outOfSyncReason,
     lastSyncedAt,
   };
 }
@@ -309,116 +597,7 @@ export function ensureModsActiveInBeamngDb(
   beamngUserDir: string,
   zipFilenames: string[]
 ): number {
-  const userDir = (beamngUserDir || '').trim();
-  if (!userDir || !Array.isArray(zipFilenames) || zipFilenames.length === 0) {
-    return 0;
-  }
-
-  const modsDir = path.join(userDir, 'mods');
-  const dbPath = path.join(modsDir, 'db.json');
-  if (!safeExists(dbPath)) {
-    return 0;
-  }
-
-  try {
-    const raw = fs.readFileSync(dbPath, 'utf-8').replace(/^\uFEFF/, '');
-    const parsed = JSON.parse(raw) as {
-      header?: Record<string, unknown>;
-      mods?: Record<string, Record<string, unknown>>;
-    };
-    if (!parsed || typeof parsed !== 'object' || !parsed.mods || typeof parsed.mods !== 'object') {
-      return 0;
-    }
-
-    const nowSec = Math.floor(Date.now() / 1000);
-    const seenLower = new Set<string>();
-    let changed = false;
-    let enabledCount = 0;
-
-    for (const rawZipName of zipFilenames) {
-      if (typeof rawZipName !== 'string') continue;
-      const zipFilename = path.basename(rawZipName.trim());
-      if (!zipFilename) continue;
-      const lowerFilename = zipFilename.toLowerCase();
-      if (!lowerFilename.endsWith('.zip')) continue;
-      if (BEAMMP_ZIP_RE.test(lowerFilename)) continue;
-      if (seenLower.has(lowerFilename)) continue;
-      seenLower.add(lowerFilename);
-
-      const fullZipPath = path.join(modsDir, zipFilename);
-      let zipStat: fs.Stats;
-      try {
-        zipStat = fs.statSync(fullZipPath);
-        if (!zipStat.isFile()) continue;
-      } catch {
-        continue;
-      }
-
-      const modKey = zipFilename.replace(/\.zip$/i, '').toLowerCase();
-      const targetFullpathLower = `/mods/${lowerFilename}`;
-
-      let existingKey: string | null = null;
-      if (parsed.mods[modKey] && typeof parsed.mods[modKey] === 'object') {
-        existingKey = modKey;
-      } else {
-        for (const [key, entry] of Object.entries(parsed.mods)) {
-          if (!entry || typeof entry !== 'object') continue;
-          const entryFile = String(entry.filename ?? '').toLowerCase();
-          const entryFull = String(entry.fullpath ?? '').toLowerCase();
-          if (entryFile === lowerFilename || entryFull === targetFullpathLower) {
-            existingKey = key;
-            break;
-          }
-        }
-      }
-
-      if (existingKey) {
-        const existing = parsed.mods[existingKey];
-        if (existing.active !== true) {
-          existing.active = true;
-          changed = true;
-        }
-        if (existing.stat && typeof existing.stat === 'object') {
-          const stat = existing.stat as Record<string, unknown>;
-          if (stat.filesize !== zipStat.size) {
-            stat.filesize = zipStat.size;
-            stat.modtime = nowSec;
-            stat.accesstime = nowSec;
-            changed = true;
-          }
-        }
-      } else {
-        parsed.mods[modKey] = {
-          active: true,
-          dateAdded: nowSec,
-          dirname: '/mods/',
-          filename: zipFilename,
-          fullpath: `/mods/${zipFilename}`,
-          modType: modKey === 'nohesi' ? 'app' : 'unknown',
-          modname: modKey,
-          stat: {
-            accesstime: nowSec,
-            createtime: nowSec,
-            filesize: zipStat.size,
-            filetype: 'file',
-            modtime: nowSec,
-            readonly: false,
-          },
-        };
-        changed = true;
-      }
-      enabledCount += 1;
-    }
-
-    if (changed) {
-      // Preserve UTF-8 without BOM
-      writeUtf8NoBomAtomic(dbPath, JSON.stringify(parsed, null, 2) + '\n');
-    }
-    return enabledCount;
-  } catch {
-    // Non-fatal: BeamNG will regenerate db.json automatically if locked or malformed
-    return 0;
-  }
+  return activateModsInBeamngDb(beamngUserDir, zipFilenames);
 }
 
 /**
@@ -509,20 +688,7 @@ export function ensureAllNoHesiModsActiveInBeamngDb(beamngUserDir: string): stri
 export interface SyncModAllOptions {
   ipcToken?: string;
   ignoreRunningServer?: boolean;
-}
-
-function readExistingIpcTokenFromDisk(configPath: string): string | undefined {
-  try {
-    if (!safeExists(configPath)) return undefined;
-    const raw = fs.readFileSync(configPath, 'utf-8').replace(/^\uFEFF/, '');
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if (typeof parsed?.ipcToken === 'string' && /^[A-Fa-f0-9]{16,64}$/.test(parsed.ipcToken)) {
-      return parsed.ipcToken;
-    }
-  } catch {
-    // ignore
-  }
-  return undefined;
+  hostAdminIdentity?: string;
 }
 
 export function syncModAll(
@@ -532,6 +698,12 @@ export function syncModAll(
 ): ModSyncResult {
   const syncedTargets: string[] = [];
   const warnings: string[] = [];
+  let pendingServerRestart = false;
+
+  const effectiveSettings: NoHesiSettings = {
+    ...settings,
+    adminPlayers: resolveEffectiveAdminPlayers(settings, options?.hostAdminIdentity),
+  };
 
   try {
     const modRoot = resolveModRoot();
@@ -539,7 +711,12 @@ export function syncModAll(
     const serverModDir = path.join(modRoot, 'server');
 
     if (!safeExists(clientModDir)) {
-      const status = getModSyncStatus(paths);
+      const status = getModSyncStatus(
+        paths,
+        undefined,
+        effectiveSettings,
+        options?.hostAdminIdentity
+      );
       return {
         ok: false,
         syncedTargets,
@@ -549,7 +726,12 @@ export function syncModAll(
       };
     }
 
-    const zipBuffer = buildClientModZip(clientModDir, settings);
+    const syncMeta = computeModSyncMeta(
+      modRoot,
+      effectiveSettings,
+      options?.hostAdminIdentity
+    );
+    const zipBuffer = buildClientModZip(clientModDir, effectiveSettings, syncMeta);
 
     // Always produce a standalone copy at <repoRoot>/dist-mod/NoHesi.zip
     try {
@@ -572,51 +754,48 @@ export function syncModAll(
       const clientResDir = path.join(serverDir, 'Resources', 'Client');
       const serverPluginDir = path.join(serverDir, 'Resources', 'Server', 'NoHesi');
       const serverRunning = !options?.ignoreRunningServer && isBeamMPServerRunning();
-
-      fs.mkdirSync(clientResDir, { recursive: true });
       const serverClientZip = path.join(clientResDir, 'NoHesi.zip');
-      let serverZipIdentical = false;
-      if (safeExists(serverClientZip)) {
-        try {
-          const existing = fs.readFileSync(serverClientZip);
-          serverZipIdentical =
-            existing.length === zipBuffer.length && Buffer.compare(existing, zipBuffer) === 0;
-        } catch {
-          serverZipIdentical = false;
-        }
-      }
+      const serverPluginMain = path.join(serverPluginDir, 'main.lua');
 
-      if (serverRunning && safeExists(serverClientZip) && !serverZipIdentical) {
+      const serverAlreadySynced =
+        safeExists(serverClientZip) &&
+        safeExists(serverPluginMain) &&
+        doesSyncMetaMatch(readZipSyncMeta(serverClientZip), syncMeta, true) &&
+        doesSyncMetaMatch(readServerPluginSyncMeta(serverPluginDir), syncMeta, true);
+
+      if (serverRunning && !serverAlreadySynced) {
+        // Never partially overwrite Resources/Server/NoHesi/config.json or .lua live while server runs
+        pendingServerRestart = true;
         warnings.push(
-          'BeamMP-Server está em execução — para ou reinicia o servidor para aplicar a atualização de Resources/Client/NoHesi.zip.'
+          'BeamMP-Server está em execução — reinicia o servidor para aplicar alterações ao mod e à configuração.'
         );
+      } else if (serverRunning && serverAlreadySynced) {
+        syncedTargets.push(serverClientZip, serverPluginDir);
       } else {
-        if (!serverZipIdentical) {
-          writeBufferAtomicIfChanged(serverClientZip, zipBuffer);
-        }
+        fs.mkdirSync(clientResDir, { recursive: true });
+        writeBufferAtomicIfChanged(serverClientZip, zipBuffer);
         syncedTargets.push(serverClientZip);
-      }
 
-      fs.mkdirSync(serverPluginDir, { recursive: true });
-      if (safeExists(serverModDir)) {
-        copyDirectoryRecursive(serverModDir, serverPluginDir);
-        cleanObsoleteServerLuaFiles(serverModDir, serverPluginDir);
-      } else {
-        warnings.push(`Pasta do plugin de servidor não encontrada em: ${serverModDir}`);
-      }
-
-      const serverConfigPath = path.join(serverPluginDir, 'config.json');
-      const serverConfigPayload: Record<string, unknown> = { ...settings };
-      if (typeof options?.ipcToken === 'string' && /^[A-Fa-f0-9]{16,64}$/.test(options.ipcToken)) {
-        serverConfigPayload.ipcToken = options.ipcToken;
-      } else if (serverRunning) {
-        const preservedToken = readExistingIpcTokenFromDisk(serverConfigPath);
-        if (preservedToken) {
-          serverConfigPayload.ipcToken = preservedToken;
+        fs.mkdirSync(serverPluginDir, { recursive: true });
+        if (safeExists(serverModDir)) {
+          copyDirectoryRecursive(serverModDir, serverPluginDir);
+          cleanObsoleteServerLuaFiles(serverModDir, serverPluginDir);
+        } else {
+          warnings.push(`Pasta do plugin de servidor não encontrada em: ${serverModDir}`);
         }
+
+        const serverConfigPath = path.join(serverPluginDir, 'config.json');
+        const serverConfigPayload: Record<string, unknown> = { ...effectiveSettings };
+        if (typeof options?.ipcToken === 'string' && /^[A-Fa-f0-9]{16,64}$/.test(options.ipcToken)) {
+          serverConfigPayload.ipcToken = options.ipcToken;
+        }
+        writeUtf8NoBomAtomic(serverConfigPath, JSON.stringify(serverConfigPayload, null, 2) + '\n');
+        writeUtf8NoBomAtomic(
+          path.join(serverPluginDir, SERVER_SYNC_META_FILENAME),
+          JSON.stringify(syncMeta, null, 2) + '\n'
+        );
+        syncedTargets.push(serverPluginDir);
       }
-      writeUtf8NoBomAtomic(serverConfigPath, JSON.stringify(serverConfigPayload, null, 2) + '\n');
-      syncedTargets.push(serverPluginDir);
     } else {
       warnings.push(
         'Caminho do BeamMP-Server.exe não configurado — mod de servidor ignorado (apenas dist-mod/NoHesi.zip gerado).'
@@ -661,20 +840,32 @@ export function syncModAll(
     }
 
     const now = Date.now();
-    const status = getModSyncStatus(paths, now);
+    const status = getModSyncStatus(paths, now, effectiveSettings, options?.hostAdminIdentity);
+    if (pendingServerRestart) {
+      status.pendingServerRestart = true;
+      status.inSync = false;
+      status.outOfSyncReason = 'Reinicia o servidor para aplicar alterações.';
+    }
 
     return {
       ok: true,
       syncedTargets,
       warnings,
+      pendingServerRestart,
       status,
     };
   } catch (err) {
-    const status = getModSyncStatus(paths);
+    const status = getModSyncStatus(
+      paths,
+      undefined,
+      effectiveSettings,
+      options?.hostAdminIdentity
+    );
     return {
       ok: false,
       syncedTargets,
       warnings,
+      pendingServerRestart,
       error: err instanceof Error ? err.message : String(err),
       status,
     };

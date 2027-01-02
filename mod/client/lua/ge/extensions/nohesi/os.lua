@@ -2579,6 +2579,10 @@ function M.repairInPlace()
   end
   pcall(function() v:queueLuaCommand("obj:requestReset(RESET_PHYSICS)") end)
   pcall(function() v:resetBrokenFlexMesh() end)
+  local mainExt = (type(extensions) == "table" and rawget(extensions, "nohesi_main")) or rawget(_G, "nohesi_main")
+  if type(mainExt) == "table" and type(mainExt.resetRunOnRepair) == "function" then
+    pcall(mainExt.resetRunOnRepair)
+  end
   return true
 end
 
@@ -3366,6 +3370,8 @@ local CURATED_CONTROL_ACTIONS = {
   reset_physics = true,
   pause = true,
   toggleBigMap = true,
+  nohesi_toggle_hub = true,
+  nohesi_cycle_mirrors = true,
 }
 
 function M.setRawInputForwarding(enabled)
@@ -5398,6 +5404,8 @@ function M.onClientEndMission()
   S.hudReapplyDelay = 0
   S.appliedLayoutMode = nil
   S.lastGameStateAppLayout = nil
+  S.radialRegistered = false
+  S.pendingRadialRegister = false
 end
 
 function M.onLoadingScreenFadeout()
@@ -5424,6 +5432,9 @@ function M.onWorldReadyState(readyState)
     MapSys.wrapBigMapMode()
     ensureGameplayRoute()
     registerNoHesiRadialEntries()
+    if not S.radialRegistered then
+      S.pendingRadialRegister = true
+    end
   elseif readyState == 0 then
     MapSys.invalidateCache()
     clearMissionPauseRoute()

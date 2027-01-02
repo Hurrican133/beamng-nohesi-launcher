@@ -79,7 +79,9 @@ export const ContentScreen: React.FC = () => {
   const selectMapPreset = useAppStore((s) => s.selectMapPreset);
   const setStarterVehicle = useAppStore((s) => s.setStarterVehicle);
   const autoInstallShutoko = useAppStore((s) => s.autoInstallShutoko);
+  const openMapHub = useAppStore((s) => s.openMapHub);
   const importMapZip = useAppStore((s) => s.importMapZip);
+  const removeMap = useAppStore((s) => s.removeMap);
   const cancelMapInstall = useAppStore((s) => s.cancelMapInstall);
   const dismissMapInstallError = useAppStore((s) => s.dismissMapInstallError);
   const saveShutokoDownloadUrl = useAppStore((s) => s.saveShutokoDownloadUrl);
@@ -93,6 +95,8 @@ export const ContentScreen: React.FC = () => {
 
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [importingCarPack, setImportingCarPack] = useState(false);
+  const [removingMapZip, setRemovingMapZip] = useState<string | null>(null);
+  const [confirmRemoveMapZip, setConfirmRemoveMapZip] = useState<string | null>(null);
   const [removingCarPackZip, setRemovingCarPackZip] = useState<string | null>(null);
   const [confirmRemoveZip, setConfirmRemoveZip] = useState<string | null>(null);
   const [showAllCarPacks, setShowAllCarPacks] = useState(false);
@@ -105,11 +109,15 @@ export const ContentScreen: React.FC = () => {
     config.nohesiSettings.starterVehicleConfig || ''
   );
 
+  const confirmRemoveMapTimerRef = useRef<number | null>(null);
   const confirmRemoveTimerRef = useRef<number | null>(null);
   const lastSyncedUrlRef = useRef<string>(config.shutokoDownloadUrl || '');
 
   useEffect(() => {
     return () => {
+      if (confirmRemoveMapTimerRef.current !== null) {
+        window.clearTimeout(confirmRemoveMapTimerRef.current);
+      }
       if (confirmRemoveTimerRef.current !== null) {
         window.clearTimeout(confirmRemoveTimerRef.current);
       }
@@ -225,6 +233,35 @@ export const ContentScreen: React.FC = () => {
       await browseAndImportCarPack();
     } finally {
       setImportingCarPack(false);
+    }
+  };
+
+  const handleRequestRemoveMap = (zipName: string) => {
+    setConfirmRemoveMapZip(zipName);
+    if (confirmRemoveMapTimerRef.current !== null) {
+      window.clearTimeout(confirmRemoveMapTimerRef.current);
+    }
+    confirmRemoveMapTimerRef.current = window.setTimeout(() => {
+      setConfirmRemoveMapZip(null);
+      confirmRemoveMapTimerRef.current = null;
+    }, 4500);
+  };
+
+  const handleCancelRemoveMapConfirm = () => {
+    setConfirmRemoveMapZip(null);
+    if (confirmRemoveMapTimerRef.current !== null) {
+      window.clearTimeout(confirmRemoveMapTimerRef.current);
+      confirmRemoveMapTimerRef.current = null;
+    }
+  };
+
+  const handleRemoveMap = async (zipName: string) => {
+    handleCancelRemoveMapConfirm();
+    setRemovingMapZip(zipName);
+    try {
+      await removeMap(zipName);
+    } finally {
+      setRemovingMapZip(null);
     }
   };
 
@@ -389,11 +426,31 @@ export const ContentScreen: React.FC = () => {
               {isShutokoBrowsingHub ? (
                 <button
                   type="button"
-                  onClick={() => void autoInstallShutoko()}
+                  onClick={() => void openMapHub()}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-white px-4 py-2 text-xs font-bold text-[#07090D] transition-colors hover:bg-[#E2E8F0]"
                 >
                   <Globe className="h-3.5 w-3.5" />
                   <span>Mostrar Janela</span>
+                </button>
+              ) : shutokoMap ? (
+                <button
+                  type="button"
+                  disabled={isShutokoBusy || importingMap}
+                  onClick={() => void openMapHub()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-white px-4 py-2 text-xs font-bold text-[#07090D] transition-colors hover:bg-[#E2E8F0] disabled:opacity-50"
+                >
+                  {isShutokoBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Globe className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {isShutokoBusy
+                      ? mapInstallState.status === 'downloading'
+                        ? `A transferir (${Math.round(mapInstallState.percent)}%)...`
+                        : 'A instalar...'
+                      : 'Centro de Mapas'}
+                  </span>
                 </button>
               ) : (
                 <button
@@ -412,9 +469,7 @@ export const ContentScreen: React.FC = () => {
                       ? mapInstallState.status === 'downloading'
                         ? `A transferir (${Math.round(mapInstallState.percent)}%)...`
                         : 'A instalar...'
-                      : shutokoMap
-                        ? 'Centro de Mapas'
-                        : 'Instalar Shutoko C1'}
+                      : 'Instalar Shutoko C1'}
                   </span>
                 </button>
               )}
@@ -673,24 +728,62 @@ export const ContentScreen: React.FC = () => {
                       {m.levelPath}
                     </span>
 
-                    <button
-                      type="button"
-                      onClick={() => void selectMapPreset('custom', m.levelPath)}
-                      className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-bold transition-colors ${
-                        isSelected
-                          ? 'border border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]'
-                          : 'bg-white text-[#07090D] hover:bg-[#E2E8F0]'
-                      }`}
-                    >
-                      {isSelected ? (
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {confirmRemoveMapZip === m.zipName && removingMapZip !== m.zipName ? (
                         <>
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          <span>Mapa Ativo</span>
+                          <button
+                            type="button"
+                            disabled={removingMapZip !== null || isShutokoBusy}
+                            onClick={() => void handleRemoveMap(m.zipName)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#E11D48] bg-[#E11D48] px-2.5 py-1.5 text-[11px] font-bold text-white transition-colors hover:bg-[#BE123C] disabled:cursor-not-allowed disabled:opacity-45"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>Confirmar?</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleCancelRemoveMapConfirm}
+                            aria-label="Cancelar remoção do mapa"
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.1] bg-[#131923] text-[#94A3B8] transition-colors hover:border-white/[0.25] hover:text-white"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
                         </>
                       ) : (
-                        <span>Usar este Mapa</span>
+                        <button
+                          type="button"
+                          disabled={removingMapZip !== null || isShutokoBusy}
+                          onClick={() => handleRequestRemoveMap(m.zipName)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#E11D48]/35 bg-[#E11D48]/10 px-2.5 py-1.5 text-[11px] font-semibold text-[#FB7185] transition-colors hover:bg-[#E11D48]/20 disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          {removingMapZip === m.zipName ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-3.5 w-3.5" />
+                          )}
+                          <span>{removingMapZip === m.zipName ? 'A remover...' : 'Remover'}</span>
+                        </button>
                       )}
-                    </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void selectMapPreset('custom', m.levelPath)}
+                        className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-bold transition-colors ${
+                          isSelected
+                            ? 'border border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]'
+                            : 'bg-white text-[#07090D] hover:bg-[#E2E8F0]'
+                        }`}
+                      >
+                        {isSelected ? (
+                          <>
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            <span>Mapa Ativo</span>
+                          </>
+                        ) : (
+                          <span>Usar este Mapa</span>
+                        )}
+                      </button>
+                    </div>
                   </div>
                 </div>
               );

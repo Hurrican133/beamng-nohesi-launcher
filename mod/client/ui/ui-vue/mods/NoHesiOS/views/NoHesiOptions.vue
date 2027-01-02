@@ -87,7 +87,7 @@
 
       <!-- Content Stage -->
       <main class="nho-stage">
-        <Transition name="opt-fade" mode="out-in">
+        <Transition name="opt-fade" mode="out-in" @after-enter="focusActiveTab">
           <div v-if="loading" key="loading" class="nho-empty">A carregar definições do BeamNG...</div>
 
           <div v-else-if="isSearching && totalSearchMatches === 0" key="empty-search" class="nho-empty-search">
@@ -179,7 +179,7 @@
                         <span class="nho-caret" :class="{ 'is-open': resMenuOpen }">▾</span>
                       </button>
                       <Transition name="nho-drop-fade">
-                        <div v-if="resMenuOpen && resolutionList.length > 0" class="nho-dropdown-menu">
+                        <div v-if="resMenuOpen && resolutionList.length > 0" class="nho-dropdown-menu" role="listbox" aria-label="Resoluções">
                           <button
                             v-for="r in resolutionList"
                             :key="r.key"
@@ -612,7 +612,7 @@
                         type="range"
                         class="nho-range"
                         min="0"
-                        max="1"
+                        max="1.5"
                         step="0.05"
                         :value="form[item.key]"
                         @input="onSliderInput(item.key, $event)"
@@ -671,7 +671,7 @@
                         type="range"
                         class="nho-range"
                         min="0"
-                        max="1"
+                        max="1.5"
                         step="0.05"
                         :value="form[item.key]"
                         @input="onSliderInput(item.key, $event)"
@@ -1425,6 +1425,23 @@
           </button>
         </div>
       </footer>
+
+      <!-- Auto-detected DualSense / G29 Prompt Bar -->
+      <div v-if="inputMode !== 'keyboard'" class="nho-gp-bar" aria-hidden="true">
+        <span class="nho-gp-device">
+          <span class="nho-gp-device-dot" />
+          {{ inputMode === "g29" ? "Logitech G29" : "DualSense" }}
+        </span>
+        <div class="nho-gp-hints">
+          <span><kbd>D-Pad</kbd> Navegar</span>
+          <span class="nho-dot-sep">·</span>
+          <span><kbd>✕</kbd> Confirmar</span>
+          <span class="nho-dot-sep">·</span>
+          <span><kbd>○</kbd> Voltar</span>
+          <span class="nho-dot-sep">·</span>
+          <span><kbd>{{ inputMode === "g29" ? "L1/R1 · Patilhas" : "L1/R1" }}</kbd> Abas</span>
+        </div>
+      </div>
     </div>
   </div>
 </template>
@@ -1687,7 +1704,7 @@ function stepOptionsTab(delta) {
   playUiTab()
 }
 
-useGamepadNav({
+const { focusActiveTab } = useGamepadNav({
   rootRef: shellRef,
   activeTabRef: activeTab,
   isOpenRef: isOptionsOpen,
@@ -1815,12 +1832,26 @@ const normalizedQuery = computed(() => normalizeSearchText(searchQuery.value))
 const isSearching = computed(() => normalizedQuery.value.length > 0)
 const stageTransitionKey = computed(() => (isSearching.value ? "search" : activeTab.value))
 
+const FFB_SETTING_IDS = new Set([
+  "ffbEnabled",
+  "ffbStrength",
+  "ffbSmoothing",
+  "ffbInverted",
+  "ffbLowSpeed",
+  "ffbGforce",
+  "ffbSoftlock",
+  "ffbAngle",
+  "ffbFrequency",
+  "ffbUpdateType",
+])
+
 function isSettingAvailable(id) {
   if (id === "monitor") return displayList.value.length > 0
   if (id === "refreshRate") return refreshRateList.value.length > 0
   if (id === "upscalingQuality") {
     return form.GraphicAntialiasType === "fsr3" || form.GraphicAntialiasType === "dlss"
   }
+  if (FFB_SETTING_IDS.has(id)) return ffbDevices.value.length > 0
   return true
 }
 
@@ -2258,6 +2289,26 @@ function onKeyDown(event) {
   event.preventDefault()
   if (resMenuOpen.value) {
     resMenuOpen.value = false
+    return
+  }
+  const target = event.target
+  const tag = String(target?.tagName || "").toUpperCase()
+  const isTypingTarget =
+    searchFocused.value ||
+    target === searchInputRef.value ||
+    (tag === "INPUT" && target?.type !== "range") ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    !!target?.isContentEditable
+  if (isTypingTarget) {
+    if (searchQuery.value.length > 0) {
+      clearSearch()
+    } else {
+      target?.blur?.()
+      searchInputRef.value?.blur?.()
+      searchFocused.value = false
+      setCEFTyping(false)
+    }
     return
   }
   if (searchQuery.value.length > 0) {
@@ -3383,6 +3434,60 @@ onUnmounted(() => {
   letter-spacing: 0.04em;
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+.nho-gp-bar {
+  height: 28px;
+  flex-shrink: 0;
+  background: #07090c;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  padding: 0 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.nho-gp-device {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  color: #f4f6f8;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+
+.nho-gp-device-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #e11d48;
+}
+
+.nho-gp-hints {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.nho-gp-hints kbd {
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.07);
+  color: #f4f6f8;
+  margin-right: 3px;
+}
+
+.nho-dot-sep {
+  color: #334155;
 }
 
 .nho-shell :deep(.nh-gp-focus) {

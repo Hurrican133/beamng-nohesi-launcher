@@ -83,6 +83,7 @@ Write-Host 'A descarregar automaticamente a ultima versao do GitHub...'
 Write-Host '(Isto so acontece uma vez e nao precisa de Node.js!)'
 Write-Host ''
 
+$tmpPath = $null
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $headers = @{
@@ -91,7 +92,7 @@ try {
     }
 
     if ($DryRun) {
-        Write-Host '[DRY-RUN] Would fetch https://api.github.com/repos/Hurrican133/beamng-nohesi-launcher/releases/latest and download *Portable*.exe into release\'
+        Write-Host '[DRY-RUN] Would fetch https://api.github.com/repos/Hurrican133/beamng-nohesi-launcher/releases/latest, verify SHA256SUMS.txt, and download *Portable*.exe into release\'
         exit 0
     }
 
@@ -104,24 +105,73 @@ try {
         throw 'Nenhum ficheiro .exe foi encontrado na ultima release do GitHub.'
     }
 
+    $sumsAsset = $rel.assets | Where-Object { $_.name -ieq 'SHA256SUMS.txt' } | Select-Object -First 1
+    if (-not $sumsAsset) {
+        throw 'A release do GitHub nao inclui SHA256SUMS.txt - execucao bloqueada por seguranca.'
+    }
+
+    $trustedUrlRe = '^https://(github\.com|objects\.githubusercontent\.com|release-assets\.githubusercontent\.com)/'
+    if (($asset.browser_download_url -notmatch $trustedUrlRe) -or ($sumsAsset.browser_download_url -notmatch $trustedUrlRe)) {
+        throw 'URL de transferencia fora dos dominios oficiais do GitHub - bloqueado por seguranca.'
+    }
+
+    $sumsResp = Invoke-WebRequest -Uri $sumsAsset.browser_download_url -Headers $headers -UseBasicParsing -TimeoutSec 20
+    $sumsText = [string]$sumsResp.Content
+    if ($sumsText.Length -gt 0 -and $sumsText[0] -eq [char]0xFEFF) {
+        $sumsText = $sumsText.Substring(1)
+    }
+
+    $expectedHash = ''
+    foreach ($rawLine in ($sumsText -split "`r?`n")) {
+        $line = $rawLine.Trim()
+        if (-not $line -or $line.StartsWith('#')) { continue }
+        if ($line -match '^([0-9a-fA-F]{64})\s+\*?(.+)$') {
+            $hashCandidate = $Matches[1].ToLowerInvariant()
+            $fileCandidate = [System.IO.Path]::GetFileName($Matches[2].Trim() -replace '^\./', '')
+            if ($fileCandidate -ieq $asset.name) {
+                $expectedHash = $hashCandidate
+                break
+            }
+        }
+    }
+    if (-not $expectedHash) {
+        throw ("Hash SHA-256 para '{0}' nao encontrado em SHA256SUMS.txt." -f $asset.name)
+    }
+
     if (-not (Test-Path $releaseDir)) {
         New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
     }
 
-    $outPath = Join-Path $releaseDir $asset.name
+    $safeAssetName = [System.IO.Path]::GetFileName($asset.name)
+    $outPath = Join-Path $releaseDir $safeAssetName
     $tmpPath = "$outPath.tmp"
+    if (Test-Path -LiteralPath $tmpPath) {
+        Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
+    }
+
     $sizeMb = [math]::Round(($asset.size / 1MB), 1)
-    Write-Host ("A descarregar {0} ({1}, {2} MB)..." -f $asset.name, $rel.tag_name, $sizeMb) -ForegroundColor Yellow
+    Write-Host ("A descarregar {0} ({1}, {2} MB)..." -f $safeAssetName, $rel.tag_name, $sizeMb) -ForegroundColor Yellow
 
     Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $tmpPath -Headers $headers -UseBasicParsing
-    Move-Item -Path $tmpPath -Destination $outPath -Force
+
+    Write-Host 'A verificar integridade SHA-256...' -ForegroundColor Yellow
+    $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $tmpPath).Hash.ToLowerInvariant()
+    if ($actualHash -ne $expectedHash) {
+        throw ("Falha na verificacao de integridade SHA-256! Esperado: {0} | Obtido: {1}" -f $expectedHash, $actualHash)
+    }
+
+    Move-Item -LiteralPath $tmpPath -Destination $outPath -Force
+    $tmpPath = $null
 
     Write-Host ''
-    Write-Host 'Download concluido! A abrir o BeamNG NoHesi Launcher...' -ForegroundColor Green
+    Write-Host 'Integridade SHA-256 verificada! A abrir o BeamNG NoHesi Launcher...' -ForegroundColor Green
     Start-Process -FilePath $outPath
     exit 0
 }
 catch {
+    if ($tmpPath -and (Test-Path -LiteralPath $tmpPath)) {
+        Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
+    }
     Write-Host ''
     Write-Host "[ERRO] Nao foi possivel descarregar automaticamente: $($_.Exception.Message)" -ForegroundColor Red
     Write-Host ''

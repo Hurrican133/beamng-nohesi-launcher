@@ -20,6 +20,9 @@ local C = {
 
   CUSTOM_PLACE_AHEAD_M = 6.5,
   CUSTOM_DEFAULT_WIDTH_M = 8.5,
+  MIN_BARRIER_WIDTH_M = 2.5,
+  MAX_BARRIER_WIDTH_M = 25.0,
+  MAX_PLACE_SPEED_KMH = 10.0,
   MAX_CUSTOM_BARRIERS = 30,
 
   MISSION_START_DELAY_SEC = 1.2,
@@ -156,6 +159,7 @@ local rt = {
   rebuildDelay = 0,
   rebuildRetries = 0,
   configLoaded = false,
+  serverSynced = false,
   seqCounter = 0,
 }
 
@@ -221,6 +225,85 @@ local function isC1Level()
   return lower:match("^/?levels/c1/") ~= nil
 end
 
+local function isLocalMpAdmin()
+  if type(extensions) == "table" and type(extensions.nohesi_main) == "table" then
+    local mainExt = extensions.nohesi_main
+    if type(mainExt.isLocalAdmin) == "function" then
+      local ok, val = pcall(mainExt.isLocalAdmin)
+      if ok and type(val) == "boolean" then
+        return val
+      end
+    end
+    if type(mainExt.getState) == "function" then
+      local ok, st = pcall(mainExt.getState)
+      if ok and type(st) == "table" and type(st.isAdmin) == "boolean" then
+        return st.isAdmin
+      end
+    end
+  end
+  return false
+end
+
+local function cloneCustomBarriers(list)
+  local out = {}
+  if type(list) ~= "table" then
+    return out
+  end
+  for i = 1, #list do
+    local b = list[i]
+    if type(b) == "table" then
+      out[#out + 1] = {
+        id = b.id,
+        label = b.label,
+        x = b.x,
+        y = b.y,
+        z = b.z,
+        width = b.width,
+        hx = b.hx,
+        hy = b.hy,
+        arrowSide = (type(b.arrowSide) == "string" and b.arrowSide:upper() == "R") and "R" or "L",
+      }
+    end
+  end
+  return out
+end
+
+local function getVehicleSpeedKmh(veh)
+  if not veh then
+    return 0
+  end
+  if type(veh.getVelocity) == "function" then
+    local okVel, vel = pcall(veh.getVelocity, veh)
+    if okVel and vel then
+      local speedMps = nil
+      if type(vel.length) == "function" then
+        local okLen, len = pcall(vel.length, vel)
+        if okLen and type(len) == "number" then
+          speedMps = len
+        end
+      end
+      if speedMps == nil then
+        local vx = tonumber(vel.x) or 0
+        local vy = tonumber(vel.y) or 0
+        local vz = tonumber(vel.z) or 0
+        speedMps = math.sqrt(vx * vx + vy * vy + vz * vz)
+      end
+      return speedMps * 3.6
+    end
+  end
+  if type(veh.getID) == "function" and type(map) == "table" and type(map.objects) == "table" then
+    local okId, vid = pcall(veh.getID, veh)
+    local mObj = (okId and vid) and map.objects[vid] or nil
+    if mObj and mObj.vel then
+      local vx = tonumber(mObj.vel.x) or 0
+      local vy = tonumber(mObj.vel.y) or 0
+      local vz = tonumber(mObj.vel.z) or 0
+      return math.sqrt(vx * vx + vy * vy + vz * vz) * 3.6
+    end
+  end
+  return 0
+end
+
 local function computeFingerprint()
   if not isC1Level() then
     return "non_c1"
@@ -233,14 +316,15 @@ local function computeFingerprint()
   for i = 1, #cfg.customBarriers do
     local b = cfg.customBarriers[i]
     parts[#parts + 1] = string.format(
-      "%s:%.2f,%.2f,%.2f,%.2f,%.3f,%.3f",
+      "%s:%.2f,%.2f,%.2f,%.2f,%.3f,%.3f,%s",
       tostring(b.id or i),
       tonumber(b.x) or 0,
       tonumber(b.y) or 0,
       tonumber(b.z) or 0,
       tonumber(b.width) or C.CUSTOM_DEFAULT_WIDTH_M,
       tonumber(b.hx) or 0,
-      tonumber(b.hy) or 1
+      tonumber(b.hy) or 1,
+      (type(b.arrowSide) == "string" and b.arrowSide:upper() == "R") and "R" or "L"
     )
   end
   return table.concat(parts, "|")
@@ -264,8 +348,8 @@ local function sanitizeBarrierEntry(raw, fallbackIdx)
   end
   local hx, hy = normalize2D(raw.hx, raw.hy)
   local width = tonumber(raw.width) or C.CUSTOM_DEFAULT_WIDTH_M
-  if width < 2.5 then width = 2.5 end
-  if width > 30.0 then width = 30.0 end
+  if width < C.MIN_BARRIER_WIDTH_M then width = C.MIN_BARRIER_WIDTH_M end
+  if width > C.MAX_BARRIER_WIDTH_M then width = C.MAX_BARRIER_WIDTH_M end
 
   local id = (type(raw.id) == "string" and raw.id ~= "")
     and raw.id
@@ -274,7 +358,7 @@ local function sanitizeBarrierEntry(raw, fallbackIdx)
     and raw.label
     or ("Rampa #" .. tostring(fallbackIdx or 1))
 
-  local arrowSide = (raw.arrowSide == "R") and "R" or "L"
+  local arrowSide = (type(raw.arrowSide) == "string" and raw.arrowSide:upper() == "R") and "R" or "L"
 
   return {
     id = id,
@@ -310,6 +394,7 @@ local function loadConfig()
   cfg.loopEnabled = true
   cfg.customBarriers = {}
   rt.configLoaded = true
+  rt.serverSynced = false
 
   if type(jsonReadFile) ~= "function" then
     return
@@ -323,6 +408,22 @@ local function loadConfig()
   end
   if type(data.customBarriers) == "table" then
     cfg.customBarriers = sanitizeCustomList(data.customBarriers)
+  end
+end
+
+local function ensureConfigLoaded()
+  if isBeamMP() then
+    -- Never overwrite MP state or race with incoming server sync using local Solo JSON
+    if not rt.configLoaded then
+      cfg.loopEnabled = true
+      cfg.customBarriers = {}
+      rt.configLoaded = true
+    end
+    return
+  end
+  if rt.serverSynced or not rt.configLoaded then
+    rt.serverSynced = false
+    loadConfig()
   end
 end
 
@@ -342,14 +443,10 @@ local function saveConfig()
   return true
 end
 
-local function pushToServer()
-  if not isBeamMP() or type(jsonEncode) ~= "function" then
+local function pushPayloadToServer(payload)
+  if not isBeamMP() or type(jsonEncode) ~= "function" or type(payload) ~= "table" then
     return false
   end
-  local payload = {
-    loopEnabled = (cfg.loopEnabled == true),
-    customBarriers = cfg.customBarriers,
-  }
   local okEnc, encoded = pcall(jsonEncode, payload)
   if not okEnc or type(encoded) ~= "string" then
     return false
@@ -360,6 +457,13 @@ local function pushToServer()
     return false
   end
   return true
+end
+
+local function pushToServer()
+  return pushPayloadToServer({
+    loopEnabled = (cfg.loopEnabled == true),
+    customBarriers = cfg.customBarriers,
+  })
 end
 
 -- ============================================================================
@@ -536,9 +640,7 @@ local function spawnBarrierRow(group, b, rowIndex)
 end
 
 local function rebuildBarriers(forceRebuild)
-  if not rt.configLoaded then
-    loadConfig()
-  end
+  ensureConfigLoaded()
 
   local fp = computeFingerprint()
   if not forceRebuild and rt.lastSpawnedFingerprint ~= nil and rt.lastSpawnedFingerprint == fp then
@@ -655,9 +757,7 @@ function M.getBlockedPoints()
 end
 
 function M.getMapBarriers()
-  if not rt.configLoaded then
-    loadConfig()
-  end
+  ensureConfigLoaded()
   if not isC1Level() then
     return {}
   end
@@ -676,6 +776,7 @@ function M.getMapBarriers()
         width = roundN(tonumber(b.width) or C.CUSTOM_DEFAULT_WIDTH_M, 2),
         hx = roundN(hx, 3),
         hy = roundN(hy, 3),
+        arrowSide = (b.arrowSide == "R") and "R" or "L",
         isCustom = false,
       }
     end
@@ -694,6 +795,7 @@ function M.getMapBarriers()
         width = roundN(tonumber(b.width) or C.CUSTOM_DEFAULT_WIDTH_M, 2),
         hx = roundN(hx, 3),
         hy = roundN(hy, 3),
+        arrowSide = (type(b.arrowSide) == "string" and b.arrowSide:upper() == "R") and "R" or "L",
         isCustom = true,
       }
     end
@@ -703,9 +805,7 @@ function M.getMapBarriers()
 end
 
 function M.getState()
-  if not rt.configLoaded then
-    loadConfig()
-  end
+  ensureConfigLoaded()
   return {
     isC1 = isC1Level(),
     loopEnabled = (cfg.loopEnabled == true),
@@ -717,13 +817,24 @@ function M.getState()
 end
 
 function M.setLoopEnabled(v)
-  if not rt.configLoaded then
-    loadConfig()
-  end
+  ensureConfigLoaded()
   if not isC1Level() then
     return { ok = false, error = "not_c1_level", enabled = (cfg.loopEnabled == true) }
   end
-  cfg.loopEnabled = (v == true)
+  local nextEnabled = (v == true)
+  if isBeamMP() and not isLocalMpAdmin() then
+    -- Do NOT optimistically mutate local barriers or call be:reloadCollision() before server confirmation
+    local sent = pushPayloadToServer({
+      loopEnabled = nextEnabled,
+      customBarriers = cloneCustomBarriers(cfg.customBarriers),
+    })
+    if not sent then
+      return { ok = false, error = "mp_sync_failed", enabled = (cfg.loopEnabled == true) }
+    end
+    return { ok = true, pending = true, enabled = (cfg.loopEnabled == true) }
+  end
+
+  cfg.loopEnabled = nextEnabled
   if not isBeamMP() then
     saveConfig()
   end
@@ -733,10 +844,8 @@ function M.setLoopEnabled(v)
   return { ok = true, enabled = (cfg.loopEnabled == true) }
 end
 
-function M.addCustomBarrierAtPlayer(label)
-  if not rt.configLoaded then
-    loadConfig()
-  end
+function M.addCustomBarrierAtPlayer(label, arrowSide)
+  ensureConfigLoaded()
   if not isC1Level() then
     return { ok = false, error = "not_c1_level" }
   end
@@ -751,6 +860,21 @@ function M.addCustomBarrierAtPlayer(label)
   local okVeh, veh = pcall(be.getPlayerVehicle, be, 0)
   if not okVeh or not veh then
     return { ok = false, error = "no_player_vehicle" }
+  end
+
+  local speedKmh = getVehicleSpeedKmh(veh)
+  if speedKmh > C.MAX_PLACE_SPEED_KMH then
+    logWarn(string.format(
+      "Blocked custom barrier placement while moving (%.1f km/h > %.0f km/h).",
+      speedKmh,
+      C.MAX_PLACE_SPEED_KMH
+    ))
+    return {
+      ok = false,
+      error = "vehicle_moving",
+      speedKmh = roundN(speedKmh, 1),
+      maxSpeedKmh = C.MAX_PLACE_SPEED_KMH,
+    }
   end
 
   local okPos, pos = pcall(veh.getPosition, veh)
@@ -774,10 +898,25 @@ function M.addCustomBarrierAtPlayer(label)
     width = C.CUSTOM_DEFAULT_WIDTH_M,
     hx = hx,
     hy = hy,
+    arrowSide = arrowSide,
   }, idx)
 
   if not entry then
     return { ok = false, error = "invalid_entry" }
+  end
+
+  if isBeamMP() and not isLocalMpAdmin() then
+    -- Do NOT optimistically mutate local barriers or call be:reloadCollision() before server confirmation
+    local candidate = cloneCustomBarriers(cfg.customBarriers)
+    candidate[#candidate + 1] = entry
+    local sent = pushPayloadToServer({
+      loopEnabled = (cfg.loopEnabled == true),
+      customBarriers = candidate,
+    })
+    if not sent then
+      return { ok = false, error = "mp_sync_failed" }
+    end
+    return { ok = true, pending = true, barrier = entry, count = #cfg.customBarriers }
   end
 
   cfg.customBarriers[#cfg.customBarriers + 1] = entry
@@ -791,15 +930,27 @@ function M.addCustomBarrierAtPlayer(label)
 end
 
 function M.removeLastCustomBarrier()
-  if not rt.configLoaded then
-    loadConfig()
-  end
+  ensureConfigLoaded()
   if not isC1Level() then
     return { ok = false, error = "not_c1_level" }
   end
   if #cfg.customBarriers == 0 then
     return { ok = false, error = "no_custom_barriers" }
   end
+
+  if isBeamMP() and not isLocalMpAdmin() then
+    local candidate = cloneCustomBarriers(cfg.customBarriers)
+    table.remove(candidate)
+    local sent = pushPayloadToServer({
+      loopEnabled = (cfg.loopEnabled == true),
+      customBarriers = candidate,
+    })
+    if not sent then
+      return { ok = false, error = "mp_sync_failed" }
+    end
+    return { ok = true, pending = true, count = #cfg.customBarriers }
+  end
+
   table.remove(cfg.customBarriers)
   if not isBeamMP() then
     saveConfig()
@@ -811,12 +962,22 @@ function M.removeLastCustomBarrier()
 end
 
 function M.clearCustomBarriers()
-  if not rt.configLoaded then
-    loadConfig()
-  end
+  ensureConfigLoaded()
   if not isC1Level() then
     return { ok = false, error = "not_c1_level" }
   end
+
+  if isBeamMP() and not isLocalMpAdmin() then
+    local sent = pushPayloadToServer({
+      loopEnabled = (cfg.loopEnabled == true),
+      customBarriers = {},
+    })
+    if not sent then
+      return { ok = false, error = "mp_sync_failed" }
+    end
+    return { ok = true, pending = true, count = #cfg.customBarriers }
+  end
+
   cfg.customBarriers = {}
   if not isBeamMP() then
     saveConfig()
@@ -828,10 +989,6 @@ function M.clearCustomBarriers()
 end
 
 function M.applyServerSync(payload)
-  if not rt.configLoaded then
-    loadConfig()
-  end
-
   local data = payload
   if type(payload) == "string" and type(jsonDecode) == "function" then
     local okDec, decoded = pcall(jsonDecode, payload)
@@ -843,6 +1000,9 @@ function M.applyServerSync(payload)
   if type(data) ~= "table" then
     return false
   end
+
+  rt.configLoaded = true
+  rt.serverSynced = true
 
   if type(data.loopEnabled) == "boolean" then
     cfg.loopEnabled = data.loopEnabled
@@ -907,9 +1067,7 @@ function M.onUpdate(dtReal, dtSim)
 end
 
 function M.onClientStartMission()
-  if not rt.configLoaded then
-    loadConfig()
-  end
+  ensureConfigLoaded()
   destroyBarriers(false)
   scheduleRebuild(C.MISSION_START_DELAY_SEC)
 end
@@ -918,6 +1076,7 @@ function M.onClientEndMission()
   rt.pendingRebuild = false
   rt.rebuildDelay = 0
   rt.configLoaded = false
+  rt.serverSynced = false
   destroyBarriers(false)
 end
 
@@ -925,22 +1084,33 @@ function M.onWorldReadyState(readyState)
   if readyState == 0 then
     rt.pendingRebuild = false
     rt.rebuildDelay = 0
-    rt.configLoaded = false
+    -- Prevent solo barrier config load on onWorldReadyState(0) from racing with incoming MP server barrier sync
+    local mpActive = isBeamMP()
+    if not mpActive and rt.serverSynced == true and type(MPGameNetwork) == "table" then
+      if type(MPGameNetwork.launcherConnected) == "function" then
+        local okConn, conn = pcall(MPGameNetwork.launcherConnected)
+        mpActive = (okConn and conn == true)
+      else
+        mpActive = true
+      end
+    end
+    if not mpActive then
+      rt.configLoaded = false
+      rt.serverSynced = false
+    end
     destroyBarriers(false)
   elseif readyState == 2 then
-    if not rt.configLoaded then
-      loadConfig()
-    end
+    ensureConfigLoaded()
     scheduleRebuild(C.MISSION_START_DELAY_SEC)
   end
 end
 
 function M.onExtensionLoaded()
-  loadConfig()
+  ensureConfigLoaded()
   if scenetree and scenetree.MissionGroup and isC1Level() then
     scheduleRebuild(C.MISSION_RETRY_DELAY_SEC)
   end
-  logInfo("NoHesi v4.8.0 C1 physical barrier extension loaded.")
+  logInfo("NoHesi v6.0.0 C1 physical barrier extension loaded.")
 end
 
 function M.onExtensionUnloaded()

@@ -1,5 +1,6 @@
 <template>
   <div
+    ref="rootRef"
     class="nh-map-root"
     :class="{ 'is-embedded': embedded }"
     :role="embedded ? 'region' : 'dialog'"
@@ -549,7 +550,7 @@
       <div
         v-if="inputMode !== 'keyboard'"
         class="nh-gp-hint-pill"
-        :class="{ 'is-pan-mode': mapPanMode }"
+        :class="{ 'is-pan-mode': mapPanMode, 'has-action-card': Boolean(selectedDetails) }"
         role="status"
       >
         <span class="nh-gp-hint-dot" aria-hidden="true" />
@@ -633,7 +634,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from "vue"
 import { useBridge } from "@/bridge"
 import { nohesiMain, nohesiMap, nohesiOs, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
-import { inputMode, registerTabNavHandler } from "../shared/useGamepadNav.js"
+import { inputMode, registerTabNavHandler, useGamepadNav } from "../shared/useGamepadNav.js"
 
 const props = defineProps({
   embedded: { type: Boolean, default: false },
@@ -644,9 +645,22 @@ const emit = defineEmits(["close"])
 const { events } = useBridge()
 
 // DOM Refs
+const rootRef = ref(null)
 const stageRef = ref(null)
 const canvasRef = ref(null)
 const searchInputRef = ref(null)
+const isStandaloneOpen = ref(!props.embedded)
+const standaloneMapTab = ref("map")
+
+if (!props.embedded) {
+  useGamepadNav({
+    rootRef,
+    activeTabRef: standaloneMapTab,
+    isOpenRef: isStandaloneOpen,
+    onBack: closeMap,
+    onToggleMap: closeMap,
+  })
+}
 
 // UI Chrome Reactive State (updated cleanly only on events/user actions — NEVER inside rAF)
 const loadingGeometry = ref(true)
@@ -2165,9 +2179,12 @@ async function closeMap() {
       emit("close")
       return
     }
+    isStandaloneOpen.value = false
     await nohesiMap.close()
   } catch (err) {
-    // ignore
+    if (!props.embedded && !isUnmounted) {
+      isStandaloneOpen.value = true
+    }
   } finally {
     closingMap = false
   }
@@ -4257,6 +4274,15 @@ onUnmounted(() => {
   white-space: nowrap;
   pointer-events: none;
   z-index: 8;
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nh-gp-hint-pill.has-action-card {
+  transform: translate3d(-50%, -94px, 0);
+}
+
+.nh-map-root.is-embedded .nh-gp-hint-pill.has-action-card {
+  transform: translate3d(-50%, -88px, 0);
 }
 
 .nh-gp-hint-pill.is-pan-mode {
@@ -4431,13 +4457,11 @@ onUnmounted(() => {
   opacity: 0;
 }
 
-/* Signature Map Tab Interactions (0 idle repaints) */
-.nh-map-root :deep(.nh-side-item) {
-  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), background-color 140ms ease, border-color 140ms ease;
-}
-
-.nh-map-root :deep(.nh-side-item:hover) {
-  transform: translate3d(3px, 0, 0);
+.nh-map-root:not(.is-embedded) :deep(.nh-gp-focus),
+.nh-map-root:not(.is-embedded) .nh-gp-focus {
+  outline: 2px solid #e11d48;
+  outline-offset: 2px;
+  border-color: rgba(255, 255, 255, 0.72) !important;
 }
 
 @media (max-width: 1380px) {

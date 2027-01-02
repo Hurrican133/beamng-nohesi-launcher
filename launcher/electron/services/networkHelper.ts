@@ -257,6 +257,7 @@ export function pickBestInviteTarget(
   const radmin = vpns.find((v) => v.provider === 'radmin' && String(v.ip ?? '').trim());
   const tailscale = vpns.find((v) => v.provider === 'tailscale' && String(v.ip ?? '').trim());
   const zerotier = vpns.find((v) => v.provider === 'zerotier' && String(v.ip ?? '').trim());
+  const hamachi = vpns.find((v) => v.provider === 'hamachi' && String(v.ip ?? '').trim());
 
   const radminTarget: BestInviteTarget | undefined = radmin
     ? (() => {
@@ -294,6 +295,18 @@ export function pickBestInviteTarget(
       })()
     : undefined;
 
+  const hamachiTarget: BestInviteTarget | undefined = hamachi
+    ? (() => {
+        const ip = String(hamachi.ip).trim();
+        return {
+          bestIp: ip,
+          bestAddress: `${ip}:${safePort}`,
+          bestMethod: 'hamachi',
+          bestMethodLabel: 'Hamachi VPN',
+        };
+      })()
+    : undefined;
+
   const upnpTarget: BestInviteTarget | undefined =
     upnpMapped && cleanPublic
       ? {
@@ -322,6 +335,9 @@ export function pickBestInviteTarget(
       case 'zerotier':
         if (zerotierTarget) return zerotierTarget;
         break;
+      case 'hamachi':
+        if (hamachiTarget) return hamachiTarget;
+        break;
       case 'upnp-public':
         if (upnpTarget) return upnpTarget;
         break;
@@ -332,7 +348,14 @@ export function pickBestInviteTarget(
     }
   }
 
-  return radminTarget ?? tailscaleTarget ?? zerotierTarget ?? upnpTarget ?? lanTarget;
+  return (
+    radminTarget ??
+    tailscaleTarget ??
+    zerotierTarget ??
+    hamachiTarget ??
+    upnpTarget ??
+    lanTarget
+  );
 }
 
 /**
@@ -1044,7 +1067,7 @@ export function openWindowsFirewallPort(
     innerLines.push(
       `$exePath = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${exeB64}'))`,
       `& $netshExe advfirewall firewall delete rule 'name=BeamNG NoHesi Server App' | Out-Null`,
-      `& $netshExe advfirewall firewall add rule 'name=BeamNG NoHesi Server App' dir=in action=allow "program=$exePath" profile=private,domain | Out-Null`,
+      `& $netshExe advfirewall firewall add rule 'name=BeamNG NoHesi Server App' dir=in action=allow "program=$exePath" profile=private,domain,public | Out-Null`,
       `$rcApp = $LASTEXITCODE`
     );
   }
@@ -1137,19 +1160,42 @@ function checkSingleNetshFirewallRule(ruleName: string, safePort: number): Promi
             resolve(false);
             return;
           }
-          if (!out.toLowerCase().includes(ruleName.toLowerCase())) {
-            resolve(false);
-            return;
-          }
-          // Verify the rule is NOT disabled across common Windows locales (EN/PT/ES/FR/DE)
-          const disabledLine = /^(?:Enabled|Ativada|Habilitado|Activ[ée]|Aktiviert)\s*:\s*(?:No|N[aã]o|False|Non|Nein)\b/im;
-          if (disabledLine.test(out)) {
-            resolve(false);
-            return;
-          }
-          // Verify the rule actually matches the active server port
+
+          // Split into individual rule blocks (handles multiple rules sharing a name)
+          const ruleBlocks = out
+            .split(/(?=^(?:Rule Name|Nome da Regra|Nombre de regla|Nom de la r[èe]gle|Regelname)\s*:)/im)
+            .map((b) => b.trim())
+            .filter(Boolean);
+          const blocksToCheck = ruleBlocks.length > 0 ? ruleBlocks : [out];
+
+          const disabledRe =
+            /^(?:Enabled|Ativada|Habilitado|Activ[ée]|Aktiviert)\s*:\s*(?:No|N[aã]o|False|Non|Nein)\b/im;
+          const directionRe =
+            /^(?:Direction|Dire[çc][ãa]o|Direcci[óo]n|Richtung)\s*:\s*(.+)$/im;
+          const allowDirectionValRe = /^(?:In|Entrada|Entrante|Eingehend)\b/i;
+          const actionRe = /^(?:Action|A[çc][ãa]o|Acci[óo]n|Aktion)\s*:\s*(.+)$/im;
+          const allowActionValRe = /^(?:Allow|Permitir|Autoriser|Zulassen)\b/i;
           const portRe = new RegExp(`(?:^|[:,\\s])${safePort}(?:$|[,\\s\\r\\n])`);
-          resolve(portRe.test(out));
+
+          const matchedAllowRule = blocksToCheck.some((block) => {
+            if (!block.toLowerCase().includes(ruleName.toLowerCase())) {
+              return false;
+            }
+            if (disabledRe.test(block)) {
+              return false;
+            }
+            const dirMatch = block.match(directionRe);
+            if (!dirMatch || !allowDirectionValRe.test(dirMatch[1].trim())) {
+              return false;
+            }
+            const actionMatch = block.match(actionRe);
+            if (!actionMatch || !allowActionValRe.test(actionMatch[1].trim())) {
+              return false;
+            }
+            return portRe.test(block);
+          });
+
+          resolve(matchedAllowRule);
         }
       );
     } catch {
@@ -1338,8 +1384,32 @@ export class NetworkHelper extends EventEmitter {
         this.upnpMessage = '';
       }
       this.port = nextPort;
+      void this.probeFirewallStatus(nextPort);
     }
     return this.emitStatus();
+  }
+
+  /**
+   * Asynchronously probes Windows Firewall rules for the active server port
+   * and emits a status update if rule presence changed.
+   */
+  public async probeFirewallStatus(portOverride?: number): Promise<boolean> {
+    const targetPort =
+      typeof portOverride === 'number' ? normalizePort(portOverride) : this.port;
+    try {
+      const allowed = await checkWindowsFirewallRulePresent(targetPort);
+      if (targetPort !== this.port) {
+        return allowed;
+      }
+      if (allowed !== this.firewallRuleAdded || (allowed && this.firewallRulePort !== targetPort)) {
+        this.firewallRuleAdded = allowed;
+        this.firewallRulePort = allowed ? targetPort : null;
+        this.emitStatus();
+      }
+      return allowed;
+    } catch {
+      return false;
+    }
   }
 
   public hasActiveUpnpMapping(): boolean {

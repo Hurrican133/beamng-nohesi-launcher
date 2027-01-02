@@ -148,6 +148,7 @@ function renderBonusIcon(kind: BonusEventKind, className: string) {
 export const HostConsoleScreen: React.FC = () => {
   const config = useAppStore((s) => s.config);
   const installedMaps = useAppStore((s) => s.installedMaps);
+  const modStatus = useAppStore((s) => s.modStatus);
   const serverState = useAppStore((s) => s.serverState);
   const networkStatus = useAppStore((s) => s.networkStatus);
   const upnpBusy = useAppStore((s) => s.upnpBusy);
@@ -277,6 +278,9 @@ export const HostConsoleScreen: React.FC = () => {
   };
 
   const getLogLineClass = (entry: LogEntry): string => {
+    if (/\[NoHesi Anti-Cheat\]/i.test(entry.line)) {
+      return 'font-semibold text-[#FBBF24]';
+    }
     if (entry.stream === 'stderr' || /\[ERROR\]|\[ERRO\]/i.test(entry.line)) {
       return 'text-[#FB7185]';
     }
@@ -504,6 +508,26 @@ export const HostConsoleScreen: React.FC = () => {
           </div>
         </div>
 
+        {modStatus.pendingServerRestart && isRunning && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-3 py-2 text-xs text-[#FCD34D]">
+            <div className="flex min-w-0 items-center gap-2 font-semibold">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#F59E0B]" />
+              <span>
+                Reinicia o servidor para aplicar alterações pendentes no Mod NoHesi e na configuração.
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={isBusy.serverAction}
+              onClick={() => void restartServer()}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-[#F59E0B] px-2.5 py-1 text-[11px] font-bold text-[#07090D] transition-colors hover:bg-[#FBBF24] disabled:opacity-50"
+            >
+              <RotateCw className={`h-3 w-3 ${isBusy.serverAction ? 'animate-spin' : ''}`} />
+              <span>Reiniciar Agora</span>
+            </button>
+          </div>
+        )}
+
         {serverState.errorMessage && (
           <div className="mt-3 rounded-lg border border-[#E11D48]/40 bg-[#E11D48]/10 px-3 py-2 text-xs text-[#FDA4AF]">
             {serverState.errorMessage}
@@ -582,30 +606,39 @@ export const HostConsoleScreen: React.FC = () => {
               </div>
             ) : (
               <div className="space-y-0.5">
-                {filteredLogs.map((entry) => (
-                  <div
-                    key={entry.id}
-                    className="flex gap-2.5 rounded px-1.5 py-0.5 hover:bg-[#131923]/60"
-                  >
-                    <span className="shrink-0 text-[#8292A8]">{formatTime(entry.ts)}</span>
-                    <span
-                      className={`w-12 shrink-0 text-[10px] leading-5 font-semibold uppercase ${
-                        entry.stream === 'stderr'
-                          ? 'text-[#E11D48]'
-                          : entry.stream === 'system'
-                            ? 'text-[#F4F6F8]'
-                            : 'text-[#8292A8]'
+                {filteredLogs.map((entry) => {
+                  const isAntiCheat = /\[NoHesi Anti-Cheat\]/i.test(entry.line);
+                  return (
+                    <div
+                      key={entry.id}
+                      className={`flex gap-2.5 rounded px-1.5 py-0.5 ${
+                        isAntiCheat
+                          ? 'border-l-2 border-[#F59E0B] bg-[#F59E0B]/[0.09] hover:bg-[#F59E0B]/[0.14]'
+                          : 'hover:bg-[#131923]/60'
                       }`}
                     >
-                      {entry.stream}
-                    </span>
-                    <span
-                      className={`min-w-0 flex-1 break-words whitespace-pre-wrap ${getLogLineClass(entry)}`}
-                    >
-                      {entry.line}
-                    </span>
-                  </div>
-                ))}
+                      <span className="shrink-0 text-[#8292A8]">{formatTime(entry.ts)}</span>
+                      <span
+                        className={`w-12 shrink-0 text-[10px] leading-5 font-semibold uppercase ${
+                          isAntiCheat
+                            ? 'text-[#F59E0B]'
+                            : entry.stream === 'stderr'
+                              ? 'text-[#E11D48]'
+                              : entry.stream === 'system'
+                                ? 'text-[#F4F6F8]'
+                                : 'text-[#8292A8]'
+                        }`}
+                      >
+                        {isAntiCheat ? 'shield' : entry.stream}
+                      </span>
+                      <span
+                        className={`min-w-0 flex-1 break-words whitespace-pre-wrap ${getLogLineClass(entry)}`}
+                      >
+                        {entry.line}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>

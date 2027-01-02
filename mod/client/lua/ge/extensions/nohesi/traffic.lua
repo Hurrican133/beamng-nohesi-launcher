@@ -71,6 +71,7 @@ local C = {
   C1_LOOP_BARRIER_Z_TOL_M = 5.0,
   C1_LOOP_BARRIER_HEADING_DOT = 0.35,
   C1_LOOP_GUARD_TICKS = 3, -- 3 * 0.25s = 0.75s (~1.33 Hz)
+  SPAWN_SYNC_GUARD_SEC = 4.0,
 }
 
 local DEFAULT_TRAFFIC_CFG = {
@@ -234,6 +235,7 @@ local rt = {
   activeCount = 0,
   isActive = false,
   isSpawningTraffic = false,
+  spawnGuardTimer = 0,
   localAiVehIds = {},
   varsNeedReapply = false,
   lastCfg = nil,
@@ -301,6 +303,16 @@ local function resetDirector()
   end
 end
 
+local function clearDirectorSlots()
+  rt.hasSlotDirected = false
+  local dir = getDirectorExt()
+  if dir and type(dir.clearSlots) == "function" then
+    pcall(dir.clearSlots)
+  else
+    resetDirector()
+  end
+end
+
 local function ensureDirectorGraph(dir)
   if not dir or type(dir.ensureGraph) ~= "function" then
     return false
@@ -358,7 +370,7 @@ local function queueVehLua(veh, cmd)
   end
 end
 
-local function resetTracking()
+local function resetTracking(preserveSpawnGuard)
   rt.fastAccum = 0
   rt.slowAccum = 0
   rt.dirStepAccum = 0
@@ -370,10 +382,13 @@ local function resetTracking()
   rt.highwayMode = false
   rt.offHighwaySec = 0
   rt.hasSlotDirected = false
-  rt.dirGraphEnsured = false
   rt.envLightsValid = false
-  rt.isSpawningTraffic = false
-  rt.localAiVehIds = {}
+  if not preserveSpawnGuard then
+    rt.dirGraphEnsured = false
+    rt.isSpawningTraffic = false
+    rt.spawnGuardTimer = 0
+    rt.localAiVehIds = {}
+  end
   rt.tracked = {}
   rt.recycleCooldowns = {}
 end
@@ -402,6 +417,77 @@ local function getMPVehicleGEExt()
   return nil
 end
 
+local function tagLocalAiVehicle(gameVehicleID, vehObj)
+  if type(gameVehicleID) ~= "number" then
+    return false
+  end
+
+  local veh = vehObj
+  if not veh and be and type(be.getObjectByID) == "function" then
+    local okObj, obj = pcall(be.getObjectByID, be, gameVehicleID)
+    if okObj and obj then
+      veh = obj
+    end
+  end
+
+  if veh and type(veh.getName) == "function" then
+    local okName, vName = pcall(veh.getName, veh)
+    if okName and vName == "multiplayerVehicle" then
+      return false
+    end
+  end
+
+  rt.localAiVehIds[gameVehicleID] = true
+
+  if veh and type(veh.setDynDataFieldbyName) == "function" then
+    local alreadyTagged = false
+    if type(veh.getDynDataFieldbyName) == "function" then
+      local okDyn, isTraf = pcall(veh.getDynDataFieldbyName, veh, "isTraffic", 0)
+      alreadyTagged = (okDyn and isTraf == "true")
+    end
+    if not alreadyTagged then
+      pcall(veh.setDynDataFieldbyName, veh, "isTraffic", 0, "true")
+    end
+  end
+
+  return true
+end
+
+local function tagActiveTrafficVehicles()
+  if gameplay_traffic then
+    if type(gameplay_traffic.getTrafficData) == "function" then
+      local okTd, td = pcall(gameplay_traffic.getTrafficData)
+      if okTd and type(td) == "table" then
+        for vid, tv in pairs(td) do
+          if type(vid) == "number" and type(tv) == "table" and tv.isAi then
+            tagLocalAiVehicle(vid)
+          end
+        end
+      end
+    end
+    if type(gameplay_traffic.getTrafficList) == "function" then
+      local okList, list = pcall(gameplay_traffic.getTrafficList)
+      if okList and type(list) == "table" then
+        for i = 1, #list do
+          local vid = tonumber(list[i])
+          if vid then
+            tagLocalAiVehicle(vid)
+          end
+        end
+      end
+    end
+  end
+
+  if be and type(be.getObjectByID) == "function" then
+    for vid in pairs(rt.localAiVehIds) do
+      local okObj, obj = pcall(be.getObjectByID, be, vid)
+      if not okObj or not obj then
+        rt.localAiVehIds[vid] = nil
+      end
+    end
+  end
+end
+
 local function isLocalAiTrafficVehicle(gameVehicleID, allowCachedDestroyed)
   if type(gameVehicleID) ~= "number" then
     return false
@@ -427,6 +513,11 @@ local function isLocalAiTrafficVehicle(gameVehicleID, allowCachedDestroyed)
     end
   end
 
+  if rt.localAiVehIds[gameVehicleID] == true then
+    tagLocalAiVehicle(gameVehicleID, veh)
+    return true
+  end
+
   local isLocalAi = false
 
   if type(veh.getJBeamFilename) == "function" then
@@ -443,17 +534,6 @@ local function isLocalAiTrafficVehicle(gameVehicleID, allowCachedDestroyed)
     end
   end
 
-  if not isLocalAi and rt.isSpawningTraffic == true then
-    isLocalAi = true
-  end
-
-  if not isLocalAi and gameplay_traffic and type(gameplay_traffic.getState) == "function" then
-    local okSt, gState = pcall(gameplay_traffic.getState)
-    if okSt and gState == "loading" then
-      isLocalAi = true
-    end
-  end
-
   if not isLocalAi and gameplay_traffic and type(gameplay_traffic.getTrafficData) == "function" then
     local okTd, td = pcall(gameplay_traffic.getTrafficData)
     if okTd and type(td) == "table" and type(td[gameVehicleID]) == "table" and td[gameVehicleID].isAi then
@@ -461,8 +541,25 @@ local function isLocalAiTrafficVehicle(gameVehicleID, allowCachedDestroyed)
     end
   end
 
+  if not isLocalAi and (rt.isSpawningTraffic == true) then
+    local playerVehId = (be and type(be.getPlayerVehicleID) == "function") and be:getPlayerVehicleID(0) or -1
+    if gameVehicleID ~= playerVehId then
+      isLocalAi = true
+    end
+  end
+
+  if not isLocalAi and gameplay_traffic and type(gameplay_traffic.getState) == "function" then
+    local okSt, gState = pcall(gameplay_traffic.getState)
+    if okSt and gState == "loading" then
+      local playerVehId = (be and type(be.getPlayerVehicleID) == "function") and be:getPlayerVehicleID(0) or -1
+      if gameVehicleID ~= playerVehId then
+        isLocalAi = true
+      end
+    end
+  end
+
   if isLocalAi then
-    rt.localAiVehIds[gameVehicleID] = true
+    tagLocalAiVehicle(gameVehicleID, veh)
     return true
   end
   return false
@@ -580,12 +677,49 @@ local function normalize3D(x, y, z)
   return 0, 1, 0
 end
 
+local function getCurrentLevelKey()
+  if type(getCurrentLevelIdentifier) == "function" then
+    local ok, id = pcall(getCurrentLevelIdentifier)
+    if ok and type(id) == "string" and id ~= "" then
+      return string.lower(id)
+    end
+  end
+  if type(getMissionFilename) == "function" then
+    local ok, fn = pcall(getMissionFilename)
+    if ok and type(fn) == "string" and fn ~= "" then
+      local norm = string.lower(fn):gsub("\\", "/")
+      local lvl = norm:match("^/?levels/([^/]+)/")
+      if lvl and lvl ~= "" then
+        return lvl
+      end
+      return norm
+    end
+  end
+  return ""
+end
+
 local function isMapRightHandDrive()
+  local dir = getDirectorExt()
+  if dir and type(dir.isRightHandDrive) == "function" then
+    local okDir, rhd = pcall(dir.isRightHandDrive)
+    if okDir and type(rhd) == "boolean" then
+      return rhd
+    end
+  end
   if type(map) == "table" and type(map.getRoadRules) == "function" then
     local ok, rules = pcall(map.getRoadRules)
-    if ok and type(rules) == "table" then
-      return rules.rightHandDrive == true
+    if ok and type(rules) == "table" and rules.rightHandDrive == true then
+      return true
     end
+  end
+  local lvl = getCurrentLevelKey()
+  if lvl == "c1"
+    or lvl == "shuto"
+    or lvl == "shutoko"
+    or lvl:find("shutoko", 1, true) ~= nil
+    or lvl:find("shuto", 1, true) ~= nil
+  then
+    return true
   end
   return false
 end
@@ -1705,7 +1839,16 @@ local function recycleVehicleAhead(vehId, tv, isPolice, baseMps, playerPos, play
           -- BEFORE fast-physics (setSelfCollisionMode(2) / setAerodynamicsMode(2)) & rolling velocity!
           local registeredSlot = false
           if not isPolice and type(dir.registerSpawnedSlot) == "function" then
-            local okReg, regRes = pcall(dir.registerSpawnedSlot, vehId, spawnInfo, activeCfg)
+            local playerRefY = wavePlayerSnap and wavePlayerSnap.y or nil
+            local okReg, regRes = pcall(
+              dir.registerSpawnedSlot,
+              vehId,
+              spawnInfo,
+              activeCfg,
+              blockedPts,
+              rt.loopGuardActive == true,
+              playerRefY
+            )
             registeredSlot = (okReg and regRes == true)
           elseif isPolice then
             releaseDirectorSlot(dir, vehId)
@@ -2166,16 +2309,20 @@ function M.spawnTraffic(cfg, remoteMpCount)
   end
 
   installBeamMPTrafficFilter()
+  resetTracking(true)
+  clearDirectorSlots()
+  -- Keep isSpawningTraffic active across BeamNG's 1-2s async multiSpawn window so
+  -- BeamMP never syncs full-AI or police vehicles before onVehicleGroupSpawned / onTrafficStarted.
   rt.isSpawningTraffic = true
+  rt.spawnGuardTimer = C.SPAWN_SYNC_GUARD_SEC
   local ok, res = pcall(gameplay_traffic.setupTraffic, poolCount, opts)
-  rt.isSpawningTraffic = false
   if not ok or res == false then
+    rt.isSpawningTraffic = false
+    rt.spawnGuardTimer = 0
     logWarn("gameplay_traffic.setupTraffic failed: " .. tostring(res))
     return false, 0
   end
 
-  resetTracking()
-  resetDirector()
   local dir = getDirectorExt()
   if dir then
     ensureDirectorGraph(dir)
@@ -2201,7 +2348,7 @@ function M.spawnTraffic(cfg, remoteMpCount)
 
   local style = getStyleProfile(cfg)
   logInfo(string.format(
-    "Spawned NoHesi v5.9.0 traffic: active=%d, pool=%d (req=%d, remoteMP=%d, lowVram=%s), style=%s, modern=%s, police=%s, simple=%s, director=%s",
+    "Spawned NoHesi v6.0.0 traffic: active=%d, pool=%d (req=%d, remoteMP=%d, lowVram=%s), style=%s, modern=%s, police=%s, simple=%s, director=%s",
     effectiveCount,
     poolCount,
     requestedCount,
@@ -2217,29 +2364,46 @@ function M.spawnTraffic(cfg, remoteMpCount)
 end
 
 function M.clearTraffic()
-  resetTracking()
-  resetDirector()
+  clearDirectorSlots()
   setStockRespawnMode(false, nil)
   rt.isActive = false
   rt.activeCount = 0
   rt.varsNeedReapply = false
 
-  if not gameplay_traffic or type(gameplay_traffic.deleteVehicles) ~= "function" then
-    return false
+  local deletedOk = false
+  if gameplay_traffic and type(gameplay_traffic.deleteVehicles) == "function" then
+    -- Keep rt.localAiVehIds intact during deleteVehicles() so MPVehicleGE.onVehicleDestroyed filters them out
+    local ok, err = pcall(gameplay_traffic.deleteVehicles)
+    if not ok then
+      logWarn("gameplay_traffic.deleteVehicles failed: " .. tostring(err))
+    else
+      deletedOk = true
+      logInfo("Cleared NoHesi v6.0.0 AI traffic.")
+    end
   end
 
-  local ok, err = pcall(gameplay_traffic.deleteVehicles)
-  if not ok then
-    logWarn("gameplay_traffic.deleteVehicles failed: " .. tostring(err))
-    return false
-  end
-  logInfo("Cleared NoHesi v4.8.0 AI traffic.")
-  return true
+  resetTracking(true)
+  rt.isSpawningTraffic = false
+  rt.spawnGuardTimer = 0
+  rt.localAiVehIds = {}
+  return deletedOk
 end
 
 -- 20 Hz normal / 10 Hz low-FPS Highway Slot Traffic Director driver
 -- stepAccum gate runs FIRST so non-tick frames exit in O(1) without iterating vehicles.
 function M.onUpdate(dtReal, dtSim)
+  -- 4.0s failsafe timer for async traffic spawn BeamMP filter window (ticks even if paused)
+  if rt.isSpawningTraffic then
+    local realDt = (type(dtReal) == "number" and dtReal > 0) and math.min(dtReal, 0.25)
+      or ((type(dtSim) == "number" and dtSim > 0) and math.min(dtSim, 0.25) or 0)
+    rt.spawnGuardTimer = (rt.spawnGuardTimer or 0) - realDt
+    if rt.spawnGuardTimer <= 0 then
+      tagActiveTrafficVehicles()
+      rt.isSpawningTraffic = false
+      rt.spawnGuardTimer = 0
+    end
+  end
+
   if type(dtSim) ~= "number" or dtSim <= 0 then
     return
   end
@@ -2576,6 +2740,7 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
       local veh = (be and type(be.getObjectByID) == "function") and be:getObjectByID(vehId) or nil
       if veh ~= nil then
         seenIds[vehId] = true
+        rt.localAiVehIds[vehId] = true
         aiCount = aiCount + 1
 
         local isObjActive = true
@@ -3206,7 +3371,19 @@ function M.getTrafficStatus()
   }
 end
 
+function M.onVehicleSpawned(vehId)
+  if type(vehId) == "number" and rt.isSpawningTraffic then
+    local playerVehId = (be and type(be.getPlayerVehicleID) == "function") and be:getPlayerVehicleID(0) or -1
+    if vehId ~= playerVehId then
+      tagLocalAiVehicle(vehId)
+    end
+  end
+end
+
 function M.onTrafficStarted()
+  tagActiveTrafficVehicles()
+  rt.isSpawningTraffic = false
+  rt.spawnGuardTimer = 0
   local dir = getDirectorExt()
   if dir then
     ensureDirectorGraph(dir)
@@ -3218,7 +3395,21 @@ function M.onTrafficStarted()
 end
 
 function M.onVehicleGroupSpawned(vehIds, groupId, groupName)
-  if groupName == "autoTraffic" and rt.lastCfg then
+  local isTrafficGroup = (groupName == "autoTraffic" or groupName == "traffic")
+  if isTrafficGroup or rt.isSpawningTraffic then
+    if type(vehIds) == "table" then
+      local playerVehId = (be and type(be.getPlayerVehicleID) == "function") and be:getPlayerVehicleID(0) or -1
+      for i = 1, #vehIds do
+        local vid = tonumber(vehIds[i])
+        if vid and vid ~= playerVehId then
+          tagLocalAiVehicle(vid)
+        end
+      end
+    end
+    rt.isSpawningTraffic = false
+    rt.spawnGuardTimer = 0
+  end
+  if isTrafficGroup and rt.lastCfg then
     M.applyTrafficVars(rt.lastCfg)
     rt.varsNeedReapply = false
   end

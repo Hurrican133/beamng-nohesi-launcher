@@ -11,10 +11,13 @@ import type {
   ImportMapResult,
   InstalledMapInfo,
   MapInstallState,
+  RemoveMapResult,
   SpawnPointInfo,
 } from '../../src/types/ipc';
 import {
+  activateModsInBeamngDb,
   guardWindowsReservedName,
+  isBeamMPServerRunning,
   isBeamNGRunning,
   isPrivateOrNonPublicIp,
   isPublicHttpsUrl,
@@ -66,6 +69,7 @@ interface ExtractedLevelInfo {
 interface StreamingMapInspectResult {
   extracted: ExtractedLevelInfo | null;
   securityError?: string;
+  corruptError?: string;
 }
 
 function isProtectedMapZipName(zipName: string): boolean {
@@ -381,6 +385,12 @@ function inspectLevelInfoStreamingInternal(zipPath: string): StreamingMapInspect
     }
 
     const cdBuf = readExact(fd, cdSize, cdOffset);
+    if (cdBuf.length !== cdSize) {
+      return {
+        extracted: null,
+        corruptError: 'Ficheiro .zip corrompido ou truncado (diretório central incompleto).',
+      };
+    }
     let pos = 0;
 
     let matchedLevel: {
@@ -390,11 +400,20 @@ function inspectLevelInfoStreamingInternal(zipPath: string): StreamingMapInspect
       uncompressedSize: number;
       localHeaderOffset: number;
     } | null = null;
+    let firstFileEntry: {
+      compressionMethod: number;
+      compressedSize: number;
+      uncompressedSize: number;
+      localHeaderOffset: number;
+    } | null = null;
 
-    // Walk EVERY Central Directory entry to enforce path traversal and NoHesi shadowing checks
-    while (pos + 46 <= cdBuf.length) {
-      if (cdBuf.readUInt32LE(pos) !== CEN_SIG) {
-        break;
+    // Walk EVERY Central Directory entry to enforce path traversal, NoHesi shadowing, and bounds checks
+    while (pos < cdBuf.length) {
+      if (pos + 46 > cdBuf.length || cdBuf.readUInt32LE(pos) !== CEN_SIG) {
+        return {
+          extracted: null,
+          corruptError: 'Ficheiro .zip corrompido ou truncado (assinatura de diretório central inválida).',
+        };
       }
 
       const compressionMethod = cdBuf.readUInt16LE(pos + 10);
@@ -409,7 +428,58 @@ function inspectLevelInfoStreamingInternal(zipPath: string): StreamingMapInspect
       const nameEnd = nameStart + nameLen;
       const extraEnd = nameEnd + extraLen;
       const nextPos = extraEnd + commentLen;
-      if (nextPos > cdBuf.length) break;
+      if (nextPos > cdBuf.length) {
+        return {
+          extracted: null,
+          corruptError: 'Ficheiro .zip corrompido ou truncado (registo central incompleto).',
+        };
+      }
+
+      // Parse ZIP64 extra field if needed
+      if (
+        uncompressedSize === 0xffffffff ||
+        compressedSize === 0xffffffff ||
+        localHeaderOffset === 0xffffffff
+      ) {
+        let exPos = nameEnd;
+        while (exPos + 4 <= extraEnd) {
+          const headerId = cdBuf.readUInt16LE(exPos);
+          const dataSize = cdBuf.readUInt16LE(exPos + 2);
+          const dataStart = exPos + 4;
+          if (headerId === 0x0001 && dataStart + dataSize <= extraEnd) {
+            let cursor = dataStart;
+            if (uncompressedSize === 0xffffffff && cursor + 8 <= dataStart + dataSize) {
+              uncompressedSize = Number(cdBuf.readBigUInt64LE(cursor));
+              cursor += 8;
+            }
+            if (compressedSize === 0xffffffff && cursor + 8 <= dataStart + dataSize) {
+              compressedSize = Number(cdBuf.readBigUInt64LE(cursor));
+              cursor += 8;
+            }
+            if (localHeaderOffset === 0xffffffff && cursor + 8 <= dataStart + dataSize) {
+              localHeaderOffset = Number(cdBuf.readBigUInt64LE(cursor));
+            }
+            break;
+          }
+          exPos = dataStart + dataSize;
+        }
+      }
+
+      if (
+        !Number.isFinite(compressedSize) ||
+        !Number.isFinite(uncompressedSize) ||
+        !Number.isFinite(localHeaderOffset) ||
+        compressedSize < 0 ||
+        uncompressedSize < 0 ||
+        localHeaderOffset < 0 ||
+        localHeaderOffset + 30 > fileSize ||
+        localHeaderOffset + 30 + compressedSize > fileSize
+      ) {
+        return {
+          extracted: null,
+          corruptError: 'Ficheiro .zip corrompido ou truncado (entrada fora dos limites do ficheiro).',
+        };
+      }
 
       const rawName = cdBuf.subarray(nameStart, nameEnd).toString('utf-8');
       if (hasZipEntryPathTraversal(rawName)) {
@@ -429,46 +499,26 @@ function inspectLevelInfoStreamingInternal(zipPath: string): StreamingMapInspect
         };
       }
 
-      if (!matchedLevel && !normalized.endsWith('/')) {
-        const match = normalized.match(LEVEL_INFO_REGEX);
-        if (match?.[1]) {
-          // Parse ZIP64 extra field if needed
-          if (
-            uncompressedSize === 0xffffffff ||
-            compressedSize === 0xffffffff ||
-            localHeaderOffset === 0xffffffff
-          ) {
-            let exPos = nameEnd;
-            while (exPos + 4 <= extraEnd) {
-              const headerId = cdBuf.readUInt16LE(exPos);
-              const dataSize = cdBuf.readUInt16LE(exPos + 2);
-              const dataStart = exPos + 4;
-              if (headerId === 0x0001 && dataStart + dataSize <= extraEnd) {
-                let cursor = dataStart;
-                if (uncompressedSize === 0xffffffff && cursor + 8 <= dataStart + dataSize) {
-                  uncompressedSize = Number(cdBuf.readBigUInt64LE(cursor));
-                  cursor += 8;
-                }
-                if (compressedSize === 0xffffffff && cursor + 8 <= dataStart + dataSize) {
-                  compressedSize = Number(cdBuf.readBigUInt64LE(cursor));
-                  cursor += 8;
-                }
-                if (localHeaderOffset === 0xffffffff && cursor + 8 <= dataStart + dataSize) {
-                  localHeaderOffset = Number(cdBuf.readBigUInt64LE(cursor));
-                }
-                break;
-              }
-              exPos = dataStart + dataSize;
-            }
-          }
-
-          matchedLevel = {
-            id: match[1],
+      if (!normalized.endsWith('/')) {
+        if (!firstFileEntry) {
+          firstFileEntry = {
             compressionMethod,
             compressedSize,
             uncompressedSize,
             localHeaderOffset,
           };
+        }
+        if (!matchedLevel) {
+          const match = normalized.match(LEVEL_INFO_REGEX);
+          if (match?.[1]) {
+            matchedLevel = {
+              id: match[1],
+              compressionMethod,
+              compressedSize,
+              uncompressedSize,
+              localHeaderOffset,
+            };
+          }
         }
       }
 
@@ -477,6 +527,28 @@ function inspectLevelInfoStreamingInternal(zipPath: string): StreamingMapInspect
 
     if (!matchedLevel) {
       return { extracted: null };
+    }
+
+    // Spot-check first file entry local header + payload bounds if distinct from info.json
+    if (firstFileEntry && firstFileEntry.localHeaderOffset !== matchedLevel.localHeaderOffset) {
+      const firstLoc = readExact(fd, 30, firstFileEntry.localHeaderOffset);
+      if (firstLoc.length < 30 || firstLoc.readUInt32LE(0) !== LOC_SIG) {
+        return {
+          extracted: null,
+          corruptError:
+            'Ficheiro .zip corrompido: assinatura de cabeçalho local (LOC_SIG) inválida.',
+        };
+      }
+      const fNameLen = firstLoc.readUInt16LE(26);
+      const fExtraLen = firstLoc.readUInt16LE(28);
+      const fDataOffset = firstFileEntry.localHeaderOffset + 30 + fNameLen + fExtraLen;
+      if (fDataOffset < 0 || fDataOffset + firstFileEntry.compressedSize > fileSize) {
+        return {
+          extracted: null,
+          corruptError:
+            'Ficheiro .zip corrompido ou truncado: dados de entrada fora dos limites do ficheiro.',
+        };
+      }
     }
 
     const { id, compressionMethod, compressedSize, uncompressedSize, localHeaderOffset } =
@@ -492,26 +564,48 @@ function inspectLevelInfoStreamingInternal(zipPath: string): StreamingMapInspect
       localHeaderOffset < 0 ||
       localHeaderOffset + 30 > fileSize
     ) {
-      return { extracted: null };
+      return {
+        extracted: null,
+        corruptError: 'Ficheiro .zip corrompido: metadados de info.json inválidos ou fora dos limites.',
+      };
     }
 
     const locBuf = readExact(fd, 30, localHeaderOffset);
     if (locBuf.length < 30 || locBuf.readUInt32LE(0) !== LOC_SIG) {
-      return { extracted: { id, infoText: '' } };
+      return {
+        extracted: null,
+        corruptError:
+          'Ficheiro .zip corrompido: assinatura local (LOC_SIG) inválida em levels/<mapa>/info.json.',
+      };
     }
 
     const lfNameLen = locBuf.readUInt16LE(26);
     const lfExtraLen = locBuf.readUInt16LE(28);
     const dataOffset = localHeaderOffset + 30 + lfNameLen + lfExtraLen;
     if (dataOffset < 0 || dataOffset + compressedSize > fileSize) {
-      return { extracted: { id, infoText: '' } };
+      return {
+        extracted: null,
+        corruptError:
+          'Ficheiro .zip corrompido ou truncado: payload de levels/<mapa>/info.json fora dos limites.',
+      };
     }
 
     const rawData = readExact(fd, compressedSize, dataOffset);
+    if (rawData.length !== compressedSize) {
+      return {
+        extracted: null,
+        corruptError:
+          'Ficheiro .zip truncado: leitura incompleta dos dados de levels/<mapa>/info.json.',
+      };
+    }
+
     let infoText = '';
     if (compressionMethod === 0) {
       if (rawData.length > MAX_INFO_JSON_BYTES) {
-        return { extracted: null };
+        return {
+          extracted: null,
+          corruptError: 'Ficheiro .zip rejeitado: info.json excede o tamanho máximo permitido.',
+        };
       }
       infoText = rawData.toString('utf-8');
     } else if (compressionMethod === 8) {
@@ -521,11 +615,19 @@ function inspectLevelInfoStreamingInternal(zipPath: string): StreamingMapInspect
           .toString('utf-8');
       } catch (err) {
         const code = (err as NodeJS.ErrnoException)?.code;
-        if (code === 'ERR_BUFFER_TOO_LARGE') {
-          return { extracted: null };
-        }
-        infoText = '';
+        return {
+          extracted: null,
+          corruptError:
+            code === 'ERR_BUFFER_TOO_LARGE'
+              ? 'Ficheiro .zip rejeitado: info.json descomprimido excede o tamanho máximo permitido.'
+              : 'Ficheiro .zip corrompido ou truncado: falha ao descomprimir levels/<mapa>/info.json.',
+        };
       }
+    } else {
+      return {
+        extracted: null,
+        corruptError: `Ficheiro .zip corrompido ou método de compressão não suportado (${compressionMethod}).`,
+      };
     }
 
     return { extracted: { id, infoText } };
@@ -653,6 +755,9 @@ export function inspectMapZip(zipPath: string): {
     const inspected = inspectLevelInfoStreamingInternal(trimmed);
     if (inspected.securityError) {
       return { ok: false, error: inspected.securityError };
+    }
+    if (inspected.corruptError) {
+      return { ok: false, error: inspected.corruptError };
     }
     if (!inspected.extracted) {
       return {
@@ -927,9 +1032,12 @@ export async function importMapZip(zipPath: string, paths: AppPaths): Promise<Im
   let inServerClient = false;
   let inBeamngMods = false;
   let beamngRunningBlocked = false;
+  let serverRunningBlocked = false;
 
   const serverExe = (paths?.beammpServerExe || '').trim();
   const userDir = (paths?.beamngUserDir || '').trim();
+  const serverRunning = serverExe ? isBeamMPServerRunning() : false;
+  const beamngRunning = userDir ? isBeamNGRunning() : false;
 
   if (!serverExe && !userDir) {
     return {
@@ -943,18 +1051,25 @@ export async function importMapZip(zipPath: string, paths: AppPaths): Promise<Im
   }
 
   if (serverExe) {
-    try {
-      const serverClientDir = path.join(path.dirname(serverExe), 'Resources', 'Client');
-      const destPath = path.join(serverClientDir, zipName);
-      await copyMapFileAtomic(sourceResolved, destPath);
-      inServerClient = true;
-      copiedTargets.push(destPath);
-    } catch (err) {
+    if (serverRunning) {
+      serverRunningBlocked = true;
       warnings.push(
-        `Falha ao copiar mapa para Resources/Client: ${
-          err instanceof Error ? err.message : String(err)
-        }`
+        'BeamMP-Server está em execução — para o servidor antes de copiar ou atualizar o mapa em Resources/Client/.'
       );
+    } else {
+      try {
+        const serverClientDir = path.join(path.dirname(serverExe), 'Resources', 'Client');
+        const destPath = path.join(serverClientDir, zipName);
+        await copyMapFileAtomic(sourceResolved, destPath);
+        inServerClient = true;
+        copiedTargets.push(destPath);
+      } catch (err) {
+        warnings.push(
+          `Falha ao copiar mapa para Resources/Client: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+      }
     }
   } else {
     warnings.push(
@@ -963,7 +1078,7 @@ export async function importMapZip(zipPath: string, paths: AppPaths): Promise<Im
   }
 
   if (userDir) {
-    if (isBeamNGRunning()) {
+    if (beamngRunning) {
       beamngRunningBlocked = true;
       warnings.push(
         'BeamNG.drive está aberto — fecha o jogo antes de copiar o mapa para mods/ (Modo Solo) para evitar erros ou corrupção.'
@@ -995,10 +1110,28 @@ export async function importMapZip(zipPath: string, paths: AppPaths): Promise<Im
       map: inspected.map,
       copiedTargets,
       warnings,
-      error: beamngRunningBlocked
-        ? 'Fecha o BeamNG.drive antes de instalar este mapa em mods/.'
-        : warnings[0] || 'Não foi possível copiar o mapa para nenhuma pasta de destino.',
+      error:
+        beamngRunningBlocked && serverRunningBlocked
+          ? 'Fecha o BeamNG.drive e para o BeamMP-Server antes de instalar este mapa.'
+          : beamngRunningBlocked
+            ? 'Fecha o BeamNG.drive antes de instalar este mapa em mods/.'
+            : serverRunningBlocked
+              ? 'Para o BeamMP-Server antes de instalar este mapa em Resources/Client/.'
+              : warnings[0] || 'Não foi possível copiar o mapa para nenhuma pasta de destino.',
     };
+  }
+
+  // Remove stale/duplicate copies of this same map ID in the directories we safely updated
+  removeStaleMapCopiesForId(inspected.map.id, zipName, {
+    beamngInstallDir: '',
+    beammpLauncherExe: '',
+    beammpServerExe: inServerClient ? serverExe : '',
+    beamngUserDir: inBeamngMods ? userDir : '',
+  });
+
+  // Auto-activate the newly installed map zip in BeamNG mods/db.json (if present)
+  if (inBeamngMods && userDir && !beamngRunning) {
+    activateModsInBeamngDb(userDir, [zipName]);
   }
 
   return {
@@ -1010,6 +1143,165 @@ export async function importMapZip(zipPath: string, paths: AppPaths): Promise<Im
       inBeamngMods,
     },
     copiedTargets,
+    warnings,
+  };
+}
+
+/**
+ * Safely removes a custom map `.zip` from both `<BeamNGUserDir>/mods/` and
+ * `<ServerDir>/Resources/Client/`. Refuses path traversal, reserved mods (`NoHesi.zip`,
+ * `BeamMP*.zip`), non-map archives, and any removal while BeamNG.drive or BeamMP-Server runs.
+ */
+export function removeMapZip(zipName: string, paths: AppPaths): RemoveMapResult {
+  const trimmed = String(zipName ?? '').trim();
+  if (
+    !trimmed ||
+    trimmed.includes('..') ||
+    /[\\/\0]/.test(trimmed) ||
+    path.basename(trimmed) !== trimmed
+  ) {
+    return {
+      ok: false,
+      removedTargets: [],
+      warnings: [],
+      error: 'Nome de ficheiro inválido para remoção.',
+    };
+  }
+
+  if (!trimmed.toLowerCase().endsWith('.zip')) {
+    return {
+      ok: false,
+      removedTargets: [],
+      warnings: [],
+      error: 'Apenas ficheiros .zip podem ser removidos como mapa.',
+    };
+  }
+
+  if (isProtectedMapZipName(trimmed)) {
+    return {
+      ok: false,
+      removedTargets: [],
+      warnings: [],
+      error: 'Os ficheiros NoHesi.zip e BeamMP*.zip são protegidos e não podem ser removidos.',
+    };
+  }
+
+  if (isBeamNGRunning()) {
+    return {
+      ok: false,
+      removedTargets: [],
+      warnings: [],
+      error: 'Fecha o BeamNG.drive antes de remover um mapa.',
+    };
+  }
+
+  if (isBeamMPServerRunning()) {
+    return {
+      ok: false,
+      removedTargets: [],
+      warnings: [],
+      error: 'Para o BeamMP-Server antes de remover um mapa.',
+    };
+  }
+
+  const candidateDirs: string[] = [];
+  const userDir = (paths?.beamngUserDir || '').trim();
+  if (userDir) {
+    candidateDirs.push(path.join(userDir, 'mods'));
+  }
+  const serverExe = (paths?.beammpServerExe || '').trim();
+  if (serverExe) {
+    candidateDirs.push(path.join(path.dirname(serverExe), 'Resources', 'Client'));
+  }
+
+  if (candidateDirs.length === 0) {
+    return {
+      ok: false,
+      removedTargets: [],
+      warnings: [],
+      error: 'Nenhuma pasta do BeamNG ou Servidor BeamMP configurada.',
+    };
+  }
+
+  const verifiedTargets: string[] = [];
+  for (const dirPath of candidateDirs) {
+    const resolvedDir = path.resolve(dirPath);
+    const candidatePath = path.resolve(resolvedDir, trimmed);
+    if (path.dirname(candidatePath).toLowerCase() !== resolvedDir.toLowerCase()) {
+      return {
+        ok: false,
+        removedTargets: [],
+        warnings: [],
+        error: 'Caminho de destino inválido.',
+      };
+    }
+
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(candidatePath);
+    } catch {
+      continue;
+    }
+    if (!stat.isFile()) continue;
+
+    const inspected = inspectLevelInfoStreamingInternal(candidatePath);
+    if (inspected.securityError) {
+      return {
+        ok: false,
+        removedTargets: [],
+        warnings: [],
+        error: 'Este ficheiro .zip está protegido ou contém o mod principal NoHesi e não pode ser removido aqui.',
+      };
+    }
+    if (!inspected.extracted) {
+      return {
+        ok: false,
+        removedTargets: [],
+        warnings: [],
+        error:
+          'Este ficheiro .zip não é um mapa BeamNG válido (levels/*/info.json) e não pode ser removido como mapa.',
+      };
+    }
+
+    verifiedTargets.push(candidatePath);
+  }
+
+  if (verifiedTargets.length === 0) {
+    return {
+      ok: false,
+      removedTargets: [],
+      warnings: [],
+      error: `Mapa "${trimmed}" não encontrado nas pastas do BeamNG ou do Servidor.`,
+    };
+  }
+
+  const removedTargets: string[] = [];
+  const warnings: string[] = [];
+
+  for (const targetPath of verifiedTargets) {
+    try {
+      fs.unlinkSync(targetPath);
+      invalidateCacheForPath(targetPath);
+      removedTargets.push(targetPath);
+    } catch (err) {
+      warnings.push(
+        `Falha ao remover ${targetPath}: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  }
+
+  if (removedTargets.length === 0) {
+    return {
+      ok: false,
+      removedTargets,
+      warnings,
+      error: warnings[0] || `Não foi possível remover "${trimmed}".`,
+    };
+  }
+
+  return {
+    ok: true,
+    removedTargets,
     warnings,
   };
 }
@@ -1247,6 +1539,7 @@ function sanitizeZipFileName(rawName: string | undefined, fallback = 'shutoko_ex
 
   let base = path
     .basename(decoded)
+    .replace(/^\d{10,14}-/, '')
     .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
     .trim();
 

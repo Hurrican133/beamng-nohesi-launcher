@@ -159,6 +159,19 @@ export interface ImportMapResult {
   error?: string;
 }
 
+export interface RemoveMapResult {
+  ok: boolean;
+  removedTargets: string[];
+  warnings: string[];
+  error?: string;
+}
+
+export interface SavePathsResult {
+  ok: boolean;
+  config?: PersistedAppConfig;
+  error?: string;
+}
+
 export type MapInstallStatus =
   | 'idle'
   | 'scanning-downloads'
@@ -243,7 +256,13 @@ export interface CarPackInstallState {
   error?: string;
 }
 
-export type InviteMethod = 'upnp-public' | 'radmin' | 'tailscale' | 'zerotier' | 'lan';
+export type InviteMethod =
+  | 'upnp-public'
+  | 'radmin'
+  | 'tailscale'
+  | 'zerotier'
+  | 'hamachi'
+  | 'lan';
 
 export interface VpnInterface {
   provider: 'radmin' | 'tailscale' | 'zerotier' | 'hamachi';
@@ -301,6 +320,8 @@ export interface ModSyncStatus {
   serverPlugin: { exists: boolean; path: string };
   beamngSoloZip: { exists: boolean; path: string };
   inSync: boolean;
+  pendingServerRestart?: boolean;
+  outOfSyncReason?: string;
   lastSyncedAt?: number;
 }
 
@@ -308,6 +329,7 @@ export interface ModSyncResult {
   ok: boolean;
   syncedTargets: string[];
   warnings: string[];
+  pendingServerRestart?: boolean;
   error?: string;
   status: ModSyncStatus;
 }
@@ -423,7 +445,7 @@ export interface NoHesiPerfAPI {
 export interface NoHesiAPI {
   config: {
     get: () => Promise<PersistedAppConfig>;
-    savePaths: (paths: AppPaths) => Promise<PersistedAppConfig>;
+    savePaths: (paths: AppPaths) => Promise<SavePathsResult>;
     saveServerConfig: (cfg: ServerConfig) => Promise<PersistedAppConfig>;
     saveNoHesiSettings: (settings: NoHesiSettings) => Promise<PersistedAppConfig>;
     saveLocalPerformance: (perf: LocalPerformanceSettings) => Promise<PersistedAppConfig>;
@@ -432,8 +454,10 @@ export interface NoHesiAPI {
   perf: NoHesiPerfAPI;
   maps: {
     listInstalled: () => Promise<InstalledMapInfo[]>;
+    openHub: (url?: string) => Promise<ActionResult>;
     browseAndImportZip: () => Promise<ImportMapResult>;
     importZipPath: (zipPath: string) => Promise<ImportMapResult>;
+    remove: (zipName: string) => Promise<RemoveMapResult>;
     autoInstallShutoko: () => Promise<ImportMapResult & { watching?: boolean }>;
     cancelAutoInstall: () => Promise<ActionResult>;
     getInstallState: () => Promise<MapInstallState>;

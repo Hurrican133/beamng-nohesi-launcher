@@ -23,5 +23,6 @@
   "starterVehicleModel": "etkc",
   "starterVehicleConfig": "",
   "activeSpawnZoneId": "default",
-  "adminPlayers": []
+  "adminPlayers": [],
+  "allowGuestDuels": false
 }

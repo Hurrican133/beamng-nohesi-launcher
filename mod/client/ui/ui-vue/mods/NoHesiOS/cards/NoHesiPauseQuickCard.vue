@@ -6,12 +6,12 @@
         <span class="nh-pc-wordmark">NOHESI</span>
       </div>
       <div class="nh-pc-title">Controlo Rápido</div>
-      <div class="nh-pc-sub">Atalho em jogo: <kbd>F9</kbd></div>
+      <div class="nh-pc-sub">Atalho em jogo: <kbd>ESC</kbd> / <kbd>F9</kbd></div>
     </div>
 
     <div class="nh-pc-actions">
       <button type="button" class="nh-pc-btn nh-pc-btn-primary" @click="openFullHub">
-        Abrir NoHesi OS (F9)
+        Abrir NoHesi OS (ESC / F9)
       </button>
       <button type="button" class="nh-pc-btn" @click="applyHud">
         Reativar HUD + Velocímetro

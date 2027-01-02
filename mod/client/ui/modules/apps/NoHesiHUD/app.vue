@@ -341,7 +341,7 @@
               @keydown.escape.stop.prevent="onSpawnInputEscape"
               @keydown.enter.prevent="onSpawnInputEnter"
             />
-            <button type="button" class="nhp-btn" @click="saveCurrentSpawn">Guardar</button>
+            <button type="button" class="nhp-btn" :disabled="!ui.newSpawnName.trim()" @click="saveCurrentSpawn">Guardar</button>
             <button type="button" class="nhp-btn" @click="respawnStarterCar">Carro</button>
           </div>
 
@@ -929,7 +929,7 @@ const selectedHudSpawnName = computed(() => {
   const found = state.spawnZones.find((z) => z.id === ui.selectedSpawnId)
   if (found && found.name) return found.name
   if (state.spawnZones.length > 0 && state.spawnZones[0].name) return state.spawnZones[0].name
-  return "Default"
+  return "Padrão"
 })
 
 function selectHudSpawn(id) {
@@ -1196,6 +1196,7 @@ function teleportToSpawn() {
 
 function saveCurrentSpawn() {
   const name = String(ui.newSpawnName || "").trim()
+  if (!name) return
   callMainMethod("saveCurrentSpawn", serializeLuaStr(name))
   ui.newSpawnName = ""
 }
@@ -2860,9 +2861,14 @@ onUnmounted(() => {
   transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
-.nhp-btn:hover {
+.nhp-btn:hover:not(:disabled) {
   border-color: rgba(255, 255, 255, 0.38);
   color: #FFFFFF;
+}
+
+.nhp-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .nhp-btn.is-active {

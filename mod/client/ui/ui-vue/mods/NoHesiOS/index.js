@@ -6,6 +6,7 @@ import {
 } from "./shared/constants.js"
 import { nohesiOs } from "./shared/nohesiBridge.js"
 import { installNoHesiGlobalTheme, uninstallNoHesiGlobalTheme } from "./shared/nohesiTheme.js"
+import { closeUiSfx } from "./shared/uiSfx.js"
 import { routeRecords } from "./routes.js"
 import NoHesiLoadingOverlay from "./views/NoHesiLoadingOverlay.vue"
 
@@ -216,7 +217,7 @@ async function registerPauseMenuTab() {
     await lua.extensions.ui_pause_actions.registerModButton({
       id: "nohesi-pause-open-hub",
       tabId: PAUSE_TAB_ID,
-      label: "Abrir NoHesi OS (F9)",
+      label: "Abrir NoHesi OS (ESC / F9)",
       icon: "AIRace",
       componentName: `${MOD_ROOT}/cards/NoHesiPauseOpenHub.vue`,
     })
@@ -281,6 +282,7 @@ export async function onLoad() {
 }
 
 export async function onUnload() {
+  closeUiSfx()
   uninstallNoHesiGlobalTheme()
   unmountLoadingOverlay()
   clearBootTimers()

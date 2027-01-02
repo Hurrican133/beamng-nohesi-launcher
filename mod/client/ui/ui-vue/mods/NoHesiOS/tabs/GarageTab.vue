@@ -321,9 +321,11 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from "vue"
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from "vue"
 import { useBridge } from "@/bridge"
 import { nohesiMain, nohesiOs, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
+
+defineOptions({ name: "GarageTab" })
 
 const emit = defineEmits(["toast", "close"])
 
@@ -406,6 +408,7 @@ const loadingConfigs = ref(false)
 const spawningVehicle = ref(false)
 const lightMode = ref(1)
 let isMounted = false
+let isActiveTab = false
 let pendingInvalidatedReload = false
 
 function clearVehicleCache() {
@@ -422,7 +425,7 @@ function onVehicleCatalogInvalidated() {
   vehiclesLoaded.value = false
   closeCarDrawer()
   if (!isMounted) return
-  if (loadingVehicles.value) {
+  if (!isActiveTab || loadingVehicles.value) {
     pendingInvalidatedReload = true
     return
   }
@@ -601,7 +604,7 @@ async function loadVehicles(forceRefresh = false, silent = false) {
     }
   } finally {
     loadingVehicles.value = false
-    if (pendingInvalidatedReload && isMounted) {
+    if (pendingInvalidatedReload && isMounted && isActiveTab) {
       pendingInvalidatedReload = false
       loadVehicles(true, true)
     }
@@ -748,14 +751,31 @@ async function toggleHazards() {
 
 onMounted(() => {
   isMounted = true
+  isActiveTab = true
   events?.on?.("NoHesiVehicleCatalogInvalidated", onVehicleCatalogInvalidated)
   if (!vehiclesLoaded.value) {
     loadVehicles(false)
   }
 })
 
+onActivated(() => {
+  isActiveTab = true
+  if (pendingInvalidatedReload) {
+    pendingInvalidatedReload = false
+    loadVehicles(true, true)
+  } else if (!vehiclesLoaded.value && !loadingVehicles.value) {
+    loadVehicles(false)
+  }
+})
+
+onDeactivated(() => {
+  isActiveTab = false
+  setCEFTyping(false)
+})
+
 onUnmounted(() => {
   isMounted = false
+  isActiveTab = false
   pendingInvalidatedReload = false
   events?.off?.("NoHesiVehicleCatalogInvalidated", onVehicleCatalogInvalidated)
   setCEFTyping(false)

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDownToLine,
   CloudDownload,
   Download,
@@ -24,6 +25,7 @@ import {
   Share2,
   ShieldCheck,
   Sparkles,
+  Trash2,
   Wifi,
   X,
 } from 'lucide-react';
@@ -214,8 +216,11 @@ export const SetupScreen: React.FC = () => {
   const syncMod = useAppStore((s) => s.syncMod);
   const saveAllSettings = useAppStore((s) => s.saveAllSettings);
   const autoInstallShutoko = useAppStore((s) => s.autoInstallShutoko);
+  const openMapHub = useAppStore((s) => s.openMapHub);
+  const removeMap = useAppStore((s) => s.removeMap);
   const cancelMapInstall = useAppStore((s) => s.cancelMapInstall);
   const importMapZip = useAppStore((s) => s.importMapZip);
+  const restartServer = useAppStore((s) => s.restartServer);
   const setupUpnp = useAppStore((s) => s.setupUpnp);
   const openFirewall = useAppStore((s) => s.openFirewall);
   const copyFriendInvite = useAppStore((s) => s.copyFriendInvite);
@@ -232,8 +237,19 @@ export const SetupScreen: React.FC = () => {
   const [showAuthKey, setShowAuthKey] = useState(false);
   const [startingDownload, setStartingDownload] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [removingShutoko, setRemovingShutoko] = useState(false);
+  const [confirmRemoveShutoko, setConfirmRemoveShutoko] = useState(false);
 
   const authKeyGroupRef = useRef<HTMLDivElement | null>(null);
+  const confirmRemoveShutokoTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (confirmRemoveShutokoTimerRef.current !== null) {
+        window.clearTimeout(confirmRemoveShutokoTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setRepoInput(config.updateRepo || updateState.repo || '');
@@ -293,6 +309,36 @@ export const SetupScreen: React.FC = () => {
       await downloadUpdate();
     } finally {
       setStartingDownload(false);
+    }
+  };
+
+  const handleRequestRemoveShutoko = () => {
+    setConfirmRemoveShutoko(true);
+    if (confirmRemoveShutokoTimerRef.current !== null) {
+      window.clearTimeout(confirmRemoveShutokoTimerRef.current);
+    }
+    confirmRemoveShutokoTimerRef.current = window.setTimeout(() => {
+      setConfirmRemoveShutoko(false);
+      confirmRemoveShutokoTimerRef.current = null;
+    }, 4500);
+  };
+
+  const handleCancelRemoveShutoko = () => {
+    setConfirmRemoveShutoko(false);
+    if (confirmRemoveShutokoTimerRef.current !== null) {
+      window.clearTimeout(confirmRemoveShutokoTimerRef.current);
+      confirmRemoveShutokoTimerRef.current = null;
+    }
+  };
+
+  const handleConfirmRemoveShutoko = async () => {
+    if (!detectedShutoko || removingShutoko) return;
+    handleCancelRemoveShutoko();
+    setRemovingShutoko(true);
+    try {
+      await removeMap(detectedShutoko.zipName);
+    } finally {
+      setRemovingShutoko(false);
     }
   };
 
@@ -731,6 +777,44 @@ export const SetupScreen: React.FC = () => {
                 </button>
               )}
 
+              {detectedShutoko && (
+                confirmRemoveShutoko && !removingShutoko ? (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={isShutokoBusy}
+                      onClick={() => void handleConfirmRemoveShutoko()}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#E11D48] bg-[#E11D48] px-2.5 py-1.5 text-xs font-bold text-white transition-colors hover:bg-[#BE123C] disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Confirmar?</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCancelRemoveShutoko}
+                      aria-label="Cancelar remoção do Shutoko"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.1] bg-[#131923] text-[#94A3B8] transition-colors hover:border-white/[0.25] hover:text-white"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={removingShutoko || isShutokoBusy}
+                    onClick={handleRequestRemoveShutoko}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#E11D48]/35 bg-[#E11D48]/10 px-2.5 py-1.5 text-xs font-semibold text-[#FB7185] transition-colors hover:bg-[#E11D48]/20 disabled:opacity-50"
+                  >
+                    {removingShutoko ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5" />
+                    )}
+                    <span>{removingShutoko ? 'A remover...' : 'Remover'}</span>
+                  </button>
+                )
+              )}
+
               <button
                 type="button"
                 disabled={importingMap || isShutokoBusy}
@@ -748,14 +832,16 @@ export const SetupScreen: React.FC = () => {
               <button
                 type="button"
                 disabled={isShutokoBusy || importingMap}
-                onClick={() => autoInstallShutoko()}
+                onClick={() =>
+                  isShutokoBrowsingHub || hasShutoko ? void openMapHub() : void autoInstallShutoko()
+                }
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-colors disabled:opacity-50 ${
                   hasShutoko
                     ? 'border border-white/[0.08] bg-[#131923] text-[#F4F6F8] hover:border-white/[0.18]'
                     : 'bg-white text-[#07090D] hover:bg-[#E2E8F0]'
                 }`}
               >
-                {isShutokoBrowsingHub ? (
+                {isShutokoBrowsingHub || hasShutoko ? (
                   <Globe className="h-3.5 w-3.5" />
                 ) : (
                   <Sparkles className="h-3.5 w-3.5" />
@@ -764,7 +850,7 @@ export const SetupScreen: React.FC = () => {
                   {isShutokoBrowsingHub
                     ? 'Mostrar Janela'
                     : hasShutoko
-                      ? 'Reinstalar Shutoko'
+                      ? 'Reinstalar / Centro de Mapas'
                       : 'Instalar Shutoko'}
                 </span>
               </button>
@@ -804,6 +890,33 @@ export const SetupScreen: React.FC = () => {
               </span>
             </button>
           </div>
+
+          {modStatus.pendingServerRestart && (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-3.5 py-2.5">
+              <div className="flex min-w-0 items-center gap-2 text-xs font-semibold text-[#FCD34D]">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-[#F59E0B]" />
+                <span>
+                  Reinicia o servidor para aplicar alterações — o BeamMP-Server está em execução e as
+                  alterações pendentes serão sincronizadas ao reiniciar.
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={isBusy.serverAction}
+                onClick={() => void restartServer()}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[#F59E0B] px-3 py-1.5 text-xs font-bold text-[#07090D] transition-colors hover:bg-[#FBBF24] disabled:opacity-50"
+              >
+                <RotateCw className={`h-3.5 w-3.5 ${isBusy.serverAction ? 'animate-spin' : ''}`} />
+                <span>Reiniciar Servidor</span>
+              </button>
+            </div>
+          )}
+
+          {!modStatus.inSync && !modStatus.pendingServerRestart && modStatus.outOfSyncReason && (
+            <div className="mt-3 rounded-lg border border-[#F59E0B]/30 bg-[#F59E0B]/[0.07] px-3 py-2 text-[11px] font-medium text-[#FCD34D]">
+              {modStatus.outOfSyncReason}
+            </div>
+          )}
 
           <div className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-3">
             {deployTargets.map((item) => (
@@ -941,7 +1054,7 @@ export const SetupScreen: React.FC = () => {
                 <CloudDownload className="h-4 w-4 text-[#94A3B8]" />
                 <h2 className="text-sm font-bold text-[#F4F6F8]">Atualizações Automáticas</h2>
                 <span className="telemetry-num rounded-md border border-white/[0.08] bg-[#131923] px-2 py-0.5 text-[10px] font-semibold text-[#F4F6F8]">
-                  v{updateState.currentVersion || '4.3.0'}
+                  {updateState.currentVersion ? `v${updateState.currentVersion}` : 'Launcher'}
                 </span>
                 <span className="rounded-md border border-white/[0.08] bg-[#07090D] px-2 py-0.5 text-[10px] font-medium text-[#94A3B8]">
                   {updateState.isPortable ? 'Portátil' : 'Instalador'}

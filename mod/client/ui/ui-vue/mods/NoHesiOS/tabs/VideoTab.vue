@@ -77,7 +77,7 @@
                   <span class="nh-caret" :class="{ 'is-open': resMenuOpen }">▾</span>
                 </button>
                 <Transition name="nh-drop-fade">
-                  <div v-if="resMenuOpen && resolutionList.length > 0" class="nh-dropdown-menu">
+                  <div v-if="resMenuOpen && resolutionList.length > 0" class="nh-dropdown-menu" role="listbox" aria-label="Resoluções">
                     <button
                       v-for="r in resolutionList"
                       :key="r.key"
@@ -557,6 +557,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue"
 import { nohesiMain, nohesiOs, toLuaArray } from "../shared/nohesiBridge.js"
+import { registerTabNavHandler } from "../shared/useGamepadNav.js"
 
 const props = defineProps({
   nohesi: { type: Object, default: () => ({}) },
@@ -1153,16 +1154,44 @@ async function restoreGraphics() {
   }
 }
 
+let unregisterVideoNav = null
+
+function handleVideoGamepadNav(evt) {
+  if (!evt) return false
+  if (evt.action === "back" && resMenuOpen.value) {
+    resMenuOpen.value = false
+    return true
+  }
+  return false
+}
+
+function onVideoKeyDown(event) {
+  if (event.key !== "Escape") return
+  if (resMenuOpen.value) {
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    event.stopPropagation()
+    resMenuOpen.value = false
+  }
+}
+
 onMounted(() => {
   minimapHidden.value = readMinimapHiddenPref()
   window.addEventListener("storage", onMinimapStorageSync)
   window.addEventListener("nohesi-minimap-visibility", onMinimapVisibilitySync)
+  window.addEventListener("keydown", onVideoKeyDown, true)
+  unregisterVideoNav = registerTabNavHandler("video", handleVideoGamepadNav)
   loadOptions(false)
 })
 
 onUnmounted(() => {
   window.removeEventListener("storage", onMinimapStorageSync)
   window.removeEventListener("nohesi-minimap-visibility", onMinimapVisibilitySync)
+  window.removeEventListener("keydown", onVideoKeyDown, true)
+  if (typeof unregisterVideoNav === "function") {
+    unregisterVideoNav()
+    unregisterVideoNav = null
+  }
 })
 </script>
 

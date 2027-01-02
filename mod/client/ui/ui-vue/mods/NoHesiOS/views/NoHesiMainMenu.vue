@@ -130,7 +130,7 @@
 
       <!-- Right Focused Stage -->
       <main class="nh-stage">
-        <Transition name="nh-panel-glide" mode="out-in">
+        <Transition name="nh-panel-glide" mode="out-in" @after-enter="focusActiveTab">
           <!-- SOLO SECTION -->
           <section v-if="activeSection === 'solo'" key="solo" class="nh-panel">
           <header class="nh-panel-head">
@@ -572,13 +572,17 @@ const bgImageVisible = ref(true)
 const activeSection = ref("solo")
 let userSwitchedSection = false
 
-useGamepadNav({
+const { focusActiveTab } = useGamepadNav({
   rootRef,
   isOpenRef: isMainMenuOpen,
   onTabStep: () => {
     setSection(activeSection.value === "online" ? "solo" : "online")
   },
   onBack: () => {
+    if (joiningMp.value) {
+      cancelMpJoin()
+      return
+    }
     if (spawnMenuOpen.value) {
       spawnMenuOpen.value = false
       return
@@ -1484,6 +1488,11 @@ function onKeyDown(event) {
   }
 
   event.preventDefault()
+
+  if (joiningMp.value) {
+    cancelMpJoin()
+    return
+  }
 
   if (spawnMenuOpen.value) {
     spawnMenuOpen.value = false

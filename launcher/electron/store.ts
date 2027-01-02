@@ -644,8 +644,23 @@ export class ConfigStore {
 
         return this.cache;
       }
-    } catch {
-      // Fall back to defaults on corrupt or unreadable config
+    } catch (err) {
+      // Preserve a .bak backup before falling back to defaults on a corrupted config
+      try {
+        if (fs.existsSync(this.filePath)) {
+          const bakPath = `${this.filePath}.bak`;
+          fs.copyFileSync(this.filePath, bakPath);
+          console.warn(
+            `[store] Corrupted config file detected; saved backup to ${bakPath}:`,
+            err instanceof Error ? err.message : String(err)
+          );
+        }
+      } catch (bakErr) {
+        console.warn(
+          '[store] Failed to create .bak backup of corrupted config:',
+          bakErr instanceof Error ? bakErr.message : String(bakErr)
+        );
+      }
     }
 
     this.cache = createDefaultConfig();

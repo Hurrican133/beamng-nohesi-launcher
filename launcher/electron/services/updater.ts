@@ -735,10 +735,19 @@ export function buildPortableUpdatePowerShellScript(
     '}',
     '',
     'function Get-ProcessSnapshot {',
+    '  param([string]$ProcessNameFilter = "")',
     '  try {',
+    '    if (-not [string]::IsNullOrWhiteSpace($ProcessNameFilter)) {',
+    '      $escaped = $ProcessNameFilter.Replace("\'", "\'\'")',
+    '      return @(Get-CimInstance -ClassName Win32_Process -Filter ("Name = \'" + $escaped + "\'") -ErrorAction Stop)',
+    '    }',
     '    return @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop)',
     '  } catch {',
     '    try {',
+    '      if (-not [string]::IsNullOrWhiteSpace($ProcessNameFilter)) {',
+    '        $escaped = $ProcessNameFilter.Replace("\'", "\'\'")',
+    '        return @(Get-WmiObject -Class Win32_Process -Filter ("Name = \'" + $escaped + "\'") -ErrorAction Stop)',
+    '      }',
     '      return @(Get-WmiObject -Class Win32_Process -ErrorAction Stop)',
     '    } catch {',
     '      return @()',
@@ -758,13 +767,35 @@ export function buildPortableUpdatePowerShellScript(
     '',
     'function Copy-VerifiedExe {',
     '  param([string]$FromPath, [string]$ToPath, [long]$ExpectedBytes)',
-    '  Copy-Item -LiteralPath $FromPath -Destination $ToPath -Force -ErrorAction Stop',
-    '  if (-not (Test-Path -LiteralPath $ToPath)) {',
-    '    throw "Destination missing after copy: $ToPath"',
-    '  }',
-    '  $actualLen = (Get-Item -LiteralPath $ToPath -ErrorAction Stop).Length',
-    '  if ($ExpectedBytes -gt 0 -and $actualLen -ne $ExpectedBytes) {',
-    '    throw "Destination size mismatch after copy (expected $ExpectedBytes, got $actualLen)"',
+    '  $tmpTo = "$ToPath.updating.$PID.tmp"',
+    '  try {',
+    '    if (Test-Path -LiteralPath $tmpTo) {',
+    '      Remove-Item -LiteralPath $tmpTo -Force -ErrorAction SilentlyContinue',
+    '    }',
+    '    Copy-Item -LiteralPath $FromPath -Destination $tmpTo -Force -ErrorAction Stop',
+    '    if (-not (Test-Path -LiteralPath $tmpTo)) {',
+    '      throw "Temp staged destination missing after copy: $tmpTo"',
+    '    }',
+    '    $tmpLen = (Get-Item -LiteralPath $tmpTo -ErrorAction Stop).Length',
+    '    if ($ExpectedBytes -gt 0 -and $tmpLen -ne $ExpectedBytes) {',
+    '      throw "Temp destination size mismatch after copy (expected $ExpectedBytes, got $tmpLen)"',
+    '    }',
+    '    if (-not (Test-ExeSha256 -FilePath $tmpTo)) {',
+    '      throw "Temp destination failed SHA-256 verification before atomic replace"',
+    '    }',
+    '    Move-Item -LiteralPath $tmpTo -Destination $ToPath -Force -ErrorAction Stop',
+    '    if (-not (Test-Path -LiteralPath $ToPath)) {',
+    '      throw "Destination missing after atomic rename: $ToPath"',
+    '    }',
+    '    $actualLen = (Get-Item -LiteralPath $ToPath -ErrorAction Stop).Length',
+    '    if ($ExpectedBytes -gt 0 -and $actualLen -ne $ExpectedBytes) {',
+    '      throw "Destination size mismatch after atomic rename (expected $ExpectedBytes, got $actualLen)"',
+    '    }',
+    '  } catch {',
+    '    if (Test-Path -LiteralPath $tmpTo) {',
+    '      Remove-Item -LiteralPath $tmpTo -Force -ErrorAction SilentlyContinue',
+    '    }',
+    '    throw',
     '  }',
     '}',
     '',
@@ -921,8 +952,12 @@ export function buildPortableUpdatePowerShellScript(
     '# 2. Wait ONLY for remaining Electron helper/renderer/GPU processes whose ExecutablePath matches $innerExeNorm.',
     '# NEVER terminate unrelated child processes such as BeamNG.drive.x64.exe or BeamMP-Launcher.exe!',
     'if ($innerExeNorm -ne "") {',
+    '  $innerFileName = [System.IO.Path]::GetFileName($innerExeNorm)',
+    '  $innerBaseName = [System.IO.Path]::GetFileNameWithoutExtension($innerExeNorm)',
     '  for ($i = 0; $i -lt 15; $i++) {',
-    '    $snap = Get-ProcessSnapshot',
+    '    $lightweightProcs = @(Get-Process -Name $innerBaseName -ErrorAction SilentlyContinue)',
+    '    if ($lightweightProcs.Count -eq 0) { break }',
+    '    $snap = Get-ProcessSnapshot -ProcessNameFilter $innerFileName',
     '    $remainingChildren = @()',
     '    foreach ($procInfo in $snap) {',
     '      $procId = [int]$procInfo.ProcessId',
@@ -944,6 +979,7 @@ export function buildPortableUpdatePowerShellScript(
     '}',
     '',
     '# 3. Wait for outer NSIS portable wrapper to finish cleaning %TEMP% and release file lock on $dst (max ~20s)',
+    '$dstBaseName = if ($dstFileName) { [System.IO.Path]::GetFileNameWithoutExtension($dstFileName) } else { "" }',
     'for ($i = 0; $i -lt 40; $i++) {',
     '  $aliveWrappers = @()',
     '  foreach ($wPid in $wrapperPids) {',
@@ -951,14 +987,17 @@ export function buildPortableUpdatePowerShellScript(
     '      $aliveWrappers += $wPid',
     '    }',
     '  }',
-    '  if ($aliveWrappers.Count -eq 0 -and $dstNorm) {',
-    '    $snap = Get-ProcessSnapshot',
-    '    foreach ($procInfo in $snap) {',
-    '      $procId = [int]$procInfo.ProcessId',
-    '      if ($procId -eq $PID) { continue }',
-    '      $exeNorm = Normalize-WinPath $procInfo.ExecutablePath',
-    '      if ($exeNorm -and ($exeNorm -ieq $dstNorm)) {',
-    '        $aliveWrappers += $procId',
+    '  if ($aliveWrappers.Count -eq 0 -and $dstNorm -and $dstBaseName) {',
+    '    $namedWrappers = @(Get-Process -Name $dstBaseName -ErrorAction SilentlyContinue)',
+    '    if ($namedWrappers.Count -gt 0) {',
+    '      $snap = Get-ProcessSnapshot -ProcessNameFilter $dstFileName',
+    '      foreach ($procInfo in $snap) {',
+    '        $procId = [int]$procInfo.ProcessId',
+    '        if ($procId -eq $PID) { continue }',
+    '        $exeNorm = Normalize-WinPath $procInfo.ExecutablePath',
+    '        if ($exeNorm -and ($exeNorm -ieq $dstNorm)) {',
+    '          $aliveWrappers += $procId',
+    '        }',
     '      }',
     '    }',
     '  }',
@@ -1110,15 +1149,25 @@ export class AppUpdater extends EventEmitter {
   }
 
   private pruneOldUpdateFiles(): void {
+    if (this.isDownloading || this.isInstalling) {
+      return;
+    }
     try {
       const updatesDir = getPrivateUpdatesDir();
       if (!fs.existsSync(updatesDir)) return;
       const now = Date.now();
       const maxAgeMs = 24 * 60 * 60 * 1000;
+      const activeDownloadedPath = this.state.downloadedFilePath
+        ? path.resolve(this.state.downloadedFilePath).toLowerCase()
+        : '';
       const entries = fs.readdirSync(updatesDir, { withFileTypes: true });
       for (const entry of entries) {
         if (!entry.isFile()) continue;
         const fullPath = path.join(updatesDir, entry.name);
+        const resolvedLower = path.resolve(fullPath).toLowerCase();
+        if (activeDownloadedPath && resolvedLower === activeDownloadedPath) {
+          continue;
+        }
         const lower = entry.name.toLowerCase();
         try {
           const st = fs.statSync(fullPath);
@@ -1127,6 +1176,13 @@ export class AppUpdater extends EventEmitter {
               fs.truncateSync(fullPath, 0);
             }
             continue;
+          }
+          if (lower.endsWith('.exe')) {
+            // Preserve ready-to-install updates for versions newer than the currently running version
+            const verMatch = entry.name.match(/(\d+\.\d+\.\d+)/);
+            if (verMatch?.[1] && compareSemver(verMatch[1], this.state.currentVersion) > 0) {
+              continue;
+            }
           }
           if (
             (lower.endsWith('.tmp') || lower.endsWith('.ps1') || lower.endsWith('.exe')) &&
@@ -1324,6 +1380,26 @@ export class AppUpdater extends EventEmitter {
               checkedAt: Date.now(),
             });
           }
+
+          // Newer tag exists, but Windows .exe build asset hasn't been uploaded yet (e.g. CI still building)
+          this.checksumAssetUrl = undefined;
+          this.downloadedFileSha256 = undefined;
+          return this.updateState({
+            status: 'error',
+            repo: normalized,
+            latestVersion,
+            releaseNotes: typeof release.body === 'string' ? release.body.trim() : '',
+            releaseUrl: safeReleaseUrl,
+            assetName: undefined,
+            assetSize: undefined,
+            downloadUrl: undefined,
+            downloadedFilePath: undefined,
+            downloadPercent: 0,
+            downloadedBytes: 0,
+            totalBytes: 0,
+            error: `A versão v${latestVersion} já foi publicada no GitHub, mas o ficheiro .exe ainda está a ser compilado. Tenta novamente dentro de 2–3 minutos.`,
+            checkedAt: Date.now(),
+          });
         }
 
         this.checksumAssetUrl = undefined;

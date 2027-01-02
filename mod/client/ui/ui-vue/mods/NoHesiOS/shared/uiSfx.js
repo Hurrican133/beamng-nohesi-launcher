@@ -19,6 +19,9 @@ function getAudioContext() {
   if (!uiSfxEnabled.value || typeof window === "undefined") return null
   const Ctx = window.AudioContext || window.webkitAudioContext
   if (!Ctx) return null
+  if (audioCtx && audioCtx.state === "closed") {
+    audioCtx = null
+  }
   if (!audioCtx) {
     try {
       audioCtx = new Ctx()
@@ -34,9 +37,25 @@ function getAudioContext() {
   return audioCtx
 }
 
+export function closeUiSfx() {
+  if (!audioCtx) return
+  const ctx = audioCtx
+  audioCtx = null
+  try {
+    if (typeof ctx.close === "function" && ctx.state !== "closed") {
+      const res = ctx.close()
+      if (res && typeof res.catch === "function") {
+        res.catch(() => {})
+      }
+    }
+  } catch (_) {
+    // ignore teardown audio close errors
+  }
+}
+
 function playTone({ freqStart, freqEnd, durationSec, gainPeak, type = "sine", delaySec = 0 }) {
   const ctx = getAudioContext()
-  if (!ctx) return
+  if (!ctx || ctx.state === "suspended" || ctx.state === "closed") return
   try {
     const now = ctx.currentTime + delaySec
     const osc = ctx.createOscillator()

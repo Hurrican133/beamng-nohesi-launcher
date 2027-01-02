@@ -964,7 +964,9 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  overflow: hidden;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 2px;
 }
 
 .nh-card {
@@ -975,6 +977,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  flex-shrink: 0;
   animation: nhCardIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
@@ -985,7 +988,7 @@ onUnmounted(() => {
 
 .nh-spawns-card {
   flex: 1;
-  min-height: 0;
+  min-height: 220px;
 }
 
 .nh-card-head {
@@ -1334,6 +1337,7 @@ onUnmounted(() => {
   border: 1px solid rgba(255, 255, 255, 0.07);
   border-radius: 10px;
   overflow: hidden;
+  flex-shrink: 0;
 }
 
 .nh-adv-head {

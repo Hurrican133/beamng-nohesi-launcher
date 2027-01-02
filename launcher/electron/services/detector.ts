@@ -26,6 +26,7 @@ const ALLOWED_MANAGED_PROCESS_NAMES: ReadonlySet<string> = new Set<ManagedWindow
 
 const WINDOWS_RESERVED_BASENAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 const PROCESS_CHECK_TIMEOUT_MS = 3500;
+const BEAMMP_DB_ZIP_RE = /^beammp.*\.zip$/i;
 
 export function getSystemRoot(): string {
   const raw = (process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows').trim();
@@ -119,6 +120,140 @@ export function isBeamNGRunning(): boolean {
 
 export function isBeamMPServerRunning(): boolean {
   return isWindowsProcessRunningSync('BeamMP-Server.exe');
+}
+
+/**
+ * Ensures every specified `.zip` file present in `<beamngUserDir>/mods/` is marked
+ * `"active": true` in BeamNG's `<beamngUserDir>/mods/db.json` (UTF-8 without BOM),
+ * so newly installed maps/car packs and `NoHesi.zip` are immediately active in Solo mode.
+ */
+export function activateModsInBeamngDb(
+  beamngUserDir: string,
+  zipFilenames: string[]
+): number {
+  const userDir = (beamngUserDir || '').trim();
+  if (!userDir || !Array.isArray(zipFilenames) || zipFilenames.length === 0) {
+    return 0;
+  }
+
+  const modsDir = path.join(userDir, 'mods');
+  const dbPath = path.join(modsDir, 'db.json');
+  if (!safeExists(dbPath)) {
+    return 0;
+  }
+
+  try {
+    const raw = fs.readFileSync(dbPath, 'utf-8').replace(/^\uFEFF/, '');
+    const parsed = JSON.parse(raw) as {
+      header?: Record<string, unknown>;
+      mods?: Record<string, Record<string, unknown>>;
+    };
+    if (!parsed || typeof parsed !== 'object' || !parsed.mods || typeof parsed.mods !== 'object') {
+      return 0;
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const seenLower = new Set<string>();
+    let changed = false;
+    let enabledCount = 0;
+
+    for (const rawZipName of zipFilenames) {
+      if (typeof rawZipName !== 'string') continue;
+      const zipFilename = path.basename(rawZipName.trim());
+      if (!zipFilename) continue;
+      const lowerFilename = zipFilename.toLowerCase();
+      if (!lowerFilename.endsWith('.zip')) continue;
+      if (BEAMMP_DB_ZIP_RE.test(lowerFilename)) continue;
+      if (seenLower.has(lowerFilename)) continue;
+      seenLower.add(lowerFilename);
+
+      const fullZipPath = path.join(modsDir, zipFilename);
+      let zipStat: fs.Stats;
+      try {
+        zipStat = fs.statSync(fullZipPath);
+        if (!zipStat.isFile()) continue;
+      } catch {
+        continue;
+      }
+
+      const modKey = zipFilename.replace(/\.zip$/i, '').toLowerCase();
+      const targetFullpathLower = `/mods/${lowerFilename}`;
+
+      let existingKey: string | null = null;
+      if (parsed.mods[modKey] && typeof parsed.mods[modKey] === 'object') {
+        existingKey = modKey;
+      } else {
+        for (const [key, entry] of Object.entries(parsed.mods)) {
+          if (!entry || typeof entry !== 'object') continue;
+          const entryFile = String(entry.filename ?? '').toLowerCase();
+          const entryFull = String(entry.fullpath ?? '').toLowerCase();
+          if (entryFile === lowerFilename || entryFull === targetFullpathLower) {
+            existingKey = key;
+            break;
+          }
+        }
+      }
+
+      if (existingKey) {
+        const existing = parsed.mods[existingKey];
+        if (existing.active !== true) {
+          existing.active = true;
+          changed = true;
+        }
+        if (existing.stat && typeof existing.stat === 'object') {
+          const stat = existing.stat as Record<string, unknown>;
+          if (stat.filesize !== zipStat.size) {
+            stat.filesize = zipStat.size;
+            stat.modtime = nowSec;
+            stat.accesstime = nowSec;
+            changed = true;
+          }
+        }
+      } else {
+        parsed.mods[modKey] = {
+          active: true,
+          dateAdded: nowSec,
+          dirname: '/mods/',
+          filename: zipFilename,
+          fullpath: `/mods/${zipFilename}`,
+          modType: modKey === 'nohesi' ? 'app' : 'unknown',
+          modname: modKey,
+          stat: {
+            accesstime: nowSec,
+            createtime: nowSec,
+            filesize: zipStat.size,
+            filetype: 'file',
+            modtime: nowSec,
+            readonly: false,
+          },
+        };
+        changed = true;
+      }
+      enabledCount += 1;
+    }
+
+    if (changed) {
+      const tmpPath = `${dbPath}.${process.pid}.${Date.now()}.${Math.random()
+        .toString(16)
+        .slice(2, 8)}.tmp`;
+      try {
+        fs.writeFileSync(tmpPath, JSON.stringify(parsed, null, 2) + '\n', 'utf-8');
+        fs.renameSync(tmpPath, dbPath);
+      } finally {
+        try {
+          if (fs.existsSync(tmpPath)) {
+            fs.unlinkSync(tmpPath);
+          }
+        } catch {
+          // Ignore temp cleanup failure
+        }
+      }
+    }
+    return enabledCount;
+  } catch {
+    // Non-fatal: BeamNG will regenerate db.json automatically if locked or malformed
+    return 0;
+  }
 }
 
 /**
@@ -587,19 +722,97 @@ export function detectBeamNGUserDir(): string {
   return '';
 }
 
+function readBeamMPLauncherFromRegistry(): string {
+  if (process.platform !== 'win32') return '';
+  const regExe = resolveSystem32Tool('reg.exe');
+  const uninstallHives = [
+    'HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+    'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+    'HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+  ];
+
+  const tryExtractExe = (rawVal: string): string => {
+    const cleaned = rawVal.trim().replace(/^"(.*)"$/, '$1').trim();
+    if (!cleaned) return '';
+
+    // DisplayIcon may look like: D:\BeamMP-Launcher\BeamMP-Launcher.exe,0
+    const withoutIconIndex = cleaned.replace(/,-?\d+$/, '').replace(/^"(.*)"$/, '$1').trim();
+    if (/beammp-launcher\.exe$/i.test(withoutIconIndex) && safeIsFile(withoutIconIndex)) {
+      return path.normalize(withoutIconIndex);
+    }
+
+    // InstallLocation / Inno Setup: App Path directory
+    if (safeIsDirectory(withoutIconIndex)) {
+      const inDir = path.join(withoutIconIndex, 'BeamMP-Launcher.exe');
+      if (safeIsFile(inDir)) {
+        return path.normalize(inDir);
+      }
+    }
+
+    // UninstallString may look like: "D:\BeamMP-Launcher\unins000.exe" /SILENT
+    const quotedExeMatch = cleaned.match(/^"([^"]+\.exe)"/i) || cleaned.match(/^([^\s"]+\.exe)/i);
+    if (quotedExeMatch?.[1]) {
+      const dir = path.dirname(quotedExeMatch[1]);
+      const sibling = path.join(dir, 'BeamMP-Launcher.exe');
+      if (safeIsFile(sibling)) {
+        return path.normalize(sibling);
+      }
+    }
+
+    return '';
+  };
+
+  for (const hive of uninstallHives) {
+    try {
+      const out = execFileSync(regExe, ['query', hive, '/s', '/f', 'BeamMP-Launcher'], {
+        cwd: getSystemRoot(),
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 2000,
+      });
+      const lines = out.split(/\r?\n/);
+      for (const line of lines) {
+        const regMatch = line.match(/^\s+.+?\s+REG_(?:EXPAND_)?SZ\s+(.+)$/i);
+        if (!regMatch?.[1]) continue;
+        const resolved = tryExtractExe(regMatch[1]);
+        if (resolved) {
+          return resolved;
+        }
+      }
+    } catch {
+      // Hive absent or no matches (reg.exe returns exit code 1 when 0 matches)
+    }
+  }
+
+  return '';
+}
+
 export function detectBeamMPLauncherExe(): string {
+  const fromRegistry = readBeamMPLauncherFromRegistry();
+  if (fromRegistry) {
+    return fromRegistry;
+  }
+
   const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
   const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
 
-  const candidates = [
+  const candidates: string[] = [
     path.join(appData, 'BeamMP-Launcher', 'BeamMP-Launcher.exe'),
     path.join(localAppData, 'BeamMP-Launcher', 'BeamMP-Launcher.exe'),
-    'C:\\BeamMP\\BeamMP-Launcher.exe',
-    'C:\\BeamMP-Launcher\\BeamMP-Launcher.exe',
-    'C:\\Program Files\\BeamMP-Launcher\\BeamMP-Launcher.exe',
-    'C:\\Program Files (x86)\\BeamMP-Launcher\\BeamMP-Launcher.exe',
-    'D:\\BeamMP\\BeamMP-Launcher.exe',
+    'D:\\BeamMP-Launcher\\BeamMP-Launcher.exe',
   ];
+
+  const drives = ['C:', 'D:', 'E:', 'F:'];
+  for (const drive of drives) {
+    candidates.push(
+      path.join(`${drive}\\`, 'BeamMP-Launcher', 'BeamMP-Launcher.exe'),
+      path.join(`${drive}\\`, 'BeamMP', 'BeamMP-Launcher.exe'),
+      path.join(`${drive}\\`, 'Program Files', 'BeamMP-Launcher', 'BeamMP-Launcher.exe'),
+      path.join(`${drive}\\`, 'Program Files (x86)', 'BeamMP-Launcher', 'BeamMP-Launcher.exe'),
+      path.join(`${drive}\\`, 'Games', 'BeamMP-Launcher', 'BeamMP-Launcher.exe'),
+      path.join(`${drive}\\`, 'Games', 'BeamMP', 'BeamMP-Launcher.exe')
+    );
+  }
 
   for (const ws of getWorkspaceCandidates()) {
     candidates.push(
@@ -609,9 +822,14 @@ export function detectBeamMPLauncherExe(): string {
     );
   }
 
+  const seen = new Set<string>();
   for (const exe of candidates) {
-    if (safeIsFile(exe)) {
-      return path.normalize(exe);
+    const normalized = path.normalize(exe);
+    const key = normalized.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (safeIsFile(normalized)) {
+      return normalized;
     }
   }
 
@@ -649,7 +867,10 @@ export function detectBeamMPServerExe(): string {
     'C:\\BeamMP-Server\\BeamMP-Server.exe',
     'D:\\BeamMP\\BeamMP-Server.exe',
     'D:\\BeamMP-Server\\BeamMP-Server.exe',
+    'E:\\BeamMP\\BeamMP-Server.exe',
     'E:\\BeamMP-Server\\BeamMP-Server.exe',
+    'F:\\BeamMP\\BeamMP-Server.exe',
+    'F:\\BeamMP-Server\\BeamMP-Server.exe',
     path.join(appData, 'BeamMP-Launcher', 'BeamMP-Server.exe'),
     path.join(localAppData, 'BeamMP-Launcher', 'BeamMP-Server.exe'),
     path.join(userProfile, 'Desktop', 'BeamMP-Server', 'BeamMP-Server.exe'),

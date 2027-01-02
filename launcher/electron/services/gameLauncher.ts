@@ -140,6 +140,7 @@ export function cleanupGameLauncher(): void {
   if (pendingDirectGameTimer) {
     clearTimeout(pendingDirectGameTimer);
     pendingDirectGameTimer = null;
+    isLaunching = false;
   }
 }
 
@@ -306,6 +307,7 @@ export async function launchBeamMP(
   }
 
   isLaunching = true;
+  let deferUnlock = false;
   let copiedToClipboard = false;
   try {
     const trimmedAddress = connectAddress?.trim();
@@ -453,13 +455,14 @@ export async function launchBeamMP(
       });
       launcherChild.unref();
 
+      deferUnlock = true;
       pendingDirectGameTimer = setTimeout(() => {
         pendingDirectGameTimer = null;
         void (async () => {
-          if (await isProcessRunningAsync('BeamNG.drive.x64.exe')) {
-            return;
-          }
           try {
+            if (await isProcessRunningAsync('BeamNG.drive.x64.exe')) {
+              return;
+            }
             const gameChild = spawn(directGameExe, gfxArgs, {
               cwd: beamngInstallDir,
               detached: true,
@@ -508,6 +511,8 @@ export async function launchBeamMP(
             ) {
               await killProcessByPidAsync(launcherPid);
             }
+          } finally {
+            isLaunching = false;
           }
         })();
       }, 1500);
@@ -532,7 +537,9 @@ export async function launchBeamMP(
       error: err instanceof Error ? err.message : String(err),
     };
   } finally {
-    isLaunching = false;
+    if (!deferUnlock) {
+      isLaunching = false;
+    }
   }
 }
 

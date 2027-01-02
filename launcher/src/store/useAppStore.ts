@@ -24,6 +24,7 @@ import type {
   PersistedAppConfig,
   RecentServer,
   RemoveCarPackResult,
+  RemoveMapResult,
   ServerConfig,
   ServerState,
   SetUpdateRepoResult,
@@ -241,7 +242,7 @@ const PREVIEW_NETWORK_STATUS: NetworkStatus = {
 const DEFAULT_UPDATE_STATE: UpdateState = {
   status: 'not-configured',
   repo: '',
-  currentVersion: '4.3.0',
+  currentVersion: '',
   downloadPercent: 0,
   downloadedBytes: 0,
   totalBytes: 0,
@@ -377,19 +378,19 @@ const PREVIEW_LOGS: LogEntry[] = [
     id: 1,
     ts: Date.now() - 60000,
     stream: 'system',
-    line: '[Launcher] Modo Preview v4.3.0 ativo (fora do Electron) — dados demonstrativos carregados.',
+    line: '[Launcher] Modo Preview ativo (fora do Electron) — dados demonstrativos carregados.',
   },
   {
     id: 2,
     ts: Date.now() - 54000,
     stream: 'stdout',
-    line: '[INFO] BeamMP Server v3.5.0 iniciado na porta 30814 (UDP/TCP).',
+    line: '[INFO] BeamMP Server v3.9.3 iniciado na porta 30814 (UDP/TCP).',
   },
   {
     id: 3,
     ts: Date.now() - 48000,
     stream: 'stdout',
-    line: '[NoHesi] Plugin v4.3.0 carregado: preset=nohesi_classic | mapa=/levels/west_coast_usa/info.json | tráfego=12 carros @ 110 km/h',
+    line: '[NoHesi] Plugin carregado: preset=nohesi_classic | mapa=/levels/west_coast_usa/info.json | tráfego=12 carros @ 110 km/h',
   },
   {
     id: 4,
@@ -526,7 +527,7 @@ interface AppStoreState {
 
   init: () => Promise<void>;
   autoDetectPaths: () => Promise<void>;
-  updatePaths: (paths: AppPaths) => Promise<void>;
+  updatePaths: (paths: AppPaths) => Promise<ActionResult>;
   browseAndSetPath: (
     field: keyof AppPaths,
     kind: 'file' | 'folder',
@@ -550,7 +551,9 @@ interface AppStoreState {
   ) => Promise<boolean>;
   saveLocalPerformance: (patch: Partial<LocalPerformanceSettings>) => Promise<boolean>;
   refreshInstalledMaps: () => Promise<InstalledMapInfo[]>;
+  openMapHub: (url?: string) => Promise<ActionResult>;
   importMapZip: (zipPath?: string) => Promise<ImportMapResult | null>;
+  removeMap: (zipName: string) => Promise<RemoveMapResult>;
   autoInstallShutoko: () => Promise<(ImportMapResult & { watching?: boolean }) | null>;
   cancelMapInstall: () => Promise<boolean>;
   saveShutokoDownloadUrl: (
@@ -862,7 +865,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         let detection: DetectionResult;
         if (allPathsEmpty) {
           const detected = await api.setup.autoDetect();
-          config = normalizeConfig(await api.config.savePaths(detected.paths));
+          const savedRes = await api.config.savePaths(detected.paths);
+          config = normalizeConfig(savedRes.config ?? (await api.config.get()));
           detection = detected.status;
         } else {
           detection = await api.setup.checkPaths(config.paths);
@@ -951,12 +955,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }
 
       const { paths, status } = await api.setup.autoDetect();
-      const updated = normalizeConfig(await api.config.savePaths(paths));
-      const [modStatus, installedMaps] = await Promise.all([
+      const saveRes = await api.config.savePaths(paths);
+      const updated = normalizeConfig(saveRes.config ?? (await api.config.get()));
+      const [modStatus, installedMaps, installedCarPacks] = await Promise.all([
         api.mod.getStatus(),
-        api.maps ? api.maps.listInstalled().catch(() => get().installedMaps) : Promise.resolve(get().installedMaps),
+        api.maps
+          ? api.maps.listInstalled().catch(() => get().installedMaps)
+          : Promise.resolve(get().installedMaps),
+        api.carPacks
+          ? api.carPacks.listInstalled().catch(() => get().installedCarPacks)
+          : Promise.resolve(get().installedCarPacks),
       ]);
-      set({ config: updated, detection: status, modStatus, installedMaps });
+      set({ config: updated, detection: status, modStatus, installedMaps, installedCarPacks });
 
       const foundCount = Object.values(status).filter((item) => item.found).length;
       get().addToast({
@@ -987,16 +997,30 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           beammpServerExe: { found: Boolean(paths.beammpServerExe), path: paths.beammpServerExe },
         },
       }));
-      return;
+      return { ok: true };
     }
 
-    const updated = normalizeConfig(await api.config.savePaths(paths));
-    const [detection, modStatus, installedMaps] = await Promise.all([
+    const saveRes = await api.config.savePaths(paths);
+    if (!saveRes.ok) {
+      return {
+        ok: false,
+        error: saveRes.error || 'Caminho inválido ou não permitido.',
+      };
+    }
+
+    const updated = normalizeConfig(saveRes.config ?? (await api.config.get()));
+    const [detection, modStatus, installedMaps, installedCarPacks] = await Promise.all([
       api.setup.checkPaths(updated.paths),
       api.mod.getStatus(),
-      api.maps ? api.maps.listInstalled().catch(() => get().installedMaps) : Promise.resolve(get().installedMaps),
+      api.maps
+        ? api.maps.listInstalled().catch(() => get().installedMaps)
+        : Promise.resolve(get().installedMaps),
+      api.carPacks
+        ? api.carPacks.listInstalled().catch(() => get().installedCarPacks)
+        : Promise.resolve(get().installedCarPacks),
     ]);
-    set({ config: updated, detection, modStatus, installedMaps });
+    set({ config: updated, detection, modStatus, installedMaps, installedCarPacks });
+    return { ok: true };
   },
 
   browseAndSetPath: async (field, kind, title) => {
@@ -1016,12 +1040,20 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       ...get().config.paths,
       [field]: picked,
     };
-    await get().updatePaths(nextPaths);
-    get().addToast({
-      kind: 'success',
-      title: 'Caminho atualizado',
-      message: picked,
-    });
+    const res = await get().updatePaths(nextPaths);
+    if (res.ok) {
+      get().addToast({
+        kind: 'success',
+        title: 'Caminho atualizado',
+        message: picked,
+      });
+    } else {
+      get().addToast({
+        kind: 'error',
+        title: 'Caminho rejeitado',
+        message: res.error || `O ficheiro selecionado não é válido (${picked}).`,
+      });
+    }
   },
 
   downloadBeamMPServer: async () => {
@@ -1075,13 +1107,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           ...get().config.paths,
           beammpServerExe: res.path,
         };
-        const updated = normalizeConfig(await api.config.savePaths(nextPaths));
-        const [detection, modStatus, installedMaps] = await Promise.all([
+        const saveRes = await api.config.savePaths(nextPaths);
+        const updated = normalizeConfig(saveRes.config ?? (await api.config.get()));
+        const [detection, modStatus, installedMaps, installedCarPacks] = await Promise.all([
           api.setup.checkPaths(updated.paths),
           api.mod.getStatus(),
-          api.maps ? api.maps.listInstalled().catch(() => get().installedMaps) : Promise.resolve(get().installedMaps),
+          api.maps
+            ? api.maps.listInstalled().catch(() => get().installedMaps)
+            : Promise.resolve(get().installedMaps),
+          api.carPacks
+            ? api.carPacks.listInstalled().catch(() => get().installedCarPacks)
+            : Promise.resolve(get().installedCarPacks),
         ]);
-        set({ config: updated, detection, modStatus, installedMaps });
+        set({ config: updated, detection, modStatus, installedMaps, installedCarPacks });
         get().addToast({
           kind: 'success',
           title: 'BeamMP-Server.exe instalado com sucesso!',
@@ -1135,23 +1173,31 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set((s) => ({ isBusy: { ...s.isBusy, saving: true } }));
     try {
       if (!api) {
-        set((s) => ({
-          config: {
-            ...s.config,
-            serverConfig: syncedServerConfig,
-            nohesiSettings: normalizedSettings,
-          },
-          serverState: {
-            ...s.serverState,
-            port: syncedServerConfig.port,
-          },
-          networkStatus: {
-            ...s.networkStatus,
-            port: syncedServerConfig.port,
-            bestAddress: `${s.networkStatus.bestIp}:${syncedServerConfig.port}`,
-          },
-          ...(portChanged ? { networkDiagnostic: null } : {}),
-        }));
+        set((s) => {
+          const isLiveServer =
+            s.serverState.status === 'running' || s.serverState.status === 'starting';
+          return {
+            config: {
+              ...s.config,
+              serverConfig: syncedServerConfig,
+              nohesiSettings: normalizedSettings,
+            },
+            serverState: isLiveServer
+              ? s.serverState
+              : {
+                  ...s.serverState,
+                  port: syncedServerConfig.port,
+                },
+            networkStatus: isLiveServer
+              ? s.networkStatus
+              : {
+                  ...s.networkStatus,
+                  port: syncedServerConfig.port,
+                  bestAddress: `${s.networkStatus.bestIp}:${syncedServerConfig.port}`,
+                },
+            ...(portChanged ? { networkDiagnostic: null } : {}),
+          };
+        });
         if (syncAfter) {
           await get().syncMod();
         } else {
@@ -1167,16 +1213,26 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const updated = normalizeConfig(
         await api.config.saveNoHesiSettings(normalizedSettings)
       );
-      const latestNetwork = await api.network.getStatus().catch(() => get().networkStatus);
-      set((s) => ({
-        config: updated,
-        networkStatus: latestNetwork,
-        serverState: {
-          ...s.serverState,
-          port: updated.serverConfig.port,
-        },
-        ...(portChanged ? { networkDiagnostic: null } : {}),
-      }));
+      const [latestNetwork, refreshedModStatus] = await Promise.all([
+        api.network.getStatus().catch(() => get().networkStatus),
+        api.mod.getStatus().catch(() => get().modStatus),
+      ]);
+      set((s) => {
+        const isLiveServer =
+          s.serverState.status === 'running' || s.serverState.status === 'starting';
+        return {
+          config: updated,
+          networkStatus: latestNetwork,
+          modStatus: refreshedModStatus,
+          serverState: isLiveServer
+            ? s.serverState
+            : {
+                ...s.serverState,
+                port: updated.serverConfig.port,
+              },
+          ...(portChanged ? { networkDiagnostic: null } : {}),
+        };
+      });
 
       if (syncAfter) {
         const res = await get().syncMod();
@@ -1236,7 +1292,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }
 
       const updated = normalizeConfig(await api.config.saveNoHesiSettings(nextSettings));
-      set({ config: updated });
+      const refreshedModStatus = await api.mod.getStatus().catch(() => get().modStatus);
+      set({ config: updated, modStatus: refreshedModStatus });
 
       if (syncAfter) {
         await get().syncMod();
@@ -1296,7 +1353,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
       // store.saveNoHesiSettings atomically updates serverConfig.map on disk
       const updated = normalizeConfig(await api.config.saveNoHesiSettings(nextSettings));
-      set({ config: updated });
+      const refreshedModStatus = await api.mod.getStatus().catch(() => get().modStatus);
+      set({ config: updated, modStatus: refreshedModStatus });
       get().addToast({
         kind: 'success',
         title: `Mapa selecionado: ${resolveMapDisplayName(updated.nohesiSettings, get().installedMaps)}`,
@@ -1345,7 +1403,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }
 
       const updated = normalizeConfig(await api.config.saveNoHesiSettings(nextSettings));
-      set({ config: updated });
+      const refreshedModStatus = await api.mod.getStatus().catch(() => get().modStatus);
+      set({ config: updated, modStatus: refreshedModStatus });
       get().addToast({
         kind: 'success',
         title: updated.nohesiSettings.starterVehicleEnabled
@@ -1440,6 +1499,124 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       return maps;
     } catch {
       return get().installedMaps;
+    }
+  },
+
+  openMapHub: async (url) => {
+    const api = window.nohesi;
+    if (!api || !api.maps?.openHub) {
+      set({
+        mapInstallState: {
+          status: 'browsing-hub',
+          percent: 0,
+          downloadedBytes: 0,
+          totalBytes: 0,
+          message: 'Clica no download na janela — instala sozinho no Servidor + BeamNG!',
+        },
+      });
+      get().addToast({
+        kind: 'info',
+        title: 'Centro de Mapas aberto! (Preview)',
+        message: 'No Launcher desktop abre a janela integrada do Centro de Mapas.',
+      });
+      return { ok: true };
+    }
+
+    try {
+      const res = await api.maps.openHub(url);
+      if (!res.ok) {
+        get().addToast({
+          kind: 'error',
+          title: 'Erro ao abrir Centro de Mapas',
+          message: res.error || 'Não foi possível abrir a janela do Centro de Mapas.',
+        });
+      } else {
+        get().addToast({
+          kind: 'info',
+          title: 'Centro de Mapas aberto!',
+          message: 'Clica no download lá dentro — o Launcher instala sozinho.',
+        });
+      }
+      return res;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      get().addToast({
+        kind: 'error',
+        title: 'Erro ao abrir Centro de Mapas',
+        message: msg,
+      });
+      return { ok: false, error: msg };
+    }
+  },
+
+  removeMap: async (zipName) => {
+    const api = window.nohesi;
+    if (!api || !api.maps?.remove) {
+      set((s) => ({
+        installedMaps: s.installedMaps.filter((m) => m.zipName !== zipName),
+      }));
+      get().addToast({
+        kind: 'info',
+        title: 'Mapa removido (Preview)',
+        message: zipName,
+      });
+      return {
+        ok: true,
+        removedTargets: [zipName],
+        warnings: [],
+      };
+    }
+
+    try {
+      const result = await api.maps.remove(zipName);
+      if (!result.ok) {
+        get().addToast({
+          kind: 'error',
+          title: 'Falha ao remover mapa',
+          message: result.error || `Não foi possível remover ${zipName}.`,
+        });
+        return result;
+      }
+
+      const [refreshedMaps, refreshedConfig, refreshedModStatus] = await Promise.all([
+        api.maps
+          .listInstalled()
+          .catch(() =>
+            get().installedMaps.filter(
+              (m) => m.zipName.toLowerCase() !== zipName.toLowerCase()
+            )
+          ),
+        api.config.get().catch(() => null),
+        api.mod.getStatus().catch(() => get().modStatus),
+      ]);
+      set((s) => ({
+        installedMaps: refreshedMaps,
+        modStatus: refreshedModStatus,
+        ...(refreshedConfig ? { config: normalizeConfig(refreshedConfig) } : {}),
+      }));
+
+      get().addToast({
+        kind: result.warnings.length > 0 ? 'warning' : 'success',
+        title: 'Mapa removido',
+        message:
+          result.warnings.length > 0
+            ? `${zipName} · Aviso: ${result.warnings[0]}`
+            : `${zipName} removido de ${result.removedTargets.length} destino(s).`,
+      });
+      return result;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      get().addToast({
+        kind: 'error',
+        title: 'Erro ao remover mapa',
+        message: msg,
+      });
+      return {
+        ok: false,
+        removedTargets: [],
+        warnings: [],
+        error: msg,
+      };
     }
   },
 
@@ -2199,17 +2376,29 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       if (result.ok) {
         const [refreshed, installedMaps] = await Promise.all([
           api.config.get(),
-          api.maps ? api.maps.listInstalled().catch(() => get().installedMaps) : Promise.resolve(get().installedMaps),
+          api.maps
+            ? api.maps.listInstalled().catch(() => get().installedMaps)
+            : Promise.resolve(get().installedMaps),
         ]);
         set({ config: normalizeConfig(refreshed), installedMaps });
-        get().addToast({
-          kind: result.warnings.length > 0 ? 'warning' : 'success',
-          title: 'Mod sincronizado!',
-          message:
-            result.warnings.length > 0
-              ? `${result.syncedTargets.length} destino(s) sincronizado(s). Aviso: ${result.warnings[0]}`
-              : `${result.syncedTargets.length} destino(s) atualizado(s) com sucesso.`,
-        });
+        if (result.pendingServerRestart) {
+          get().addToast({
+            kind: 'warning',
+            title: 'Reinicia o servidor para aplicar alterações',
+            message:
+              result.warnings[0] ||
+              'O BeamMP-Server está em execução. Reinicia o servidor para aplicar a atualização.',
+          });
+        } else {
+          get().addToast({
+            kind: result.warnings.length > 0 ? 'warning' : 'success',
+            title: 'Mod sincronizado!',
+            message:
+              result.warnings.length > 0
+                ? `${result.syncedTargets.length} destino(s) sincronizado(s). Aviso: ${result.warnings[0]}`
+                : `${result.syncedTargets.length} destino(s) atualizado(s) com sucesso.`,
+          });
+        }
       } else {
         get().addToast({
           kind: 'error',
@@ -2348,7 +2537,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
       const res = await api.server.stop();
       if (res.ok) {
-        set({ nearMissFeed: [], networkDiagnostic: null });
+        const refreshedModStatus = await api.mod.getStatus().catch(() => null);
+        set((s) => ({
+          nearMissFeed: [],
+          networkDiagnostic: null,
+          ...(refreshedModStatus ? { modStatus: refreshedModStatus } : {}),
+        }));
         get().addToast({ kind: 'info', title: 'Servidor terminado' });
         return true;
       }
@@ -2576,21 +2770,26 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         const radmin = current.vpnInterfaces.find((v) => v.provider === 'radmin' && v.ip);
         const tailscale = current.vpnInterfaces.find((v) => v.provider === 'tailscale' && v.ip);
         const zerotier = current.vpnInterfaces.find((v) => v.provider === 'zerotier' && v.ip);
-        const bestIp = radmin?.ip ?? tailscale?.ip ?? zerotier?.ip ?? publicIp;
+        const hamachi = current.vpnInterfaces.find((v) => v.provider === 'hamachi' && v.ip);
+        const bestIp = radmin?.ip ?? tailscale?.ip ?? zerotier?.ip ?? hamachi?.ip ?? publicIp;
         const bestMethod: InviteMethod = radmin
           ? 'radmin'
           : tailscale
             ? 'tailscale'
             : zerotier
               ? 'zerotier'
-              : 'upnp-public';
+              : hamachi
+                ? 'hamachi'
+                : 'upnp-public';
         const bestMethodLabel = radmin
           ? 'Radmin VPN'
           : tailscale
             ? 'Tailscale VPN'
             : zerotier
               ? 'ZeroTier VPN'
-              : 'Internet Direta (UPnP)';
+              : hamachi
+                ? 'Hamachi VPN'
+                : 'Internet Direta (UPnP)';
         const next: NetworkStatus = {
           ...current,
           port,
@@ -2720,7 +2919,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         } else if (
           preferredMethod === 'radmin' ||
           preferredMethod === 'tailscale' ||
-          preferredMethod === 'zerotier'
+          preferredMethod === 'zerotier' ||
+          preferredMethod === 'hamachi'
         ) {
           const matchedVpn = networkStatus.vpnInterfaces.find(
             (v) => v.provider === preferredMethod && v.ip

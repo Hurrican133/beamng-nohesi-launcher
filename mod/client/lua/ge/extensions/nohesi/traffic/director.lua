@@ -45,7 +45,7 @@ local C = {
   WAVE_RECENT_TTL_SEC = 0.85,
 
   -- C1 Loop containment & blocked points
-  C1_LOOP_MIN_Y = 3240.0,
+  C1_LOOP_MIN_Y = 3220.0,
   C1_LOOP_PLAYER_REF_Y = 3020.0,
   BLOCKED_Z_TOL_M = 5.5,
   BLOCKED_DEFAULT_RADIUS_M = 28.0,
@@ -309,20 +309,20 @@ local function detectRightHandDrive(levelKey)
     if type(core_levels.getLevelByName) == "function" then
       local okL, lInfo = pcall(core_levels.getLevelByName, lvl)
       if okL and type(lInfo) == "table" then
-        if type(lInfo.roadRules) == "table" and type(lInfo.roadRules.rightHandDrive) == "boolean" then
-          return lInfo.roadRules.rightHandDrive
+        if type(lInfo.roadRules) == "table" and lInfo.roadRules.rightHandDrive == true then
+          return true
         end
-        if type(lInfo.rightHandDrive) == "boolean" then
-          return lInfo.rightHandDrive
+        if lInfo.rightHandDrive == true then
+          return true
         end
         if type(lInfo.infoPath) == "string" and type(jsonReadFile) == "function" then
           local okJ, jInfo = pcall(jsonReadFile, lInfo.infoPath)
           if okJ and type(jInfo) == "table" then
-            if type(jInfo.roadRules) == "table" and type(jInfo.roadRules.rightHandDrive) == "boolean" then
-              return jInfo.roadRules.rightHandDrive
+            if type(jInfo.roadRules) == "table" and jInfo.roadRules.rightHandDrive == true then
+              return true
             end
-            if type(jInfo.rightHandDrive) == "boolean" then
-              return jInfo.rightHandDrive
+            if jInfo.rightHandDrive == true then
+              return true
             end
           end
         end
@@ -334,11 +334,11 @@ local function detectRightHandDrive(levelKey)
   if lvl ~= "" and not lvl:find("/", 1, true) and type(jsonReadFile) == "function" then
     local okJ, jInfo = pcall(jsonReadFile, "levels/" .. lvl .. "/info.json")
     if okJ and type(jInfo) == "table" then
-      if type(jInfo.roadRules) == "table" and type(jInfo.roadRules.rightHandDrive) == "boolean" then
-        return jInfo.roadRules.rightHandDrive
+      if type(jInfo.roadRules) == "table" and jInfo.roadRules.rightHandDrive == true then
+        return true
       end
-      if type(jInfo.rightHandDrive) == "boolean" then
-        return jInfo.rightHandDrive
+      if jInfo.rightHandDrive == true then
+        return true
       end
     end
   end
@@ -346,19 +346,29 @@ local function detectRightHandDrive(levelKey)
   -- 3. BeamNG map roadRules
   if type(map) == "table" and type(map.getRoadRules) == "function" then
     local okR, rules = pcall(map.getRoadRules)
-    if okR and type(rules) == "table" and type(rules.rightHandDrive) == "boolean" then
-      if rules.rightHandDrive then
-        return true
-      end
+    if okR and type(rules) == "table" and rules.rightHandDrive == true then
+      return true
     end
   end
 
-  -- 4. Known Shutoko C1 fallback
-  if lvl == "c1" then
+  -- 4. Known Shutoko C1 fallback (c1 / shuto / shutoko)
+  if lvl == "c1"
+    or lvl == "shuto"
+    or lvl == "shutoko"
+    or lvl:find("shutoko", 1, true) ~= nil
+    or lvl:find("shuto", 1, true) ~= nil
+  then
     return true
   end
 
   return false
+end
+
+function M.isRightHandDrive()
+  if st.graphBuilt then
+    return st.isRightHandDrive == true
+  end
+  return detectRightHandDrive(getCurrentLevelKey())
 end
 
 -- ============================================================================
@@ -469,6 +479,31 @@ function M.reset()
   st.barriersCount = 0
   st.barriersLoopActive = false
   st.barriersSouthGuard = false
+
+  st.slots = {}
+  st.recentSpawns = {}
+  st.simClock = 0.0
+  st.stepAccum = 0.0
+
+  st.slotDirectedCount = 0
+  st.forwardWaveSpawns = 0
+  st.laneChangesActive = 0
+  st.spawnLaneCursor = 0
+
+  st.lastCfgSpeedKmh = nil
+  st.lastVarianceOn = nil
+end
+
+-- Resets per-slot tracking/state WITHOUT destroying the cached road graph
+-- or static OBB barrier precomputation when staying on the same map.
+function M.clearSlots()
+  if st.graphBuilt then
+    local curLevelKey = getCurrentLevelKey()
+    if curLevelKey ~= "" and st.graphLevelKey ~= nil and curLevelKey ~= st.graphLevelKey then
+      M.reset()
+      return
+    end
+  end
 
   st.slots = {}
   st.recentSpawns = {}
@@ -1571,12 +1606,32 @@ end
 -- Slot Registration, Release & Queries
 -- ============================================================================
 
-function M.registerSpawnedSlot(vehId, spawnInfo, cfg)
+function M.registerSpawnedSlot(vehId, spawnInfo, cfg, blockedPoints, loopActive, playerRefY)
   if type(vehId) ~= "number" or type(spawnInfo) ~= "table" then
     return false
   end
   if not M.ensureGraph() or st.graphEdges == 0 then
     return false
+  end
+
+  -- Ensure C1 barriers & loop containment flags are up-to-date BEFORE frame-1 target selection
+  if blockedPoints ~= nil or loopActive ~= nil then
+    ensureBarrierFlags(blockedPoints, loopActive, playerRefY)
+  elseif not st.barriersValid and type(extensions) == "table" and type(extensions.nohesi_barriers) == "table" then
+    local bExt = extensions.nohesi_barriers
+    local loopAct = false
+    local bPts = nil
+    if type(bExt.isLoopActive) == "function" then
+      local okAct, act = pcall(bExt.isLoopActive)
+      loopAct = (okAct and act == true)
+    end
+    if loopAct and type(bExt.getBlockedPoints) == "function" then
+      local okPts, pts = pcall(bExt.getBlockedPoints)
+      if okPts and type(pts) == "table" then
+        bPts = pts
+      end
+    end
+    ensureBarrierFlags(bPts, loopAct, playerRefY)
   end
 
   local edge = nil

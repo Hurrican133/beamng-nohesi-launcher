@@ -49,6 +49,8 @@ local C = {
     button9 = { action = "toggle_menu" },
     start = { action = "toggle_menu" },
     options = { action = "toggle_menu" },
+    button8 = { action = "toggle_map" },
+    button13 = { action = "toggle_map" },
     button4 = { action = "tab_prev" },
     lshoulder = { action = "tab_prev" },
     button5 = { action = "tab_next" },
@@ -67,11 +69,12 @@ local C = {
   DUALSENSE_XINPUT_BUTTONS = {
     start = { action = "toggle_menu" },
     button7 = { action = "toggle_menu" },
+    back = { action = "toggle_map" },
+    button6 = { action = "toggle_map" },
     lshoulder = { action = "tab_prev" },
     button4 = { action = "tab_prev" },
     rshoulder = { action = "tab_next" },
     button5 = { action = "tab_next" },
-    button6 = { action = "zoom_out" },
     btn_a = { action = "confirm" },
     button0 = { action = "confirm" },
     btn_b = { action = "back" },
@@ -80,6 +83,25 @@ local C = {
     button2 = { action = "action_x" },
     btn_y = { action = "action_y" },
     button3 = { action = "action_y" },
+  },
+  LOGITECH_WHEEL_KEYWORDS = {
+    "g29",
+    "g920",
+    "g923",
+    "driving force",
+    "logitech",
+    "c24f",
+  },
+  GENERIC_WHEEL_KEYWORDS = {
+    "thrustmaster",
+    "fanatec",
+    "moza",
+    "simagic",
+    "t300",
+    "t150",
+    "t248",
+    "csl",
+    "wheel",
   },
   G29_BUTTONS = {
     button9 = { action = "toggle_menu" },
@@ -203,21 +225,54 @@ local function classifyDevice(devName)
   end
 
   local prodName, devType, vidpid = lookupDeviceMetadata(devName)
-  local haystack = (lowDev .. " " .. prodName:lower() .. " " .. devType:lower() .. " " .. vidpid:lower())
+  local lowProd = prodName:lower()
+  local lowType = devType:lower()
+  local lowVid = vidpid:lower()
+  local haystack = (lowDev .. " " .. lowProd .. " " .. lowType .. " " .. lowVid)
+  local nameHaystack = (lowDev .. " " .. lowProd)
 
   local info = false
 
-  -- 1. Logitech G29 / Wheel detection
-  if haystack:find("g29", 1, true)
-    or haystack:find("driving force", 1, true)
-    or haystack:find("logitech", 1, true)
-    or haystack:find("c24f", 1, true)
-    or lowDev:sub(1, 5) == "wheel"
-    or devType:lower() == "wheel"
-  then
+  local isLogitechWheel = false
+  for i = 1, #C.LOGITECH_WHEEL_KEYWORDS do
+    if haystack:find(C.LOGITECH_WHEEL_KEYWORDS[i], 1, true) then
+      isLogitechWheel = true
+      break
+    end
+  end
+
+  local isOtherWheel = false
+  if not isLogitechWheel then
+    if lowDev:sub(1, 5) == "wheel" or lowType == "wheel" then
+      isOtherWheel = true
+    else
+      for i = 1, #C.GENERIC_WHEEL_KEYWORDS do
+        if haystack:find(C.GENERIC_WHEEL_KEYWORDS[i], 1, true) then
+          isOtherWheel = true
+          break
+        end
+      end
+      -- Word-bounded Direct Drive ("dd" / "dd1" / "dd2") match on device/product name only
+      -- (avoids false positives on hex USB PIDs like Xbox One 045e_02dd)
+      if not isOtherWheel then
+        local paddedName = " " .. nameHaystack:gsub("[^%w]+", " ") .. " "
+        if paddedName:find(" dd ", 1, true) ~= nil
+          or paddedName:find(" dd1 ", 1, true) ~= nil
+          or paddedName:find(" dd2 ", 1, true) ~= nil
+        then
+          isOtherWheel = true
+        end
+      end
+    end
+  end
+
+  -- 1. Logitech G29/G920/G923 & non-Logitech steering wheels (Thrustmaster, Fanatec, Moza, Simagic, etc.)
+  if isLogitechWheel then
     info = { device = "g29", mode = "g29" }
+  elseif isOtherWheel then
+    info = { device = "wheel", mode = "g29" }
   -- 2. XInput gamepad / DualSense via XInput wrapper
-  elseif lowDev:sub(1, 6) == "xinput" or devType:lower() == "xinput" then
+  elseif lowDev:sub(1, 6) == "xinput" or lowType == "xinput" then
     info = { device = "dualsense", mode = "xinput" }
   -- 3. DirectInput DualSense / Wireless Controller / generic gamepad
   elseif haystack:find("dualsense", 1, true)
@@ -225,7 +280,7 @@ local function classifyDevice(devName)
     or haystack:find("dualshock", 1, true)
     or haystack:find("054c", 1, true)
     or lowDev:sub(1, 7) == "gamepad"
-    or devType:lower() == "gamepad"
+    or lowType == "gamepad"
     or lowDev:sub(1, 8) == "joystick"
   then
     info = { device = "dualsense", mode = "directinput" }
@@ -243,16 +298,22 @@ local function handleToggleMenu(device)
   S.lastToggleMenuTime = now
   clearHeldRepeats()
 
+  local handledByLua = false
   local nohesiOs = (type(extensions) == "table" and rawget(extensions, "nohesi_os")) or nil
   if type(nohesiOs) == "table" then
     if type(nohesiOs.toggleNoHesiOSFromGamepad) == "function" then
-      pcall(nohesiOs.toggleNoHesiOSFromGamepad)
+      local ok = pcall(nohesiOs.toggleNoHesiOSFromGamepad)
+      handledByLua = (ok == true)
     elseif type(nohesiOs.toggleHub) == "function" then
-      pcall(nohesiOs.toggleHub)
+      local ok = pcall(nohesiOs.toggleHub)
+      handledByLua = (ok == true)
     end
   end
 
-  emitNavEvent("toggle_menu", device, 0, nil)
+  -- Prevent double-firing toggle_menu when Lua already toggled NoHesi OS directly
+  if not handledByLua then
+    emitNavEvent("toggle_menu", device, 0, nil)
+  end
 end
 
 local function handleToggleMap(device)

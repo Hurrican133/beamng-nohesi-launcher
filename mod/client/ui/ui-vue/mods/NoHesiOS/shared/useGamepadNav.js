@@ -1,15 +1,11 @@
 import { nextTick, onMounted, onUnmounted, ref, watch } from "vue"
 import { useBridge } from "@/bridge"
 import { nohesiGamepadNav } from "./nohesiBridge.js"
-import { playUiBack, playUiConfirm, playUiHover } from "./uiSfx.js"
+import { playUiConfirm, playUiHover } from "./uiSfx.js"
 
 const FOCUS_CLASS = "nh-gp-focus"
-const LUA_FALLBACK_SILENCE_MS = 600
-const HOLD_INITIAL_DELAY_MS = 360
-const HOLD_REPEAT_INTERVAL_MS = 110
-const STICK_DEADZONE = 0.55
-const TRIGGER_THRESHOLD = 0.65
 const MOUSE_WAKE_DELTA_PX = 8
+const DROPDOWN_SELECTOR = '.nh-dropdown-menu, .nho-dropdown-menu, [role="listbox"]'
 
 const FOCUSABLE_SELECTOR = [
   "button:not(:disabled)",
@@ -20,8 +16,6 @@ const FOCUSABLE_SELECTOR = [
   '[data-gp-focusable]:not([aria-disabled="true"])',
 ].join(", ")
 
-const REPEATABLE_ACTIONS = new Set(["up", "down", "left", "right", "zoom_in", "zoom_out"])
-
 export const inputMode = ref("keyboard")
 
 let isRebinding = false
@@ -31,7 +25,6 @@ const activeInstances = new Set()
 let globalListenersAttached = false
 let lastMouseX = null
 let lastMouseY = null
-let lastLuaEventAt = 0
 
 function computeAnyOpen() {
   for (const inst of activeInstances) {
@@ -133,7 +126,22 @@ export function registerTabNavHandler(tabId, handler) {
 
 function normalizeDevice(rawDevice) {
   const s = String(rawDevice || "").toLowerCase()
-  if (s.includes("g29") || s.includes("driving") || s.includes("logitech") || s.includes("wheel")) {
+  if (
+    s.includes("g29") ||
+    s.includes("g920") ||
+    s.includes("g923") ||
+    s.includes("driving") ||
+    s.includes("logitech") ||
+    s.includes("thrustmaster") ||
+    s.includes("fanatec") ||
+    s.includes("moza") ||
+    s.includes("simagic") ||
+    s.includes("t300") ||
+    s.includes("t150") ||
+    s.includes("t248") ||
+    s.includes("csl") ||
+    s.includes("wheel")
+  ) {
     return "g29"
   }
   return "dualsense"
@@ -165,6 +173,36 @@ function getFocusableElements(root) {
     }
   }
   return result
+}
+
+function getActiveDropdown(root) {
+  if (!root || typeof root.querySelectorAll !== "function") return null
+  const menus = root.querySelectorAll(DROPDOWN_SELECTOR)
+  for (let i = menus.length - 1; i >= 0; i--) {
+    const menu = menus[i]
+    if (isElementVisible(menu)) {
+      const items = getFocusableElements(menu)
+      if (items.length > 0) {
+        return { menu, items }
+      }
+    }
+  }
+  return null
+}
+
+function pickPreferredDropdownItem(items) {
+  if (!items || items.length === 0) return null
+  for (let i = 0; i < items.length; i++) {
+    const el = items[i]
+    if (
+      el.classList?.contains("is-selected") ||
+      el.classList?.contains("is-active") ||
+      el.getAttribute?.("aria-selected") === "true"
+    ) {
+      return el
+    }
+  }
+  return items[0]
 }
 
 function pickInitialFocusElement(root) {
@@ -267,83 +305,6 @@ function adjustRangeInput(el, direction, repeatCount = 0) {
   el.dispatchEvent(new Event("change", { bubbles: true }))
 }
 
-function decodeHatAxis(value) {
-  if (!Number.isFinite(value) || value > 1.05 || value < -1.05) return null
-  if (value <= -0.85) return "up"
-  if (value >= -0.6 && value <= -0.25) return "right"
-  if (value >= -0.05 && value <= 0.35) return "down"
-  if (value >= 0.5 && value <= 0.9) return "left"
-  return null
-}
-
-function pollGamepadSnapshot(gp) {
-  const device = normalizeDevice(gp.id)
-  const buttons = gp.buttons || []
-  const axes = gp.axes || []
-  const pressed = (idx, threshold = 0.5) => {
-    const b = buttons[idx]
-    if (!b) return false
-    return Boolean(b.pressed || (typeof b.value === "number" && b.value > threshold))
-  }
-
-  const actions = new Map()
-  const add = (action, alt = null) => {
-    if (!actions.has(action)) actions.set(action, alt)
-  }
-
-  const isStandard = gp.mapping === "standard"
-
-  if (device === "g29" && !isStandard) {
-    if (pressed(0)) add("confirm")
-    if (pressed(1)) add("action_x")
-    if (pressed(2)) add("back")
-    if (pressed(3)) add("action_y")
-    if (pressed(4)) add("tab_next")
-    if (pressed(5)) add("tab_prev")
-    if (pressed(6)) add("tab_next", "zoom_in")
-    if (pressed(7)) add("tab_prev", "zoom_out")
-    if (pressed(8)) add("toggle_map")
-    if (pressed(9)) add("toggle_menu")
-    if (pressed(19) || pressed(21)) add("zoom_in")
-    if (pressed(20) || pressed(22)) add("zoom_out")
-    if (pressed(23)) add("confirm")
-
-    if (pressed(12)) add("up")
-    if (pressed(13)) add("down")
-    if (pressed(14)) add("left")
-    if (pressed(15)) add("right")
-
-    if (axes.length > 9) {
-      const hatDir = decodeHatAxis(axes[9])
-      if (hatDir) add(hatDir)
-    }
-  } else {
-    if (pressed(0)) add("confirm")
-    if (pressed(1)) add("back")
-    if (pressed(2)) add("action_x")
-    if (pressed(3)) add("action_y")
-    if (pressed(4)) add("tab_prev")
-    if (pressed(5)) add("tab_next")
-    if (pressed(6, TRIGGER_THRESHOLD)) add("zoom_out")
-    if (pressed(7, TRIGGER_THRESHOLD)) add("zoom_in")
-    if (pressed(8)) add("toggle_map")
-    if (pressed(9)) add("toggle_menu")
-    if (pressed(12)) add("up")
-    if (pressed(13)) add("down")
-    if (pressed(14)) add("left")
-    if (pressed(15)) add("right")
-
-    const ax = Number(axes[0]) || 0
-    const ay = Number(axes[1]) || 0
-    if (ax < -STICK_DEADZONE) add("left")
-    else if (ax > STICK_DEADZONE) add("right")
-    if (ay < -STICK_DEADZONE) add("up")
-    else if (ay > STICK_DEADZONE) add("down")
-  }
-
-  return { device, actions }
-}
-
 export function useGamepadNav(options = {}) {
   const {
     rootRef = null,
@@ -358,9 +319,7 @@ export function useGamepadNav(options = {}) {
 
   let events = null
   let focusedEl = null
-  let rafId = null
   let focusResetRaf = null
-  const holdState = new Map()
 
   function getIsOpen() {
     if (!isOpenRef) return true
@@ -393,6 +352,19 @@ export function useGamepadNav(options = {}) {
   function ensureFocus() {
     const root = rootRef?.value
     if (!root) return null
+    const activeDropdown = getActiveDropdown(root)
+    if (activeDropdown) {
+      if (focusedEl && activeDropdown.menu.contains(focusedEl) && isElementVisible(focusedEl)) {
+        if (inputMode.value !== "keyboard") {
+          focusedEl.classList.add(FOCUS_CLASS)
+        }
+        return focusedEl
+      }
+      clearFocus()
+      const pick = pickPreferredDropdownItem(activeDropdown.items)
+      if (pick) setFocus(pick)
+      return focusedEl
+    }
     if (focusedEl && root.contains(focusedEl) && isElementVisible(focusedEl)) {
       if (inputMode.value !== "keyboard") {
         focusedEl.classList.add(FOCUS_CLASS)
@@ -401,6 +373,26 @@ export function useGamepadNav(options = {}) {
     }
     clearFocus()
     const initial = pickInitialFocusElement(root)
+    if (initial) setFocus(initial)
+    return focusedEl
+  }
+
+  function focusActiveTab() {
+    if (focusResetRaf !== null) {
+      cancelAnimationFrame(focusResetRaf)
+      focusResetRaf = null
+    }
+    if (!getIsOpen() || inputMode.value === "keyboard") {
+      clearFocus()
+      return null
+    }
+    const root = rootRef?.value
+    if (!root) return null
+    clearFocus()
+    const activeDropdown = getActiveDropdown(root)
+    const initial = activeDropdown
+      ? pickPreferredDropdownItem(activeDropdown.items)
+      : pickInitialFocusElement(root)
     if (initial) setFocus(initial)
     return focusedEl
   }
@@ -414,11 +406,7 @@ export function useGamepadNav(options = {}) {
     nextTick(() => {
       focusResetRaf = requestAnimationFrame(() => {
         focusResetRaf = null
-        if (!getIsOpen() || inputMode.value === "keyboard") return
-        const root = rootRef?.value
-        if (!root) return
-        const initial = pickInitialFocusElement(root)
-        if (initial) setFocus(initial)
+        focusActiveTab()
       })
     })
   }
@@ -452,6 +440,11 @@ export function useGamepadNav(options = {}) {
       }
     }
 
+    if (action === "toggle_menu") {
+      // Lua owns toggle_menu directly; do not double-fire onBack
+      return
+    }
+
     if (action === "tab_prev" || action === "tab_next") {
       if (typeof onTabStep === "function") {
         onTabStep(action === "tab_next" ? 1 : -1)
@@ -468,10 +461,9 @@ export function useGamepadNav(options = {}) {
       return
     }
 
-    if (action === "back" || action === "toggle_menu") {
+    if (action === "back") {
       const active = document.activeElement
       if (
-        action === "back" &&
         active &&
         (active.tagName === "INPUT" || active.tagName === "TEXTAREA") &&
         active.type !== "range"
@@ -496,6 +488,27 @@ export function useGamepadNav(options = {}) {
     }
 
     if (action === "up" || action === "down" || action === "left" || action === "right") {
+      const root = rootRef?.value
+      if (!root) return
+
+      const activeDropdown = getActiveDropdown(root)
+      if (activeDropdown) {
+        if (!focusedEl || !activeDropdown.menu.contains(focusedEl) || !isElementVisible(focusedEl)) {
+          const pick = pickPreferredDropdownItem(activeDropdown.items)
+          if (pick) {
+            setFocus(pick)
+            playUiHover()
+          }
+          return
+        }
+        const nextEl = findNextSpatialElement(focusedEl, action, activeDropdown.items)
+        if (nextEl) {
+          setFocus(nextEl)
+          playUiHover()
+        }
+        return
+      }
+
       const cur = ensureFocus()
       if (!cur) return
 
@@ -509,8 +522,6 @@ export function useGamepadNav(options = {}) {
         return
       }
 
-      const root = rootRef?.value
-      if (!root) return
       const candidates = getFocusableElements(root)
       const nextEl = findNextSpatialElement(cur, action, candidates)
       if (nextEl) {
@@ -529,71 +540,20 @@ export function useGamepadNav(options = {}) {
         cur.focus()
       } else if (typeof cur.click === "function") {
         cur.click()
+        nextTick(() => {
+          if (!getIsOpen() || inputMode.value === "keyboard") return
+          const dd = getActiveDropdown(rootRef?.value)
+          if (dd && (!focusedEl || !dd.menu.contains(focusedEl))) {
+            const pick = pickPreferredDropdownItem(dd.items)
+            if (pick) setFocus(pick)
+          }
+        })
       }
     }
   }
 
   function onLuaNavEvent(payload) {
-    lastLuaEventAt = performance.now()
     dispatchNavEvent(payload)
-  }
-
-  function pollFallbackTick(now) {
-    rafId = requestAnimationFrame(pollFallbackTick)
-    if (isRebinding || !getIsOpen()) {
-      holdState.clear()
-      return
-    }
-    if (typeof navigator === "undefined" || typeof navigator.getGamepads !== "function") {
-      return
-    }
-
-    const luaActiveRecently = now - lastLuaEventAt < LUA_FALLBACK_SILENCE_MS
-    let pads
-    try {
-      pads = navigator.getGamepads()
-    } catch (err) {
-      return
-    }
-    if (!pads) return
-
-    const seenKeys = new Set()
-
-    for (let i = 0; i < pads.length; i++) {
-      const gp = pads[i]
-      if (!gp || !gp.connected) continue
-      const { device, actions } = pollGamepadSnapshot(gp)
-
-      for (const [action, alt] of actions.entries()) {
-        const key = `${gp.index}:${action}`
-        seenKeys.add(key)
-
-        const prev = holdState.get(key)
-        if (!prev) {
-          holdState.set(key, { pressedAt: now, lastEmitAt: now, repeatCount: 0 })
-          if (!luaActiveRecently) {
-            dispatchNavEvent({ action, alt, device, repeatCount: 0 })
-          }
-        } else if (REPEATABLE_ACTIONS.has(action)) {
-          const heldMs = now - prev.pressedAt
-          const sinceEmit = now - prev.lastEmitAt
-          const threshold = prev.repeatCount === 0 ? HOLD_INITIAL_DELAY_MS : HOLD_REPEAT_INTERVAL_MS
-          if (heldMs >= HOLD_INITIAL_DELAY_MS && sinceEmit >= threshold) {
-            prev.lastEmitAt = now
-            prev.repeatCount += 1
-            if (!luaActiveRecently) {
-              dispatchNavEvent({ action, alt, device, repeatCount: prev.repeatCount })
-            }
-          }
-        }
-      }
-    }
-
-    for (const key of holdState.keys()) {
-      if (!seenKeys.has(key)) {
-        holdState.delete(key)
-      }
-    }
   }
 
   const instance = { getIsOpen, clearFocus }
@@ -631,16 +591,9 @@ export function useGamepadNav(options = {}) {
         }
       })
     }
-
-    // Native Lua gamepad_nav.lua drives DualSense & G29 via onRawInputChanged
-    // with zero CEF main-thread navigator.getGamepads() polling overhead.
   })
 
   onUnmounted(() => {
-    if (rafId !== null) {
-      cancelAnimationFrame(rafId)
-      rafId = null
-    }
     if (focusResetRaf !== null) {
       cancelAnimationFrame(focusResetRaf)
       focusResetRaf = null
@@ -660,7 +613,6 @@ export function useGamepadNav(options = {}) {
         // ignore
       }
     }
-    holdState.clear()
     clearFocus()
     activeInstances.delete(instance)
     detachGlobalListenersIfIdle()
@@ -672,5 +624,6 @@ export function useGamepadNav(options = {}) {
     clearFocus,
     ensureFocus,
     scheduleFocusIntoActiveTab,
+    focusActiveTab,
   }
 }

@@ -1,7 +1,9 @@
 import { ChildProcess, execFile, spawn } from 'child_process';
 import crypto from 'crypto';
+import dgram from 'dgram';
 import { EventEmitter } from 'events';
 import fs from 'fs';
+import net from 'net';
 import path from 'path';
 import type {
   ActionResult,
@@ -16,7 +18,11 @@ import type {
   ServerState,
 } from '../../src/types/ipc';
 import { resolveMapPathFromSettings } from '../store';
-import { getSystemRoot, resolveSystem32Tool } from './detector';
+import {
+  getSystemRoot,
+  isWindowsProcessRunningAsync,
+  resolveSystem32Tool,
+} from './detector';
 import { syncModAll } from './modSync';
 
 const MAX_LOG_ENTRIES = 500;
@@ -322,6 +328,7 @@ export function parseServerLine(
   }
 
   if (
+    /ALL SYSTEMS STARTED SUCCESSFULLY/i.test(line) ||
     /ALL SYSTEMS READY/i.test(line) ||
     /Server started/i.test(line) ||
     /Listening on\s+/i.test(line) ||
@@ -330,7 +337,21 @@ export function parseServerLine(
     return { kind: 'server_ready' };
   }
 
-  // Fallback BeamMP-Server join/leave logs (never matched on [CHAT] lines)
+  const IGNORED_SYSTEM_PLAYER_NAMES_RE =
+    /^(?:server|client|new client|connection|vehicle data network|vehicle event network)$/i;
+
+  // BeamMP-Server v3.9.3 join format: `[INFO] PlayerName : Connected`
+  const v39JoinMatch =
+    line.match(/(?:\[INFO\]|\])\s*([A-Za-z0-9_\-. ]{2,32}?)\s*:\s*Connected\b/i) ||
+    line.match(/^([A-Za-z0-9_\-. ]{2,32}?)\s*:\s*Connected\b/i);
+  if (v39JoinMatch?.[1]) {
+    const name = v39JoinMatch[1].trim();
+    if (name && !IGNORED_SYSTEM_PLAYER_NAMES_RE.test(name)) {
+      return { kind: 'player_join', name };
+    }
+  }
+
+  // Fallback BeamMP-Server join logs (never matched on [CHAT] lines)
   const joinMatch =
     line.match(
       /(?:\[INFO\]|\])\s*([A-Za-z0-9_\-. ]{2,32}?)\s+(?:has joined the server|has joined|joined the server|connected)\b/i
@@ -340,8 +361,19 @@ export function parseServerLine(
     );
   if (joinMatch?.[1]) {
     const name = joinMatch[1].trim();
-    if (name && !/^server$/i.test(name)) {
+    if (name && !IGNORED_SYSTEM_PLAYER_NAMES_RE.test(name)) {
       return { kind: 'player_join', name };
+    }
+  }
+
+  // BeamMP-Server v3.9.3 leave format: `[INFO] PlayerName Connection Terminated`
+  const v39LeaveMatch =
+    line.match(/(?:\[INFO\]|\])\s*([A-Za-z0-9_\-. ]{2,32}?)\s+Connection Terminated\b/i) ||
+    line.match(/^([A-Za-z0-9_\-. ]{2,32}?)\s+Connection Terminated\b/i);
+  if (v39LeaveMatch?.[1]) {
+    const name = v39LeaveMatch[1].trim();
+    if (name && !IGNORED_SYSTEM_PLAYER_NAMES_RE.test(name)) {
+      return { kind: 'player_leave', name };
     }
   }
 
@@ -354,12 +386,77 @@ export function parseServerLine(
     );
   if (leaveMatch?.[1]) {
     const name = leaveMatch[1].trim();
-    if (name && !/^server$/i.test(name)) {
+    if (name && !IGNORED_SYSTEM_PLAYER_NAMES_RE.test(name)) {
       return { kind: 'player_leave', name };
     }
   }
 
   return null;
+}
+
+function isTcpPortBusy(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    let settled = false;
+    const done = (busy: boolean) => {
+      if (settled) return;
+      settled = true;
+      try {
+        server.close();
+      } catch {
+        // ignore
+      }
+      resolve(busy);
+    };
+    server.once('error', (err: NodeJS.ErrnoException) => {
+      done(err?.code === 'EADDRINUSE');
+    });
+    server.once('listening', () => {
+      server.close(() => done(false));
+    });
+    try {
+      server.listen({ port, host: '0.0.0.0', exclusive: true });
+    } catch {
+      done(false);
+    }
+  });
+}
+
+function isUdpPortBusy(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const sock = dgram.createSocket('udp4');
+    let settled = false;
+    const done = (busy: boolean) => {
+      if (settled) return;
+      settled = true;
+      try {
+        sock.close();
+      } catch {
+        // ignore
+      }
+      resolve(busy);
+    };
+    sock.once('error', (err: NodeJS.ErrnoException) => {
+      done(err?.code === 'EADDRINUSE');
+    });
+    sock.once('listening', () => {
+      sock.close(() => done(false));
+    });
+    try {
+      sock.bind({ port, address: '0.0.0.0', exclusive: true });
+    } catch {
+      done(false);
+    }
+  });
+}
+
+async function isServerPortInUse(port: number): Promise<boolean> {
+  const safePort = Math.max(1024, Math.min(65535, Math.round(Number(port) || 30814)));
+  const [tcpBusy, udpBusy] = await Promise.all([
+    isTcpPortBusy(safePort),
+    isUdpPortBusy(safePort),
+  ]);
+  return tcpBusy || udpBusy;
 }
 
 export class ServerManager extends EventEmitter {
@@ -598,6 +695,39 @@ export class ServerManager extends EventEmitter {
     if (path.basename(serverExe).toLowerCase() !== 'beammp-server.exe') {
       const error =
         'Caminho do servidor inválido: seleciona o executável oficial BeamMP-Server.exe.';
+      this.state = {
+        ...this.state,
+        status: 'error',
+        lanAddress,
+        port: config.serverConfig.port,
+        errorMessage: error,
+      };
+      this.pushLog('system', `[ERRO] ${error}`);
+      this.emitState();
+      return { ok: false, error };
+    }
+
+    // Guard against spawning a duplicate server if an orphan BeamMP-Server.exe or busy port exists
+    const [orphanRunning, portBusy] = await Promise.all([
+      isWindowsProcessRunningAsync('BeamMP-Server.exe'),
+      isServerPortInUse(config.serverConfig.port),
+    ]);
+    if (orphanRunning) {
+      const error =
+        'Já existe um processo BeamMP-Server.exe em execução fora do Launcher. Encerra esse processo antes de iniciar uma nova sala para evitar conflito.';
+      this.state = {
+        ...this.state,
+        status: 'error',
+        lanAddress,
+        port: config.serverConfig.port,
+        errorMessage: error,
+      };
+      this.pushLog('system', `[ERRO] ${error}`);
+      this.emitState();
+      return { ok: false, error };
+    }
+    if (portBusy) {
+      const error = `A porta ${config.serverConfig.port} (TCP/UDP) já está ocupada por outro processo. Encerra o processo existente ou altera a porta nas Definições.`;
       this.state = {
         ...this.state,
         status: 'error',

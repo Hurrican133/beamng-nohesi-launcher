@@ -17,6 +17,7 @@ import type {
   NoHesiSettings,
   PersistedAppConfig,
   RecentServer,
+  SavePathsResult,
   ServerConfig,
   ServerState,
   UpdateState,
@@ -53,6 +54,7 @@ import { detectHardware } from './services/hardwareDetector';
 import { MapHubWindowController } from './services/mapHubWindow';
 import {
   importMapZip,
+  removeMapZip,
   scanInstalledMaps,
   SHUTOKO_OFFICIAL_URL,
   ShutokoAutoInstaller,
@@ -92,6 +94,7 @@ const ALLOWED_INVITE_METHODS: ReadonlySet<InviteMethod> = new Set([
   'radmin',
   'tailscale',
   'zerotier',
+  'hamachi',
   'lan',
 ]);
 
@@ -142,44 +145,89 @@ function isDriveRootOrSystemDir(dirPath: string): boolean {
   return forbiddenExactDirs.includes(lowerResolved);
 }
 
-function sanitizeValidatedAppPaths(raw: AppPaths, current: AppPaths): AppPaths {
+function validateAndSanitizeAppPaths(
+  raw: AppPaths
+): { ok: true; paths: AppPaths } | { ok: false; error: string } {
   const input = raw && typeof raw === 'object' ? raw : ({} as Partial<AppPaths>);
 
-  const sanitizeDir = (val: unknown): string => {
-    if (typeof val !== 'string') return '';
+  const validateDir = (
+    val: unknown,
+    label: string
+  ): { ok: true; value: string } | { ok: false; error: string } => {
+    if (typeof val !== 'string') return { ok: true, value: '' };
     const trimmed = val.trim();
-    if (!trimmed || UNC_OR_DEVICE_PATH_RE.test(trimmed)) return '';
-    if (isDriveRootOrSystemDir(trimmed)) return '';
-    return trimmed;
+    if (!trimmed) return { ok: true, value: '' };
+    if (UNC_OR_DEVICE_PATH_RE.test(trimmed)) {
+      return { ok: false, error: `Caminhos de rede (UNC) não são permitidos em ${label}.` };
+    }
+    if (isDriveRootOrSystemDir(trimmed)) {
+      return {
+        ok: false,
+        error: `Seleciona a pasta específica de ${label} (não a raiz do disco ou pasta de sistema).`,
+      };
+    }
+    return { ok: true, value: trimmed };
   };
 
-  const sanitizeExpectedExe = (val: unknown, expectedLowerBasename: string, fallback: string): string => {
-    if (typeof val !== 'string') return '';
+  const validateExpectedExe = (
+    val: unknown,
+    expectedLowerBasename: string,
+    expectedDisplayName: string
+  ): { ok: true; value: string } | { ok: false; error: string } => {
+    if (typeof val !== 'string') return { ok: true, value: '' };
     const trimmed = val.trim();
-    if (!trimmed) return '';
-    if (UNC_OR_DEVICE_PATH_RE.test(trimmed)) return fallback;
+    if (!trimmed) return { ok: true, value: '' };
+    if (UNC_OR_DEVICE_PATH_RE.test(trimmed)) {
+      return {
+        ok: false,
+        error: `Caminhos de rede (UNC) não são permitidos para ${expectedDisplayName}.`,
+      };
+    }
     const resolved = path.resolve(trimmed);
     const parent = path.dirname(resolved);
-    if (isDriveRootOrSystemDir(parent)) return fallback;
-    if (path.basename(resolved).toLowerCase() !== expectedLowerBasename) {
-      return fallback;
+    if (isDriveRootOrSystemDir(parent)) {
+      return {
+        ok: false,
+        error: `Localização inválida para ${expectedDisplayName}: não pode estar na raiz do disco ou em pastas do sistema.`,
+      };
     }
-    return trimmed;
+    if (path.basename(resolved).toLowerCase() !== expectedLowerBasename) {
+      return {
+        ok: false,
+        error: `Executável inválido: seleciona o ficheiro ${expectedDisplayName} (recebido "${path.basename(resolved)}").`,
+      };
+    }
+    return { ok: true, value: trimmed };
   };
 
+  const installDir = validateDir(input.beamngInstallDir, 'BeamNG.drive (Instalação)');
+  if (!installDir.ok) return installDir;
+
+  const userDir = validateDir(input.beamngUserDir, 'BeamNG.drive (Pasta de Utilizador)');
+  if (!userDir.ok) return userDir;
+
+  const launcherExe = validateExpectedExe(
+    input.beammpLauncherExe,
+    'beammp-launcher.exe',
+    'BeamMP-Launcher.exe'
+  );
+  if (!launcherExe.ok) return launcherExe;
+
+  const serverExe = validateExpectedExe(
+    input.beammpServerExe,
+    'beammp-server.exe',
+    'BeamMP-Server.exe'
+  );
+  if (!serverExe.ok) return serverExe;
+
   return {
-    beamngInstallDir: sanitizeDir(input.beamngInstallDir),
-    beamngUserDir: sanitizeDir(input.beamngUserDir),
-    beammpLauncherExe: sanitizeExpectedExe(
-      input.beammpLauncherExe,
-      'beammp-launcher.exe',
-      current.beammpLauncherExe
-    ),
-    beammpServerExe: sanitizeExpectedExe(
-      input.beammpServerExe,
-      'beammp-server.exe',
-      current.beammpServerExe
-    ),
+    ok: true,
+    paths: {
+      beamngInstallDir: installDir.value,
+      beamngUserDir: userDir.value,
+      beammpLauncherExe: launcherExe.value,
+      beammpServerExe: serverExe.value,
+    },
   };
 }
 
@@ -519,17 +567,28 @@ function registerIpcHandlers(): void {
   // Config
   handleIpc('config:get', () => store.get());
 
-  handleIpc('config:savePaths', (_event, paths: AppPaths) => {
-    const safePaths = sanitizeValidatedAppPaths(paths, store.get().paths);
-    return store.savePaths(safePaths);
+  handleIpc('config:savePaths', (_event, paths: AppPaths): SavePathsResult => {
+    const validated = validateAndSanitizeAppPaths(paths);
+    if (!validated.ok) {
+      return {
+        ok: false,
+        config: store.get(),
+        error: validated.error,
+      };
+    }
+    const saved = store.savePaths(validated.paths);
+    return {
+      ok: true,
+      config: saved,
+    };
   });
 
   handleIpc('config:saveServerConfig', (_event, cfg: ServerConfig) => {
     const updated = store.saveServerConfig(cfg);
     if (serverManager.getState().status === 'stopped') {
       serverManager.setNetworkInfo(getLanIp(), updated.serverConfig.port);
+      networkHelper.setPort(updated.serverConfig.port);
     }
-    networkHelper.setPort(updated.serverConfig.port);
     return updated;
   });
 
@@ -616,9 +675,77 @@ function registerIpcHandlers(): void {
   });
 
   // Custom & Shutoko Map Importer
+  const handleMapHubInstalled = (map: InstalledMapInfo) => {
+    const latest = store.get();
+    store.saveNoHesiSettings({
+      ...latest.nohesiSettings,
+      mapId: 'custom',
+      customMapPath: map.levelPath,
+    });
+  };
+
   handleIpc('maps:listInstalled', () => {
     const cfg = store.get();
     return scanInstalledMaps(cfg.paths);
+  });
+
+  handleIpc('maps:openHub', (_event, rawUrl?: string) => {
+    let initialUrl = SHUTOKO_OFFICIAL_URL;
+    if (typeof rawUrl === 'string' && rawUrl.trim()) {
+      const trimmed = rawUrl.trim();
+      if (!isPublicHttpsUrl(trimmed)) {
+        return {
+          ok: false,
+          error: 'URL inválido. Apenas ligações HTTPS públicas e seguras são permitidas.',
+        };
+      }
+      initialUrl = new URL(trimmed).toString();
+    }
+
+    if (mapHubWindow.isOpen()) {
+      mapHubWindow.focus();
+      return { ok: true };
+    }
+
+    shutokoInstaller.cancel();
+    mapHubWindow.open({
+      parentWindow: mainWindow,
+      initialUrl,
+      getPaths: () => store.get().paths,
+      icon: resolveWindowIcon(),
+      onStateChange: (patch) => {
+        shutokoInstaller.setExternalState(patch);
+      },
+      onInstalled: handleMapHubInstalled,
+    });
+    return { ok: true };
+  });
+
+  handleIpc('maps:remove', (_event, zipName: string) => {
+    if (typeof zipName !== 'string' || !zipName.trim()) {
+      return {
+        ok: false,
+        removedTargets: [],
+        warnings: [],
+        error: 'Nome do ficheiro .zip do mapa inválido.',
+      };
+    }
+    const cfg = store.get();
+    const res = removeMapZip(zipName, cfg.paths);
+    if (res.ok && cfg.nohesiSettings.mapId === 'custom' && cfg.nohesiSettings.customMapPath) {
+      const remaining = scanInstalledMaps(cfg.paths);
+      const targetLower = cfg.nohesiSettings.customMapPath.trim().toLowerCase();
+      const stillExists = remaining.some((m) => m.levelPath.toLowerCase() === targetLower);
+      if (!stillExists) {
+        store.saveNoHesiSettings({
+          ...cfg.nohesiSettings,
+          mapId: 'west_coast_usa',
+          customMapPath: '',
+          activeSpawnZoneId: 'default',
+        });
+      }
+    }
+    return res;
   });
 
   handleIpc('maps:browseAndImportZip', async () => {
@@ -676,20 +803,12 @@ function registerIpcHandlers(): void {
 
     const cfg = store.get();
     const effectiveRepo = appUpdater?.getState().repo || cfg.updateRepo;
-    const handleShutokoInstalled = (map: InstalledMapInfo) => {
-      const latest = store.get();
-      store.saveNoHesiSettings({
-        ...latest.nohesiSettings,
-        mapId: 'custom',
-        customMapPath: map.levelPath,
-      });
-    };
 
     return shutokoInstaller.autoInstall(
       cfg.paths,
       cfg.shutokoDownloadUrl,
       effectiveRepo,
-      handleShutokoInstalled,
+      handleMapHubInstalled,
       () => {
         mapHubWindow.open({
           parentWindow: mainWindow,
@@ -699,7 +818,7 @@ function registerIpcHandlers(): void {
           onStateChange: (patch) => {
             shutokoInstaller.setExternalState(patch);
           },
-          onInstalled: handleShutokoInstalled,
+          onInstalled: handleMapHubInstalled,
         });
       }
     );
@@ -918,7 +1037,7 @@ function registerIpcHandlers(): void {
   // Mod Sync
   handleIpc('mod:getStatus', () => {
     const cfg = store.get();
-    return getModSyncStatus(cfg.paths, cfg.lastModSyncAt);
+    return getModSyncStatus(cfg.paths, cfg.lastModSyncAt, cfg.nohesiSettings);
   });
 
   handleIpc('mod:syncAll', () => {
@@ -927,7 +1046,7 @@ function registerIpcHandlers(): void {
     if (cfg.paths.beamngUserDir) {
       writeLocalPerfFile(cfg.paths.beamngUserDir, cfg.localPerformance);
     }
-    if (result.ok) {
+    if (result.ok && !result.pendingServerRestart) {
       store.setLastModSyncAt(result.status.lastSyncedAt ?? Date.now());
     }
     return result;
@@ -939,6 +1058,7 @@ function registerIpcHandlers(): void {
 
   handleIpc('server:start', async () => {
     const cfg = store.get();
+    networkHelper.setPort(cfg.serverConfig.port);
     const res = await serverManager.start(cfg, getLanIp());
     if (res.ok) {
       store.setLastModSyncAt(Date.now());
@@ -949,11 +1069,15 @@ function registerIpcHandlers(): void {
 
   handleIpc('server:stop', async () => {
     const [res] = await Promise.all([serverManager.stop(), networkHelper.teardownUpnp()]);
+    const cfg = store.get();
+    serverManager.setNetworkInfo(getLanIp(), cfg.serverConfig.port);
+    networkHelper.setPort(cfg.serverConfig.port);
     return res;
   });
 
   handleIpc('server:restart', async () => {
     const cfg = store.get();
+    networkHelper.setPort(cfg.serverConfig.port);
     const res = await serverManager.restart(cfg, getLanIp());
     if (res.ok) {
       store.setLastModSyncAt(Date.now());
@@ -1242,6 +1366,7 @@ if (!gotLock) {
       const initialPort = store.get().serverConfig.port;
       serverManager.setNetworkInfo(getLanIp(), initialPort);
       networkHelper.setPort(initialPort);
+      void networkHelper.probeFirewallStatus(initialPort);
       configureDefaultSessionCsp();
       registerIpcHandlers();
       void detectHardware();

@@ -230,6 +230,10 @@
               :max="activeWidgetMeta.scaleMax"
               step="0.05"
               :value="activeWidgetState.scale"
+              @pointerdown="onWidgetSliderStart"
+              @pointerup="onWidgetSliderEnd"
+              @pointercancel="onWidgetSliderEnd"
+              @blur="onWidgetSliderEnd"
               @input="onWidgetScaleInput($event)"
               @change="onWidgetSliderCommit"
             />
@@ -248,6 +252,10 @@
                 :max="activeWidgetMeta.xMax"
                 step="1"
                 :value="activeWidgetState.x"
+                @pointerdown="onWidgetSliderStart"
+                @pointerup="onWidgetSliderEnd"
+                @pointercancel="onWidgetSliderEnd"
+                @blur="onWidgetSliderEnd"
                 @input="onWidgetAxisInput('x', $event)"
                 @change="onWidgetSliderCommit"
               />
@@ -265,6 +273,10 @@
                 :max="activeWidgetMeta.yMax"
                 step="1"
                 :value="activeWidgetState.y"
+                @pointerdown="onWidgetSliderStart"
+                @pointerup="onWidgetSliderEnd"
+                @pointercancel="onWidgetSliderEnd"
+                @blur="onWidgetSliderEnd"
                 @input="onWidgetAxisInput('y', $event)"
                 @change="onWidgetSliderCommit"
               />
@@ -650,6 +662,9 @@ let dragStartY = 0
 // Mirror Lua sync throttle (~40ms during drag + immediate flush on pointerup/slider change)
 const mirrorSyncTimestamps = { left: 0, center: 0, right: 0 }
 const mirrorSyncTimers = { left: null, center: null, right: null }
+const mirrorSyncBusyUntil = { left: 0, center: 0, right: 0 }
+let activeMirrorSliderId = ""
+let reapplyHudTimer = null
 
 function sendMirrorLayoutNow(id) {
   const meta = getWidgetMeta(id)
@@ -659,10 +674,14 @@ function sendMirrorLayoutNow(id) {
     clearTimeout(mirrorSyncTimers[slot])
     mirrorSyncTimers[slot] = null
   }
-  mirrorSyncTimestamps[slot] = Date.now()
+  const now = Date.now()
+  mirrorSyncTimestamps[slot] = now
+  mirrorSyncBusyUntil[slot] = now + 700
   const st = layoutState[id]
   if (!st || typeof nohesiMirror?.setMirrorLayout !== "function") return
-  nohesiMirror.setMirrorLayout(slot, st.x, st.y, st.scale).catch(() => {})
+  nohesiMirror.setMirrorLayout(slot, st.x, st.y, st.scale).catch(() => {
+    emit("toast", { text: "Não foi possível sincronizar a posição do espelho.", kind: "error" })
+  })
 }
 
 function scheduleMirrorLayoutSync(id) {
@@ -670,6 +689,7 @@ function scheduleMirrorLayoutSync(id) {
   if (meta.kind !== "mirror" || !meta.mirrorSlot) return
   const slot = meta.mirrorSlot
   const now = Date.now()
+  mirrorSyncBusyUntil[slot] = now + 700
   const elapsed = now - (mirrorSyncTimestamps[slot] || 0)
   if (elapsed >= MIRROR_SYNC_THROTTLE_MS) {
     sendMirrorLayoutNow(id)
@@ -786,6 +806,17 @@ function onPreviewPointerUp(ev) {
   }
 }
 
+function onWidgetSliderStart() {
+  const meta = activeWidgetMeta.value
+  if (meta.kind === "mirror") {
+    activeMirrorSliderId = meta.id
+  }
+}
+
+function onWidgetSliderEnd() {
+  activeMirrorSliderId = ""
+}
+
 function onWidgetScaleInput(ev) {
   const meta = activeWidgetMeta.value
   const val = roundScale(ev?.target?.value, meta.scaleMin, meta.scaleMax)
@@ -793,6 +824,7 @@ function onWidgetScaleInput(ev) {
   if (meta.kind === "hud") {
     persistAndBroadcastHudLayout()
   } else {
+    activeMirrorSliderId = meta.id
     scheduleMirrorLayoutSync(meta.id)
   }
 }
@@ -805,11 +837,13 @@ function onWidgetAxisInput(axis, ev) {
   if (meta.kind === "hud") {
     persistAndBroadcastHudLayout()
   } else {
+    activeMirrorSliderId = meta.id
     scheduleMirrorLayoutSync(meta.id)
   }
 }
 
 function onWidgetSliderCommit() {
+  activeMirrorSliderId = ""
   const meta = activeWidgetMeta.value
   if (meta.kind === "mirror") {
     sendMirrorLayoutNow(meta.id)
@@ -831,6 +865,11 @@ function resetSelectedElement() {
 
 async function resetAllLayouts() {
   clearAllMirrorTimers()
+  activeMirrorSliderId = ""
+  const now = Date.now()
+  mirrorSyncBusyUntil.left = now + 700
+  mirrorSyncBusyUntil.center = now + 700
+  mirrorSyncBusyUntil.right = now + 700
   for (const meta of ALL_ELEMENTS) {
     layoutState[meta.id].scale = meta.defScale
     layoutState[meta.id].x = meta.defX
@@ -839,9 +878,19 @@ async function resetAllLayouts() {
   persistAndBroadcastHudLayout()
   try {
     if (typeof nohesiMirror?.resetMirrorLayout === "function") {
-      await nohesiMirror.resetMirrorLayout()
+      const res = await nohesiMirror.resetMirrorLayout()
+      if (res === false || res?.ok === false) {
+        emit("toast", { text: "Não foi possível repor os espelhos.", kind: "error" })
+        return
+      }
+      if (res && typeof res === "object" && res.layout && typeof res.layout === "object") {
+        applyMirrorLayoutFromState(res.layout, true)
+      }
     }
-  } catch (_) {}
+  } catch (err) {
+    emit("toast", { text: "Não foi possível repor os espelhos.", kind: "error" })
+    return
+  }
   emit("toast", { text: "HUD e espelhos repostos para o padrão.", kind: "info" })
 }
 
@@ -861,11 +910,18 @@ const mirror = ref({
   position: "top_center",
 })
 
-function applyMirrorLayoutFromState(layout) {
+function applyMirrorLayoutFromState(layout, force = false) {
   if (!layout || typeof layout !== "object") return
+  const now = Date.now()
   for (const meta of MIRROR_ELEMENTS) {
-    if (draggingWidget.value === meta.id) continue
-    const slotData = layout[meta.mirrorSlot]
+    const slot = meta.mirrorSlot
+    if (!force) {
+      if (draggingWidget.value === meta.id) continue
+      if (activeMirrorSliderId === meta.id) continue
+      if (slot && mirrorSyncTimers[slot]) continue
+      if (slot && now < (mirrorSyncBusyUntil[slot] || 0)) continue
+    }
+    const slotData = layout[slot]
     if (slotData && typeof slotData === "object") {
       layoutState[meta.id].x = clamp(Math.round(Number(slotData.x ?? meta.defX)), meta.xMin, meta.xMax)
       layoutState[meta.id].y = clamp(Math.round(Number(slotData.y ?? meta.defY)), meta.yMin, meta.yMax)
@@ -948,6 +1004,7 @@ async function setMirrorSize(sizeId, label) {
     emit("toast", { text: `Tamanho dos retrovisores: ${label}`, kind: "info" })
   } catch (err) {
     mirror.value.size = prev
+    emit("toast", { text: "Não foi possível alterar o tamanho.", kind: "error" })
   }
 }
 
@@ -958,11 +1015,13 @@ async function setMirrorQuality(quality, label) {
     const res = await nohesiMirror.setQuality(quality)
     if (res === false || res?.ok === false) {
       mirror.value.quality = prev
+      emit("toast", { text: "Não foi possível alterar a qualidade.", kind: "error" })
       return
     }
     emit("toast", { text: `Qualidade dos retrovisores: ${label}`, kind: "info" })
   } catch (err) {
     mirror.value.quality = prev
+    emit("toast", { text: "Não foi possível alterar a qualidade.", kind: "error" })
   }
 }
 
@@ -973,32 +1032,59 @@ async function setMirrorFov(fov) {
     const res = await nohesiMirror.setFov(fov)
     if (res === false || res?.ok === false) {
       mirror.value.fov = prev
+      emit("toast", { text: "Não foi possível alterar o FOV.", kind: "error" })
       return
     }
     emit("toast", { text: `FOV dos retrovisores: ${fov}°`, kind: "info" })
   } catch (err) {
     mirror.value.fov = prev
+    emit("toast", { text: "Não foi possível alterar o FOV.", kind: "error" })
   }
 }
 
 async function setMirrorPosition(pos, label) {
   const prev = mirror.value.position
   mirror.value.position = pos
+  if (mirrorSyncTimers.center) {
+    clearTimeout(mirrorSyncTimers.center)
+    mirrorSyncTimers.center = null
+  }
   try {
     const res = await nohesiMirror.setPosition(pos)
     if (res === false || res?.ok === false) {
       mirror.value.position = prev
+      emit("toast", { text: "Não foi possível alterar a posição do espelho.", kind: "error" })
       return
+    }
+    if (res && typeof res === "object") {
+      if (typeof res.position === "string" && res.position) {
+        mirror.value.position = res.position
+      }
+      if (res.layout && typeof res.layout === "object") {
+        mirrorSyncBusyUntil.center = Date.now() + 700
+        applyMirrorLayoutFromState(res.layout, true)
+      }
     }
     emit("toast", { text: `Posição do espelho central: ${label}`, kind: "info" })
   } catch (err) {
     mirror.value.position = prev
+    emit("toast", { text: "Não foi possível alterar a posição do espelho.", kind: "error" })
   }
 }
 
 async function applyNoHesiLayout() {
   try {
-    await nohesiOs.applyNoHesiLayout()
+    const res = await nohesiOs.applyNoHesiLayout()
+    if (res === false || res?.ok === false) {
+      emit("toast", { text: "Não foi possível reativar a HUD.", kind: "error" })
+      return
+    }
+    persistAndBroadcastHudLayout()
+    if (reapplyHudTimer) clearTimeout(reapplyHudTimer)
+    reapplyHudTimer = setTimeout(() => {
+      reapplyHudTimer = null
+      persistAndBroadcastHudLayout()
+    }, 350)
     emit("toast", { text: "HUD NoHesi reativada!", kind: "success" })
   } catch (err) {
     emit("toast", { text: "Não foi possível reativar a HUD.", kind: "error" })
@@ -1030,7 +1116,12 @@ onUnmounted(() => {
     unregisterHudNav()
     unregisterHudNav = null
   }
+  if (reapplyHudTimer) {
+    clearTimeout(reapplyHudTimer)
+    reapplyHudTimer = null
+  }
   clearAllMirrorTimers()
+  activeMirrorSliderId = ""
   draggingWidget.value = ""
   dragPointerId = null
 })

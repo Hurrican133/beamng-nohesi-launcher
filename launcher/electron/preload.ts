@@ -30,7 +30,9 @@ import type {
   PersistedAppConfig,
   RecentServer,
   RemoveCarPackResult,
+  RemoveMapResult,
   RestoreGraphicsBackupResult,
+  SavePathsResult,
   ServerConfig,
   ServerState,
   SetUpdateRepoResult,
@@ -50,7 +52,7 @@ const perfApi: NoHesiPerfAPI = {
 const api: NoHesiAPI = {
   config: {
     get: (): Promise<PersistedAppConfig> => ipcRenderer.invoke('config:get'),
-    savePaths: (paths: AppPaths): Promise<PersistedAppConfig> =>
+    savePaths: (paths: AppPaths): Promise<SavePathsResult> =>
       ipcRenderer.invoke('config:savePaths', paths),
     saveServerConfig: (cfg: ServerConfig): Promise<PersistedAppConfig> =>
       ipcRenderer.invoke('config:saveServerConfig', cfg),
@@ -64,10 +66,13 @@ const api: NoHesiAPI = {
   perf: perfApi,
   maps: {
     listInstalled: (): Promise<InstalledMapInfo[]> => ipcRenderer.invoke('maps:listInstalled'),
+    openHub: (url?: string): Promise<ActionResult> => ipcRenderer.invoke('maps:openHub', url),
     browseAndImportZip: (): Promise<ImportMapResult> =>
       ipcRenderer.invoke('maps:browseAndImportZip'),
     importZipPath: (zipPath: string): Promise<ImportMapResult> =>
       ipcRenderer.invoke('maps:importZipPath', zipPath),
+    remove: (zipName: string): Promise<RemoveMapResult> =>
+      ipcRenderer.invoke('maps:remove', zipName),
     autoInstallShutoko: (): Promise<ImportMapResult & { watching?: boolean }> =>
       ipcRenderer.invoke('maps:autoInstallShutoko'),
     cancelAutoInstall: (): Promise<ActionResult> =>

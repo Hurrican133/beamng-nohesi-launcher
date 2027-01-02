@@ -1,4 +1,4 @@
--- NoHesi v4.6.0 - BeamNG.drive Client GE Lua Core Extension
+-- NoHesi v6.0.0 - BeamNG.drive Client GE Lua Core Extension
 -- Integrates Adaptive FPS Optimizer (nohesi_perf), Smart Multi-Speed Traffic (nohesi_traffic),
 -- Advanced Combos (Wrong-Way, Thread the Needle, Speed Demon), Starter Vehicle Auto-Spawn,
 -- Anti-Overlap Formation Spawn Zones, and BeamMP multiplayer synchronization.
@@ -16,6 +16,7 @@ local C = {
   HUD_SLOW_INTERVAL = 2.0,       -- 0.5 Hz for slow arrays & hardware metadata
   MP_CHECK_INTERVAL = 1.0,       -- ~1 Hz BeamMP session status poll
   MP_SCORE_INTERVAL = 1.0,       -- ~1 Hz server score sync
+  MP_SCORE_HEARTBEAT_INTERVAL = 8.0, -- Slow heartbeat while actively driving with unchanged score
   MP_PING_INTERVAL = 2.0,        -- ~0.5 Hz server RTT heartbeat
   MP_PING_TIMEOUT_SEC = 8.0,     -- Consider ping stale if no pong for 8s
   TRAFFIC_CANDIDATE_INTERVAL = 0.25, -- ~4 Hz traffic ID list refresh for near-miss checks
@@ -254,6 +255,15 @@ local rt = {
   mpCheckAccum = 1.0,
   mpScoreAccum = 0,
   mpPingAccum = 0,
+  peakScoringSpeedKmh = 0,
+  lastSentScore = 0,
+  lastSentBestScore = 0,
+  lastSentMultiplier = 1.0,
+  lastSentNearMisses = 0,
+  lastScoreSendRealTime = -100,
+  hasDrivenInSession = false,
+  initialSpawnHandled = false,
+  mpTrampolineLogged = false,
   emaFps = 0,
   emaFrameTimeMs = 0,
   emaPingMs = -1,
@@ -712,9 +722,9 @@ local function loadDefaultConfig()
     local ok, loaded = pcall(jsonReadFile, C.CONFIG_PATH)
     if ok and type(loaded) == "table" then
       mergeConfig(loaded)
-      logInfo("Loaded v4.6.0 config from " .. C.CONFIG_PATH)
+      logInfo("Loaded v6.0.0 config from " .. C.CONFIG_PATH)
     else
-      logInfo("Config file not found or unreadable; using default NoHesi v4.6.0 settings.")
+      logInfo("Config file not found or unreadable; using default NoHesi v6.0.0 settings.")
     end
   end
 end
@@ -1349,6 +1359,7 @@ local function teleportVehicleToZone(zone)
         rt.starterAppliedForLevel = true
         rt.starterPending = false
         rt.pendingSpawnTeleport = nil
+        rt.initialSpawnHandled = true
         rt.lastCrashTime = rt.simTime
         rt.prevDamage = 0
         logInfo(string.format("Spawned '%s' at zone '%s' (no existing vehicle)", model, tostring(zone and (zone.name or zone.id))))
@@ -1373,6 +1384,7 @@ local function teleportVehicleToZone(zone)
   end
 
   -- Prevent false crash detection after teleport
+  rt.initialSpawnHandled = true
   rt.lastCrashTime = rt.simTime
   local pid = be:getPlayerVehicleID(0)
   if pid and map and map.objects and map.objects[pid] then
@@ -1479,6 +1491,7 @@ local function applyStarterVehicle(force)
         rt.starterAppliedForLevel = true
         rt.starterPending = false
         rt.pendingSpawnTeleport = nil
+        rt.initialSpawnHandled = true
         rt.lastCrashTime = rt.simTime
         rt.prevDamage = 0
         state.statusMessage = "Carro da sala: " .. model
@@ -1540,6 +1553,7 @@ local function applyStarterVehicle(force)
       rt.starterAppliedForLevel = true
       rt.starterPending = false
       rt.pendingSpawnTeleport = nil
+      rt.initialSpawnHandled = true
       rt.lastCrashTime = rt.simTime
       rt.prevDamage = 0
       state.statusMessage = "Carro da sala: " .. model
@@ -1803,14 +1817,43 @@ local function sendScoreUpdate(force)
   if not force and rt.mpScoreAccum < C.MP_SCORE_INTERVAL then
     return
   end
+
+  local curScore = math.floor(state.score)
+  local curBest = math.floor(state.bestScore)
+  local curMult = round2(state.multiplier)
+  local curNm = state.nearMisses
+  local curSpeed = math.floor(state.speedKmh + 0.5)
+  local peakSpeed = math.floor(math.max(state.speedKmh, rt.peakScoringSpeedKmh or 0) + 0.5)
+
+  local changed = (curScore ~= rt.lastSentScore)
+    or (curBest ~= rt.lastSentBestScore)
+    or (curMult ~= rt.lastSentMultiplier)
+    or (curNm ~= rt.lastSentNearMisses)
+
+  local isActivelyDriving = (not rt.isWalkingMode) and (curSpeed >= 10 or peakSpeed >= 10)
+  local heartbeatDue = isActivelyDriving
+    and ((rt.realTime - (rt.lastScoreSendRealTime or -100)) >= C.MP_SCORE_HEARTBEAT_INTERVAL)
+
+  if not force and not changed and not heartbeatDue then
+    rt.mpScoreAccum = 0
+    return
+  end
+
   rt.mpScoreAccum = 0
+  rt.lastSentScore = curScore
+  rt.lastSentBestScore = curBest
+  rt.lastSentMultiplier = curMult
+  rt.lastSentNearMisses = curNm
+  rt.lastScoreSendRealTime = rt.realTime
+  rt.peakScoringSpeedKmh = 0
 
   local payload = safeJsonEncode({
-    score = math.floor(state.score),
-    bestScore = math.floor(state.bestScore),
-    multiplier = round2(state.multiplier),
-    nearMisses = state.nearMisses,
-    speedKmh = math.floor(state.speedKmh + 0.5),
+    score = curScore,
+    bestScore = curBest,
+    multiplier = curMult,
+    nearMisses = curNm,
+    speedKmh = curSpeed,
+    peakSpeedKmh = peakSpeed,
   })
   pcall(TriggerServerEvent, "NoHesi_ScoreUpdate", payload)
 end
@@ -1869,7 +1912,7 @@ local function onServerConfigSync(dataStr)
     trafficExt.applyTrafficVars(cfg)
   end
 
-  logInfo("Synced NoHesi v4.6.0 config from BeamMP server (preset=" .. tostring(cfg.presetId) .. ").")
+  logInfo("Synced NoHesi v6.0.0 config from BeamMP server (preset=" .. tostring(cfg.presetId) .. ").")
   pushHudUpdate(true)
 end
 
@@ -1937,7 +1980,11 @@ local function onServerSpawnAssign(dataStr)
       end
     end
   elseif type(parsed.zone) == "table" and parsed.zone.pos then
-    if not rt.pendingSpawnTeleport and state.spawnSlot >= 0 and cfg.activeSpawnZoneId ~= "default" then
+    local hasActiveVehicle = (be and type(be.getPlayerVehicleID) == "function" and (be:getPlayerVehicleID(0) or -1) >= 0)
+    local alreadySpawnedAndDriven = rt.hasDrivenInSession
+      or rt.initialSpawnHandled
+      or (hasActiveVehicle and (state.speedKmh >= 5.0 or state.score > 0 or rt.starterAppliedForLevel))
+    if not alreadySpawnedAndDriven and not rt.pendingSpawnTeleport and state.spawnSlot >= 0 and cfg.activeSpawnZoneId ~= "default" then
       rt.pendingSpawnTeleport = parsed.zone
     end
   end
@@ -2058,6 +2105,7 @@ local function onServerRecordsSync(dataStr)
   end
   if state.score == 0 then
     rt.runStartBestScore = math.floor(state.bestScore or 0)
+    rt.lastSentBestScore = math.floor(state.bestScore or 0)
   end
   pushHudUpdate(true)
 end
@@ -2292,9 +2340,11 @@ local function registerBeamMPHandlers()
   end
   dispatch.registered = true
   if addedCount > 0 then
-    logInfo("Registered BeamMP v4 trampoline client event handlers (+" .. tostring(addedCount) .. ").")
-  else
-    logInfo("Updated BeamMP v4 trampoline client event handlers after hot-reload.")
+    rt.mpTrampolineLogged = true
+    logInfo("Registered BeamMP v6 trampoline client event handlers (+" .. tostring(addedCount) .. ").")
+  elseif not rt.mpTrampolineLogged then
+    rt.mpTrampolineLogged = true
+    logInfo("Updated BeamMP v6 trampoline client event handlers after hot-reload.")
   end
 
   rt.mpHandlersRegistered = true
@@ -2464,6 +2514,7 @@ local function triggerCrash()
 
   rt.hudDirty = true
   sendScoreUpdate(true)
+  rt.peakScoringSpeedKmh = 0
 end
 
 local function extractNormalizedDir(obj)
@@ -2547,7 +2598,7 @@ local function checkThreadTheNeedle(vehId, side, speedKmh)
   return false
 end
 
-local function checkNearMisses(playerId, playerObj, speedKmh, dirX, dirY, dirZ, canScoreNearMiss)
+local function checkNearMisses(playerId, playerObj, speedKmh, dirX, dirY, dirZ, canScoreNearMiss, simDt)
   local leftDist = -1
   local rightDist = -1
 
@@ -2565,6 +2616,11 @@ local function checkNearMisses(playerId, playerObj, speedKmh, dirX, dirY, dirZ, 
   end
 
   local pPos = playerObj.pos
+  local pVel = playerObj.vel
+  local pvx = (pVel and tonumber(pVel.x)) or 0
+  local pvy = (pVel and tonumber(pVel.y)) or 0
+  local pvz = (pVel and tonumber(pVel.z)) or 0
+  local dtSafe = clamp(tonumber(simDt) or 0.016, 0.004, 0.15)
   local upVec = playerObj.dirVecUp
   local upX = (upVec and upVec.x) or 0
   local upY = (upVec and upVec.y) or 0
@@ -2585,7 +2641,6 @@ local function checkNearMisses(playerId, playerObj, speedKmh, dirX, dirY, dirZ, 
   if nearThresh < closeThresh then
     nearThresh = closeThresh
   end
-  local nearThreshSq = nearThresh * nearThresh
   local doNearMiss = (canScoreNearMiss == true and speedKmh >= cfg.minScoreSpeedKmh)
   local didScoreNearMiss = false
 
@@ -2626,14 +2681,18 @@ local function checkNearMisses(playerId, playerObj, speedKmh, dirX, dirY, dirZ, 
               local ovz = tonumber(other.vel.z) or 0
               local otherSpeedMs = math.sqrt(ovx * ovx + ovy * ovy + ovz * ovz)
 
-              -- Require target speed > 3.0 m/s (or active AI traffic) so parked cars never award near-misses
-              if isActiveTraffic or otherSpeedMs > 3.0 then
-                local distSq = dx * dx + dy * dy + dz * dz
-                if distSq <= nearThreshSq and distSq > 0.25 then
-                  local lateralSq = distSq - (along * along)
-                  local lateralDist = lateralSq > 0 and math.sqrt(lateralSq) or 0
+              -- Require moving target (> 3.0 m/s) even for active AI traffic so wrecked/stopped AI never farms near-misses
+              if otherSpeedMs > 3.0 then
+                local lateralDist = math.abs(sideVal)
+                if lateralDist >= 1.2 and lateralDist <= nearThresh then
+                  local rvx = pvx - ovx
+                  local rvy = pvy - ovy
+                  local rvz = pvz - ovz
+                  local relSpeedMs = math.sqrt(rvx * rvx + rvy * rvy + rvz * rvz)
+                  local alongWindow = math.max(3.5, relSpeedMs * dtSafe * 0.75 + 2.5)
+                  local distSq = dx * dx + dy * dy + dz * dz
 
-                  if math.abs(along) <= 3.5 and lateralDist >= 1.2 then
+                  if math.abs(along) <= alongWindow and distSq > 0.25 then
                     local tDirX, tDirY, tDirZ = extractNormalizedDir(other)
                     local headingDot = 1.0
                     if tDirX then
@@ -4044,6 +4103,45 @@ function M.restoreOriginalGraphics()
   return ok
 end
 
+local function resetActiveRunOnVehicleReset(reasonLabel)
+  rt.prevDamage = 0
+  rt.lastCrashTime = rt.simTime
+  rt.peakScoringSpeedKmh = 0
+
+  local hadActiveRun = (state.score > 0)
+    or (state.multiplier > 1.0)
+    or (state.nearMisses > 0)
+    or (state.comboTimer > 0)
+  if not hadActiveRun then
+    return false
+  end
+
+  state.bestScore = math.max(state.bestScore, math.floor(state.score))
+  state.score = 0
+  state.multiplier = 1.0
+  state.comboTimer = 0
+  state.nearMisses = 0
+  state.closeCalls = 0
+  state.isWrongWay = false
+  state.isSpeedDemon = false
+  rt.wrongWayTimer = 0
+  rt.speedDemonAccum = 0
+  rt.recentPasses = {}
+  rt.vehicleCooldowns = {}
+  resetRunTracking(state.bestScore)
+  if type(reasonLabel) == "string" and reasonLabel ~= "" then
+    setEvent("crash", reasonLabel, 0)
+  end
+  rt.hudDirty = true
+  sendScoreUpdate(true)
+  return true
+end
+
+function M.resetRunOnRepair()
+  resetActiveRunOnVehicleReset("REPARADO!")
+  return true
+end
+
 function M.resetRun()
   state.bestScore = math.max(state.bestScore, math.floor(state.score))
   state.score = 0
@@ -4057,6 +4155,7 @@ function M.resetRun()
   rt.speedDemonAccum = 0
   rt.recentPasses = {}
   rt.vehicleCooldowns = {}
+  rt.peakScoringSpeedKmh = 0
   resetRunTracking(state.bestScore)
   state.lastEvent = nil
   state.statusMessage = "Run reiniciada"
@@ -4075,6 +4174,7 @@ function M.toggleActive()
     state.nextSpeedTrap = nil
     rt.wrongWayTimer = 0
     rt.speedDemonAccum = 0
+    rt.peakScoringSpeedKmh = 0
     state.statusMessage = "Pontuação em pausa"
   else
     state.statusMessage = "Pontuação ativa"
@@ -4224,6 +4324,14 @@ local function resetSessionState(clearPendingStarter)
   rt.emaPingMs = -1
   rt.lastPongRealTime = -100
   rt.mpPingAccum = 0
+  rt.peakScoringSpeedKmh = 0
+  rt.lastSentScore = 0
+  rt.lastSentBestScore = 0
+  rt.lastSentMultiplier = 1.0
+  rt.lastSentNearMisses = 0
+  rt.lastScoreSendRealTime = -100
+  rt.hasDrivenInSession = false
+  rt.initialSpawnHandled = false
   rt.serverSyncedSpawns = {}
   rt.discoveredNativeSpawns = {}
 
@@ -4263,7 +4371,7 @@ function M.onExtensionLoaded()
   discoverNativeSpawnSpheres()
   rebuildSpawnZonesList()
   refreshBeamngUiApps()
-  logInfo("NoHesi v4.6.0 extension loaded (MP=" .. tostring(state.isMultiplayer) .. ", preset=" .. tostring(cfg.presetId) .. ").")
+  logInfo("NoHesi v6.0.0 extension loaded (MP=" .. tostring(state.isMultiplayer) .. ", preset=" .. tostring(cfg.presetId) .. ").")
   if isInMission() then
     pushHudUpdate(true)
   end
@@ -4273,7 +4381,7 @@ function M.onExtensionUnloaded()
   if type(_G.__nohesiMpDispatch) == "table" then
     _G.__nohesiMpDispatch.handlers = nil
   end
-  logInfo("NoHesi v4.6.0 extension unloaded.")
+  logInfo("NoHesi v6.0.0 extension unloaded.")
 end
 
 function M.onClientEndMission()
@@ -4336,6 +4444,14 @@ function M.onWorldReadyState(readyState)
     rt.starterTimer = state.isMultiplayer and C.MP_STARTER_VEHICLE_DELAY_SEC or C.STARTER_VEHICLE_DELAY_SEC
     rt.starterRetryCount = 0
     rt.mpFreeCamPositioned = false
+    rt.peakScoringSpeedKmh = 0
+    rt.lastSentScore = math.floor(state.score or 0)
+    rt.lastSentBestScore = math.floor(state.bestScore or 0)
+    rt.lastSentMultiplier = round2(state.multiplier or 1.0)
+    rt.lastSentNearMisses = state.nearMisses or 0
+    rt.lastScoreSendRealTime = -100
+    rt.hasDrivenInSession = false
+    rt.initialSpawnHandled = false
 
     rt.autoLayoutDone = false
     rt.autoLayoutPending = true
@@ -4352,9 +4468,11 @@ function M.onWorldReadyState(readyState)
       local pid = (be and type(be.getPlayerVehicleID) == "function") and be:getPlayerVehicleID(0) or -1
       if not pid or pid < 0 then
         local initialZone = findSpawnZone(cfg.activeSpawnZoneId)
-        if initialZone then
-          positionFreeCameraAtZone(initialZone)
+        if initialZone and positionFreeCameraAtZone(initialZone) then
+          rt.mpFreeCamPositioned = true
         end
+      else
+        rt.mpFreeCamPositioned = true
       end
     end
 
@@ -4391,9 +4509,9 @@ function M.onVehicleResetted(vehId)
   if vehId ~= nil then
     rt.unicycleCache[vehId] = nil
   end
-  if vehId == rt.lastPlayerId then
-    rt.prevDamage = 0
-    rt.lastCrashTime = rt.simTime
+  local activePlayerId = (be and type(be.getPlayerVehicleID) == "function") and be:getPlayerVehicleID(0) or -1
+  if vehId ~= nil and vehId >= 0 and (vehId == rt.lastPlayerId or vehId == activePlayerId) then
+    resetActiveRunOnVehicleReset("RESET!")
   end
 end
 
@@ -4599,6 +4717,7 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
 
   if playerId ~= rt.lastPlayerId then
     rt.lastPlayerId = playerId
+    rt.mpFreeCamPositioned = true
     rt.prevDamage = tonumber(playerObj.damage) or 0
     rt.vehicleCooldowns = {}
     local playerVeh = (type(be.getPlayerVehicle) == "function") and be:getPlayerVehicle(0) or nil
@@ -4677,7 +4796,7 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
         rt.autoSpawnDone = true
         if not state.trafficActive and resolveEffectiveTrafficCount(cfg.trafficCount or 12) > 0 then
           showUiMessage(
-            "NoHesi v5.9.0 ativo! Tráfego inteligente a arrancar... Acelera >" .. tostring(math.floor(cfg.minScoreSpeedKmh)) .. " km/h!",
+            "NoHesi v6.0.0 ativo! Tráfego inteligente a arrancar... Acelera >" .. tostring(math.floor(cfg.minScoreSpeedKmh)) .. " km/h!",
             6,
             "nohesi",
             "info"
@@ -4723,6 +4842,15 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
   end
   local speedKmh = speedMs * 3.6
   state.speedKmh = speedKmh
+  if not rt.isWalkingMode and simDt > 0 then
+    if speedKmh > (rt.peakScoringSpeedKmh or 0) then
+      rt.peakScoringSpeedKmh = speedKmh
+    end
+    if not rt.hasDrivenInSession and (speedKmh >= 5.0 or state.score > 0) then
+      rt.hasDrivenInSession = true
+      rt.initialSpawnHandled = true
+    end
+  end
 
   local dirX, dirY, dirZ = extractNormalizedDir(playerObj)
   local playerDirTbl = nil
@@ -4851,7 +4979,7 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
       rt.speedDemonAccum = 0
     end
 
-    checkNearMisses(playerId, playerObj, speedKmh, dirX, dirY, dirZ, state.active)
+    checkNearMisses(playerId, playerObj, speedKmh, dirX, dirY, dirZ, state.active, simDt)
   else
     state.isSpeedDemon = false
     rt.speedDemonAccum = 0

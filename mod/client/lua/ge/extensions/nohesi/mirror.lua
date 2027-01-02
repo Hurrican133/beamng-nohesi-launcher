@@ -65,6 +65,12 @@ local VALID_POSITIONS = {
   top_right = true,
 }
 
+local POSITION_CENTER_X = {
+  top_left = 18,
+  top_center = 50,
+  top_right = 82,
+}
+
 local SIZE_MULTIPLIERS = {
   compact = 0.85,
   normal = 1.00,
@@ -514,6 +520,12 @@ local function loadSettings()
     end
     if type(loaded.layout) == "table" and tonumber(loaded.layoutVersion) == LAYOUT_VERSION then
       cfg.layout = sanitizeLayout(loaded.layout)
+    elseif POSITION_CENTER_X[cfg.position] then
+      cfg.layout.center = sanitizeSlotLayout("center", {
+        x = POSITION_CENTER_X[cfg.position],
+        y = LAYOUT_BOUNDS.center.defY,
+        scale = 1.0,
+      }, cfg.layout.center)
     end
   end
 end
@@ -1301,9 +1313,22 @@ function M.setPosition(p)
     clean = "top_center"
   end
   cfg.position = clean
+  if type(cfg.layout) ~= "table" then
+    cfg.layout = makeDefaultLayout()
+  end
+  local curCenter = cfg.layout.center or { x = LAYOUT_BOUNDS.center.defX, y = LAYOUT_BOUNDS.center.defY, scale = 1.0 }
+  cfg.layout.center = sanitizeSlotLayout("center", {
+    x = POSITION_CENTER_X[clean] or LAYOUT_BOUNDS.center.defX,
+    y = curCenter.y,
+    scale = curCenter.scale,
+  }, curCenter)
   persistSettings()
-  logInfo("Virtual mirrors position=" .. cfg.position)
-  return cfg.position
+  logInfo(string.format("Virtual mirrors position=%s (center.x=%.1f)", cfg.position, cfg.layout.center.x))
+  return {
+    ok = true,
+    position = cfg.position,
+    layout = cloneLayout(cfg.layout),
+  }
 end
 
 function M.setMirrorLayout(slot, x, y, scale)
@@ -1326,9 +1351,10 @@ function M.setMirrorLayout(slot, x, y, scale)
 end
 
 function M.resetMirrorLayout()
+  cfg.position = DEFAULT_CFG.position
   cfg.layout = makeDefaultLayout()
   persistSettings()
-  return { ok = true, layout = cloneLayout(cfg.layout) }
+  return { ok = true, position = cfg.position, layout = cloneLayout(cfg.layout) }
 end
 
 function M.toggle()
