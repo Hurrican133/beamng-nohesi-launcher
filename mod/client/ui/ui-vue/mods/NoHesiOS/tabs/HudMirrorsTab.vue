@@ -23,137 +23,141 @@
           </div>
         </div>
 
-        <!-- Interactive 16:9 Mini-Screen Preview -->
-        <div
-          ref="previewRef"
-          class="nh-preview-stage"
-          @pointermove="onPreviewPointerMove"
-          @pointerup="onPreviewPointerUp"
-          @pointercancel="onPreviewPointerUp"
-        >
-          <div class="nh-preview-grid" aria-hidden="true" />
-          <span class="nh-preview-tag">ARRASTA QUALQUER ELEMENTO DA HUD OU ESPELHO</span>
-
-          <!-- Safe-Zone Dashed Box for Currently Selected Element -->
-          <div class="nh-safe-box" :style="activeSafeBoxStyle" aria-hidden="true" />
+        <!-- Interactive 1:1 Aspect-Matched Mini-Screen Preview -->
+        <div class="nh-preview-wrap">
           <div
-            v-if="selectedWidget === 'mirror_left' || selectedWidget === 'mirror_right'"
-            class="nh-half-divider"
-            aria-hidden="true"
-          />
-
-          <!-- Draggable Mirror 1: Left -->
-          <button
-            type="button"
-            class="nh-pv-widget is-mirror is-mirror-left"
-            :class="[
-              'sz-' + mirror.size,
-              {
-                'is-selected': selectedWidget === 'mirror_left',
-                'is-dragging': draggingWidget === 'mirror_left',
-                'is-mirror-off': mirror.mode !== 'triple',
-              },
-            ]"
-            :style="getPreviewWidgetStyle('mirror_left')"
-            @pointerdown.prevent="onWidgetPointerDown('mirror_left', $event)"
-            @click="selectedWidget = 'mirror_left'"
+            ref="previewRef"
+            class="nh-preview-stage"
+            :style="previewStageStyle"
+            @pointermove="onPreviewPointerMove"
+            @pointerup="onPreviewPointerUp"
+            @pointercancel="onPreviewPointerUp"
           >
-            <span class="nh-pv-mirror-label">ESQ</span>
-          </button>
+            <div class="nh-preview-grid" aria-hidden="true" />
+            <span class="nh-preview-aspect-pill nh-num">{{ viewportW }}×{{ viewportH }} · {{ aspectRatioLabel }}</span>
+            <span class="nh-preview-tag">ARRASTA QUALQUER ELEMENTO DA HUD OU ESPELHO</span>
 
-          <!-- Draggable Mirror 2: Center -->
-          <button
-            type="button"
-            class="nh-pv-widget is-mirror is-mirror-center"
-            :class="[
-              'sz-' + mirror.size,
-              {
-                'is-selected': selectedWidget === 'mirror_center',
-                'is-dragging': draggingWidget === 'mirror_center',
-                'is-mirror-off': mirror.mode === 'off',
-              },
-            ]"
-            :style="getPreviewWidgetStyle('mirror_center')"
-            @pointerdown.prevent="onWidgetPointerDown('mirror_center', $event)"
-            @click="selectedWidget = 'mirror_center'"
-          >
-            <span class="nh-pv-mirror-label">CENTRAL</span>
-          </button>
+            <!-- Safe-Zone Dashed Box for Currently Selected Element -->
+            <div class="nh-safe-box" :style="activeSafeBoxStyle" aria-hidden="true" />
+            <div
+              v-if="selectedWidget === 'mirror_left' || selectedWidget === 'mirror_right'"
+              class="nh-half-divider"
+              aria-hidden="true"
+            />
 
-          <!-- Draggable Mirror 3: Right -->
-          <button
-            type="button"
-            class="nh-pv-widget is-mirror is-mirror-right"
-            :class="[
-              'sz-' + mirror.size,
-              {
-                'is-selected': selectedWidget === 'mirror_right',
-                'is-dragging': draggingWidget === 'mirror_right',
-                'is-mirror-off': mirror.mode !== 'triple',
-              },
-            ]"
-            :style="getPreviewWidgetStyle('mirror_right')"
-            @pointerdown.prevent="onWidgetPointerDown('mirror_right', $event)"
-            @click="selectedWidget = 'mirror_right'"
-          >
-            <span class="nh-pv-mirror-label">DIR</span>
-          </button>
+            <!-- Draggable Mirror 1: Left -->
+            <button
+              type="button"
+              class="nh-pv-widget is-mirror is-mirror-left"
+              :class="[
+                'sz-' + mirror.size,
+                {
+                  'is-selected': selectedWidget === 'mirror_left',
+                  'is-dragging': draggingWidget === 'mirror_left',
+                  'is-mirror-off': mirror.mode !== 'triple',
+                },
+              ]"
+              :style="getPreviewWidgetStyle('mirror_left')"
+              @pointerdown.prevent="onWidgetPointerDown('mirror_left', $event)"
+              @click="selectedWidget = 'mirror_left'"
+            >
+              <span class="nh-pv-mirror-label">ESQ</span>
+            </button>
 
-          <!-- Draggable HUD 1: Score / Combo -->
-          <button
-            type="button"
-            class="nh-pv-widget is-score"
-            :class="{ 'is-selected': selectedWidget === 'score', 'is-dragging': draggingWidget === 'score' }"
-            :style="getPreviewWidgetStyle('score')"
-            @pointerdown.prevent="onWidgetPointerDown('score', $event)"
-            @click="selectedWidget = 'score'"
-          >
-            <span class="nh-pv-w-kicker">SCORE</span>
-            <strong class="nh-num">12 450 · x3.2</strong>
-          </button>
+            <!-- Draggable Mirror 2: Center -->
+            <button
+              type="button"
+              class="nh-pv-widget is-mirror is-mirror-center"
+              :class="[
+                'sz-' + mirror.size,
+                {
+                  'is-selected': selectedWidget === 'mirror_center',
+                  'is-dragging': draggingWidget === 'mirror_center',
+                  'is-mirror-off': mirror.mode === 'off',
+                },
+              ]"
+              :style="getPreviewWidgetStyle('mirror_center')"
+              @pointerdown.prevent="onWidgetPointerDown('mirror_center', $event)"
+              @click="selectedWidget = 'mirror_center'"
+            >
+              <span class="nh-pv-mirror-label">CENTRAL</span>
+            </button>
 
-          <!-- Draggable HUD 2: Telemetry (FPS / Ping) -->
-          <button
-            type="button"
-            class="nh-pv-widget is-telemetry"
-            :class="{ 'is-selected': selectedWidget === 'telemetry', 'is-dragging': draggingWidget === 'telemetry' }"
-            :style="getPreviewWidgetStyle('telemetry')"
-            @pointerdown.prevent="onWidgetPointerDown('telemetry', $event)"
-            @click="selectedWidget = 'telemetry'"
-          >
-            <span class="nh-pv-dot" aria-hidden="true" />
-            <strong class="nh-num">{{ nohesi?.perf?.fps || 97 }} FPS</strong>
-          </button>
+            <!-- Draggable Mirror 3: Right -->
+            <button
+              type="button"
+              class="nh-pv-widget is-mirror is-mirror-right"
+              :class="[
+                'sz-' + mirror.size,
+                {
+                  'is-selected': selectedWidget === 'mirror_right',
+                  'is-dragging': draggingWidget === 'mirror_right',
+                  'is-mirror-off': mirror.mode !== 'triple',
+                },
+              ]"
+              :style="getPreviewWidgetStyle('mirror_right')"
+              @pointerdown.prevent="onWidgetPointerDown('mirror_right', $event)"
+              @click="selectedWidget = 'mirror_right'"
+            >
+              <span class="nh-pv-mirror-label">DIR</span>
+            </button>
 
-          <!-- Draggable HUD 3: Speedo / RPM -->
-          <button
-            type="button"
-            class="nh-pv-widget is-speedo"
-            :class="{ 'is-selected': selectedWidget === 'speedo', 'is-dragging': draggingWidget === 'speedo' }"
-            :style="getPreviewWidgetStyle('speedo')"
-            @pointerdown.prevent="onWidgetPointerDown('speedo', $event)"
-            @click="selectedWidget = 'speedo'"
-          >
-            <span class="nh-pv-rpm" aria-hidden="true" />
-            <div class="nh-pv-speedo-row nh-num">
-              <span class="nh-pv-gear">4</span>
-              <strong>248</strong>
-              <span class="nh-pv-unit">KM/H</span>
-            </div>
-          </button>
+            <!-- Draggable HUD 1: Score / Combo -->
+            <button
+              type="button"
+              class="nh-pv-widget is-score"
+              :class="{ 'is-selected': selectedWidget === 'score', 'is-dragging': draggingWidget === 'score' }"
+              :style="getPreviewWidgetStyle('score')"
+              @pointerdown.prevent="onWidgetPointerDown('score', $event)"
+              @click="selectedWidget = 'score'"
+            >
+              <span class="nh-pv-w-kicker">SCORE</span>
+              <strong class="nh-num">12 450 · x3.2</strong>
+            </button>
 
-          <!-- Draggable HUD 4: Minimap -->
-          <button
-            type="button"
-            class="nh-pv-widget is-minimap"
-            :class="{ 'is-selected': selectedWidget === 'minimap', 'is-dragging': draggingWidget === 'minimap' }"
-            :style="getPreviewWidgetStyle('minimap')"
-            @pointerdown.prevent="onWidgetPointerDown('minimap', $event)"
-            @click="selectedWidget = 'minimap'"
-          >
-            <span class="nh-pv-map-ring" aria-hidden="true" />
-            <span class="nh-pv-map-label">MAPA</span>
-          </button>
+            <!-- Draggable HUD 2: Telemetry (FPS / Ping) -->
+            <button
+              type="button"
+              class="nh-pv-widget is-telemetry"
+              :class="{ 'is-selected': selectedWidget === 'telemetry', 'is-dragging': draggingWidget === 'telemetry' }"
+              :style="getPreviewWidgetStyle('telemetry')"
+              @pointerdown.prevent="onWidgetPointerDown('telemetry', $event)"
+              @click="selectedWidget = 'telemetry'"
+            >
+              <span class="nh-pv-dot" aria-hidden="true" />
+              <strong class="nh-num">{{ nohesi?.perf?.fps || 97 }} FPS</strong>
+            </button>
+
+            <!-- Draggable HUD 3: Speedo / RPM -->
+            <button
+              type="button"
+              class="nh-pv-widget is-speedo"
+              :class="{ 'is-selected': selectedWidget === 'speedo', 'is-dragging': draggingWidget === 'speedo' }"
+              :style="getPreviewWidgetStyle('speedo')"
+              @pointerdown.prevent="onWidgetPointerDown('speedo', $event)"
+              @click="selectedWidget = 'speedo'"
+            >
+              <span class="nh-pv-rpm" aria-hidden="true" />
+              <div class="nh-pv-speedo-row nh-num">
+                <span class="nh-pv-gear">4</span>
+                <strong>248</strong>
+                <span class="nh-pv-unit">KM/H</span>
+              </div>
+            </button>
+
+            <!-- Draggable HUD 4: Minimap -->
+            <button
+              type="button"
+              class="nh-pv-widget is-minimap"
+              :class="{ 'is-selected': selectedWidget === 'minimap', 'is-dragging': draggingWidget === 'minimap' }"
+              :style="getPreviewWidgetStyle('minimap')"
+              @pointerdown.prevent="onWidgetPointerDown('minimap', $event)"
+              @click="selectedWidget = 'minimap'"
+            >
+              <span class="nh-pv-map-ring" aria-hidden="true" />
+              <span class="nh-pv-map-label">MAPA</span>
+            </button>
+          </div>
         </div>
 
         <!-- 7-Element Selector: Row 1 (4 HUD) + Row 2 (3 Mirrors) with GPU Sliding Pills -->
@@ -213,6 +217,7 @@
               </span>
               <div class="nh-slider-head-right">
                 <strong class="nh-num nh-val">{{ Math.round(activeWidgetState.scale * 100) }}%</strong>
+                <span class="nh-num nh-px-badge">{{ activeWidgetPixelLabel }}</span>
                 <button
                   type="button"
                   class="nh-inline-reset"
@@ -250,7 +255,7 @@
                 class="nh-range"
                 :min="activeWidgetMeta.xMin"
                 :max="activeWidgetMeta.xMax"
-                step="1"
+                step="0.5"
                 :value="activeWidgetState.x"
                 @pointerdown="onWidgetSliderStart"
                 @pointerup="onWidgetSliderEnd"
@@ -271,7 +276,7 @@
                 class="nh-range"
                 :min="activeWidgetMeta.yMin"
                 :max="activeWidgetMeta.yMax"
-                step="1"
+                step="0.5"
                 :value="activeWidgetState.y"
                 @pointerdown="onWidgetSliderStart"
                 @pointerup="onWidgetSliderEnd"
@@ -460,9 +465,9 @@ const props = defineProps({
 
 const emit = defineEmits(["toast", "patch-nohesi"])
 
-const HUD_LAYOUT_STORAGE_KEY = "nohesi_hud_layout_v2"
-const HUD_SCALE_STORAGE_KEY = "nohesi_hud_scale"
+const HUD_LAYOUT_STORAGE_KEY = "nohesi_hud_layout_v3"
 const MIRROR_SYNC_THROTTLE_MS = 40
+const VIEWPORT_EDGE_PAD = 10
 
 const ALL_ELEMENTS = [
   {
@@ -476,7 +481,7 @@ const ALL_ELEMENTS = [
     scaleMin: 0.5,
     scaleMax: 2.0,
     defX: 50,
-    defY: 14,
+    defY: 16,
     defScale: 1.0,
   },
   {
@@ -489,8 +494,8 @@ const ALL_ELEMENTS = [
     yMax: 98,
     scaleMin: 0.5,
     scaleMax: 2.0,
-    defX: 88,
-    defY: 87,
+    defX: 89,
+    defY: 86,
     defScale: 1.0,
   },
   {
@@ -503,8 +508,8 @@ const ALL_ELEMENTS = [
     yMax: 98,
     scaleMin: 0.5,
     scaleMax: 2.0,
-    defX: 80,
-    defY: 4,
+    defX: 24,
+    defY: 3.5,
     defScale: 1.0,
   },
   {
@@ -518,7 +523,7 @@ const ALL_ELEMENTS = [
     scaleMin: 0.5,
     scaleMax: 2.0,
     defX: 8,
-    defY: 86,
+    defY: 84,
     defScale: 1.0,
   },
   {
@@ -532,7 +537,7 @@ const ALL_ELEMENTS = [
     yMax: 96,
     scaleMin: 0.5,
     scaleMax: 2.0,
-    defX: 6,
+    defX: 8,
     defY: 2,
     defScale: 1.0,
   },
@@ -562,7 +567,7 @@ const ALL_ELEMENTS = [
     yMax: 96,
     scaleMin: 0.5,
     scaleMax: 2.0,
-    defX: 94,
+    defX: 92,
     defY: 2,
     defScale: 1.0,
   },
@@ -610,17 +615,17 @@ function roundScale(v, lo, hi) {
   return Math.round(clamped * 20) / 20
 }
 
-function loadInitialLayoutState() {
-  let fallbackScale = 1.0
-  try {
-    const s = Number(window.localStorage?.getItem(HUD_SCALE_STORAGE_KEY))
-    if (Number.isFinite(s) && s > 0) fallbackScale = roundScale(s, 0.5, 2.0)
-  } catch (_) {}
+function roundCoord(v, lo, hi) {
+  const num = Number(v)
+  const clamped = clamp(Number.isFinite(num) ? num : lo, lo, hi)
+  return Math.round(clamped * 2) / 2
+}
 
+function loadInitialLayoutState() {
   const state = {}
   for (const meta of ALL_ELEMENTS) {
     state[meta.id] = {
-      scale: meta.kind === "hud" ? fallbackScale : meta.defScale,
+      scale: meta.defScale,
       x: meta.defX,
       y: meta.defY,
     }
@@ -635,9 +640,9 @@ function loadInitialLayoutState() {
           const w = parsed[meta.id]
           if (w && typeof w === "object") {
             state[meta.id] = {
-              scale: roundScale(w.scale ?? fallbackScale, meta.scaleMin, meta.scaleMax),
-              x: clamp(Math.round(Number(w.x ?? meta.defX)), meta.xMin, meta.xMax),
-              y: clamp(Math.round(Number(w.y ?? meta.defY)), meta.yMin, meta.yMax),
+              scale: roundScale(w.scale ?? meta.defScale, meta.scaleMin, meta.scaleMax),
+              x: roundCoord(w.x ?? meta.defX, meta.xMin, meta.xMax),
+              y: roundCoord(w.y ?? meta.defY, meta.yMin, meta.yMax),
             }
           }
         }
@@ -652,6 +657,33 @@ const layoutState = reactive(loadInitialLayoutState())
 const selectedWidget = ref("score")
 const previewRef = ref(null)
 const draggingWidget = ref("")
+
+const viewportW = ref(typeof window !== "undefined" ? Math.max(320, window.innerWidth || 1920) : 1920)
+const viewportH = ref(typeof window !== "undefined" ? Math.max(240, window.innerHeight || 1080) : 1080)
+
+function syncViewportSize() {
+  if (typeof window === "undefined") return
+  viewportW.value = Math.max(320, window.innerWidth || 1920)
+  viewportH.value = Math.max(240, window.innerHeight || 1080)
+}
+
+const screenAspectRatio = computed(() => clamp(viewportW.value / Math.max(1, viewportH.value), 1.33, 2.5))
+
+const aspectRatioLabel = computed(() => {
+  const ar = screenAspectRatio.value
+  if (ar >= 2.2) return "21:9"
+  if (ar >= 1.72) return "16:9"
+  if (ar >= 1.54) return "16:10"
+  return "4:3"
+})
+
+const previewStageStyle = computed(() => {
+  const ar = screenAspectRatio.value.toFixed(4)
+  return {
+    "--stage-ar": ar,
+    aspectRatio: ar,
+  }
+})
 
 let dragPointerId = null
 let dragStartClientX = 0
@@ -732,21 +764,115 @@ function persistAndBroadcastHudLayout() {
   } catch (_) {}
 }
 
-function getPreviewWidgetStyle(id) {
+function computeWidgetScreenBox(id) {
   const meta = getWidgetMeta(id)
   const w = layoutState[id]
   const x = clamp(Number(w?.x ?? meta.defX), meta.xMin, meta.xMax)
   const y = clamp(Number(w?.y ?? meta.defY), meta.yMin, meta.yMax)
-  const rawSc = clamp(Number(w?.scale ?? 1.0), meta.scaleMin, meta.scaleMax)
-  const pvSc = rawSc <= 1.0 ? rawSc : 1.0 + (rawSc - 1.0) * 0.45
-  const anchorTop = meta.kind === "mirror" || id === "score"
+  const sc = clamp(Number(w?.scale ?? 1.0), meta.scaleMin, meta.scaleMax)
+
+  const vw = viewportW.value
+  const vh = viewportH.value
+  const edgePad = VIEWPORT_EDGE_PAD
+
+  let boxW = 0
+  let boxH = 0
+  let leftPx = 0
+  let topPx = 0
+
+  if (id === "score") {
+    boxW = 440 * sc
+    boxH = 116 * sc
+    const maxLeft = Math.max(edgePad, vw - boxW - edgePad)
+    const maxTop = Math.max(edgePad, vh - boxH - edgePad)
+    leftPx = clamp((x / 100) * vw - boxW * 0.5, edgePad, maxLeft)
+    topPx = clamp((y / 100) * vh, edgePad, maxTop)
+  } else if (id === "speedo") {
+    boxW = 412 * sc
+    boxH = 158 * sc
+    const maxLeft = Math.max(edgePad, vw - boxW - edgePad)
+    const maxTop = Math.max(edgePad, vh - boxH - edgePad)
+    leftPx = clamp((x / 100) * vw - boxW * 0.5, edgePad, maxLeft)
+    topPx = clamp((y / 100) * vh - boxH * 0.5, edgePad, maxTop)
+  } else if (id === "telemetry") {
+    boxW = 216 * sc
+    boxH = 28 * sc
+    const maxLeft = Math.max(edgePad, vw - boxW - edgePad)
+    const maxTop = Math.max(edgePad, vh - boxH - edgePad)
+    leftPx = clamp((x / 100) * vw - boxW * 0.5, edgePad, maxLeft)
+    topPx = clamp((y / 100) * vh - boxH * 0.5, edgePad, maxTop)
+  } else if (id === "minimap") {
+    const baseSize = Math.round(clamp(vh * 0.21, 180, 240))
+    const size = Math.round(clamp(baseSize * sc, 120, vh * 0.34))
+    boxW = size
+    boxH = size
+    const maxLeft = Math.max(edgePad, vw - size - edgePad)
+    const maxTop = Math.max(edgePad, vh - size - edgePad)
+    leftPx = clamp((x / 100) * vw - size * 0.5, edgePad, maxLeft)
+    topPx = clamp((y / 100) * vh - size * 0.5, edgePad, maxTop)
+  } else {
+    // 1:1 match with mirror.lua v5 viewport & half-screen clamping
+    const mirScale = clamp(vh / 1080.0, 0.75, 1.0)
+    const sizeMult = mirror.value.size === "compact" ? 0.85 : mirror.value.size === "large" ? 1.15 : 1.0
+    const pad = 3
+
+    if (id === "mirror_center") {
+      const maxCenterH = Math.max(72, Math.floor(vh * 0.145 + 0.5))
+      const maxCenterW = Math.max(240, Math.floor(vw * 0.36 + 0.5))
+      const baseDispH = Math.min(90, Math.floor(90 * mirScale * sizeMult + 0.5))
+      let dispH = clamp(Math.floor(baseDispH * sc + 0.5), 36, maxCenterH)
+      const dispW = clamp(Math.floor(dispH * 4.35 + 0.5), 140, maxCenterW)
+      dispH = Math.max(36, Math.min(maxCenterH, Math.floor(dispW / 4.35 + 0.5)))
+      boxW = dispW + pad * 2
+      boxH = dispH + pad * 2
+      const cMinX = edgePad
+      const cMaxX = Math.max(cMinX, vw - boxW - edgePad)
+      const cMinY = edgePad
+      const cMaxY = Math.max(cMinY, vh - boxH - edgePad)
+      const cTy = clamp((y - 2.0) / 94.0, 0.0, 1.0)
+      leftPx = clamp((x / 100) * vw - boxW * 0.5, cMinX, cMaxX)
+      topPx = cMinY + cTy * (cMaxY - cMinY)
+    } else {
+      const maxSideH = Math.max(72, Math.floor(vh * 0.165 + 0.5))
+      const maxSideW = Math.max(144, Math.floor(vw * 0.22 + 0.5))
+      const baseSideH = Math.min(120, Math.floor(104 * mirScale * sizeMult + 0.5))
+      let sideH = clamp(Math.floor(baseSideH * sc + 0.5), 36, maxSideH)
+      const sideW = Math.min(maxSideW, Math.floor(sideH * 2.0 + 0.5))
+      sideH = Math.max(36, Math.min(maxSideH, Math.floor(sideW * 0.5 + 0.5)))
+      boxW = sideW + pad * 2
+      boxH = sideH + pad * 2
+      const halfW = Math.floor(vw * 0.5)
+      const minY = edgePad
+      const maxY = Math.max(minY, vh - boxH - edgePad)
+      const ty = clamp((y - 2.0) / 94.0, 0.0, 1.0)
+      if (id === "mirror_left") {
+        const minX = edgePad
+        const maxX = Math.max(minX, halfW - boxW - 4)
+        leftPx = clamp((x / 100) * vw - boxW * 0.5, minX, maxX)
+      } else {
+        const minX = Math.min(vw - boxW - edgePad, halfW + 4)
+        const maxX = Math.max(minX, vw - boxW - edgePad)
+        leftPx = clamp((x / 100) * vw - boxW * 0.5, minX, maxX)
+      }
+      topPx = minY + ty * (maxY - minY)
+    }
+  }
+
+  return { vw, vh, leftPx, topPx, boxW, boxH }
+}
+
+const activeWidgetPixelLabel = computed(() => {
+  const b = computeWidgetScreenBox(selectedWidget.value)
+  return `${Math.round(b.boxW)}×${Math.round(b.boxH)}px`
+})
+
+function getPreviewWidgetStyle(id) {
+  const b = computeWidgetScreenBox(id)
   return {
-    left: `${x}%`,
-    top: `${y}%`,
-    transformOrigin: anchorTop ? "top center" : "center center",
-    transform: anchorTop
-      ? `translate3d(-50%, 0, 0) scale(${pvSc.toFixed(3)})`
-      : `translate3d(-50%, -50%, 0) scale(${pvSc.toFixed(3)})`,
+    left: `${((b.leftPx / b.vw) * 100).toFixed(3)}%`,
+    top: `${((b.topPx / b.vh) * 100).toFixed(3)}%`,
+    width: `${((b.boxW / b.vw) * 100).toFixed(3)}%`,
+    height: `${((b.boxH / b.vh) * 100).toFixed(3)}%`,
   }
 }
 
@@ -781,8 +907,8 @@ function onPreviewPointerMove(ev) {
   const meta = getWidgetMeta(id)
   const dxPct = ((ev.clientX - dragStartClientX) / rect.width) * 100
   const dyPct = ((ev.clientY - dragStartClientY) / rect.height) * 100
-  layoutState[id].x = clamp(Math.round(dragStartX + dxPct), meta.xMin, meta.xMax)
-  layoutState[id].y = clamp(Math.round(dragStartY + dyPct), meta.yMin, meta.yMax)
+  layoutState[id].x = roundCoord(dragStartX + dxPct, meta.xMin, meta.xMax)
+  layoutState[id].y = roundCoord(dragStartY + dyPct, meta.yMin, meta.yMax)
 
   if (meta.kind === "hud") {
     persistAndBroadcastHudLayout()
@@ -831,9 +957,11 @@ function onWidgetScaleInput(ev) {
 
 function onWidgetAxisInput(axis, ev) {
   const meta = activeWidgetMeta.value
-  const raw = Math.round(Number(ev?.target?.value) || 0)
+  const raw = Number(ev?.target?.value)
+  const fallback = axis === "x" ? meta.defX : meta.defY
+  const val = Number.isFinite(raw) ? raw : fallback
   layoutState[meta.id][axis] =
-    axis === "x" ? clamp(raw, meta.xMin, meta.xMax) : clamp(raw, meta.yMin, meta.yMax)
+    axis === "x" ? roundCoord(val, meta.xMin, meta.xMax) : roundCoord(val, meta.yMin, meta.yMax)
   if (meta.kind === "hud") {
     persistAndBroadcastHudLayout()
   } else {
@@ -895,8 +1023,9 @@ async function resetAllLayouts() {
 }
 
 function formatPct(v) {
-  const n = Math.round(Number(v) || 0)
-  return `${n}%`
+  const n = Number(v)
+  if (!Number.isFinite(n)) return "0%"
+  return Math.abs(n - Math.round(n)) < 0.05 ? `${Math.round(n)}%` : `${n.toFixed(1)}%`
 }
 
 // ==================== Mirrors State & Controls ====================
@@ -923,8 +1052,8 @@ function applyMirrorLayoutFromState(layout, force = false) {
     }
     const slotData = layout[slot]
     if (slotData && typeof slotData === "object") {
-      layoutState[meta.id].x = clamp(Math.round(Number(slotData.x ?? meta.defX)), meta.xMin, meta.xMax)
-      layoutState[meta.id].y = clamp(Math.round(Number(slotData.y ?? meta.defY)), meta.yMin, meta.yMax)
+      layoutState[meta.id].x = roundCoord(slotData.x ?? meta.defX, meta.xMin, meta.xMax)
+      layoutState[meta.id].y = roundCoord(slotData.y ?? meta.defY, meta.yMin, meta.yMax)
       layoutState[meta.id].scale = roundScale(slotData.scale ?? meta.defScale, meta.scaleMin, meta.scaleMax)
     }
   }
@@ -1107,11 +1236,14 @@ function handleHudGamepadNav(evt) {
 }
 
 onMounted(() => {
+  syncViewportSize()
+  window.addEventListener("resize", syncViewportSize)
   nohesiMirror.getState().then(applyMirrorState).catch(() => {})
   unregisterHudNav = registerTabNavHandler("hud", handleHudGamepadNav)
 })
 
 onUnmounted(() => {
+  window.removeEventListener("resize", syncViewportSize)
   if (typeof unregisterHudNav === "function") {
     unregisterHudNav()
     unregisterHudNav = null
@@ -1242,17 +1374,43 @@ onUnmounted(() => {
 
 .nh-mini-btn.is-strong:hover { background: #e2e8f0; color: #07090d; }
 
-/* Interactive 16:9 Mini-Screen Preview */
+/* Interactive 1:1 Aspect-Matched Mini-Screen Preview */
+.nh-preview-wrap {
+  flex: 1;
+  min-height: 196px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
 .nh-preview-stage {
   position: relative;
-  flex: 1;
-  min-height: 204px;
+  width: min(100%, calc(256px * var(--stage-ar, 1.7778)));
+  max-width: 100%;
+  max-height: 100%;
   border-radius: 9px;
   background: linear-gradient(180deg, #0b1019 0%, #07090d 62%, #0d121c 100%);
   border: 1px solid rgba(255, 255, 255, 0.1);
   overflow: hidden;
   user-select: none;
   touch-action: none;
+}
+
+.nh-preview-aspect-pill {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(7, 9, 13, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: rgba(148, 163, 184, 0.72);
+  pointer-events: none;
+  z-index: 1;
 }
 
 .nh-preview-grid {
@@ -1299,12 +1457,14 @@ onUnmounted(() => {
 
 .nh-pv-widget {
   position: absolute;
-  border-radius: 6px;
+  box-sizing: border-box;
+  border-radius: 5px;
   background: rgba(13, 17, 23, 0.94);
   border: 1px solid rgba(255, 255, 255, 0.22);
   color: #f4f6f8;
   cursor: grab;
-  padding: 4px 8px;
+  padding: 2px 4px;
+  overflow: hidden;
   display: inline-flex;
   flex-direction: column;
   align-items: center;
@@ -1317,11 +1477,11 @@ onUnmounted(() => {
 .nh-pv-widget.is-selected { border-color: #e11d48; background: rgba(225, 29, 72, 0.2); z-index: 3; }
 .nh-pv-widget.is-dragging { cursor: grabbing; border-color: #ffffff; z-index: 4; }
 
-/* Draggable Mirrors */
+/* Draggable Mirrors (1:1 proportional dimensions from getPreviewWidgetStyle) */
 .nh-pv-widget.is-mirror {
   background: rgba(18, 25, 38, 0.94);
   border: 1px solid rgba(148, 163, 184, 0.34);
-  border-radius: 5px;
+  border-radius: 4px;
   padding: 0;
 }
 
@@ -1338,34 +1498,37 @@ onUnmounted(() => {
 }
 
 .nh-pv-mirror-label {
-  font-size: 7.5px;
+  font-size: 7px;
   font-weight: 800;
   letter-spacing: 0.1em;
   color: #cbd5e1;
+  white-space: nowrap;
 }
 
-.nh-pv-widget.is-mirror-center { width: 76px; height: 18px; }
-.nh-pv-widget.is-mirror-center.sz-compact { width: 64px; height: 16px; }
-.nh-pv-widget.is-mirror-center.sz-large { width: 88px; height: 20px; }
-
-.nh-pv-widget.is-mirror-left { width: 44px; height: 20px; }
-.nh-pv-widget.is-mirror-right { width: 44px; height: 20px; }
-.nh-pv-widget.is-mirror-left.sz-compact,
-.nh-pv-widget.is-mirror-right.sz-compact { width: 36px; height: 16px; }
-.nh-pv-widget.is-mirror-left.sz-large,
-.nh-pv-widget.is-mirror-right.sz-large { width: 50px; height: 22px; }
-
-/* Draggable HUD Widgets */
-.nh-pv-widget.is-score { width: 100px; }
-.nh-pv-widget.is-telemetry { flex-direction: row; gap: 5px; width: 66px; }
-.nh-pv-widget.is-speedo { width: 90px; padding: 5px 8px; }
+/* Draggable HUD Widgets (1:1 proportional dimensions from getPreviewWidgetStyle) */
+.nh-pv-widget.is-score { min-height: 20px; padding: 2px 4px; }
+.nh-pv-widget.is-telemetry { min-width: 48px; min-height: 15px; flex-direction: row; gap: 4px; padding: 0 4px; }
+.nh-pv-widget.is-speedo { min-height: 22px; padding: 3px 5px; }
 
 .nh-pv-widget.is-minimap {
-  width: 46px;
-  height: 46px;
+  min-width: 26px;
+  min-height: 26px;
   border-radius: 999px;
   padding: 0;
   background: rgba(15, 21, 32, 0.92);
+}
+
+.nh-pv-widget.is-mirror {
+  min-height: 12px;
+}
+
+.nh-px-badge {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: #94a3b8;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.05);
 }
 
 .nh-pv-map-ring {

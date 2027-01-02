@@ -29,6 +29,30 @@ const PRESERVED_SERVER_RUNTIME_FILES = new Set([
   SERVER_SYNC_META_FILENAME,
 ]);
 
+const VANILLA_LAYOUT_FILENAMES = [
+  'freeroam.uilayout.json',
+  'multiplayer.uilayout.json',
+  'beammp.uilayout.json',
+] as const;
+
+const VANILLA_HUD_APP_NAMES = new Set([
+  'tacho2',
+  'damageapp',
+  'forcedinduction',
+  'simplepowertraincontrol',
+]);
+
+const STALE_NOHESI_HUD_APP_NAMES = new Set([
+  'nohesihud',
+  'nohesispeedo',
+  'nohesitelemetry',
+]);
+
+export interface CleanupStaleHudDuplicatesResult {
+  cleaned: boolean;
+  removed: string[];
+}
+
 interface ModSyncMeta {
   version: string;
   modHash: string;
@@ -685,6 +709,91 @@ export function ensureAllNoHesiModsActiveInBeamngDb(beamngUserDir: string): stri
   return zips;
 }
 
+/**
+ * Removes stale legacy NoHesi HUD app entries (`noHesiHud`, `noHesiSpeedo`, `noHesiTelemetry`)
+ * from BeamNG's default vanilla layouts (`freeroam.uilayout.json`, `multiplayer.uilayout.json`,
+ * `beammp.uilayout.json`) when those layouts also contain vanilla speedo/HUD apps
+ * (`tacho2`, `damageApp`, `forcedInduction`, `simplePowertrainControl`).
+ * Leaves vanilla apps intact for classic mode and never throws on missing or malformed files.
+ */
+export function cleanupStaleHudDuplicates(
+  beamngUserDir: string
+): CleanupStaleHudDuplicatesResult {
+  const removed: string[] = [];
+  let cleaned = false;
+
+  const userDir = typeof beamngUserDir === 'string' ? beamngUserDir.trim() : '';
+  if (!userDir) {
+    return { cleaned, removed };
+  }
+
+  const layoutsDir = path.join(userDir, 'settings', 'ui_apps', 'layouts', 'default');
+  if (!safeExists(layoutsDir)) {
+    return { cleaned, removed };
+  }
+
+  for (const filename of VANILLA_LAYOUT_FILENAMES) {
+    const filePath = path.join(layoutsDir, filename);
+    if (!safeExists(filePath)) continue;
+
+    try {
+      const stat = fs.statSync(filePath);
+      if (!stat.isFile()) continue;
+
+      const rawText = fs.readFileSync(filePath, 'utf-8').replace(/^\uFEFF/, '');
+      const parsed: unknown = JSON.parse(rawText);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+
+      const layoutObj = parsed as Record<string, unknown>;
+      if (!Array.isArray(layoutObj.apps)) continue;
+
+      let hasVanillaHud = false;
+      let hasStaleNoHesi = false;
+
+      for (const entry of layoutObj.apps) {
+        if (!entry || typeof entry !== 'object') continue;
+        const appName = (entry as { appName?: unknown }).appName;
+        if (typeof appName !== 'string') continue;
+        const lower = appName.trim().toLowerCase();
+        if (VANILLA_HUD_APP_NAMES.has(lower)) {
+          hasVanillaHud = true;
+        } else if (STALE_NOHESI_HUD_APP_NAMES.has(lower)) {
+          hasStaleNoHesi = true;
+        }
+      }
+
+      if (!hasVanillaHud || !hasStaleNoHesi) continue;
+
+      const fileRemoved: string[] = [];
+      const filteredApps = layoutObj.apps.filter((entry) => {
+        if (!entry || typeof entry !== 'object') return true;
+        const appName = (entry as { appName?: unknown }).appName;
+        if (typeof appName !== 'string') return true;
+        const trimmed = appName.trim();
+        if (STALE_NOHESI_HUD_APP_NAMES.has(trimmed.toLowerCase())) {
+          fileRemoved.push(trimmed);
+          return false;
+        }
+        return true;
+      });
+
+      if (fileRemoved.length === 0) continue;
+
+      const updatedLayout: Record<string, unknown> = {
+        ...layoutObj,
+        apps: filteredApps,
+      };
+      writeUtf8NoBomAtomic(filePath, JSON.stringify(updatedLayout, null, 2) + '\n');
+      cleaned = true;
+      removed.push(...fileRemoved);
+    } catch {
+      // Non-fatal: skip unreadable, malformed, or locked layout files
+    }
+  }
+
+  return { cleaned, removed };
+}
+
 export interface SyncModAllOptions {
   ipcToken?: string;
   ignoreRunningServer?: boolean;
@@ -830,6 +939,11 @@ export function syncModAll(
         // Re-enable NoHesi.zip + ALL installed custom maps (Shutoko C1) + ALL installed Car Packs in mods/db.json
         if (!beamngRunning) {
           ensureAllNoHesiModsActiveInBeamngDb(paths.beamngUserDir);
+          try {
+            cleanupStaleHudDuplicates(paths.beamngUserDir);
+          } catch {
+            // Non-fatal HUD layout cleanup
+          }
         }
         syncedTargets.push(soloZipPath);
       }

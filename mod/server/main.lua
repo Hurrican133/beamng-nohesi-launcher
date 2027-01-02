@@ -1,9 +1,9 @@
--- NoHesi v6.0.0 Gamemode - BeamMP Server Plugin (Lua 5.3)
--- Manages shared NoHesi config sync, spawn slot allocation (anti-overlap),
--- persistent custom spawn zones (spawns.json), persistent records (records.json),
--- Speed Traps, Timed Point Duels, Host/Admin synced room environment & barriers,
--- calibrated Anti-Cheat, live leaderboard, bonus events, chat/console commands,
--- and [NOHESI_EVENT] telemetry.
+-- NoHesi v6.3.0 Gamemode - BeamMP Server Plugin (Lua 5.3)
+-- Manages shared NoHesi config sync, Host-synced shared BeamMP traffic + role locks,
+-- spawn slot allocation (anti-overlap), persistent custom spawn zones (spawns.json),
+-- persistent records (records.json), Speed Traps, Timed Point Duels, Host/Admin synced
+-- room environment & barriers, calibrated Anti-Cheat, live leaderboard, bonus events,
+-- chat/console commands, and [NOHESI_EVENT] telemetry.
 
 -- ============================================================================
 -- Consolidated Constants (Lua 5.3 local-count hygiene: single C table)
@@ -94,6 +94,82 @@ local C = {
     realistic = true,
     highway_flow = true,
     aggressive = true,
+  },
+
+  VALID_TRAFFIC_ACTIONS = {
+    spawn = true,
+    clear = true,
+    apply = true,
+  },
+
+  MP_MAX_SHARED_TRAFFIC = 16,
+
+  -- 4 Official Gameplay Presets (clamped to MP shared traffic cap 0..16)
+  PRESETS = {
+    chill_cruise = {
+      presetId = "chill_cruise",
+      trafficCount = 8,
+      trafficSpeedKmh = 90,
+      trafficRisk = 0.35,
+      trafficAiMode = "traffic",
+      trafficAiStyle = "realistic",
+      minScoreSpeedKmh = 60,
+      nearMissDistanceM = 3.2,
+      closeCallDistanceM = 2.0,
+      multiplierDecaySec = 8.0,
+      crashResetsCombo = false,
+      autoSpawnTraffic = true,
+      smartTrafficVariance = true,
+      smartTrafficRecycle = true,
+    },
+    nohesi_classic = {
+      presetId = "nohesi_classic",
+      trafficCount = 12,
+      trafficSpeedKmh = 110,
+      trafficRisk = 0.60,
+      trafficAiMode = "traffic",
+      trafficAiStyle = "highway_flow",
+      minScoreSpeedKmh = 80,
+      nearMissDistanceM = 2.6,
+      closeCallDistanceM = 1.6,
+      multiplierDecaySec = 5.0,
+      crashResetsCombo = true,
+      autoSpawnTraffic = true,
+      smartTrafficVariance = true,
+      smartTrafficRecycle = true,
+    },
+    insane_traffic = {
+      presetId = "insane_traffic",
+      trafficCount = 16,
+      trafficSpeedKmh = 135,
+      trafficRisk = 0.80,
+      trafficAiMode = "traffic",
+      trafficAiStyle = "highway_flow",
+      minScoreSpeedKmh = 110,
+      nearMissDistanceM = 2.2,
+      closeCallDistanceM = 1.3,
+      multiplierDecaySec = 4.0,
+      crashResetsCombo = true,
+      autoSpawnTraffic = true,
+      smartTrafficVariance = true,
+      smartTrafficRecycle = true,
+    },
+    wrong_way_chaos = {
+      presetId = "wrong_way_chaos",
+      trafficCount = 16,
+      trafficSpeedKmh = 150,
+      trafficRisk = 0.95,
+      trafficAiMode = "traffic",
+      trafficAiStyle = "aggressive",
+      minScoreSpeedKmh = 120,
+      nearMissDistanceM = 2.0,
+      closeCallDistanceM = 1.2,
+      multiplierDecaySec = 3.5,
+      crashResetsCombo = true,
+      autoSpawnTraffic = true,
+      smartTrafficVariance = true,
+      smartTrafficRecycle = true,
+    },
   },
 
   VALID_BONUS_KINDS = {
@@ -205,6 +281,7 @@ local S = {
   config = {},
   serverIpcToken = "",
   pinnedHostKey = nil,
+  trafficHostPid = nil,
   adminIdentityLookup = {}, -- ["beammp:<id>"] = true
   adminNameLookup = {},     -- ["<lowerName>"] = true
   onlinePlayers = {},       -- [pid] = { id, name, identityKey }
@@ -2450,12 +2527,111 @@ local function buildSortedLeaderboard()
   return entries
 end
 
-local function buildClientConfig()
+local function electTrafficHost()
+  local prevHost = S.trafficHostPid
+  if prevHost ~= nil and isPlayerOnline(prevHost) then
+    local p = S.onlinePlayers[prevHost]
+    if p and isPlayerAdmin(prevHost, p.name) then
+      return prevHost, false
+    end
+  end
+
+  local sortedPids = {}
+  for pid, _ in pairs(S.onlinePlayers) do
+    if isPlayerOnline(pid) then
+      sortedPids[#sortedPids + 1] = pid
+    end
+  end
+  table.sort(sortedPids)
+
+  local chosen = nil
+  if S.pinnedHostKey ~= nil then
+    for i = 1, #sortedPids do
+      local pid = sortedPids[i]
+      local p = S.onlinePlayers[pid]
+      if p and p.identityKey == S.pinnedHostKey and isPlayerAdmin(pid, p.name) then
+        chosen = pid
+        break
+      end
+    end
+  end
+  if chosen == nil then
+    for i = 1, #sortedPids do
+      local pid = sortedPids[i]
+      local p = S.onlinePlayers[pid]
+      if p and isPlayerAdmin(pid, p.name) then
+        chosen = pid
+        break
+      end
+    end
+  end
+
+  S.trafficHostPid = chosen
+  if chosen ~= prevHost then
+    local hostLabel = (chosen ~= nil) and (safeGetPlayerName(chosen) .. " (pid=" .. tostring(chosen) .. ")") or "none"
+    print("[NoHesi] Elected trafficHostPid: " .. hostLabel)
+  end
+  return chosen, (chosen ~= prevHost)
+end
+
+local function getTrafficHostName()
+  if S.trafficHostPid ~= nil and isPlayerOnline(S.trafficHostPid) then
+    return safeGetPlayerName(S.trafficHostPid)
+  end
+  return ""
+end
+
+local function buildRolePayload(pid)
+  local pName = safeGetPlayerName(pid)
+  local admin = isPlayerAdmin(pid, pName)
+  local isHost = (S.trafficHostPid ~= nil and pid == S.trafficHostPid)
+  return {
+    isAdmin = admin,
+    isHost = isHost,
+    isTrafficHost = isHost,
+    trafficHostName = getTrafficHostName(),
+    sharedTraffic = true,
+  }
+end
+
+local function sendRoleSyncToClient(player_id)
+  local pid = validPlayerId(player_id)
+  if pid == nil then
+    return
+  end
+  triggerClient(pid, "NoHesi_RoleSync", buildRolePayload(pid))
+end
+
+local function broadcastRoleSync()
+  electTrafficHost()
+  for pid, _ in pairs(S.onlinePlayers) do
+    if isPlayerOnline(pid) then
+      sendRoleSyncToClient(pid)
+    end
+  end
+end
+
+local function buildClientConfig(pid)
   local out = {}
   for k, v in pairs(S.config) do
     if k ~= "adminPlayers" and k ~= "ipcToken" then
       out[k] = v
     end
+  end
+  out.trafficCount = math.floor(clamp(tonumber(out.trafficCount) or 12, 0, C.MP_MAX_SHARED_TRAFFIC))
+  out.sharedTraffic = true
+  out.trafficHostName = getTrafficHostName()
+  if pid ~= nil then
+    local pName = safeGetPlayerName(pid)
+    local admin = isPlayerAdmin(pid, pName)
+    local isHost = (S.trafficHostPid ~= nil and pid == S.trafficHostPid)
+    out.isAdmin = admin
+    out.isHost = isHost
+    out.isTrafficHost = isHost
+  else
+    out.isAdmin = false
+    out.isHost = false
+    out.isTrafficHost = false
   end
   return out
 end
@@ -2465,7 +2641,16 @@ local function sendConfigToClient(player_id)
   if pid == nil then
     return
   end
-  triggerClient(pid, "NoHesi_ConfigSync", buildClientConfig())
+  triggerClient(pid, "NoHesi_ConfigSync", buildClientConfig(pid))
+end
+
+local function broadcastConfigToAll()
+  electTrafficHost()
+  for pid, _ in pairs(S.onlinePlayers) do
+    if isPlayerOnline(pid) then
+      sendConfigToClient(pid)
+    end
+  end
 end
 
 local function sendRecordsToClient(player_id)
@@ -2651,6 +2836,8 @@ local function handleSetAdminCommand(actorPid, rawArg)
   end
 
   saveConfig()
+  broadcastRoleSync()
+  broadcastConfigToAll()
   local label = matchedOnline
     and string.format("%s (%s)", matchedOnline.name, added)
     or tostring(added)
@@ -2673,7 +2860,9 @@ function nohesi_onPlayerJoin(player_id)
     return
   end
   ensurePlayerTracked(pid)
+  electTrafficHost()
   sendConfigToClient(pid)
+  broadcastRoleSync()
   sendSpawnAssign(pid, nil, false)
   sendRecordsToClient(pid)
   sendRoomEnvToClient(pid)
@@ -2685,7 +2874,7 @@ function nohesi_onPlayerJoin(player_id)
   sendChat(
     pid,
     string.format(
-      "[NoHesi v6.0.0] Bem-vindo! Slot #%d pronto. Tráfego arranca sozinho — acelera >%.0f km/h! (/nohesi para comandos)",
+      "[NoHesi v6.3.0] Bem-vindo! Slot #%d pronto. Tráfego partilhado ativo — acelera >%.0f km/h! (/nohesi para comandos)",
       (S.playerSlots[pid] or 0) + 1,
       math.floor(S.config.minScoreSpeedKmh)
     )
@@ -2721,6 +2910,11 @@ function nohesi_onPlayerDisconnect(player_id)
   S.rateBuckets[pid] = nil
   S.speedTrapCooldowns[pid] = nil
   releaseSlot(pid)
+  local _, hostChanged = electTrafficHost()
+  broadcastRoleSync()
+  if hostChanged then
+    broadcastConfigToAll()
+  end
   saveRecords(true)
   broadcastPlayers()
   broadcastLeaderboard(true)
@@ -2737,7 +2931,9 @@ function nohesi_onRequestConfig(player_id, data)
   if not getTrackedPlayerEntry(pid) then
     return
   end
+  electTrafficHost()
   sendConfigToClient(pid)
+  sendRoleSyncToClient(pid)
   sendSpawnAssign(pid, nil, false)
   sendRecordsToClient(pid)
   sendRoomEnvToClient(pid)
@@ -3736,37 +3932,189 @@ function nohesi_onChatMessage(player_id, player_name, message)
   return 0
 end
 
--- Defense-in-depth: reject local AI traffic (simple_traffic or isTraffic) if any client tries to sync them to BeamMP
+function nohesi_onSetTrafficConfig(player_id, data)
+  local pid = validPlayerId(player_id)
+  if pid == nil or not isPlayerOnline(pid) then
+    return
+  end
+  local entry = getTrackedPlayerEntry(pid)
+  if not entry then
+    return
+  end
+  if not isPlayerAdmin(pid, entry.name) then
+    if checkRateLimit(pid, "traffic_cfg_deny", 1.0, 2) then
+      sendChat(pid, "[NoHesi] Apenas o Host/Admin pode alterar as definições da sala.")
+      sendRoleSyncToClient(pid)
+      sendConfigToClient(pid)
+    end
+    return
+  end
+  if not checkRateLimit(pid, "set_traffic_cfg", 2.0, 5) then
+    return
+  end
+  if type(data) ~= "string" or #data > C.MAX_JSON_PAYLOAD_BYTES then
+    return
+  end
+  local parsed = jsonDecode(data, C.MAX_JSON_PAYLOAD_BYTES)
+  if type(parsed) ~= "table" then
+    return
+  end
+
+  local changed = false
+  if type(parsed.presetId) == "string" then
+    local cleanPreset = trim(stripControlChars(parsed.presetId)):sub(1, 64)
+    local preset = C.PRESETS[cleanPreset]
+    if preset then
+      for pk, pv in pairs(preset) do
+        S.config[pk] = pv
+      end
+      S.config.presetId = cleanPreset
+      S.config.trafficCount = math.floor(clamp(tonumber(S.config.trafficCount) or 12, 0, C.MP_MAX_SHARED_TRAFFIC))
+      S.config.trafficSpeedKmh = math.floor(clamp(tonumber(S.config.trafficSpeedKmh) or 110, 30, 250))
+      S.config.trafficAiMode = "traffic"
+      changed = true
+    elseif cleanPreset == "custom" then
+      S.config.presetId = "custom"
+      changed = true
+    end
+  end
+
+  if parsed.trafficCount ~= nil then
+    local tc = tonumber(parsed.trafficCount)
+    if isFinite(tc) then
+      S.config.trafficCount = math.floor(clamp(tc, 0, C.MP_MAX_SHARED_TRAFFIC))
+      changed = true
+    end
+  end
+
+  if parsed.trafficSpeedKmh ~= nil then
+    local ts = tonumber(parsed.trafficSpeedKmh)
+    if isFinite(ts) then
+      S.config.trafficSpeedKmh = math.floor(clamp(ts, 30, 250))
+      changed = true
+    end
+  end
+
+  if type(parsed.trafficAiStyle) == "string" and C.VALID_TRAFFIC_STYLES[parsed.trafficAiStyle] then
+    S.config.trafficAiStyle = parsed.trafficAiStyle
+    changed = true
+  end
+
+  if type(parsed.modernTrafficFleet) == "boolean" then
+    S.config.modernTrafficFleet = parsed.modernTrafficFleet
+    changed = true
+  end
+
+  if type(parsed.trafficSignalsAndLights) == "boolean" then
+    S.config.trafficSignalsAndLights = parsed.trafficSignalsAndLights
+    changed = true
+  end
+
+  if type(parsed.trafficPoliceEnabled) == "boolean" then
+    S.config.trafficPoliceEnabled = parsed.trafficPoliceEnabled
+    changed = true
+  end
+
+  local action = nil
+  if type(parsed.action) == "string" then
+    local cleanAct = trim(stripControlChars(parsed.action)):lower()
+    if C.VALID_TRAFFIC_ACTIONS[cleanAct] then
+      action = cleanAct
+    end
+  end
+
+  local reqId = nil
+  if type(parsed.reqId) == "string" then
+    local cleanReq = trim(stripControlChars(parsed.reqId)):sub(1, 48)
+    if cleanReq ~= "" then
+      reqId = cleanReq
+    end
+  end
+
+  if not changed and action == nil then
+    return
+  end
+
+  S.config.trafficAiMode = "traffic"
+  if changed then
+    saveConfig()
+  end
+
+  electTrafficHost()
+  broadcastConfigToAll()
+
+  if action ~= nil then
+    triggerClient(-1, "NoHesi_TrafficCommand", {
+      action = action,
+      reqId = reqId,
+      by = entry.name,
+      presetId = S.config.presetId,
+      trafficCount = S.config.trafficCount,
+      trafficSpeedKmh = S.config.trafficSpeedKmh,
+    })
+  end
+
+  print(string.format(
+    "[NoHesi] Traffic config updated by %s (preset=%s, count=%d, speed=%d km/h, style=%s, action=%s)",
+    tostring(entry.name),
+    tostring(S.config.presetId),
+    math.floor(tonumber(S.config.trafficCount) or 0),
+    math.floor(tonumber(S.config.trafficSpeedKmh) or 110),
+    tostring(S.config.trafficAiStyle),
+    tostring(action or "none")
+  ))
+end
+
+-- Host-Synced Shared Traffic spawn filter:
+-- Allow simple_traffic / isTraffic vehicles ONLY from the elected trafficHostPid or Admins,
+-- and strictly REJECT any traffic vehicle spawned by Guests!
 function onNoHesiVehicleSpawnFilter(player_id, vehicle_id, data)
+  local isTrafficVeh = false
   if type(data) == "string" then
-    local maybeSimple = data:find('"simple_traffic"', 1, true) ~= nil
+    local maybeSimple = data:lower():find('"simple_traffic"', 1, true) ~= nil
     local maybeTraffic = data:find('"isTraffic"', 1, true) ~= nil
     if maybeSimple or maybeTraffic then
       local jsonStart = data:find("{", 1, true)
       local jsonStr = jsonStart and data:sub(jsonStart) or data
       local parsed = jsonDecode(jsonStr, C.MAX_FILE_JSON_BYTES)
       if type(parsed) == "table" then
-        if parsed.jbm == "simple_traffic" or isTrafficValue(parsed.isTraffic)
+        local jbm = type(parsed.jbm) == "string" and parsed.jbm:lower() or ""
+        if jbm == "simple_traffic" or isTrafficValue(parsed.isTraffic)
           or (type(parsed.vcf) == "table" and isTrafficValue(parsed.vcf.isTraffic))
         then
-          return 1
+          isTrafficVeh = true
         end
-        return 0
-      end
-      if maybeSimple and data:find('"jbm"%s*:%s*"simple_traffic"') then
-        return 1
-      end
-      if maybeTraffic and (data:find('"isTraffic"%s*:%s*true') or data:find('"isTraffic"%s*:%s*"true"')) then
-        return 1
+      else
+        if maybeSimple and data:lower():find('"jbm"%s*:%s*"simple_traffic"') then
+          isTrafficVeh = true
+        elseif maybeTraffic and (data:find('"isTraffic"%s*:%s*true') or data:find('"isTraffic"%s*:%s*"true"')) then
+          isTrafficVeh = true
+        end
       end
     end
   elseif type(data) == "table" then
-    if data.jbm == "simple_traffic" or isTrafficValue(data.isTraffic)
+    local jbm = type(data.jbm) == "string" and data.jbm:lower() or ""
+    if jbm == "simple_traffic" or isTrafficValue(data.isTraffic)
       or (type(data.vcf) == "table" and isTrafficValue(data.vcf.isTraffic))
     then
-      return 1
+      isTrafficVeh = true
     end
   end
+
+  if isTrafficVeh then
+    local pid = validPlayerId(player_id)
+    if pid ~= nil then
+      local pName = safeGetPlayerName(pid)
+      if (S.trafficHostPid ~= nil and pid == S.trafficHostPid) or isPlayerAdmin(pid, pName) then
+        if S.trafficHostPid == nil then
+          electTrafficHost()
+        end
+        return 0
+      end
+    end
+    return 1
+  end
+
   return 0
 end
 
@@ -3797,6 +4145,7 @@ function onInit()
     MP.RegisterEvent("NoHesi_DuelTick", "nohesi_onDuelTick")
     MP.RegisterEvent("NoHesi_SetRoomEnv", "nohesi_onSetRoomEnv")
     MP.RegisterEvent("NoHesi_SetBarriers", "onNoHesiSetBarriers")
+    MP.RegisterEvent("NoHesi_SetTrafficConfig", "nohesi_onSetTrafficConfig")
 
     if type(MP.CancelEventTimer) == "function" then
       pcall(MP.CancelEventTimer, "NoHesi_DuelTick")
@@ -3817,9 +4166,13 @@ function onInit()
         end
         table.sort(sortedPids)
         for i = 1, #sortedPids do
+          ensurePlayerTracked(sortedPids[i])
+        end
+        electTrafficHost()
+        for i = 1, #sortedPids do
           local pid = sortedPids[i]
-          ensurePlayerTracked(pid)
           sendConfigToClient(pid)
+          sendRoleSyncToClient(pid)
           sendSpawnAssign(pid, nil, false)
           sendRecordsToClient(pid)
           sendRoomEnvToClient(pid)
@@ -3832,5 +4185,5 @@ function onInit()
 
   broadcastPlayers()
   broadcastLeaderboard(true)
-  print("[NoHesi] BeamMP v6.0.0 Server plugin initialized.")
+  print("[NoHesi] BeamMP v6.3.0 Server plugin initialized.")
 end

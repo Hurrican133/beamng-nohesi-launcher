@@ -622,6 +622,23 @@
                     </div>
                   </div>
                 </div>
+
+                <div v-if="isRowVisible('resetAudio')" class="nho-row">
+                  <div class="nho-row-copy">
+                    <strong>Reiniciar Motor de Áudio</strong>
+                    <span>Reinicia o WebAudio da interface e o motor FMOD do BeamNG se o som falhar ou cortar.</span>
+                  </div>
+                  <div class="nho-row-control">
+                    <button
+                      type="button"
+                      class="nho-ghost-btn"
+                      :disabled="resettingAudio"
+                      @click="resetAudioEngine"
+                    >
+                      {{ resettingAudio ? "A reiniciar som..." : "Reiniciar Som do Jogo" }}
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -1450,7 +1467,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from "vue"
 import { nohesiMain, nohesiOs, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
 import { inputMode, useGamepadNav } from "../shared/useGamepadNav.js"
-import { playUiTab } from "../shared/uiSfx.js"
+import { playUiTab, resetSharedAudio } from "../shared/uiSfx.js"
 import ControlsPanel from "../components/ControlsPanel.vue"
 
 const BG_MAIN_URL = "/ui/ui-vue/mods/NoHesiOS/assets/bg-main.jpg"
@@ -1646,10 +1663,11 @@ const SEARCH_REGISTRY = [
   { id: "grass", tab: "display", group: "advanced", text: "densidade da erva grass vegetacao relva graficos" },
   { id: "ssao", tab: "display", group: "advanced", text: "oclusao ambiente ssao sombras contacto fps postfx" },
   { id: "motionBlur", tab: "display", group: "advanced", text: "desfoque de movimento motion blur velocidade postfx" },
-  // Audio — Essential (3)
+  // Audio — Essential (4)
   { id: "audioMaster", tab: "audio", group: "essential", text: "volume geral master som audio" },
   { id: "audioPower", tab: "audio", group: "essential", text: "motor escape engine exhaust ronco som audio volume" },
   { id: "audioTurbo", tab: "audio", group: "essential", text: "turbo supercharger bov blow off spool compressor som audio volume" },
+  { id: "resetAudio", tab: "audio", group: "essential", text: "reiniciar som do jogo reset audio fmod webaudio motor sem som mudo recuperar" },
   // Audio — Advanced (5)
   { id: "audioEnv", tab: "audio", group: "advanced", text: "ambiente trafego vento pneus asfalto som audio volume mistura avancada" },
   { id: "audioUi", tab: "audio", group: "advanced", text: "interface ui menus cliques som audio volume" },
@@ -1721,6 +1739,7 @@ const loading = ref(true)
 const inMission = ref(false)
 const resMenuOpen = ref(false)
 const applyingDisplay = ref(false)
+const resettingAudio = ref(false)
 const statusMsg = ref("")
 const statusKind = ref("info")
 let statusTimer = null
@@ -2254,6 +2273,24 @@ async function restoreGraphics() {
     loadOptions()
   } catch (err) {
     flashStatus("Não foi possível restaurar os gráficos originais.", "error")
+  }
+}
+
+async function resetAudioEngine() {
+  if (resettingAudio.value) return
+  resettingAudio.value = true
+  try {
+    resetSharedAudio()
+    const res = await nohesiOs.resetAudioEngine()
+    if (res === false || res?.ok === false) {
+      flashStatus(res?.error || "WebAudio reiniciado, mas o motor FMOD reportou erro.", "warn")
+      return
+    }
+    flashStatus(res?.message || "Som do jogo reiniciado com sucesso!", "info")
+  } catch (err) {
+    flashStatus("WebAudio reiniciado. Não foi possível contactar o motor FMOD.", "warn")
+  } finally {
+    resettingAudio.value = false
   }
 }
 

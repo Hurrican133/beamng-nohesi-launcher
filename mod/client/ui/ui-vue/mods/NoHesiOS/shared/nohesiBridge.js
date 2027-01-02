@@ -221,6 +221,7 @@ export const nohesiOs = {
   applyEnvironmentPreset: presetId => callNoHesiOs("applyEnvironmentPreset", presetId),
   setTimeHour: (hour24, play = false) => callNoHesiOs("setTimeHour", hour24, Boolean(play)),
   applyNoHesiLayout: () => callNoHesiOs("applyNoHesiLayout"),
+  resetAudioEngine: () => callLuaExtension("nohesi_os", "resetAudioEngine", [], HEAVY_TIMEOUT_MS),
   getHubSnapshot: () => callNoHesiOs("getHubSnapshot"),
   teleportToSpawn: zoneId => callNoHesiMain("teleportToSpawn", zoneId),
 }

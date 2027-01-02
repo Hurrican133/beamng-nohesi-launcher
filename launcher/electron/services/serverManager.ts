@@ -17,7 +17,7 @@ import type {
   ServerConfig,
   ServerState,
 } from '../../src/types/ipc';
-import { resolveMapPathFromSettings } from '../store';
+import { DEFAULT_SERVER_CONFIG, resolveMapPathFromSettings } from '../store';
 import {
   getSystemRoot,
   isWindowsProcessRunningAsync,
@@ -155,7 +155,14 @@ export function generateServerConfigToml(cfg: ServerConfig, nohesi: NoHesiSettin
   const mapPath = resolveMapPathFromSettings(nohesi, cfg.map);
   const port = Math.max(1024, Math.min(65535, Math.round(Number(cfg.port) || 30814)));
   const maxPlayers = Math.max(1, Math.min(100, Math.round(Number(cfg.maxPlayers) || 10)));
-  const maxCars = Math.max(1, Math.min(200, Math.round(Number(cfg.maxCars) || 20)));
+  const rawUserMaxCars = finiteRounded(cfg.maxCars, DEFAULT_SERVER_CONFIG.maxCars);
+  const userMaxCars = Math.max(
+    1,
+    Math.min(200, rawUserMaxCars === 0 ? DEFAULT_SERVER_CONFIG.maxCars : rawUserMaxCars)
+  );
+  const sharedTrafficCars = Math.min(16, Math.max(0, finiteRounded(nohesi?.trafficCount, 0)));
+  const trafficHeadroom = sharedTrafficCars > 0 ? Math.max(16, sharedTrafficCars + 4) : 0;
+  const maxCars = Math.max(1, Math.min(200, Math.max(userMaxCars, trafficHeadroom)));
   const cleanAuthKey = (cfg.authKey || '').trim();
 
   const lines = [

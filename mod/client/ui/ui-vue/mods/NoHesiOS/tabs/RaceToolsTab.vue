@@ -34,6 +34,7 @@
               <span>{{ formatDuelTimer(duelState.remainingSec) }}</span>
             </span>
             <span v-else-if="!nohesi.isMultiplayer" class="nh-pill-muted">Apenas Multiplayer</span>
+            <span v-else-if="isDuelLocked" class="nh-pill-locked">Apenas Host</span>
             <span v-else class="nh-pill-live">Pronto</span>
           </div>
 
@@ -42,7 +43,8 @@
               #1 <strong>{{ duelState.leaderName || "A disputar..." }}</strong>
               <template v-if="duelState.leaderScore > 0"> · {{ formatNumber(duelState.leaderScore) }} pts</template>
             </span>
-            <button type="button" class="nh-btn-danger" @click="stopDuel">Parar</button>
+            <span v-if="isDuelLocked" class="nh-duel-lock-note">Apenas o Host pode iniciar ou parar duelos.</span>
+            <button v-else type="button" class="nh-btn-danger" @click="stopDuel">Parar</button>
           </div>
 
           <div v-else-if="nohesi.isMultiplayer" class="nh-duel-row">
@@ -50,12 +52,14 @@
               <template v-if="duelState.winnerName">
                 Último vencedor: <strong>{{ duelState.winnerName }}</strong> ({{ formatNumber(duelState.winnerScore) }} pts)
               </template>
+              <template v-else-if="isDuelLocked">Apenas o Host pode iniciar ou parar duelos.</template>
               <template v-else>Lança um duelo cronometrado com todos na sala.</template>
             </span>
-            <div class="nh-duel-btns">
+            <div v-if="!isDuelLocked" class="nh-duel-btns">
               <button type="button" class="nh-btn-primary" @click="startDuel(2)">2 min</button>
               <button type="button" class="nh-btn-ghost" @click="startDuel(5)">5 min</button>
             </div>
+            <span v-else-if="duelState.winnerName" class="nh-duel-lock-note">Apenas o Host pode iniciar ou parar duelos.</span>
           </div>
         </div>
 
@@ -160,7 +164,8 @@
 </template>
 
 <script setup>
-import { computed, ref } from "vue"
+import { computed, onMounted, onUnmounted, ref } from "vue"
+import { useBridge } from "@/bridge"
 import { nohesiMain, nohesiOs, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
 
 const props = defineProps({
@@ -168,6 +173,19 @@ const props = defineProps({
 })
 
 const emit = defineEmits(["toast"])
+
+const bridge = useBridge()
+const events = bridge?.events
+
+const fallbackIsAdmin = ref(null)
+
+const resolvedIsAdmin = computed(() => {
+  if (typeof props.nohesi?.isAdmin === "boolean") return props.nohesi.isAdmin
+  if (typeof fallbackIsAdmin.value === "boolean") return fallbackIsAdmin.value
+  return props.nohesi?.isMultiplayer ? false : true
+})
+
+const isDuelLocked = computed(() => Boolean(props.nohesi?.isMultiplayer && resolvedIsAdmin.value === false))
 
 const UNIQUE_BEAMNG_TOOLS = [
   {
@@ -246,10 +264,11 @@ function formatDuelTimer(sec) {
 }
 
 async function startDuel(minutes) {
+  if (isDuelLocked.value) return
   try {
     const res = await nohesiMain.startDuel(minutes)
     if (res === false || res?.ok === false) {
-      emit("toast", { text: "Não foi possível iniciar o duelo.", kind: "error" })
+      emit("toast", { text: res?.error || "Não foi possível iniciar o duelo.", kind: "error" })
       return
     }
     emit("toast", { text: `Duelo de ${minutes} min iniciado!`, kind: "success" })
@@ -259,13 +278,56 @@ async function startDuel(minutes) {
 }
 
 async function stopDuel() {
+  if (isDuelLocked.value) return
   try {
-    await nohesiMain.stopDuel()
+    const res = await nohesiMain.stopDuel()
+    if (res === false || res?.ok === false) {
+      emit("toast", { text: res?.error || "Não foi possível parar o duelo.", kind: "error" })
+      return
+    }
     emit("toast", { text: "Duelo terminado.", kind: "info" })
   } catch (err) {
     emit("toast", { text: "Não foi possível parar o duelo.", kind: "error" })
   }
 }
+
+function onNoHesiRoleUpdate(payload) {
+  if (payload && typeof payload.isAdmin === "boolean") {
+    fallbackIsAdmin.value = payload.isAdmin
+  }
+}
+
+async function refreshRoleState() {
+  if (typeof props.nohesi?.isAdmin === "boolean") {
+    fallbackIsAdmin.value = props.nohesi.isAdmin
+    return
+  }
+  if (!props.nohesi?.isMultiplayer) {
+    fallbackIsAdmin.value = true
+    return
+  }
+  try {
+    const snap = await nohesiOs.getHubSnapshot()
+    if (snap?.nohesi && typeof snap.nohesi.isAdmin === "boolean") {
+      fallbackIsAdmin.value = snap.nohesi.isAdmin
+    }
+  } catch (err) {
+    // ignore
+  }
+}
+
+onMounted(() => {
+  refreshRoleState()
+  if (events && typeof events.on === "function") {
+    events.on("NoHesiUpdate", onNoHesiRoleUpdate)
+  }
+})
+
+onUnmounted(() => {
+  if (events && typeof events.off === "function") {
+    events.off("NoHesiUpdate", onNoHesiRoleUpdate)
+  }
+})
 
 async function openMenu(item) {
   if (!item || openingId.value) return
@@ -414,6 +476,26 @@ async function openMenu(item) {
   color: #34d399;
   background: rgba(16, 185, 129, 0.12);
   border: 1px solid rgba(16, 185, 129, 0.35);
+}
+
+.nh-pill-locked {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+
+.nh-duel-lock-note {
+  font-size: 11px;
+  font-weight: 600;
+  color: #fbbf24;
+  flex-shrink: 0;
 }
 
 .nh-duel-timer {

@@ -253,6 +253,11 @@
         :class="{ 'has-spawn-menu': ui.spawnMenuOpen }"
       >
         <div class="nhp-menu-grid">
+          <div v-if="isRoomLocked" class="nhp-host-banner">
+            <span class="nhp-host-badge">APENAS HOST</span>
+            <span class="nhp-host-note">Tráfego, presets e novos spawns são controlados pelo Host.</span>
+          </div>
+
           <div class="nhp-menu-row">
             <span class="nhp-row-tag">PRESET</span>
             <button
@@ -261,6 +266,8 @@
               type="button"
               class="nhp-btn nhp-btn-flex"
               :class="{ 'is-active': state.presetId === p.id }"
+              :disabled="isRoomLocked"
+              :title="isRoomLocked ? 'Apenas o Host pode alterar presets' : ''"
               @click="applyPreset(p.id)"
             >
               {{ p.label }}
@@ -269,18 +276,18 @@
 
           <div class="nhp-menu-row">
             <span class="nhp-row-tag">TRÁFEGO</span>
-            <div class="nhp-stepper">
-              <button type="button" class="nhp-step-btn" @click="adjustTrafficCount(-2)">-</button>
+            <div class="nhp-stepper" :class="{ 'is-locked': isRoomLocked }">
+              <button type="button" class="nhp-step-btn" :disabled="isRoomLocked" @click="adjustTrafficCount(-2)">-</button>
               <span class="nhp-stepper-val">{{ state.configuredTrafficCount }} car</span>
-              <button type="button" class="nhp-step-btn" @click="adjustTrafficCount(2)">+</button>
+              <button type="button" class="nhp-step-btn" :disabled="isRoomLocked" @click="adjustTrafficCount(2)">+</button>
             </div>
-            <div class="nhp-stepper">
-              <button type="button" class="nhp-step-btn" @click="adjustTrafficSpeed(-10)">-</button>
+            <div class="nhp-stepper" :class="{ 'is-locked': isRoomLocked }">
+              <button type="button" class="nhp-step-btn" :disabled="isRoomLocked" @click="adjustTrafficSpeed(-10)">-</button>
               <span class="nhp-stepper-val">{{ state.trafficSpeedKmh }} kmh</span>
-              <button type="button" class="nhp-step-btn" @click="adjustTrafficSpeed(10)">+</button>
+              <button type="button" class="nhp-step-btn" :disabled="isRoomLocked" @click="adjustTrafficSpeed(10)">+</button>
             </div>
-            <button type="button" class="nhp-btn is-active nhp-btn-flex" @click="spawnTraffic">Gerar</button>
-            <button type="button" class="nhp-btn is-danger" @click="clearTraffic">Limpar</button>
+            <button type="button" class="nhp-btn is-active nhp-btn-flex" :disabled="isRoomLocked" @click="spawnTraffic">Gerar</button>
+            <button type="button" class="nhp-btn is-danger" :disabled="isRoomLocked" @click="clearTraffic">Limpar</button>
             <button type="button" class="nhp-btn" @click="resetRun">Reset</button>
           </div>
 
@@ -334,14 +341,22 @@
               v-model="ui.newSpawnName"
               type="text"
               class="nhp-input"
-              placeholder="Nome spawn..."
+              :placeholder="isRoomLocked ? 'Apenas Host' : 'Nome spawn...'"
+              :disabled="isRoomLocked"
               maxlength="32"
               @focus="setTyping(true)"
               @blur="setTyping(false)"
               @keydown.escape.stop.prevent="onSpawnInputEscape"
               @keydown.enter.prevent="onSpawnInputEnter"
             />
-            <button type="button" class="nhp-btn" :disabled="!ui.newSpawnName.trim()" @click="saveCurrentSpawn">Guardar</button>
+            <button
+              type="button"
+              class="nhp-btn"
+              :disabled="isRoomLocked || !ui.newSpawnName.trim()"
+              @click="saveCurrentSpawn"
+            >
+              Guardar
+            </button>
             <button type="button" class="nhp-btn" @click="respawnStarterCar">Carro</button>
           </div>
 
@@ -361,6 +376,8 @@
               type="button"
               class="nhp-btn"
               :class="{ 'is-active': state.perf.localMaxTraffic === c.val }"
+              :disabled="isRoomLocked"
+              :title="isRoomLocked ? 'Apenas o Host controla o limite de tráfego da sala' : ''"
               @click="setLocalTrafficCap(c.val)"
             >
               {{ c.label }}
@@ -391,17 +408,22 @@ const radarLeftRef = ref(null)
 const radarRightRef = ref(null)
 
 const SFX_STORAGE_KEY = "nohesi_hud_sfx"
+const SHARED_AUDIO_KEY = "__nohesiSharedAudio"
+const SHARED_AUDIO_MAX_VOICES = 4
+const SHARED_AUDIO_AUTO_SUSPEND_MS = 3000
 const HUD_SCALE_STORAGE_KEY = "nohesi_hud_scale"
-const HUD_LAYOUT_STORAGE_KEY = "nohesi_hud_layout_v2"
+const HUD_LAYOUT_STORAGE_KEY = "nohesi_hud_layout_v3"
 const MINIMAP_HIDDEN_STORAGE_KEY = "nohesi_minimap_hidden"
 const MINIMAP_SELECTOR = '[data-app-name="navigation"], bng-app[app-name="navigation"], [app-name="navigation"], [bng-app="navigation"], .bng-app-navigation, #navigation'
 const HUD_SCALE_MIN = 0.50
 const HUD_SCALE_MAX = 2.00
-const HUD_DEF_SCORE = { x: 50, y: 14, scale: 1.0 }
-const HUD_DEF_MINIMAP = { x: 8, y: 86, scale: 1.0 }
+const HUD_DEF_SCORE = { x: 50, y: 16, scale: 1.0 }
+const HUD_DEF_MINIMAP = { x: 8, y: 84, scale: 1.0 }
+const VIEWPORT_EDGE_PAD = 10
+const SCORE_BASE_W = 440
+const SCORE_BASE_H = 116
 const SFX_MASTER_GAIN = 0.22
 const hudRootRef = ref(null)
-let audioCtx = null
 let minimapRetryTimer = null
 
 function parseHudScale(raw) {
@@ -487,29 +509,95 @@ function findAppHost(root, cacheSlot = null) {
 }
 
 let scoreRetryTimers = []
+let scoreStyleObserver = null
+let observedScoreHost = null
+let scoreObserverTimer = null
+let isApplyingScoreLayout = false
+
+let minimapStyleObserver = null
+let observedMinimapHost = null
+let minimapObserverTimer = null
+let isApplyingMinimapLayout = false
+let lastMinimapGeom = ""
+let minimapResizeTimer = null
+let isSyntheticResize = false
+let windowResizeTimer = null
+
 function clearScoreRetryTimers() {
   for (const id of scoreRetryTimers) clearTimeout(id)
   scoreRetryTimers = []
 }
 
-function applyContainerPercentLayout(el, layout, anchorTop = false) {
-  if (!el || !el.style) return
-  el.style.position = "absolute"
-  el.style.left = `${layout.x}%`
-  el.style.top = `${layout.y}%`
-  el.style.right = "auto"
-  el.style.bottom = "auto"
-  el.style.margin = "0"
-  el.style.overflow = "visible"
-  el.style.zIndex = "25"
-  if (anchorTop) {
-    el.style.height = "auto"
-    el.style.transformOrigin = "top center"
-    el.style.transform = `translate3d(-50%, 0, 0) scale(${layout.scale})`
-  } else {
-    el.style.transformOrigin = "center center"
-    el.style.transform = `translate3d(-50%, -50%, 0) scale(${layout.scale})`
+function disconnectScoreObserver() {
+  if (scoreObserverTimer !== null) {
+    clearTimeout(scoreObserverTimer)
+    scoreObserverTimer = null
   }
+  if (scoreStyleObserver) {
+    scoreStyleObserver.disconnect()
+    scoreStyleObserver = null
+  }
+  observedScoreHost = null
+}
+
+function disconnectMinimapObserver() {
+  if (minimapObserverTimer !== null) {
+    clearTimeout(minimapObserverTimer)
+    minimapObserverTimer = null
+  }
+  if (minimapStyleObserver) {
+    minimapStyleObserver.disconnect()
+    minimapStyleObserver = null
+  }
+  observedMinimapHost = null
+}
+
+function ensureScoreObserver(host) {
+  if (typeof MutationObserver !== "function" || !host) return
+  if (observedScoreHost === host && scoreStyleObserver) return
+  disconnectScoreObserver()
+  observedScoreHost = host
+  scoreStyleObserver = new MutationObserver(() => {
+    if (isApplyingScoreLayout) return
+    if (scoreObserverTimer !== null) return
+    scoreObserverTimer = setTimeout(() => {
+      scoreObserverTimer = null
+      if (!observedScoreHost || !observedScoreHost.isConnected) return
+      applyScoreOuterLayout(hudLayout.value)
+    }, 60)
+  })
+  scoreStyleObserver.observe(host, { attributes: true, attributeFilter: ["style"] })
+}
+
+function ensureMinimapObserver(host) {
+  if (typeof MutationObserver !== "function" || !host) return
+  if (observedMinimapHost === host && minimapStyleObserver) return
+  disconnectMinimapObserver()
+  observedMinimapHost = host
+  minimapStyleObserver = new MutationObserver(() => {
+    if (isApplyingMinimapLayout) return
+    if (minimapObserverTimer !== null) return
+    minimapObserverTimer = setTimeout(() => {
+      minimapObserverTimer = null
+      if (!observedMinimapHost || !observedMinimapHost.isConnected) return
+      applyMinimapLayout()
+    }, 60)
+  })
+  minimapStyleObserver.observe(host, { attributes: true, attributeFilter: ["style"] })
+}
+
+function notifyMinimapResize() {
+  if (minimapResizeTimer !== null) return
+  minimapResizeTimer = setTimeout(() => {
+    minimapResizeTimer = null
+    isSyntheticResize = true
+    try {
+      window.dispatchEvent(new Event("resize"))
+    } catch (_) {
+    } finally {
+      isSyntheticResize = false
+    }
+  }, 120)
 }
 
 function applyScoreOuterLayout(layout) {
@@ -518,16 +606,69 @@ function applyScoreOuterLayout(layout) {
   const l = layout || hudLayout.value
   const host = findAppHost(root, "score")
   if (!host || !host.style) {
-    root.style.transformOrigin = "top center"
+    root.style.transformOrigin = "left top"
     root.style.transform = `scale(${l.scale})`
     return
   }
+
   let node = root
   while (node && node !== host) {
-    if (node.style) node.style.overflow = "visible"
+    if (node.style && node.style.overflow !== "visible") {
+      node.style.overflow = "visible"
+    }
     node = node.parentElement
   }
-  applyContainerPercentLayout(host, l, true)
+
+  const vw = Math.max(320, window.innerWidth || 1920)
+  const vh = Math.max(240, window.innerHeight || 1080)
+  const rawW = Math.max(host.offsetWidth || 0, SCORE_BASE_W)
+  const rawH = clamp(host.offsetHeight || SCORE_BASE_H, 108, 240)
+  const scaledW = rawW * l.scale
+  const scaledH = rawH * l.scale
+  const maxLeft = Math.max(VIEWPORT_EDGE_PAD, vw - scaledW - VIEWPORT_EDGE_PAD)
+  const maxTop = Math.max(VIEWPORT_EDGE_PAD, vh - scaledH - VIEWPORT_EDGE_PAD)
+  const leftPx = Math.round(clamp((l.x / 100) * vw - scaledW * 0.5, VIEWPORT_EDGE_PAD, maxLeft))
+  const topPx = Math.round(clamp((l.y / 100) * vh, VIEWPORT_EDGE_PAD, maxTop))
+
+  const targetLeft = `${leftPx}px`
+  const targetTop = `${topPx}px`
+  const targetTransform = `scale(${l.scale})`
+
+  ensureScoreObserver(host)
+
+  if (
+    host.style.position === "absolute" &&
+    host.style.left === targetLeft &&
+    host.style.top === targetTop &&
+    host.style.right === "auto" &&
+    host.style.bottom === "auto" &&
+    host.style.height === "auto" &&
+    host.style.margin === "0px" &&
+    host.style.overflow === "visible" &&
+    host.style.zIndex === "25" &&
+    host.style.transformOrigin === "left top" &&
+    host.style.transform === targetTransform
+  ) {
+    return
+  }
+
+  isApplyingScoreLayout = true
+  try {
+    host.style.position = "absolute"
+    host.style.left = targetLeft
+    host.style.top = targetTop
+    host.style.right = "auto"
+    host.style.bottom = "auto"
+    host.style.height = "auto"
+    host.style.margin = "0px"
+    host.style.overflow = "visible"
+    host.style.zIndex = "25"
+    host.style.transformOrigin = "left top"
+    host.style.transform = targetTransform
+    if (scoreStyleObserver) scoreStyleObserver.takeRecords()
+  } finally {
+    isApplyingScoreLayout = false
+  }
 }
 
 function isMinimapHidden() {
@@ -550,14 +691,79 @@ function applyMinimapLayout(overrideLayout = null) {
   const el = document.querySelector(MINIMAP_SELECTOR)
   if (!el) return false
   const host = findAppHost(el, "minimap") || el
-  let node = el
-  while (node && node !== host) {
-    if (node.style) node.style.overflow = "visible"
-    node = node.parentElement
+  if (!host || !host.style) return false
+
+  const l = overrideLayout || readMinimapLayout()
+  const vw = Math.max(320, window.innerWidth || 1920)
+  const vh = Math.max(240, window.innerHeight || 1080)
+  const baseSize = Math.round(clamp(vh * 0.21, 180, 240))
+  const size = Math.round(clamp(baseSize * l.scale, 120, vh * 0.34))
+  const maxLeft = Math.max(VIEWPORT_EDGE_PAD, vw - size - VIEWPORT_EDGE_PAD)
+  const maxTop = Math.max(VIEWPORT_EDGE_PAD, vh - size - VIEWPORT_EDGE_PAD)
+  const leftPx = Math.round(clamp((l.x / 100) * vw - size * 0.5, VIEWPORT_EDGE_PAD, maxLeft))
+  const topPx = Math.round(clamp((l.y / 100) * vh - size * 0.5, VIEWPORT_EDGE_PAD, maxTop))
+
+  const targetLeft = `${leftPx}px`
+  const targetTop = `${topPx}px`
+  const targetSize = `${size}px`
+  const targetDisplay = isMinimapHidden() ? "none" : ""
+
+  ensureMinimapObserver(host)
+
+  if (
+    host.style.position === "absolute" &&
+    host.style.left === targetLeft &&
+    host.style.top === targetTop &&
+    host.style.right === "auto" &&
+    host.style.bottom === "auto" &&
+    host.style.width === targetSize &&
+    host.style.height === targetSize &&
+    host.style.margin === "0px" &&
+    host.style.transformOrigin === "left top" &&
+    host.style.transform === "none" &&
+    host.style.zIndex === "25" &&
+    host.style.display === targetDisplay
+  ) {
+    return true
   }
-  applyContainerPercentLayout(host, overrideLayout || readMinimapLayout())
-  host.style.display = isMinimapHidden() ? "none" : ""
+
+  isApplyingMinimapLayout = true
+  try {
+    host.style.position = "absolute"
+    host.style.left = targetLeft
+    host.style.top = targetTop
+    host.style.right = "auto"
+    host.style.bottom = "auto"
+    host.style.width = targetSize
+    host.style.height = targetSize
+    host.style.margin = "0px"
+    host.style.transformOrigin = "left top"
+    host.style.transform = "none"
+    host.style.zIndex = "25"
+    host.style.display = targetDisplay
+    if (minimapStyleObserver) minimapStyleObserver.takeRecords()
+  } finally {
+    isApplyingMinimapLayout = false
+  }
+
+  const nextGeom = `${size}x${size}@${leftPx},${topPx}:${targetDisplay}`
+  if (nextGeom !== lastMinimapGeom) {
+    lastMinimapGeom = nextGeom
+    if (!targetDisplay) {
+      notifyMinimapResize()
+    }
+  }
   return true
+}
+
+function onWindowResize() {
+  if (isSyntheticResize) return
+  if (windowResizeTimer !== null) return
+  windowResizeTimer = setTimeout(() => {
+    windowResizeTimer = null
+    applyScoreOuterLayout(hudLayout.value)
+    applyMinimapLayout()
+  }, 50)
 }
 
 function scheduleMinimapApply(overrideLayout = null) {
@@ -596,6 +802,9 @@ function onMinimapVisibilityEvent(ev) {
 function onUiAppsChanged() {
   cachedScoreHost = null
   cachedMinimapHost = null
+  disconnectScoreObserver()
+  disconnectMinimapObserver()
+  lastMinimapGeom = ""
   hudLayout.value = readHudLayout()
   applyScoreOuterLayout(hudLayout.value)
   clearScoreRetryTimers()
@@ -651,81 +860,233 @@ function saveSfxPref(enabled) {
   } catch (_) {}
 }
 
-function getAudioCtx() {
-  if (!ui.sfxEnabled) return null
-  try {
-    const Ctx = window.AudioContext || window.webkitAudioContext
-    if (!Ctx) return null
-    if (!audioCtx) audioCtx = new Ctx()
-    if (audioCtx.state === "suspended") {
-      audioCtx.resume().catch(() => {})
-    }
-    return audioCtx
-  } catch (_) {
-    return null
+function getSharedAudio() {
+  if (typeof window === "undefined") return null
+  const existing = window[SHARED_AUDIO_KEY]
+  if (existing && existing.version === 1) {
+    return existing
   }
+
+  const bus = {
+    version: 1,
+    ctx: null,
+    compressor: null,
+    masterGain: null,
+    activeVoices: 0,
+    suspendTimer: null,
+    maxVoices: SHARED_AUDIO_MAX_VOICES,
+    autoSuspendMs: SHARED_AUDIO_AUTO_SUSPEND_MS,
+
+    clearSuspendTimer() {
+      if (this.suspendTimer !== null) {
+        clearTimeout(this.suspendTimer)
+        this.suspendTimer = null
+      }
+    },
+
+    scheduleSuspend(delayMs = SHARED_AUDIO_AUTO_SUSPEND_MS) {
+      this.clearSuspendTimer()
+      if (!this.ctx || this.ctx.state === "closed") return
+      this.suspendTimer = setTimeout(() => {
+        this.suspendTimer = null
+        if (!this.ctx || this.ctx.state !== "running") return
+        if (this.activeVoices > 0) {
+          this.scheduleSuspend(1500)
+          return
+        }
+        try {
+          const res = this.ctx.suspend()
+          if (res && typeof res.catch === "function") {
+            res.catch(() => {})
+          }
+        } catch (_) {}
+      }, delayMs)
+    },
+
+    ensure() {
+      const Ctx = window.AudioContext || window.webkitAudioContext
+      if (!Ctx) return null
+      if (this.ctx && this.ctx.state === "closed") {
+        this.ctx = null
+        this.compressor = null
+        this.masterGain = null
+        this.activeVoices = 0
+      }
+      if (!this.ctx) {
+        try {
+          const ctx = new Ctx()
+          const masterGain = ctx.createGain()
+          masterGain.gain.setValueAtTime(0.85, ctx.currentTime)
+          let compressor = null
+          if (typeof ctx.createDynamicsCompressor === "function") {
+            compressor = ctx.createDynamicsCompressor()
+            compressor.threshold.setValueAtTime(-14, ctx.currentTime)
+            compressor.knee.setValueAtTime(12, ctx.currentTime)
+            compressor.ratio.setValueAtTime(6, ctx.currentTime)
+            compressor.attack.setValueAtTime(0.003, ctx.currentTime)
+            compressor.release.setValueAtTime(0.12, ctx.currentTime)
+            masterGain.connect(compressor)
+            compressor.connect(ctx.destination)
+          } else {
+            masterGain.connect(ctx.destination)
+          }
+          this.ctx = ctx
+          this.masterGain = masterGain
+          this.compressor = compressor
+        } catch (_) {
+          return null
+        }
+      }
+      this.scheduleSuspend(SHARED_AUDIO_AUTO_SUSPEND_MS)
+      return { ctx: this.ctx, input: this.masterGain }
+    },
+
+    playTone({ freqStart, freqEnd, durationSec, gainPeak, type = "sine", delaySec = 0, filterFreq = 0 }) {
+      const audio = this.ensure()
+      if (!audio || !audio.ctx || !audio.input || audio.ctx.state === "closed") return false
+      if (this.activeVoices >= this.maxVoices) return false
+
+      const { ctx, input } = audio
+      const startVoice = () => {
+        if (!this.ctx || this.ctx !== ctx || ctx.state !== "running") return
+        if (this.activeVoices >= this.maxVoices) return
+        try {
+          const dur = Math.max(0.01, Number(durationSec) || 0.04)
+          const delay = Math.max(0, Number(delaySec) || 0)
+          const t0 = ctx.currentTime + delay
+          const osc = ctx.createOscillator()
+          const gain = ctx.createGain()
+          let filter = null
+
+          osc.type = type
+          const fStart = Math.max(20, Number(freqStart) || 440)
+          const fEnd = freqEnd !== undefined && freqEnd !== null ? Math.max(20, Number(freqEnd)) : fStart
+          osc.frequency.setValueAtTime(fStart, t0)
+          if (fEnd !== fStart) {
+            osc.frequency.exponentialRampToValueAtTime(fEnd, t0 + dur)
+          }
+
+          const peak = Math.max(0.0001, Math.min(0.6, Number(gainPeak) || 0.04))
+          gain.gain.setValueAtTime(0.0001, t0)
+          gain.gain.linearRampToValueAtTime(peak, t0 + Math.min(0.008, dur * 0.25))
+          gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur)
+
+          if (filterFreq > 0 && typeof ctx.createBiquadFilter === "function") {
+            filter = ctx.createBiquadFilter()
+            filter.type = "lowpass"
+            filter.frequency.setValueAtTime(filterFreq, t0)
+            osc.connect(filter)
+            filter.connect(gain)
+          } else {
+            osc.connect(gain)
+          }
+          gain.connect(input)
+
+          this.activeVoices += 1
+          let released = false
+          let fallbackTimer = null
+          const release = () => {
+            if (released) return
+            released = true
+            if (fallbackTimer !== null) {
+              clearTimeout(fallbackTimer)
+              fallbackTimer = null
+            }
+            this.activeVoices = Math.max(0, this.activeVoices - 1)
+            try { osc.disconnect() } catch (_) {}
+            try { if (filter) filter.disconnect() } catch (_) {}
+            try { gain.disconnect() } catch (_) {}
+            this.scheduleSuspend(SHARED_AUDIO_AUTO_SUSPEND_MS)
+          }
+
+          osc.onended = release
+          fallbackTimer = setTimeout(release, Math.ceil((delay + dur + 0.15) * 1000))
+          osc.start(t0)
+          osc.stop(t0 + dur + 0.012)
+          this.scheduleSuspend(SHARED_AUDIO_AUTO_SUSPEND_MS)
+        } catch (_) {}
+      }
+
+      if (ctx.state === "suspended") {
+        try {
+          const p = ctx.resume()
+          if (p && typeof p.then === "function") {
+            p.then(startVoice).catch(() => {})
+          }
+        } catch (_) {}
+        return true
+      }
+
+      startVoice()
+      return true
+    },
+
+    reset() {
+      this.clearSuspendTimer()
+      this.activeVoices = 0
+      const ctx = this.ctx
+      this.ctx = null
+      this.compressor = null
+      this.masterGain = null
+      if (ctx && typeof ctx.close === "function" && ctx.state !== "closed") {
+        try {
+          const res = ctx.close()
+          if (res && typeof res.catch === "function") {
+            res.catch(() => {})
+          }
+        } catch (_) {}
+      }
+    },
+  }
+
+  window[SHARED_AUDIO_KEY] = bus
+  return bus
 }
 
-function scheduleTone(ctx, wave, freqStart, freqEnd, t0, dur, gainScale, filterFreq = 0) {
-  const osc = ctx.createOscillator()
-  const gain = ctx.createGain()
-  osc.type = wave
-  osc.frequency.setValueAtTime(Math.max(20, freqStart), t0)
-  if (freqEnd !== freqStart) {
-    osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), t0 + dur)
-  }
-  const peak = Math.max(0.0001, SFX_MASTER_GAIN * gainScale)
-  gain.gain.setValueAtTime(0.0001, t0)
-  gain.gain.linearRampToValueAtTime(peak, t0 + Math.min(0.008, dur * 0.22))
-  gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur)
-
-  if (filterFreq > 0 && typeof ctx.createBiquadFilter === "function") {
-    const filter = ctx.createBiquadFilter()
-    filter.type = "lowpass"
-    filter.frequency.setValueAtTime(filterFreq, t0)
-    osc.connect(filter)
-    filter.connect(gain)
-  } else {
-    osc.connect(gain)
-  }
-  gain.connect(ctx.destination)
-  osc.start(t0)
-  osc.stop(t0 + dur + 0.012)
+function scheduleTone(bus, wave, freqStart, freqEnd, delaySec, dur, gainScale, filterFreq = 0) {
+  bus.playTone({
+    type: wave,
+    freqStart,
+    freqEnd,
+    delaySec,
+    durationSec: dur,
+    gainPeak: Math.max(0.0001, SFX_MASTER_GAIN * gainScale),
+    filterFreq,
+  })
 }
 
 function playSfx(kind) {
-  const ctx = getAudioCtx()
-  if (!ctx) return
+  if (!ui.sfxEnabled) return
+  const bus = getSharedAudio()
+  if (!bus) return
   try {
-    const t0 = ctx.currentTime
     if (kind === "near_miss") {
-      scheduleTone(ctx, "sine", 880, 1320, t0, 0.07, 0.65)
-      scheduleTone(ctx, "triangle", 1760, 1180, t0, 0.055, 0.22)
+      scheduleTone(bus, "sine", 880, 1320, 0, 0.07, 0.65)
+      scheduleTone(bus, "triangle", 1760, 1180, 0, 0.055, 0.22)
     } else if (kind === "close_call" || kind === "thread_needle") {
-      scheduleTone(ctx, "sine", 988, 988, t0, 0.065, 0.68)
-      scheduleTone(ctx, "sine", 1480, 1480, t0 + 0.038, 0.075, 0.72)
+      scheduleTone(bus, "sine", 988, 988, 0, 0.065, 0.68)
+      scheduleTone(bus, "sine", 1480, 1480, 0.038, 0.075, 0.72)
     } else if (kind === "wrong_way") {
-      scheduleTone(ctx, "triangle", 740, 1110, t0, 0.065, 0.68)
-      scheduleTone(ctx, "sine", 1480, 1660, t0 + 0.045, 0.08, 0.72)
+      scheduleTone(bus, "triangle", 740, 1110, 0, 0.065, 0.68)
+      scheduleTone(bus, "sine", 1480, 1660, 0.045, 0.08, 0.72)
     } else if (kind === "speed_demon") {
-      scheduleTone(ctx, "sawtooth", 523, 1046, t0, 0.08, 0.42, 1800)
-      scheduleTone(ctx, "sine", 1318, 1568, t0 + 0.05, 0.09, 0.68)
+      scheduleTone(bus, "sawtooth", 523, 1046, 0, 0.08, 0.42, 1800)
+      scheduleTone(bus, "sine", 1318, 1568, 0.05, 0.09, 0.68)
     } else if (kind === "speed_trap" || kind === "tandem") {
-      scheduleTone(ctx, "triangle", 1046, 1046, t0, 0.048, 0.62)
-      scheduleTone(ctx, "triangle", 1318, 1318, t0 + 0.062, 0.058, 0.68)
+      scheduleTone(bus, "triangle", 1046, 1046, 0, 0.048, 0.62)
+      scheduleTone(bus, "triangle", 1318, 1318, 0.062, 0.058, 0.68)
     } else if (kind === "tier_up") {
-      scheduleTone(ctx, "triangle", 587, 587, t0, 0.085, 0.65)
-      scheduleTone(ctx, "triangle", 880, 880, t0 + 0.045, 0.09, 0.7)
-      scheduleTone(ctx, "sine", 1175, 1175, t0 + 0.09, 0.11, 0.75)
+      scheduleTone(bus, "triangle", 587, 587, 0, 0.085, 0.65)
+      scheduleTone(bus, "triangle", 880, 880, 0.045, 0.09, 0.7)
+      scheduleTone(bus, "sine", 1175, 1175, 0.09, 0.11, 0.75)
     } else if (kind === "new_pb") {
-      // Celebratory rising arpeggio chime (C5 -> E5 -> G5 -> C6 -> E6)
-      scheduleTone(ctx, "triangle", 523.25, 523.25, t0, 0.09, 0.62)
-      scheduleTone(ctx, "triangle", 659.25, 659.25, t0 + 0.055, 0.095, 0.68)
-      scheduleTone(ctx, "triangle", 783.99, 783.99, t0 + 0.11, 0.105, 0.72)
-      scheduleTone(ctx, "sine", 1046.5, 1046.5, t0 + 0.165, 0.14, 0.78)
-      scheduleTone(ctx, "sine", 1318.51, 1318.51, t0 + 0.22, 0.18, 0.74)
+      // Celebratory rising arpeggio chime (4 voices max: C5 -> E5 -> G5 -> C6)
+      scheduleTone(bus, "triangle", 523.25, 523.25, 0, 0.09, 0.62)
+      scheduleTone(bus, "triangle", 659.25, 659.25, 0.055, 0.095, 0.68)
+      scheduleTone(bus, "triangle", 783.99, 783.99, 0.11, 0.105, 0.72)
+      scheduleTone(bus, "sine", 1046.5, 1046.5, 0.165, 0.16, 0.78)
     } else if (kind === "crash") {
-      scheduleTone(ctx, "sine", 135, 42, t0, 0.14, 1.0, 220)
+      scheduleTone(bus, "sine", 135, 42, 0, 0.14, 1.0, 220)
     }
   } catch (_) {}
 }
@@ -855,6 +1216,8 @@ const state = reactive({
   spawnZones: [],
   activeSpawnZoneId: "default",
   isMultiplayer: false,
+  isAdmin: true,
+  isHost: true,
   lastEvent: null,
   leaderboard: [],
   rivalDelta: null,
@@ -924,6 +1287,8 @@ const trafficCaps = [
 ]
 
 const topLeaderboard = computed(() => state.leaderboard.slice(0, 5))
+
+const isRoomLocked = computed(() => Boolean(state.isMultiplayer && !state.isAdmin))
 
 const selectedHudSpawnName = computed(() => {
   const found = state.spawnZones.find((z) => z.id === ui.selectedSpawnId)
@@ -1166,22 +1531,27 @@ function openHub() {
 }
 
 function applyPreset(presetId) {
+  if (isRoomLocked.value) return
   callMainMethod("applyPreset", serializeLuaStr(presetId))
 }
 
 function adjustTrafficCount(delta) {
+  if (isRoomLocked.value) return
   callMainMethod("adjustTrafficCount", String(parseInt(delta, 10) || 0))
 }
 
 function adjustTrafficSpeed(delta) {
+  if (isRoomLocked.value) return
   callMainMethod("adjustTrafficSpeed", String(parseInt(delta, 10) || 0))
 }
 
 function spawnTraffic() {
+  if (isRoomLocked.value) return
   callMainMethod("spawnTraffic")
 }
 
 function clearTraffic() {
+  if (isRoomLocked.value) return
   callMainMethod("clearTraffic")
 }
 
@@ -1195,6 +1565,7 @@ function teleportToSpawn() {
 }
 
 function saveCurrentSpawn() {
+  if (isRoomLocked.value) return
   const name = String(ui.newSpawnName || "").trim()
   if (!name) return
   callMainMethod("saveCurrentSpawn", serializeLuaStr(name))
@@ -1210,6 +1581,7 @@ function toggleAdaptiveFps() {
 }
 
 function setLocalTrafficCap(capVal) {
+  if (isRoomLocked.value) return
   callMainMethod("setLocalTrafficCap", String(parseInt(capVal, 10) || 0))
 }
 
@@ -1478,6 +1850,19 @@ function onNoHesiUpdate(data) {
   state.spawnSlot = Math.floor(Number(data.spawnSlot) || 0)
   state.activeSpawnZoneId = data.activeSpawnZoneId || "default"
   state.isMultiplayer = !!data.isMultiplayer
+  if (state.isMultiplayer) {
+    if (data.isAdmin !== undefined) {
+      state.isAdmin = Boolean(data.isAdmin)
+    } else if (data.isHost !== undefined) {
+      state.isAdmin = Boolean(data.isHost)
+    } else {
+      state.isAdmin = false
+    }
+    state.isHost = data.isHost !== undefined ? Boolean(data.isHost) : state.isAdmin
+  } else {
+    state.isAdmin = true
+    state.isHost = true
+  }
   state.statusMessage = data.statusMessage || ""
 
   if (data.spawnZones !== undefined) {
@@ -1652,6 +2037,7 @@ onMounted(() => {
   window.addEventListener("nohesi-hud-scale", onHudScaleEvent)
   window.addEventListener("nohesi-minimap-visibility", onMinimapVisibilityEvent)
   window.addEventListener("storage", onHudScaleStorage)
+  window.addEventListener("resize", onWindowResize)
   lastFrameTs = 0
   rafId = requestAnimationFrame(renderHudFrame)
   initTimer = setTimeout(() => {
@@ -1665,10 +2051,21 @@ onUnmounted(() => {
   events.off("UiAppLayoutsChanged", onUiAppsChanged)
   window.removeEventListener("click", onOutsideClick)
   clearScoreRetryTimers()
+  disconnectScoreObserver()
+  disconnectMinimapObserver()
+  if (minimapResizeTimer !== null) {
+    clearTimeout(minimapResizeTimer)
+    minimapResizeTimer = null
+  }
+  if (windowResizeTimer !== null) {
+    clearTimeout(windowResizeTimer)
+    windowResizeTimer = null
+  }
   window.removeEventListener("nohesi-hud-layout", onHudLayoutEvent)
   window.removeEventListener("nohesi-hud-scale", onHudScaleEvent)
   window.removeEventListener("nohesi-minimap-visibility", onMinimapVisibilityEvent)
   window.removeEventListener("storage", onHudScaleStorage)
+  window.removeEventListener("resize", onWindowResize)
   cachedScoreHost = null
   cachedMinimapHost = null
   hasInitializedMult = false
@@ -1688,9 +2085,9 @@ onUnmounted(() => {
   }
   if (initTimer) clearTimeout(initTimer)
   clearMinimapRetry()
-  if (audioCtx) {
-    try { audioCtx.close() } catch (_) {}
-    audioCtx = null
+  const sharedAudio = typeof window !== "undefined" ? window[SHARED_AUDIO_KEY] : null
+  if (sharedAudio && typeof sharedAudio.scheduleSuspend === "function") {
+    sharedAudio.scheduleSuspend()
   }
 })
 </script>
@@ -2716,7 +3113,7 @@ onUnmounted(() => {
   border: 1px solid rgba(255, 255, 255, 0.14);
   flex: 0 1 auto;
   min-height: 0;
-  max-height: 152px;
+  max-height: 176px;
   overflow-y: auto;
   overflow-x: hidden;
   will-change: transform, opacity;
@@ -2831,6 +3228,38 @@ onUnmounted(() => {
   gap: 4px;
 }
 
+.nhp-host-banner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  margin-bottom: 2px;
+  border-radius: 3px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.34);
+  font-size: 9px;
+  line-height: 1.25;
+}
+
+.nhp-host-badge {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 2px;
+  background: #F59E0B;
+  color: #07090D;
+  font-size: 8px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+}
+
+.nhp-host-note {
+  color: #FDE68A;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .nhp-menu-row {
   display: flex;
   align-items: center;
@@ -2867,8 +3296,12 @@ onUnmounted(() => {
 }
 
 .nhp-btn:disabled {
-  opacity: 0.45;
-  cursor: default;
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.nhp-stepper.is-locked {
+  opacity: 0.55;
 }
 
 .nhp-btn.is-active {
@@ -2923,9 +3356,14 @@ onUnmounted(() => {
   cursor: pointer;
 }
 
-.nhp-step-btn:hover {
+.nhp-step-btn:hover:not(:disabled) {
   border-color: rgba(255, 255, 255, 0.45);
   color: #FFFFFF;
+}
+
+.nhp-step-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
 }
 
 .nhp-spawn-picker {
@@ -3048,5 +3486,10 @@ onUnmounted(() => {
 
 .nhp-input:focus {
   border-color: rgba(255, 255, 255, 0.45);
+}
+
+.nhp-input:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
 }
 </style>

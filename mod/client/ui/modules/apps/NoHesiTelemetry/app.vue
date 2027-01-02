@@ -38,10 +38,13 @@ const pingValEl = ref(null)
 
 const rootEl = ref(null)
 const HUD_SCALE_STORAGE_KEY = "nohesi_hud_scale"
-const HUD_LAYOUT_STORAGE_KEY = "nohesi_hud_layout_v2"
+const HUD_LAYOUT_STORAGE_KEY = "nohesi_hud_layout_v3"
 const HUD_SCALE_MIN = 0.50
 const HUD_SCALE_MAX = 2.00
-const HUD_DEF_TELEMETRY = { x: 80, y: 4, scale: 1.0 }
+const HUD_DEF_TELEMETRY = { x: 24, y: 3.5, scale: 1.0 }
+const VIEWPORT_EDGE_PAD = 10
+const TELEMETRY_BASE_W = 216
+const TELEMETRY_BASE_H = 28
 
 const isOnline = ref(false)
 
@@ -109,9 +112,44 @@ function findAppHost(root) {
 }
 
 let layoutRetryTimers = []
+let hostStyleObserver = null
+let observedHost = null
+let observerDebounceTimer = null
+let resizeDebounceTimer = null
+let isApplyingOuterLayout = false
+
 function clearLayoutRetryTimers() {
   for (const id of layoutRetryTimers) clearTimeout(id)
   layoutRetryTimers = []
+}
+
+function disconnectHostObserver() {
+  if (observerDebounceTimer !== null) {
+    clearTimeout(observerDebounceTimer)
+    observerDebounceTimer = null
+  }
+  if (hostStyleObserver) {
+    hostStyleObserver.disconnect()
+    hostStyleObserver = null
+  }
+  observedHost = null
+}
+
+function ensureHostObserver(host) {
+  if (typeof MutationObserver !== "function" || !host) return
+  if (observedHost === host && hostStyleObserver) return
+  disconnectHostObserver()
+  observedHost = host
+  hostStyleObserver = new MutationObserver(() => {
+    if (isApplyingOuterLayout) return
+    if (observerDebounceTimer !== null) return
+    observerDebounceTimer = setTimeout(() => {
+      observerDebounceTimer = null
+      if (!observedHost || !observedHost.isConnected) return
+      applyOuterLayout(hudLayout.value)
+    }, 60)
+  })
+  hostStyleObserver.observe(host, { attributes: true, attributeFilter: ["style"] })
 }
 
 function applyOuterLayout(layout) {
@@ -120,29 +158,80 @@ function applyOuterLayout(layout) {
   const l = layout || hudLayout.value
   const host = findAppHost(root)
   if (!host || !host.style) {
-    root.style.transformOrigin = "center center"
+    root.style.transformOrigin = "left top"
     root.style.transform = `scale(${l.scale})`
     return
   }
+
   let node = root
   while (node && node !== host) {
-    if (node.style) node.style.overflow = "visible"
+    if (node.style && node.style.overflow !== "visible") {
+      node.style.overflow = "visible"
+    }
     node = node.parentElement
   }
-  host.style.position = "absolute"
-  host.style.left = `${l.x}%`
-  host.style.top = `${l.y}%`
-  host.style.right = "auto"
-  host.style.bottom = "auto"
-  host.style.margin = "0"
-  host.style.overflow = "visible"
-  host.style.zIndex = "30"
-  host.style.transformOrigin = "center center"
-  host.style.transform = `translate3d(-50%, -50%, 0) scale(${l.scale})`
+
+  const vw = Math.max(320, window.innerWidth || 1920)
+  const vh = Math.max(240, window.innerHeight || 1080)
+  const rawW = Math.max(host.offsetWidth || 0, root.scrollWidth || 0, TELEMETRY_BASE_W)
+  const rawH = Math.max(host.offsetHeight || 0, root.scrollHeight || 0, TELEMETRY_BASE_H)
+  const scaledW = rawW * l.scale
+  const scaledH = rawH * l.scale
+  const maxLeft = Math.max(VIEWPORT_EDGE_PAD, vw - scaledW - VIEWPORT_EDGE_PAD)
+  const maxTop = Math.max(VIEWPORT_EDGE_PAD, vh - scaledH - VIEWPORT_EDGE_PAD)
+  const leftPx = Math.round(clamp((l.x / 100) * vw - scaledW * 0.5, VIEWPORT_EDGE_PAD, maxLeft))
+  const topPx = Math.round(clamp((l.y / 100) * vh - scaledH * 0.5, VIEWPORT_EDGE_PAD, maxTop))
+
+  const targetLeft = `${leftPx}px`
+  const targetTop = `${topPx}px`
+  const targetTransform = `scale(${l.scale})`
+
+  ensureHostObserver(host)
+
+  if (
+    host.style.position === "absolute" &&
+    host.style.left === targetLeft &&
+    host.style.top === targetTop &&
+    host.style.right === "auto" &&
+    host.style.bottom === "auto" &&
+    host.style.margin === "0px" &&
+    host.style.overflow === "visible" &&
+    host.style.zIndex === "30" &&
+    host.style.transformOrigin === "left top" &&
+    host.style.transform === targetTransform
+  ) {
+    return
+  }
+
+  isApplyingOuterLayout = true
+  try {
+    host.style.position = "absolute"
+    host.style.left = targetLeft
+    host.style.top = targetTop
+    host.style.right = "auto"
+    host.style.bottom = "auto"
+    host.style.margin = "0px"
+    host.style.overflow = "visible"
+    host.style.zIndex = "30"
+    host.style.transformOrigin = "left top"
+    host.style.transform = targetTransform
+    if (hostStyleObserver) hostStyleObserver.takeRecords()
+  } finally {
+    isApplyingOuterLayout = false
+  }
+}
+
+function onWindowResize() {
+  if (resizeDebounceTimer !== null) return
+  resizeDebounceTimer = setTimeout(() => {
+    resizeDebounceTimer = null
+    applyOuterLayout(hudLayout.value)
+  }, 50)
 }
 
 function onUiAppsChanged() {
   cachedAppHost = null
+  disconnectHostObserver()
   hudLayout.value = readHudLayout()
   applyOuterLayout(hudLayout.value)
   clearLayoutRetryTimers()
@@ -350,6 +439,7 @@ onMounted(() => {
   window.addEventListener("nohesi-hud-layout", onHudLayoutEvent)
   window.addEventListener("nohesi-hud-scale", onHudScaleEvent)
   window.addEventListener("storage", onHudScaleStorage)
+  window.addEventListener("resize", onWindowResize)
   events.on("NoHesiUpdate", onNoHesiUpdate)
   events.on("UiAppsChanged", onUiAppsChanged)
   events.on("UiAppLayoutsChanged", onUiAppsChanged)
@@ -357,9 +447,15 @@ onMounted(() => {
 
 onUnmounted(() => {
   clearLayoutRetryTimers()
+  disconnectHostObserver()
+  if (resizeDebounceTimer !== null) {
+    clearTimeout(resizeDebounceTimer)
+    resizeDebounceTimer = null
+  }
   window.removeEventListener("nohesi-hud-layout", onHudLayoutEvent)
   window.removeEventListener("nohesi-hud-scale", onHudScaleEvent)
   window.removeEventListener("storage", onHudScaleStorage)
+  window.removeEventListener("resize", onWindowResize)
   events.off("NoHesiUpdate", onNoHesiUpdate)
   events.off("UiAppsChanged", onUiAppsChanged)
   events.off("UiAppLayoutsChanged", onUiAppsChanged)

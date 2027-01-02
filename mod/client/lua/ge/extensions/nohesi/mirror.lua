@@ -110,11 +110,11 @@ local BSM_DANGER_DIST = 4.5
 
 -- Normalized screen percentage bounds (0..100% viewport) + 50%..200% scale:
 -- Left wing mirror strictly limited to left half (2..48%), Right wing to right half (52..98%), Center full screen (2..98%).
-local LAYOUT_VERSION = 4
+local LAYOUT_VERSION = 5
 local LAYOUT_BOUNDS = {
-  left   = { minX = 2,  maxX = 48, minY = 2, maxY = 96, minScale = 0.50, maxScale = 2.00, defX = 6,  defY = 2  },
+  left   = { minX = 2,  maxX = 48, minY = 2, maxY = 96, minScale = 0.50, maxScale = 2.00, defX = 8,  defY = 2  },
   center = { minX = 2,  maxX = 98, minY = 2, maxY = 96, minScale = 0.50, maxScale = 2.00, defX = 50, defY = 2  },
-  right  = { minX = 52, maxX = 98, minY = 2, maxY = 96, minScale = 0.50, maxScale = 2.00, defX = 94, defY = 2  },
+  right  = { minX = 52, maxX = 98, minY = 2, maxY = 96, minScale = 0.50, maxScale = 2.00, defX = 92, defY = 2  },
 }
 
 local DEFAULT_CFG = {
@@ -126,9 +126,9 @@ local DEFAULT_CFG = {
   fov = 80,
   position = "top_center",
   layout = {
-    left = { x = 6, y = 2, scale = 1.0 },
+    left = { x = 8, y = 2, scale = 1.0 },
     center = { x = 50, y = 2, scale = 1.0 },
-    right = { x = 94, y = 2, scale = 1.0 },
+    right = { x = 92, y = 2, scale = 1.0 },
   },
 }
 
@@ -141,9 +141,9 @@ local cfg = {
   fov = DEFAULT_CFG.fov,
   position = DEFAULT_CFG.position,
   layout = {
-    left = { x = 6, y = 2, scale = 1.0 },
+    left = { x = 8, y = 2, scale = 1.0 },
     center = { x = 50, y = 2, scale = 1.0 },
-    right = { x = 94, y = 2, scale = 1.0 },
+    right = { x = 92, y = 2, scale = 1.0 },
   },
 }
 
@@ -518,14 +518,20 @@ local function loadSettings()
         cfg.position = p
       end
     end
-    if type(loaded.layout) == "table" and tonumber(loaded.layoutVersion) == LAYOUT_VERSION then
+    local loadedLayoutVer = tonumber(loaded.layoutVersion) or 0
+    if type(loaded.layout) == "table" and loadedLayoutVer == LAYOUT_VERSION then
       cfg.layout = sanitizeLayout(loaded.layout)
-    elseif POSITION_CENTER_X[cfg.position] then
-      cfg.layout.center = sanitizeSlotLayout("center", {
-        x = POSITION_CENTER_X[cfg.position],
-        y = LAYOUT_BOUNDS.center.defY,
-        scale = 1.0,
-      }, cfg.layout.center)
+    else
+      -- One-time v4 -> v5 migration: reset oversized legacy scale/size configs to clean calibrated defaults.
+      cfg.layout = makeDefaultLayout()
+      cfg.size = DEFAULT_CFG.size
+      cfg.position = DEFAULT_CFG.position
+      logInfo(string.format(
+        "Migrated mirror layout v%d -> v%d (reset size=normal, calibrated 1.0x layout).",
+        loadedLayoutVer,
+        LAYOUT_VERSION
+      ))
+      persistSettings()
     end
   end
 end
@@ -1067,11 +1073,14 @@ local function drawMirrorOverlays(includeSides)
   local centerLayout = layout.center or { x = 50, y = 2, scale = 1.0 }
   local edgePad = 10
 
-  -- Center Mirror: free full-screen positioning (2..98% X, 2..96% Y) + 50%..200% scale
+  -- Center Mirror: free full-screen positioning (2..98% X, 2..96% Y) + 50%..200% scale,
+  -- capped cleanly against viewport height/width so size * scale never blocks the screen.
+  local maxCenterH = math.max(72, math.floor(vpH * 0.145 + 0.5))
+  local maxCenterW = math.max(240, math.floor(vpW * 0.36 + 0.5))
   local baseDispH = math.min(90, math.floor(90 * scale * sizeMult + 0.5))
-  local baseDispW = math.min(450, math.floor(90 * scale * sizeMult * 4.35 + 0.5))
-  local dispH = math.max(36, math.floor(baseDispH * (tonumber(centerLayout.scale) or 1.0) + 0.5))
-  local dispW = math.max(140, math.floor(baseDispW * (tonumber(centerLayout.scale) or 1.0) + 0.5))
+  local dispH = clamp(math.floor(baseDispH * (tonumber(centerLayout.scale) or 1.0) + 0.5), 36, maxCenterH)
+  local dispW = clamp(math.floor(dispH * 4.35 + 0.5), 140, maxCenterW)
+  dispH = math.max(36, math.min(maxCenterH, math.floor(dispW / 4.35 + 0.5)))
   local centerWinW = dispW + pad * 2
   local centerWinH = dispH + pad * 2
 
@@ -1092,34 +1101,38 @@ local function drawMirrorOverlays(includeSides)
     local leftDist = bs and tonumber(bs.leftDist) or -1
     local rightDist = bs and tonumber(bs.rightDist) or -1
 
+    local maxSideH = math.max(72, math.floor(vpH * 0.165 + 0.5))
+    local maxSideW = math.max(144, math.floor(vpW * 0.22 + 0.5))
     local baseSideH = math.min(120, math.floor(104 * scale * sizeMult + 0.5))
     local halfW = math.floor(vpW * 0.5)
 
-    local leftLayout = layout.left or { x = 6, y = 2, scale = 1.0 }
-    local leftH = math.max(36, math.floor(baseSideH * (tonumber(leftLayout.scale) or 1.0) + 0.5))
-    local leftW = math.floor(leftH * 2.0 + 0.5)
+    local leftLayout = layout.left or { x = 8, y = 2, scale = 1.0 }
+    local leftH = clamp(math.floor(baseSideH * (tonumber(leftLayout.scale) or 1.0) + 0.5), 36, maxSideH)
+    local leftW = math.min(maxSideW, math.floor(leftH * 2.0 + 0.5))
+    leftH = math.max(36, math.min(maxSideH, math.floor(leftW * 0.5 + 0.5)))
     local leftWinW = leftW + pad * 2
     local leftWinH = leftH + pad * 2
     local leftMinX = vpX + edgePad
     local leftMaxX = math.max(leftMinX, vpX + halfW - leftWinW - 4)
     local leftMinY = vpY + edgePad
     local leftMaxY = math.max(leftMinY, vpY + vpH - leftWinH - edgePad)
-    local lRawX = vpX + math.floor((vpW * ((tonumber(leftLayout.x) or 6) / 100.0)) - (leftWinW * 0.5) + 0.5)
+    local lRawX = vpX + math.floor((vpW * ((tonumber(leftLayout.x) or 8) / 100.0)) - (leftWinW * 0.5) + 0.5)
     local lTy = clamp(((tonumber(leftLayout.y) or 2) - 2.0) / 94.0, 0.0, 1.0)
     local leftX = clamp(lRawX, leftMinX, leftMaxX)
     local leftY = math.floor(leftMinY + lTy * (leftMaxY - leftMinY) + 0.5)
     drawMirrorWindow(im, utils, flags, views.left, leftX, leftY, leftW, leftH, pad, "left", leftDist)
 
-    local rightLayout = layout.right or { x = 94, y = 2, scale = 1.0 }
-    local rightH = math.max(36, math.floor(baseSideH * (tonumber(rightLayout.scale) or 1.0) + 0.5))
-    local rightW = math.floor(rightH * 2.0 + 0.5)
+    local rightLayout = layout.right or { x = 92, y = 2, scale = 1.0 }
+    local rightH = clamp(math.floor(baseSideH * (tonumber(rightLayout.scale) or 1.0) + 0.5), 36, maxSideH)
+    local rightW = math.min(maxSideW, math.floor(rightH * 2.0 + 0.5))
+    rightH = math.max(36, math.min(maxSideH, math.floor(rightW * 0.5 + 0.5)))
     local rightWinW = rightW + pad * 2
     local rightWinH = rightH + pad * 2
     local rightMinX = math.min(vpX + vpW - rightWinW - edgePad, vpX + halfW + 4)
     local rightMaxX = math.max(rightMinX, vpX + vpW - rightWinW - edgePad)
     local rightMinY = vpY + edgePad
     local rightMaxY = math.max(rightMinY, vpY + vpH - rightWinH - edgePad)
-    local rRawX = vpX + math.floor((vpW * ((tonumber(rightLayout.x) or 94) / 100.0)) - (rightWinW * 0.5) + 0.5)
+    local rRawX = vpX + math.floor((vpW * ((tonumber(rightLayout.x) or 92) / 100.0)) - (rightWinW * 0.5) + 0.5)
     local rTy = clamp(((tonumber(rightLayout.y) or 2) - 2.0) / 94.0, 0.0, 1.0)
     local rightX = clamp(rRawX, rightMinX, rightMaxX)
     local rightPosY = math.floor(rightMinY + rTy * (rightMaxY - rightMinY) + 0.5)
@@ -1505,7 +1518,8 @@ end
 function M.onExtensionLoaded()
   loadSettings()
   logInfo(string.format(
-    "NoHesi v5.9.0 triple virtual mirrors loaded (mode=%s, enabled=%s, quality=%s, size=%s, fov=%d, farClip=%.0f, position=%s).",
+    "NoHesi v6.3.0 triple virtual mirrors loaded (v%d, mode=%s, enabled=%s, quality=%s, size=%s, fov=%d, farClip=%.0f, position=%s).",
+    LAYOUT_VERSION,
     tostring(cfg.mode),
     tostring(cfg.enabled),
     tostring(cfg.quality),
@@ -1518,7 +1532,7 @@ end
 
 function M.onExtensionUnloaded()
   destroyAllViews()
-  logInfo("NoHesi v5.9.0 triple virtual mirrors unloaded.")
+  logInfo("NoHesi v6.3.0 triple virtual mirrors unloaded.")
 end
 
 return M

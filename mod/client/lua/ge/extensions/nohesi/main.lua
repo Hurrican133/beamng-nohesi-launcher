@@ -60,6 +60,8 @@ local C = {
   RUN_SUMMARY_MIN_SCORE = 3000,
 
   ONLINE_PLAYERS_REFRESH_INTERVAL = 2.0,
+  MP_MAX_SHARED_TRAFFIC = 16,
+  MP_NAMETAG_INTERVAL = 0.5,
 }
 
 -- Calibrated Speed Traps per map (v4.0)
@@ -216,6 +218,9 @@ local state = {
   trafficActive = false,
   trafficCountActive = 0,
   isMultiplayer = false,
+  isAdmin = true,
+  isTrafficHost = true,
+  trafficHostName = "",
   lastEvent = nil,
   leaderboard = {},
   rivalDelta = nil,
@@ -336,6 +341,11 @@ local rt = {
   scratchNearestFriend = { name = "", distM = 0, relAngleDeg = 0, dirLabel = "" },
   scratchTrafficSet = {},
   unicycleCache = {},
+  syncedTrafficCache = {},
+  mpConfigReceived = false,
+  mpNametagAccum = 0,
+  lastTrafficCmdReqId = nil,
+  trafficCmdSeq = 0,
 }
 
 -- ============================================================================
@@ -395,6 +405,43 @@ local function isUnicycleById(vehId)
   return res
 end
 
+local function isSyncedTrafficVehicle(vehId, vData)
+  if type(vData) == "table" then
+    local jbm = type(vData.jbeam) == "string" and vData.jbeam:lower() or ""
+    if jbm == "simple_traffic" then
+      return true
+    end
+    if vData.isTraffic == true or vData.isTraffic == "true" then
+      return true
+    end
+  end
+  if vehId ~= nil and rt.syncedTrafficCache[vehId] ~= nil then
+    return rt.syncedTrafficCache[vehId]
+  end
+  local isTraf = false
+  if vehId ~= nil and be and type(be.getObjectByID) == "function" then
+    local okObj, vehObj = pcall(be.getObjectByID, be, vehId)
+    if okObj and vehObj then
+      if type(vehObj.getJBeamFilename) == "function" then
+        local okJ, jbeam = pcall(vehObj.getJBeamFilename, vehObj)
+        if okJ and type(jbeam) == "string" and jbeam:lower() == "simple_traffic" then
+          isTraf = true
+        end
+      end
+      if not isTraf and type(vehObj.getDynDataFieldbyName) == "function" then
+        local okD, dyn = pcall(vehObj.getDynDataFieldbyName, vehObj, "isTraffic", 0)
+        if okD and dyn == "true" then
+          isTraf = true
+        end
+      end
+    end
+  end
+  if vehId ~= nil then
+    rt.syncedTrafficCache[vehId] = isTraf
+  end
+  return isTraf
+end
+
 local function isHubUiOpen()
   if type(extensions) == "table" and extensions.ui_router and type(extensions.ui_router.getCurrent) == "function" then
     local ok, cur = pcall(extensions.ui_router.getCurrent)
@@ -430,7 +477,7 @@ local function countActiveRemoteMpVehicles()
                 isOwn = true
               end
             end
-            if not isOwn and not isUnicycleById(gId) then
+            if not isOwn and not isUnicycleById(gId) and not isSyncedTrafficVehicle(gId, vData) then
               count = count + 1
             end
           end
@@ -444,6 +491,28 @@ end
 
 function M.getRemoteMpVehicleCount()
   return countActiveRemoteMpVehicles()
+end
+
+function M.isMultiplayer()
+  return state.isMultiplayer == true
+end
+
+function M.isAdmin()
+  if not state.isMultiplayer then
+    return true
+  end
+  return state.isAdmin == true
+end
+
+function M.isLocalAdmin()
+  return M.isAdmin()
+end
+
+function M.isTrafficHost()
+  if not state.isMultiplayer then
+    return true
+  end
+  return state.isTrafficHost == true
 end
 
 local function round1(val)
@@ -1768,6 +1837,11 @@ local function buildHudPayload(forceFull)
     spawnSlot = state.spawnSlot,
     activeSpawnZoneId = cfg.activeSpawnZoneId or "default",
     isMultiplayer = state.isMultiplayer,
+    isAdmin = M.isAdmin(),
+    isHost = M.isTrafficHost(),
+    isTrafficHost = M.isTrafficHost(),
+    trafficHostName = state.trafficHostName or "",
+    sharedTraffic = (state.isMultiplayer == true),
     fps = resolvedFps,
     frameTimeMs = resolvedFrameTimeMs,
     pingMs = pingMs,
@@ -1894,12 +1968,47 @@ end
 -- BeamMP Server Event Handlers
 -- ============================================================================
 
+local executeSpawnTraffic
+local executeClearTraffic
+
+local function applyRoleFieldsFromServer(parsed)
+  if type(parsed) ~= "table" then
+    return false
+  end
+  local prevTrafficHost = state.isTrafficHost
+  if type(parsed.isAdmin) == "boolean" then
+    state.isAdmin = parsed.isAdmin
+  end
+  if type(parsed.isTrafficHost) == "boolean" then
+    state.isTrafficHost = parsed.isTrafficHost
+  elseif type(parsed.isHost) == "boolean" then
+    state.isTrafficHost = parsed.isHost
+  end
+  if type(parsed.trafficHostName) == "string" then
+    state.trafficHostName = parsed.trafficHostName
+  end
+
+  local trafficExt = getTrafficExt()
+  if trafficExt and type(trafficExt.syncMultiplayerRole) == "function" then
+    pcall(trafficExt.syncMultiplayerRole, state.isMultiplayer, state.isTrafficHost)
+  end
+
+  if state.isMultiplayer and not state.isTrafficHost then
+    rt.autoSpawnPending = false
+    rt.autoSpawnTimer = 0
+  end
+
+  return prevTrafficHost ~= state.isTrafficHost
+end
+
 local function onServerConfigSync(dataStr)
   local parsed = safeJsonDecode(dataStr)
   if not parsed then
     return
   end
+  rt.mpConfigReceived = true
   mergeConfig(parsed)
+  applyRoleFieldsFromServer(parsed)
   state.statusMessage = "Config da sala sincronizada"
 
   if not rt.starterAppliedForLevel and cfg.starterVehicleEnabled and cfg.starterVehicleModel ~= "" then
@@ -1908,11 +2017,93 @@ local function onServerConfigSync(dataStr)
   end
 
   local trafficExt = getTrafficExt()
-  if state.trafficActive and trafficExt and type(trafficExt.applyTrafficVars) == "function" then
+  if state.isMultiplayer and not state.isTrafficHost then
+    if trafficExt and type(trafficExt.suppressTrafficNametags) == "function" then
+      pcall(trafficExt.suppressTrafficNametags)
+    end
+    rt.trafficCandidateAccum = C.TRAFFIC_CANDIDATE_INTERVAL
+  elseif state.isMultiplayer and state.isTrafficHost then
+    if state.trafficActive and trafficExt and type(trafficExt.applyTrafficVars) == "function" then
+      trafficExt.applyTrafficVars(cfg)
+    elseif cfg.autoSpawnTraffic and not rt.autoSpawnDone and not state.trafficActive and (cfg.trafficCount or 0) > 0 then
+      rt.autoSpawnPending = true
+      rt.autoSpawnTimer = (rt.autoSpawnTimer > 0) and math.min(rt.autoSpawnTimer, 2.5) or 2.5
+    end
+  elseif state.trafficActive and trafficExt and type(trafficExt.applyTrafficVars) == "function" then
     trafficExt.applyTrafficVars(cfg)
   end
 
-  logInfo("Synced NoHesi v6.0.0 config from BeamMP server (preset=" .. tostring(cfg.presetId) .. ").")
+  logInfo(string.format(
+    "Synced NoHesi v6.3.0 config from BeamMP server (preset=%s, isAdmin=%s, isTrafficHost=%s).",
+    tostring(cfg.presetId),
+    tostring(state.isAdmin),
+    tostring(state.isTrafficHost)
+  ))
+  pushHudUpdate(true)
+end
+
+local function onServerRoleSync(dataStr)
+  local parsed = safeJsonDecode(dataStr)
+  if type(parsed) ~= "table" then
+    return
+  end
+  local wasTrafficHost = state.isTrafficHost
+  applyRoleFieldsFromServer(parsed)
+
+  if state.isMultiplayer and not state.isTrafficHost then
+    if wasTrafficHost and type(executeClearTraffic) == "function" then
+      executeClearTraffic()
+    end
+    rt.trafficCandidateAccum = C.TRAFFIC_CANDIDATE_INTERVAL
+  elseif state.isMultiplayer and state.isTrafficHost and not wasTrafficHost then
+    if cfg.autoSpawnTraffic and not state.trafficActive and (cfg.trafficCount or 0) > 0 then
+      rt.autoSpawnDone = false
+      rt.autoSpawnPending = true
+      rt.autoSpawnTimer = 1.5
+    end
+  end
+
+  logInfo(string.format(
+    "Synced BeamMP role (isAdmin=%s, isTrafficHost=%s, host=%s).",
+    tostring(state.isAdmin),
+    tostring(state.isTrafficHost),
+    tostring(state.trafficHostName)
+  ))
+  pushHudUpdate(true)
+end
+
+local function onServerTrafficCommand(dataStr)
+  local parsed = safeJsonDecode(dataStr)
+  if type(parsed) ~= "table" then
+    return
+  end
+
+  local action = type(parsed.action) == "string" and parsed.action:lower() or ""
+  local reqId = type(parsed.reqId) == "string" and parsed.reqId or ""
+  if reqId ~= "" and reqId == rt.lastTrafficCmdReqId then
+    rt.lastTrafficCmdReqId = nil
+    return
+  end
+
+  if state.isMultiplayer and state.isTrafficHost then
+    if action == "spawn" and type(executeSpawnTraffic) == "function" then
+      executeSpawnTraffic()
+    elseif action == "clear" and type(executeClearTraffic) == "function" then
+      executeClearTraffic()
+    elseif action == "apply" then
+      if (cfg.trafficCount or 0) <= 0 and state.trafficActive and type(executeClearTraffic) == "function" then
+        executeClearTraffic()
+      else
+        local trafficExt = getTrafficExt()
+        if state.trafficActive and trafficExt and type(trafficExt.applyTrafficVars) == "function" then
+          trafficExt.applyTrafficVars(cfg)
+        end
+      end
+    end
+  else
+    rt.trafficCandidateAccum = C.TRAFFIC_CANDIDATE_INTERVAL
+  end
+
   pushHudUpdate(true)
 end
 
@@ -2211,7 +2402,7 @@ local function onServerEnvSync(dataStr)
   local applied = false
   local presetId = type(parsed.presetId) == "string" and parsed.presetId or ""
   if presetId ~= "" and type(extensions) == "table" and type(extensions.nohesi_os) == "table" and type(extensions.nohesi_os.applyEnvironmentPreset) == "function" then
-    local ok = pcall(extensions.nohesi_os.applyEnvironmentPreset, presetId)
+    local ok = pcall(extensions.nohesi_os.applyEnvironmentPreset, presetId, true)
     if ok then
       applied = true
     end
@@ -2292,6 +2483,8 @@ local function registerBeamMPHandlers()
 
   dispatch.handlers = {
     NoHesi_ConfigSync = onServerConfigSync,
+    NoHesi_RoleSync = onServerRoleSync,
+    NoHesi_TrafficCommand = onServerTrafficCommand,
     NoHesi_Leaderboard = onServerLeaderboardSync,
     NoHesi_SpawnAssign = onServerSpawnAssign,
     NoHesi_SpawnsSync = onServerSpawnsSync,
@@ -2307,6 +2500,8 @@ local function registerBeamMPHandlers()
 
   local eventNames = {
     "NoHesi_ConfigSync",
+    "NoHesi_RoleSync",
+    "NoHesi_TrafficCommand",
     "NoHesi_Leaderboard",
     "NoHesi_SpawnAssign",
     "NoHesi_SpawnsSync",
@@ -2392,6 +2587,23 @@ local function getCandidateTrafficVehicles(playerId)
   end
   rt.trafficCandidateAccum = 0
 
+  -- MP Guests: include Host-synced simple_traffic / isTraffic vehicles from map.objects!
+  if state.isMultiplayer and not M.isTrafficHost() then
+    local synced = {}
+    if type(map) == "table" and type(map.objects) == "table" then
+      for vehId, obj in pairs(map.objects) do
+        if vehId ~= playerId and obj and obj.pos and obj.vel and isSyncedTrafficVehicle(vehId) then
+          synced[#synced + 1] = vehId
+        end
+      end
+    end
+    state.trafficCountActive = #synced
+    state.trafficActive = (#synced > 0)
+    rt.cachedTrafficCandidates = synced
+    rt.cachedTrafficIsActive = (#synced > 0)
+    return synced, (#synced > 0)
+  end
+
   if gameplay_traffic and type(gameplay_traffic.getTrafficList) == "function" then
     local ok, trafficList = pcall(gameplay_traffic.getTrafficList)
     if ok and type(trafficList) == "table" and #trafficList > 0 then
@@ -2410,7 +2622,7 @@ local function getCandidateTrafficVehicles(playerId)
   if type(map) == "table" and type(map.objects) == "table" then
     for vehId, obj in pairs(map.objects) do
       if vehId ~= playerId and obj and obj.pos and obj.vel then
-        if not isRemoteMpVehicle(vehId) then
+        if isSyncedTrafficVehicle(vehId) or not isRemoteMpVehicle(vehId) then
           fallback[#fallback + 1] = vehId
         end
       end
@@ -2783,7 +2995,7 @@ local function checkNearMisses(playerId, playerObj, speedKmh, dirX, dirY, dirZ, 
       end
     end
     for vehId, other in pairs(map.objects) do
-      if vehId ~= playerId and not trafficSet[vehId] and other and other.pos and isRemoteMpVehicle(vehId) then
+      if vehId ~= playerId and not trafficSet[vehId] and not isSyncedTrafficVehicle(vehId) and other and other.pos and isRemoteMpVehicle(vehId) then
         if not isUnicycleById(vehId) then
           local dx = other.pos.x - pPos.x
           local dy = other.pos.y - pPos.y
@@ -3028,7 +3240,7 @@ local function updateTandemConvoy(dtCheck, playerId, playerObj, speedKmh, dirX, 
   local bestFriendDy = 0
 
   for vehId, other in pairs(map.objects) do
-    if vehId ~= playerId and not trafficSet[vehId] and other and other.pos then
+    if vehId ~= playerId and not trafficSet[vehId] and not isSyncedTrafficVehicle(vehId) and other and other.pos then
       local okOwn, own = pcall(MPVehicleGE.isOwn, vehId)
       if okOwn and own == false then
         if not isUnicycleById(vehId) then
@@ -3153,10 +3365,46 @@ local function resolveEffectiveTrafficCount(requestedCount)
   return math.max(1, base)
 end
 
-function M.spawnTraffic()
+local function requireAdminOrBlock()
+  if state.isMultiplayer and not M.isAdmin() then
+    local msg = "Apenas o Host pode alterar configurações da sala."
+    state.statusMessage = msg
+    setEvent("info", "APENAS HOST", 0)
+    showUiMessage("[NoHesi] " .. msg, 3, "nohesi_host_only", "warning")
+    pushHudUpdate()
+    return false, { ok = false, hostOnly = true, error = msg }
+  end
+  return true, nil
+end
+
+local function pushTrafficConfigToServer(patch, action)
+  if not state.isMultiplayer or not isBeamMP() then
+    return
+  end
+  rt.trafficCmdSeq = (rt.trafficCmdSeq or 0) + 1
+  local reqId = tostring(rt.trafficCmdSeq) .. "_" .. tostring(math.floor(rt.realTime * 1000))
+  rt.lastTrafficCmdReqId = reqId
+  local payload = {}
+  if type(patch) == "table" then
+    for k, v in pairs(patch) do
+      payload[k] = v
+    end
+  end
+  if type(action) == "string" and action ~= "" then
+    payload.action = action
+  end
+  payload.reqId = reqId
+  pcall(TriggerServerEvent, "NoHesi_SetTrafficConfig", safeJsonEncode(payload))
+end
+
+executeSpawnTraffic = function()
   rt.autoSpawnPending = false
   rt.autoSpawnTimer = 0
   rt.autoSpawnDone = true
+
+  if state.isMultiplayer and not M.isTrafficHost() then
+    return false
+  end
 
   local remoteMpCount = countActiveRemoteMpVehicles()
   local trafficExt = getTrafficExt()
@@ -3168,7 +3416,9 @@ function M.spawnTraffic()
     if not gameplay_traffic and type(extensions) == "table" and type(extensions.load) == "function" then
       pcall(extensions.load, "gameplay_traffic")
     end
-    local count = resolveEffectiveTrafficCount(cfg.trafficCount or 12)
+    local count = state.isMultiplayer
+      and math.floor(clamp(tonumber(cfg.trafficCount) or 12, 0, C.MP_MAX_SHARED_TRAFFIC))
+      or resolveEffectiveTrafficCount(cfg.trafficCount or 12)
     if count <= 0 then
       if gameplay_traffic and type(gameplay_traffic.deleteVehicles) == "function" then
         pcall(gameplay_traffic.deleteVehicles)
@@ -3186,12 +3436,12 @@ function M.spawnTraffic()
           existingSimple = true
         end
       end
-      local useSimple = cfgWantsSimple or existingSimple
-      if perf and type(perf.shouldUseSimpleTraffic) == "function" then
+      local useSimple = state.isMultiplayer or cfgWantsSimple or existingSimple
+      if not state.isMultiplayer and perf and type(perf.shouldUseSimpleTraffic) == "function" then
         if perf.shouldUseSimpleTraffic(cfgWantsSimple) then
           useSimple = true
         end
-      elseif perf and type(perf.shouldForceSimpleTraffic) == "function" and perf.shouldForceSimpleTraffic() then
+      elseif not state.isMultiplayer and perf and type(perf.shouldForceSimpleTraffic) == "function" and perf.shouldForceSimpleTraffic() then
         useSimple = true
       end
       local opts = {
@@ -3237,7 +3487,7 @@ function M.spawnTraffic()
   return true
 end
 
-function M.clearTraffic()
+executeClearTraffic = function()
   rt.autoSpawnPending = false
   rt.autoSpawnTimer = 0
   rt.autoSpawnDone = true
@@ -3261,7 +3511,44 @@ function M.clearTraffic()
   return true
 end
 
+function M.spawnTraffic()
+  local okAdmin, denied = requireAdminOrBlock()
+  if not okAdmin then
+    return denied
+  end
+  if state.isMultiplayer then
+    cfg.trafficCount = math.floor(clamp(tonumber(cfg.trafficCount) or 12, 0, C.MP_MAX_SHARED_TRAFFIC))
+    pushTrafficConfigToServer({ trafficCount = cfg.trafficCount }, "spawn")
+    if not M.isTrafficHost() then
+      state.statusMessage = "A sincronizar tráfego com o Host..."
+      pushHudUpdate()
+      return true
+    end
+  end
+  return executeSpawnTraffic()
+end
+
+function M.clearTraffic()
+  local okAdmin, denied = requireAdminOrBlock()
+  if not okAdmin then
+    return denied
+  end
+  if state.isMultiplayer then
+    pushTrafficConfigToServer({}, "clear")
+    if not M.isTrafficHost() then
+      state.statusMessage = "A limpar tráfego na sala..."
+      pushHudUpdate()
+      return true
+    end
+  end
+  return executeClearTraffic()
+end
+
 function M.applyPreset(presetId)
+  local okAdmin, denied = requireAdminOrBlock()
+  if not okAdmin then
+    return denied
+  end
   local preset = PRESETS[presetId]
   if not preset then
     return false
@@ -3269,12 +3556,29 @@ function M.applyPreset(presetId)
 
   mergeConfig(preset)
   cfg.presetId = presetId
+  if state.isMultiplayer then
+    cfg.trafficCount = math.floor(clamp(tonumber(cfg.trafficCount) or 12, 0, C.MP_MAX_SHARED_TRAFFIC))
+  end
   state.statusMessage = "Preset: " .. preset.label
   setEvent("info", "PRESET: " .. preset.label, 0)
   logInfo("Applied gameplay preset: " .. tostring(presetId))
 
-  if state.trafficActive or cfg.autoSpawnTraffic then
-    M.spawnTraffic()
+  local wantSpawn = (state.trafficActive or cfg.autoSpawnTraffic)
+  if state.isMultiplayer then
+    pushTrafficConfigToServer({
+      presetId = presetId,
+      trafficCount = cfg.trafficCount,
+      trafficSpeedKmh = cfg.trafficSpeedKmh,
+      trafficAiStyle = cfg.trafficAiStyle,
+    }, wantSpawn and "spawn" or "apply")
+    if not M.isTrafficHost() then
+      pushHudUpdate()
+      return true
+    end
+  end
+
+  if wantSpawn then
+    executeSpawnTraffic()
   else
     pushHudUpdate()
   end
@@ -3282,17 +3586,35 @@ function M.applyPreset(presetId)
 end
 
 function M.adjustTrafficCount(delta)
+  local okAdmin, denied = requireAdminOrBlock()
+  if not okAdmin then
+    return denied
+  end
   local d = math.floor(tonumber(delta) or 0)
   if d == 0 then
     return cfg.trafficCount
   end
-  cfg.trafficCount = math.floor(clamp((cfg.trafficCount or 12) + d, 0, 30))
+  local maxCap = state.isMultiplayer and C.MP_MAX_SHARED_TRAFFIC or 30
+  cfg.trafficCount = math.floor(clamp((cfg.trafficCount or 12) + d, 0, maxCap))
   cfg.presetId = "custom"
 
+  local action = (cfg.trafficCount == 0) and "clear" or (state.trafficActive and "spawn" or "apply")
+  if state.isMultiplayer then
+    pushTrafficConfigToServer({
+      presetId = "custom",
+      trafficCount = cfg.trafficCount,
+    }, action)
+    if not M.isTrafficHost() then
+      state.statusMessage = "Tráfego alvo: " .. tostring(cfg.trafficCount)
+      pushHudUpdate()
+      return cfg.trafficCount
+    end
+  end
+
   if cfg.trafficCount == 0 then
-    M.clearTraffic()
+    executeClearTraffic()
   elseif state.trafficActive then
-    M.spawnTraffic()
+    executeSpawnTraffic()
   else
     state.statusMessage = "Tráfego alvo: " .. tostring(cfg.trafficCount)
     pushHudUpdate()
@@ -3301,6 +3623,10 @@ function M.adjustTrafficCount(delta)
 end
 
 function M.adjustTrafficSpeed(delta)
+  local okAdmin, denied = requireAdminOrBlock()
+  if not okAdmin then
+    return denied
+  end
   local d = math.floor(tonumber(delta) or 0)
   if d == 0 then
     return cfg.trafficSpeedKmh
@@ -3308,8 +3634,15 @@ function M.adjustTrafficSpeed(delta)
   cfg.trafficSpeedKmh = math.floor(clamp((cfg.trafficSpeedKmh or 110) + d, 40, 250))
   cfg.presetId = "custom"
 
+  if state.isMultiplayer then
+    pushTrafficConfigToServer({
+      presetId = "custom",
+      trafficSpeedKmh = cfg.trafficSpeedKmh,
+    }, "apply")
+  end
+
   local trafficExt = getTrafficExt()
-  if state.trafficActive and trafficExt and type(trafficExt.applyTrafficVars) == "function" then
+  if M.isTrafficHost() and state.trafficActive and trafficExt and type(trafficExt.applyTrafficVars) == "function" then
     trafficExt.applyTrafficVars(cfg)
   end
 
@@ -3319,6 +3652,10 @@ function M.adjustTrafficSpeed(delta)
 end
 
 function M.setTrafficAiStyle(style)
+  local okAdmin, denied = requireAdminOrBlock()
+  if not okAdmin then
+    return denied
+  end
   if style ~= "realistic" and style ~= "highway_flow" and style ~= "aggressive" then
     return false
   end
@@ -3326,8 +3663,15 @@ function M.setTrafficAiStyle(style)
   cfg.trafficAiStyle = style
   cfg.presetId = "custom"
 
+  if state.isMultiplayer then
+    pushTrafficConfigToServer({
+      presetId = "custom",
+      trafficAiStyle = style,
+    }, "apply")
+  end
+
   local trafficExt = getTrafficExt()
-  if state.trafficActive and trafficExt and type(trafficExt.applyTrafficVars) == "function" then
+  if M.isTrafficHost() and state.trafficActive and trafficExt and type(trafficExt.applyTrafficVars) == "function" then
     trafficExt.applyTrafficVars(cfg)
   end
 
@@ -3345,14 +3689,26 @@ function M.setTrafficAiStyle(style)
 end
 
 function M.setModernTrafficFleet(enabled)
+  local okAdmin, denied = requireAdminOrBlock()
+  if not okAdmin then
+    return denied
+  end
   local flag = (enabled == true)
   cfg.modernTrafficFleet = flag
   state.statusMessage = flag and "Frota Moderna ativada" or "Frota Clássica ativada"
   setEvent("info", flag and "FROTA MODERNA ON" or "FROTA MODERNA OFF", 0)
   logInfo("Updated modernTrafficFleet: " .. tostring(flag))
 
+  if state.isMultiplayer then
+    pushTrafficConfigToServer({ modernTrafficFleet = flag }, state.trafficActive and "spawn" or "apply")
+    if not M.isTrafficHost() then
+      pushHudUpdate()
+      return { ok = true, enabled = (cfg.modernTrafficFleet == true) }
+    end
+  end
+
   if state.trafficActive then
-    M.spawnTraffic()
+    executeSpawnTraffic()
   else
     pushHudUpdate()
   end
@@ -3360,11 +3716,19 @@ function M.setModernTrafficFleet(enabled)
 end
 
 function M.setTrafficSignalsAndLights(enabled)
+  local okAdmin, denied = requireAdminOrBlock()
+  if not okAdmin then
+    return denied
+  end
   local flag = (enabled == true)
   cfg.trafficSignalsAndLights = flag
 
+  if state.isMultiplayer then
+    pushTrafficConfigToServer({ trafficSignalsAndLights = flag }, "apply")
+  end
+
   local trafficExt = getTrafficExt()
-  if trafficExt and type(trafficExt.setSignalsAndLightsEnabled) == "function" then
+  if M.isTrafficHost() and trafficExt and type(trafficExt.setSignalsAndLightsEnabled) == "function" then
     trafficExt.setSignalsAndLightsEnabled(flag)
   end
 
@@ -3376,14 +3740,26 @@ function M.setTrafficSignalsAndLights(enabled)
 end
 
 function M.setTrafficPolice(enabled)
+  local okAdmin, denied = requireAdminOrBlock()
+  if not okAdmin then
+    return denied
+  end
   local flag = (enabled == true)
   cfg.trafficPoliceEnabled = flag
   state.statusMessage = flag and "Polícia IA ativada" or "Polícia IA desativada"
   setEvent("info", flag and "POLÍCIA IA ON" or "POLÍCIA IA OFF", 0)
   logInfo("Updated trafficPoliceEnabled: " .. tostring(flag))
 
+  if state.isMultiplayer then
+    pushTrafficConfigToServer({ trafficPoliceEnabled = flag }, state.trafficActive and "spawn" or "apply")
+    if not M.isTrafficHost() then
+      pushHudUpdate()
+      return { ok = true, enabled = (cfg.trafficPoliceEnabled == true) }
+    end
+  end
+
   if state.trafficActive then
-    M.spawnTraffic()
+    executeSpawnTraffic()
   else
     pushHudUpdate()
   end
@@ -3538,6 +3914,10 @@ function M.teleportToSpawn(zoneId)
 end
 
 function M.saveCurrentSpawn(name)
+  local okAdmin, denied = requireAdminOrBlock()
+  if not okAdmin then
+    return denied
+  end
   if not be or type(be.getPlayerVehicle) ~= "function" then
     return false
   end
@@ -3670,7 +4050,7 @@ function M.getOnlinePlayers()
       for _, vData in pairs(mpVehs) do
         if type(vData) == "table" then
           local gId = tonumber(vData.gameVehicleID)
-          if gId and gId >= 0 and not seenVehIds[gId] then
+          if gId and gId >= 0 and not seenVehIds[gId] and not isSyncedTrafficVehicle(gId, vData) then
             local vehObj = (be and type(be.getObjectByID) == "function") and select(2, pcall(be.getObjectByID, be, gId)) or nil
             if vehObj then
               seenVehIds[gId] = true
@@ -3774,6 +4154,11 @@ function M.teleportToPlayer(targetVehId)
   end
   if type(targetVeh.getJBeamFilename) ~= "function" or isUnicycleVehicle(targetVeh) then
     state.statusMessage = "Alvo não está num veículo"
+    pushHudUpdate()
+    return false
+  end
+  if isSyncedTrafficVehicle(tid) then
+    state.statusMessage = "Alvo é um veículo de tráfego IA"
     pushHudUpdate()
     return false
   end
@@ -3892,6 +4277,10 @@ function M.startDuel(minutes)
     pushHudUpdate()
     return false
   end
+  local okAdmin, denied = requireAdminOrBlock()
+  if not okAdmin then
+    return denied
+  end
   local mins = tonumber(minutes) or 2
   local durationSec = math.floor(clamp(mins, 1, 15) * 60 + 0.5)
   pcall(TriggerServerEvent, "NoHesi_StartDuel", safeJsonEncode({
@@ -3905,6 +4294,10 @@ function M.stopDuel()
   if not isBeamMP() then
     return false
   end
+  local okAdmin, denied = requireAdminOrBlock()
+  if not okAdmin then
+    return denied
+  end
   pcall(TriggerServerEvent, "NoHesi_StartDuel", safeJsonEncode({
     action = "stop",
   }))
@@ -3914,6 +4307,10 @@ end
 function M.syncRoomEnvironment(payload)
   if not isBeamMP() or type(payload) ~= "table" then
     return false
+  end
+  local okAdmin, denied = requireAdminOrBlock()
+  if not okAdmin then
+    return denied
   end
   local out = {}
   if type(payload.presetId) == "string" and payload.presetId ~= "" then
@@ -3974,16 +4371,16 @@ function M.setPerfProfile(profileId)
   state.statusMessage = "Perfil FPS: " .. lbl
   setEvent("info", "PERFIL: " .. string.upper(lbl), 0)
 
-  if state.trafficActive and (prevSimple ~= newSimple or prevCap ~= newCap) then
+  if (not state.isMultiplayer) and state.trafficActive and (prevSimple ~= newSimple or prevCap ~= newCap) then
     if newCap <= 0 then
       local pSt = type(perf.getState) == "function" and perf.getState(false) or nil
       if type(pSt) == "table" and tonumber(pSt.localMaxTraffic) == -1 then
-        M.clearTraffic()
+        executeClearTraffic()
       else
-        M.spawnTraffic()
+        executeSpawnTraffic()
       end
     else
-      M.spawnTraffic()
+      executeSpawnTraffic()
     end
   else
     pushHudUpdate()
@@ -4026,6 +4423,35 @@ function M.toggleAdaptiveFps()
 end
 
 function M.setLocalTrafficCap(n)
+  local okAdmin, denied = requireAdminOrBlock()
+  if not okAdmin then
+    return denied
+  end
+  if state.isMultiplayer then
+    local val = math.floor(tonumber(n) or 0)
+    local nextCount = (val < 0) and 0 or ((val == 0) and 12 or math.floor(clamp(val, 1, C.MP_MAX_SHARED_TRAFFIC)))
+    cfg.trafficCount = nextCount
+    cfg.presetId = "custom"
+    local action = (nextCount == 0) and "clear" or (state.trafficActive and "spawn" or "apply")
+    pushTrafficConfigToServer({
+      presetId = "custom",
+      trafficCount = nextCount,
+    }, action)
+    state.statusMessage = nextCount > 0 and ("Tráfego partilhado MP: " .. tostring(nextCount) .. " carros") or "Tráfego partilhado: OFF"
+    if M.isTrafficHost() then
+      if nextCount == 0 then
+        executeClearTraffic()
+      elseif state.trafficActive then
+        executeSpawnTraffic()
+      else
+        pushHudUpdate()
+      end
+    else
+      pushHudUpdate()
+    end
+    return nextCount
+  end
+
   local perf = getPerfExt()
   if not perf then
     return 0
@@ -4035,7 +4461,7 @@ function M.setLocalTrafficCap(n)
     state.statusMessage = "Limite local: Desligado (Off)"
     setEvent("info", "TRÁFEGO: OFF", 0)
     if state.trafficActive or rt.autoSpawnPending then
-      M.clearTraffic()
+      executeClearTraffic()
     else
       pushHudUpdate()
     end
@@ -4046,7 +4472,7 @@ function M.setLocalTrafficCap(n)
   setEvent("info", cap > 0 and ("CAP LOCAL: " .. tostring(cap)) or "CAP LOCAL: AUTO", 0)
 
   if state.trafficActive then
-    M.spawnTraffic()
+    executeSpawnTraffic()
   else
     pushHudUpdate()
   end
@@ -4304,6 +4730,13 @@ local function resetSessionState(clearPendingStarter)
   rt.onlinePlayersAccum = C.ONLINE_PLAYERS_REFRESH_INTERVAL
   rt.onlinePlayersCache = {}
   rt.unicycleCache = {}
+  rt.syncedTrafficCache = {}
+  rt.mpConfigReceived = false
+  rt.mpNametagAccum = 0
+  rt.lastTrafficCmdReqId = nil
+  state.isAdmin = not state.isMultiplayer
+  state.isTrafficHost = not state.isMultiplayer
+  state.trafficHostName = ""
   rt.lastDuelWinnerKey = ""
   rt.autoSpawnPending = false
   rt.autoSpawnTimer = 0
@@ -4367,11 +4800,16 @@ function M.onExtensionLoaded()
   loadDefaultConfig()
   loadLocalSpawns()
   registerBeamMPHandlers()
+  state.isMultiplayer = isBeamMP()
+  state.isAdmin = not state.isMultiplayer
+  state.isTrafficHost = not state.isMultiplayer
+  state.trafficHostName = ""
+  rt.mpConfigReceived = not state.isMultiplayer
   requestServerConfig()
   discoverNativeSpawnSpheres()
   rebuildSpawnZonesList()
   refreshBeamngUiApps()
-  logInfo("NoHesi v6.0.0 extension loaded (MP=" .. tostring(state.isMultiplayer) .. ", preset=" .. tostring(cfg.presetId) .. ").")
+  logInfo("NoHesi v6.3.0 extension loaded (MP=" .. tostring(state.isMultiplayer) .. ", preset=" .. tostring(cfg.presetId) .. ").")
   if isInMission() then
     pushHudUpdate(true)
   end
@@ -4381,7 +4819,7 @@ function M.onExtensionUnloaded()
   if type(_G.__nohesiMpDispatch) == "table" then
     _G.__nohesiMpDispatch.handlers = nil
   end
-  logInfo("NoHesi v6.0.0 extension unloaded.")
+  logInfo("NoHesi v6.3.0 extension unloaded.")
 end
 
 function M.onClientEndMission()
@@ -4409,9 +4847,18 @@ function M.onWorldReadyState(readyState)
 
     state.isMultiplayer = isBeamMP()
     if not state.isMultiplayer then
+      state.isAdmin = true
+      state.isTrafficHost = true
+      state.trafficHostName = ""
+      rt.mpConfigReceived = true
       state.leaderboard = {}
       state.rivalDelta = nil
       rt.serverSyncedSpawns = {}
+    else
+      state.isAdmin = false
+      state.isTrafficHost = false
+      state.trafficHostName = ""
+      rt.mpConfigReceived = false
     end
 
     rt.lastPlayerId = -1
@@ -4419,10 +4866,12 @@ function M.onWorldReadyState(readyState)
     rt.prevDamage = 0
     rt.hudDirty = false
     rt.mpCheckAccum = C.MP_CHECK_INTERVAL
+    rt.mpNametagAccum = 0
     rt.trafficCandidateAccum = C.TRAFFIC_CANDIDATE_INTERVAL
     rt.cachedTrafficCandidates = {}
     rt.cachedTrafficIsActive = false
     rt.unicycleCache = {}
+    rt.syncedTrafficCache = {}
     rt.vehicleCooldowns = {}
     rt.recentPasses = {}
     rt.wrongWayTimer = 0
@@ -4476,7 +4925,8 @@ function M.onWorldReadyState(readyState)
       end
     end
 
-    if cfg.autoSpawnTraffic then
+    -- In MP, NEVER auto-spawn before NoHesi_ConfigSync confirms isTrafficHost!
+    if (not state.isMultiplayer) and cfg.autoSpawnTraffic then
       rt.autoSpawnPending = true
       rt.autoSpawnTimer = C.AUTO_SPAWN_DELAY_SEC
     end
@@ -4496,18 +4946,27 @@ end
 function M.onVehicleSpawned(vehId)
   if vehId ~= nil then
     rt.unicycleCache[vehId] = nil
+    rt.syncedTrafficCache[vehId] = nil
+  end
+  if state.isMultiplayer then
+    local trafficExt = getTrafficExt()
+    if trafficExt and type(trafficExt.suppressTrafficNametags) == "function" then
+      pcall(trafficExt.suppressTrafficNametags)
+    end
   end
 end
 
 function M.onVehicleDestroyed(vehId)
   if vehId ~= nil then
     rt.unicycleCache[vehId] = nil
+    rt.syncedTrafficCache[vehId] = nil
   end
 end
 
 function M.onVehicleResetted(vehId)
   if vehId ~= nil then
     rt.unicycleCache[vehId] = nil
+    rt.syncedTrafficCache[vehId] = nil
   end
   local activePlayerId = (be and type(be.getPlayerVehicleID) == "function") and be:getPlayerVehicleID(0) or -1
   if vehId ~= nil and vehId >= 0 and (vehId == rt.lastPlayerId or vehId == activePlayerId) then
@@ -4556,14 +5015,34 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
   rt.tandemCheckAccum = rt.tandemCheckAccum + realDt
   rt.onlinePlayersAccum = rt.onlinePlayersAccum + realDt
 
-  -- Keep BeamMP session flag (throttled to 1 Hz) & 2.0s RTT ping heartbeat live whenever inside a mission
+  -- Keep BeamMP session flag (throttled to 1 Hz), 0.5s nametag suppression, & 2.0s RTT ping heartbeat live whenever inside a mission
   if rt.mpCheckAccum >= C.MP_CHECK_INTERVAL then
     rt.mpCheckAccum = 0
+    local prevMp = state.isMultiplayer
     state.isMultiplayer = isBeamMP()
+    if state.isMultiplayer and not prevMp then
+      if not rt.mpConfigReceived then
+        state.isAdmin = false
+        state.isTrafficHost = false
+      end
+    elseif (not state.isMultiplayer) and prevMp then
+      state.isAdmin = true
+      state.isTrafficHost = true
+      state.trafficHostName = ""
+      rt.mpConfigReceived = true
+    end
   end
   if state.isMultiplayer then
     if not rt.mpHandlersRegistered then
       registerBeamMPHandlers()
+    end
+    rt.mpNametagAccum = (rt.mpNametagAccum or 0) + realDt
+    if rt.mpNametagAccum >= C.MP_NAMETAG_INTERVAL then
+      rt.mpNametagAccum = 0
+      local trafficExt = getTrafficExt()
+      if trafficExt and type(trafficExt.suppressTrafficNametags) == "function" then
+        pcall(trafficExt.suppressTrafficNametags)
+      end
     end
     if rt.mpPingAccum >= C.MP_PING_INTERVAL then
       sendPingHeartbeat(false)
@@ -4578,6 +5057,7 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
     rt.emaPingMs = -1
     rt.lastPongRealTime = -100
     rt.mpPingAccum = 0
+    rt.mpNametagAccum = 0
     rt.onlinePlayersCache = {}
     state.nearestFriend = nil
   end
@@ -4763,7 +5243,12 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
   end
 
   -- 3. Auto-spawn smart traffic once per map session after player & map settle
-  if cfg.autoSpawnTraffic and not rt.autoSpawnDone and not rt.autoSpawnPending then
+  -- CRITICAL MP GUARD: NEVER auto-spawn traffic on a Guest or before NoHesi_ConfigSync!
+  local canAutoSpawnHere = (not state.isMultiplayer) or (rt.mpConfigReceived and M.isTrafficHost())
+  if not canAutoSpawnHere then
+    rt.autoSpawnPending = false
+    rt.autoSpawnTimer = 0
+  elseif cfg.autoSpawnTraffic and not rt.autoSpawnDone and not rt.autoSpawnPending then
     local alreadyHasTraffic = state.trafficActive
     if not alreadyHasTraffic and gameplay_traffic and type(gameplay_traffic.getTrafficList) == "function" then
       local ok, tList = pcall(gameplay_traffic.getTrafficList)
@@ -4786,7 +5271,7 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
   end
 
   if rt.autoSpawnPending then
-    if not cfg.autoSpawnTraffic or rt.autoSpawnDone then
+    if not canAutoSpawnHere or not cfg.autoSpawnTraffic or rt.autoSpawnDone then
       rt.autoSpawnPending = false
       rt.autoSpawnTimer = 0
     else
@@ -4794,14 +5279,17 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
       if rt.autoSpawnTimer <= 0 then
         rt.autoSpawnPending = false
         rt.autoSpawnDone = true
-        if not state.trafficActive and resolveEffectiveTrafficCount(cfg.trafficCount or 12) > 0 then
+        local targetAutoCount = state.isMultiplayer
+          and math.floor(clamp(tonumber(cfg.trafficCount) or 12, 0, C.MP_MAX_SHARED_TRAFFIC))
+          or resolveEffectiveTrafficCount(cfg.trafficCount or 12)
+        if not state.trafficActive and targetAutoCount > 0 then
           showUiMessage(
-            "NoHesi v6.0.0 ativo! Tráfego inteligente a arrancar... Acelera >" .. tostring(math.floor(cfg.minScoreSpeedKmh)) .. " km/h!",
+            "NoHesi v6.3.0 ativo! Tráfego inteligente a arrancar... Acelera >" .. tostring(math.floor(cfg.minScoreSpeedKmh)) .. " km/h!",
             6,
             "nohesi",
             "info"
           )
-          M.spawnTraffic()
+          executeSpawnTraffic()
         end
         if not rt.hudConnected and not rt.hudHintShown and not rt.hudHintPending then
           rt.hudHintPending = true
@@ -4862,15 +5350,26 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
     playerDirTbl = sd
   end
 
-  -- 6. Smart AI Traffic Supervisor (lane discipline, corridor lock, signals/lights & rolling recycling)
+  -- 6. Smart AI Traffic Supervisor (Solo & MP Traffic Host ONLY; Guests track Host-synced simple_traffic!)
   local trafficExt = getTrafficExt()
-  if trafficExt and type(trafficExt.update) == "function" then
+  if (not state.isMultiplayer or M.isTrafficHost()) and trafficExt and type(trafficExt.update) == "function" then
     trafficExt.update(simDt, cfg, playerObj.pos, playerDirTbl, playerObj.vel)
   end
 
   if rt.trafficCheckAccum >= 1.0 then
     rt.trafficCheckAccum = 0
-    if gameplay_traffic and type(gameplay_traffic.getTrafficList) == "function" then
+    if state.isMultiplayer and not M.isTrafficHost() then
+      local syncedCount = 0
+      if type(map) == "table" and type(map.objects) == "table" then
+        for vehId, obj in pairs(map.objects) do
+          if vehId ~= playerId and obj and obj.pos and isSyncedTrafficVehicle(vehId) then
+            syncedCount = syncedCount + 1
+          end
+        end
+      end
+      state.trafficCountActive = syncedCount
+      state.trafficActive = (syncedCount > 0)
+    elseif gameplay_traffic and type(gameplay_traffic.getTrafficList) == "function" then
       local ok, tList = pcall(gameplay_traffic.getTrafficList)
       if ok and type(tList) == "table" then
         state.trafficCountActive = #tList

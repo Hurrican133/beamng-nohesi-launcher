@@ -20,10 +20,20 @@ const LOADING_COVER_STYLE_ID = "nohesi-loading-cover-style"
 
 let removeAfterEach = null
 let bootTimers = []
+let loadStartedAt = 0
+let menuBounceRetryTimer = null
 let redirectingToMain = false
 let redirectingToOptions = false
 let loadingApp = null
 let loadingHost = null
+
+function releaseBootCover() {
+  if (typeof window === "undefined") return
+  window.__nohesiBootReleased = true
+  try {
+    window.dispatchEvent(new Event("nohesi-boot-release"))
+  } catch (_) {}
+}
 
 function unmountLoadingOverlay() {
   if (loadingApp) {
@@ -97,6 +107,10 @@ function clearBootTimers() {
     clearTimeout(id)
   }
   bootTimers = []
+  if (menuBounceRetryTimer !== null) {
+    clearTimeout(menuBounceRetryTimer)
+    menuBounceRetryTimer = null
+  }
 }
 
 function addNoHesiMainMenuButton(addButton) {
@@ -157,11 +171,17 @@ async function maybeAutoOpenNoHesiMain(routeName) {
   redirectingToMain = true
   try {
     const shouldOpen = await nohesiOs.shouldAutoOpenNoHesiMain()
-    if (!shouldOpen) return false
+    if (!shouldOpen) {
+      clearBootTimers()
+      releaseBootCover()
+      return false
+    }
 
     const navRes = await lua.extensions.ui_router.navigate(NOHESI_MAIN_ROUTE, {})
     if (navRes?.result !== false) {
-      clearBootTimers()
+      if (loadStartedAt > 0 && Date.now() - loadStartedAt >= 2500) {
+        clearBootTimers()
+      }
       return true
     }
     return false
@@ -235,11 +255,13 @@ async function unregisterPauseMenuTab() {
 }
 
 export async function onLoad() {
+  loadStartedAt = Date.now()
   installNoHesiGlobalTheme()
   mountLoadingOverlay()
 
   const routeResult = await registerRoutes()
   if (!routeResult?.success) {
+    releaseBootCover()
     uninstallNoHesiGlobalTheme()
     unmountLoadingOverlay()
     return
@@ -255,33 +277,53 @@ export async function onLoad() {
 
   const router = getRouter()
   if (router && typeof router.afterEach === "function") {
-    removeAfterEach = router.afterEach((to, from) => {
-      if (to?.name === NOHESI_MAIN_ROUTE || from?.name === NOHESI_MAIN_ROUTE) {
-        clearBootTimers()
-        if (to?.name === "options" || to?.name === "pause.options") {
-          maybeInterceptOptions(to.name)
+    removeAfterEach = router.afterEach((to) => {
+      if (to?.name === NOHESI_MAIN_ROUTE) {
+        // Release #ui-boot cover right after Vue paints nohesiMain, and keep lightweight boot-guard active up to 2.5s..4s
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => releaseBootCover())
+        } else {
+          releaseBootCover()
+        }
+        if (loadStartedAt > 0 && Date.now() - loadStartedAt >= 2500) {
+          clearBootTimers()
         }
         return
       }
       if (to?.name === "menu") {
-        maybeAutoOpenNoHesiMain(to.name)
+        // Always check Lua shouldAutoOpenNoHesiMain() even when bouncing from nohesiMain -> menu
+        // (e.g. BeamNG core_gamestate late "show main menu (true)" at ~19s); Lua returns false ONLY when user clicked Menu Clássico.
+        if (redirectingToMain) {
+          if (menuBounceRetryTimer !== null) clearTimeout(menuBounceRetryTimer)
+          menuBounceRetryTimer = setTimeout(() => {
+            menuBounceRetryTimer = null
+            maybeAutoOpenNoHesiMain()
+          }, 120)
+        } else {
+          maybeAutoOpenNoHesiMain(to.name)
+        }
       } else if (to?.name === "options" || to?.name === "pause.options") {
         maybeInterceptOptions(to.name)
+      } else if (to?.name && to.name !== "unknown") {
+        releaseBootCover()
       }
     })
 
     maybeAutoOpenNoHesiMain(router.currentRoute?.value?.name)
-    for (const delay of [200, 750, 1800]) {
+    for (const delay of [200, 750, 1800, 2800, 4000]) {
       bootTimers.push(setTimeout(() => {
         maybeAutoOpenNoHesiMain()
       }, delay))
     }
+  } else {
+    releaseBootCover()
   }
 
   await registerPauseMenuTab()
 }
 
 export async function onUnload() {
+  releaseBootCover()
   closeUiSfx()
   uninstallNoHesiGlobalTheme()
   unmountLoadingOverlay()

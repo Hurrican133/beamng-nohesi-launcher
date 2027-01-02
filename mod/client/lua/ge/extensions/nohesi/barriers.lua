@@ -228,6 +228,12 @@ end
 local function isLocalMpAdmin()
   if type(extensions) == "table" and type(extensions.nohesi_main) == "table" then
     local mainExt = extensions.nohesi_main
+    if type(mainExt.isAdmin) == "function" then
+      local ok, val = pcall(mainExt.isAdmin)
+      if ok and type(val) == "boolean" then
+        return val
+      end
+    end
     if type(mainExt.isLocalAdmin) == "function" then
       local ok, val = pcall(mainExt.isLocalAdmin)
       if ok and type(val) == "boolean" then
@@ -823,15 +829,12 @@ function M.setLoopEnabled(v)
   end
   local nextEnabled = (v == true)
   if isBeamMP() and not isLocalMpAdmin() then
-    -- Do NOT optimistically mutate local barriers or call be:reloadCollision() before server confirmation
-    local sent = pushPayloadToServer({
-      loopEnabled = nextEnabled,
-      customBarriers = cloneCustomBarriers(cfg.customBarriers),
-    })
-    if not sent then
-      return { ok = false, error = "mp_sync_failed", enabled = (cfg.loopEnabled == true) }
-    end
-    return { ok = true, pending = true, enabled = (cfg.loopEnabled == true) }
+    return {
+      ok = false,
+      hostOnly = true,
+      error = "Apenas o Host pode alterar barreiras da sala.",
+      enabled = (cfg.loopEnabled == true),
+    }
   end
 
   cfg.loopEnabled = nextEnabled
@@ -849,6 +852,14 @@ function M.addCustomBarrierAtPlayer(label, arrowSide)
   if not isC1Level() then
     return { ok = false, error = "not_c1_level" }
   end
+  if isBeamMP() and not isLocalMpAdmin() then
+    return {
+      ok = false,
+      hostOnly = true,
+      error = "Apenas o Host pode alterar barreiras da sala.",
+    }
+  end
+
   if #cfg.customBarriers >= C.MAX_CUSTOM_BARRIERS then
     logWarn("Custom barrier limit reached (" .. tostring(C.MAX_CUSTOM_BARRIERS) .. ").")
     return { ok = false, error = "max_barriers_reached" }
@@ -905,20 +916,6 @@ function M.addCustomBarrierAtPlayer(label, arrowSide)
     return { ok = false, error = "invalid_entry" }
   end
 
-  if isBeamMP() and not isLocalMpAdmin() then
-    -- Do NOT optimistically mutate local barriers or call be:reloadCollision() before server confirmation
-    local candidate = cloneCustomBarriers(cfg.customBarriers)
-    candidate[#candidate + 1] = entry
-    local sent = pushPayloadToServer({
-      loopEnabled = (cfg.loopEnabled == true),
-      customBarriers = candidate,
-    })
-    if not sent then
-      return { ok = false, error = "mp_sync_failed" }
-    end
-    return { ok = true, pending = true, barrier = entry, count = #cfg.customBarriers }
-  end
-
   cfg.customBarriers[#cfg.customBarriers + 1] = entry
   if not isBeamMP() then
     saveConfig()
@@ -939,16 +936,11 @@ function M.removeLastCustomBarrier()
   end
 
   if isBeamMP() and not isLocalMpAdmin() then
-    local candidate = cloneCustomBarriers(cfg.customBarriers)
-    table.remove(candidate)
-    local sent = pushPayloadToServer({
-      loopEnabled = (cfg.loopEnabled == true),
-      customBarriers = candidate,
-    })
-    if not sent then
-      return { ok = false, error = "mp_sync_failed" }
-    end
-    return { ok = true, pending = true, count = #cfg.customBarriers }
+    return {
+      ok = false,
+      hostOnly = true,
+      error = "Apenas o Host pode alterar barreiras da sala.",
+    }
   end
 
   table.remove(cfg.customBarriers)
@@ -968,14 +960,11 @@ function M.clearCustomBarriers()
   end
 
   if isBeamMP() and not isLocalMpAdmin() then
-    local sent = pushPayloadToServer({
-      loopEnabled = (cfg.loopEnabled == true),
-      customBarriers = {},
-    })
-    if not sent then
-      return { ok = false, error = "mp_sync_failed" }
-    end
-    return { ok = true, pending = true, count = #cfg.customBarriers }
+    return {
+      ok = false,
+      hostOnly = true,
+      error = "Apenas o Host pode alterar barreiras da sala.",
+    }
   end
 
   cfg.customBarriers = {}

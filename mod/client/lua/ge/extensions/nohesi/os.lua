@@ -505,10 +505,17 @@ local C = {
   MAP_ROUTE = "nohesiBigMap",
   MAP_GRID_CELL_M = 100.0,
   MAP_ENTITIES_INTERVAL = 0.25,
+  FORBIDDEN_VANILLA_HUD_APPS = {
+    tacho2 = true,
+    forcedinduction = true,
+    simplepowertraincontrol = true,
+    damageapp = true,
+  },
 }
 
 local S = {
   useVanillaMenu = false,
+  explicitVanillaMenuRequest = false,
   vueRoutesReady = false,
   routesUnregistering = false,
   pendingRedirectToMain = false,
@@ -1185,6 +1192,7 @@ end
 
 function M.openMainMenu()
   S.useVanillaMenu = false
+  S.explicitVanillaMenuRequest = false
   S.pendingRedirectToMain = false
   S.redirectRetries = 0
   S.redirectDelay = 0
@@ -1193,6 +1201,7 @@ function M.openMainMenu()
   if isInMission() then
     local onUnloaded = function()
       S.useVanillaMenu = false
+      S.explicitVanillaMenuRequest = false
       clearPendingPlayNav()
       if S.vueRoutesReady then
         local navOk, navRes = navigateRoute("nohesiMain", {})
@@ -1223,6 +1232,7 @@ function M.openMainMenu()
 end
 
 function M.openVanillaMenu()
+  S.explicitVanillaMenuRequest = true
   S.useVanillaMenu = true
   S.pendingRedirectToMain = false
   S.redirectRetries = 0
@@ -1231,6 +1241,7 @@ function M.openVanillaMenu()
 
   if isInMission() then
     local onUnloaded = function()
+      S.explicitVanillaMenuRequest = true
       S.useVanillaMenu = true
       clearMissionPauseRoute()
       clearPendingPlayNav()
@@ -1294,6 +1305,7 @@ function M.closeHub()
   if isInMission() then
     return (navigateRoute("play", {}))
   end
+  S.explicitVanillaMenuRequest = true
   S.useVanillaMenu = true
   S.pendingRedirectToMain = false
   return (navigateRoute("menu", {}))
@@ -1331,6 +1343,11 @@ function M.onVueRoutesRegistered()
 
   if isInMission() then
     setPauseRoute("nohesiOS")
+    if not S.userOverrodeHudLayout then
+      S.appliedLayoutMode = nil
+      S.pendingHudReapply = true
+      S.hudReapplyDelay = 0.25
+    end
   else
     clearMissionPauseRoute()
     local curRoute = getCurrentRouteName()
@@ -1577,6 +1594,7 @@ function M.cancelMultiplayerJoin()
   if cancelled then
     clearPendingPlayNav()
     S.useVanillaMenu = false
+    S.explicitVanillaMenuRequest = false
     S.mpActivatedMods = {}
     S.mpActivatedCount = 0
     S.mpLastModName = ""
@@ -1837,6 +1855,7 @@ function M.connectBeamMP(ip, port, name)
   local mpNet = getBeamMPNet()
   if mpNet and type(mpNet.connectToServer) == "function" then
     S.useVanillaMenu = false
+    S.explicitVanillaMenuRequest = false
     S.mpActivatedMods = {}
     S.mpActivatedCount = 0
     S.mpLastModName = ""
@@ -1997,6 +2016,7 @@ function M.startSolo(levelName, spawnPointName, starterModel)
   end
 
   S.useVanillaMenu = false
+  S.explicitVanillaMenuRequest = false
   S.pendingRedirectToMain = false
   S.redirectRetries = 0
   S.redirectDelay = 0
@@ -2765,6 +2785,51 @@ end
 -- 6. Ambiente & Hora (core_environment: 0.0 = 12:00, 0.5 = 00:00)
 -- ============================================================================
 
+local function isBeamMPSession()
+  if S.lastGameStateAppLayout == "beammp" then
+    return true
+  end
+  local mpNet = getBeamMPNet()
+  if mpNet and type(mpNet.isMPSession) == "function" then
+    local ok, inMp = pcall(mpNet.isMPSession)
+    if ok then
+      return inMp == true
+    end
+  end
+  if type(TriggerServerEvent) == "function" and type(AddEventHandler) == "function" then
+    if type(MPGameNetwork) == "table" and type(MPGameNetwork.launcherConnected) == "function" then
+      local okC, conn = pcall(MPGameNetwork.launcherConnected)
+      if okC and conn == false then
+        return false
+      end
+    end
+    return true
+  end
+  return false
+end
+
+local function isLocalMpAdmin()
+  if not isBeamMPSession() then
+    return true
+  end
+  local mainExt = (type(extensions) == "table") and rawget(extensions, "nohesi_main") or nil
+  if type(mainExt) == "table" then
+    if type(mainExt.isAdmin) == "function" then
+      local ok, val = pcall(mainExt.isAdmin)
+      if ok and type(val) == "boolean" then
+        return val
+      end
+    end
+    if type(mainExt.getState) == "function" then
+      local ok, st = pcall(mainExt.getState)
+      if ok and type(st) == "table" and type(st.isAdmin) == "boolean" then
+        return st.isAdmin
+      end
+    end
+  end
+  return false
+end
+
 function M.getEnvironmentState()
   local env = getCoreEnvironment()
   local t = 0.0
@@ -2786,7 +2851,15 @@ function M.getEnvironmentState()
   }
 end
 
-function M.applyEnvironmentPreset(presetId)
+function M.applyEnvironmentPreset(presetId, fromServerSync)
+  if isBeamMPSession() and fromServerSync ~= true and not isLocalMpAdmin() then
+    return {
+      ok = false,
+      hostOnly = true,
+      error = "Apenas o Host pode alterar o ambiente da sala.",
+    }
+  end
+
   local env = getCoreEnvironment()
   local preset = C.ENV_PRESETS[tostring(presetId or "")]
   if not env or not preset then
@@ -2822,7 +2895,15 @@ function M.applyEnvironmentPreset(presetId)
   }
 end
 
-function M.setTimeHour(hour24, play)
+function M.setTimeHour(hour24, play, fromServerSync)
+  if isBeamMPSession() and fromServerSync ~= true and not isLocalMpAdmin() then
+    return {
+      ok = false,
+      hostOnly = true,
+      error = "Apenas o Host pode alterar a hora da sala.",
+    }
+  end
+
   local env = getCoreEnvironment()
   if not env or type(env.setTimeOfDay) ~= "function" then
     return M.getEnvironmentState()
@@ -2840,29 +2921,6 @@ end
 -- ============================================================================
 -- 7. Auto-Activate NoHesi HUD Layout & Combined Hub Snapshot
 -- ============================================================================
-
-local function isBeamMPSession()
-  if S.lastGameStateAppLayout == "beammp" then
-    return true
-  end
-  local mpNet = getBeamMPNet()
-  if mpNet and type(mpNet.isMPSession) == "function" then
-    local ok, inMp = pcall(mpNet.isMPSession)
-    if ok then
-      return inMp == true
-    end
-  end
-  if type(TriggerServerEvent) == "function" and type(AddEventHandler) == "function" then
-    if type(MPGameNetwork) == "table" and type(MPGameNetwork.launcherConnected) == "function" then
-      local okC, conn = pcall(MPGameNetwork.launcherConnected)
-      if okC and conn == false then
-        return false
-      end
-    end
-    return true
-  end
-  return false
-end
 
 local function copyLayoutTable(src)
   if type(src) ~= "table" then
@@ -2918,7 +2976,7 @@ local DEFAULT_BEAMMP_PRESERVED_APPS = {
   },
 }
 
-local function buildBeamMPNoHesiLayout()
+local function collectCleanNoHesiBaseApps()
   local baseApps = nil
   local preservedByKey = {}
   local layoutsExt = (type(extensions) == "table") and extensions.ui_appLayouts or nil
@@ -2934,7 +2992,6 @@ local function buildBeamMPNoHesiLayout()
           if not baseApps and (layType == "nohesi" or layFn:find("nohesi", 1, true)) then
             baseApps = lay.apps
           elseif layType == "beammp" or layFn:find("beammp", 1, true) then
-            -- Respect user-customized placements for BeamMP Chat / Session if saved in user file
             local isUserCustomized = (lay.userFileExists == true)
             for j = 1, #lay.apps do
               local app = lay.apps[j]
@@ -2967,10 +3024,38 @@ local function buildBeamMPNoHesiLayout()
   for i = 1, #baseApps do
     local entry = baseApps[i]
     if type(entry) == "table" and type(entry.appName) == "string" and entry.appName ~= "" then
+      local lowName = entry.appName:lower()
+      -- Never allow duplicate vanilla gauges (tacho2, forcedInduction, simplePowertrainControl, damageApp)
+      if not C.FORBIDDEN_VANILLA_HUD_APPS[lowName] and not hasKey[lowName] then
+        apps[#apps + 1] = copyLayoutTable(entry)
+        hasKey[lowName] = true
+      end
+    end
+  end
+
+  if #apps == 0 then
+    for i = 1, #DEFAULT_NOHESI_LAYOUT_APPS do
+      local entry = DEFAULT_NOHESI_LAYOUT_APPS[i]
       apps[#apps + 1] = copyLayoutTable(entry)
       hasKey[entry.appName:lower()] = true
     end
   end
+
+  return apps, hasKey, preservedByKey
+end
+
+local function buildSoloNoHesiLayout()
+  local apps = collectCleanNoHesiBaseApps()
+  return {
+    version = 0.75,
+    title = "NoHesi",
+    type = "nohesi",
+    apps = apps,
+  }
+end
+
+local function buildBeamMPNoHesiLayout()
+  local apps, hasKey, preservedByKey = collectCleanNoHesiBaseApps()
 
   -- Preserve BeamMP-Chat & BeamMP-Session in DOM during BeamMP sessions so their Angular scopes
   -- never throw null-DOM TypeErrors on onBeamMPSetPlayerCount / SettingsChanged broadcasts.
@@ -3003,7 +3088,17 @@ function M.applyNoHesiLayout(force)
       local okCur, curLay = pcall(layoutsExt.getCurrentLayout)
       if okCur and type(curLay) == "table" then
         local curType = tostring(curLay.type or ""):lower()
-        if (inBeamMP and curType == "nohesi_mp") or ((not inBeamMP) and curType == "nohesi") then
+        local hasForbidden = false
+        if type(curLay.apps) == "table" then
+          for i = 1, #curLay.apps do
+            local a = curLay.apps[i]
+            if type(a) == "table" and type(a.appName) == "string" and C.FORBIDDEN_VANILLA_HUD_APPS[a.appName:lower()] then
+              hasForbidden = true
+              break
+            end
+          end
+        end
+        if (not hasForbidden) and ((inBeamMP and curType == "nohesi_mp") or ((not inBeamMP) and curType == "nohesi")) then
           return true
         end
       end
@@ -3032,41 +3127,31 @@ function M.applyNoHesiLayout(force)
     return applied
   end
 
-  -- Solo: ALWAYS trigger appContainer:loadLayoutByType first so Vue appLayoutsStore keeps usedLayoutKey synced
+  -- Solo: push sanitized NoHesi layout object directly so stale user freeroam/nohesi apps (tacho2, damageApp, etc.) never duplicate
+  local soloLayout = buildSoloNoHesiLayout()
+  local layoutsExt = (type(extensions) == "table") and extensions.ui_appLayouts or nil
+  if layoutsExt and type(layoutsExt.setCurrentLayout) == "function" then
+    pcall(layoutsExt.setCurrentLayout, soloLayout)
+  end
   if type(guihooks) == "table" and type(guihooks.trigger) == "function" then
-    local ok = pcall(guihooks.trigger, "appContainer:loadLayoutByType", "nohesi")
-    if ok then
+    local okObj = pcall(guihooks.trigger, "appContainer:loadLayoutByObject", soloLayout)
+    if okObj then
       applied = true
+    else
+      local okType = pcall(guihooks.trigger, "appContainer:loadLayoutByType", "nohesi")
+      if okType then
+        applied = true
+      end
     end
+  elseif layoutsExt and type(layoutsExt.setCurrentLayout) == "function" then
+    applied = true
   end
 
-  -- Fall back to ui_appLayouts.setUsedLayout ONLY if guihooks is unavailable
-  if not applied and type(extensions) == "table" and extensions.ui_appLayouts then
-    local layoutsExt = extensions.ui_appLayouts
-    local targetFilename = nil
-    if type(layoutsExt.getAvailableLayouts) == "function" then
-      local okList, list = pcall(layoutsExt.getAvailableLayouts)
-      if okList and type(list) == "table" then
-        for i = 1, #list do
-          local lay = list[i]
-          if type(lay) == "table" and (lay.type == "nohesi" or (type(lay.filename) == "string" and lay.filename:lower():find("nohesi", 1, true))) then
-            targetFilename = lay.filename
-            break
-          end
-        end
-      end
-    end
-
-    if type(layoutsExt.setUsedLayout) == "function" then
-      local ok, res = pcall(layoutsExt.setUsedLayout, targetFilename or "nohesi")
-      if ok and res ~= nil then
-        applied = true
-      else
-        local ok2, res2 = pcall(layoutsExt.setUsedLayout, "nohesi")
-        if ok2 and res2 ~= nil then
-          applied = true
-        end
-      end
+  -- Fall back to ui_appLayouts.setUsedLayout ONLY if guihooks/setCurrentLayout were unavailable
+  if not applied and layoutsExt and type(layoutsExt.setUsedLayout) == "function" then
+    local ok2, res2 = pcall(layoutsExt.setUsedLayout, "nohesi")
+    if ok2 and res2 ~= nil then
+      applied = true
     end
   end
 
@@ -3971,6 +4056,85 @@ function M.applyDisplaySettings(mode, resolution, refreshRate, vsync, displayDri
     pcall(settings.save)
   end
   return { ok = true }
+end
+
+function M.resetAudioEngine()
+  local reloaded = false
+
+  -- 1. Re-create SFX audio provider device via BeamNG's verified core_settings_audio / sfxCreateDevice API
+  local audioSettings = (type(extensions) == "table" and rawget(extensions, "core_settings_audio"))
+    or rawget(_G, "core_settings_audio")
+  if type(audioSettings) == "table" and type(audioSettings.onFirstUpdateSettings) == "function" then
+    local ok = pcall(audioSettings.onFirstUpdateSettings)
+    if ok then
+      reloaded = true
+    end
+  elseif type(sfxCreateDevice) == "function"
+    and type(VariableRegistry) == "table"
+    and type(VariableRegistry.get) == "function"
+  then
+    local okProv, prov = pcall(VariableRegistry.get, "$pref::SFX::providerName")
+    if okProv and type(prov) == "string" and prov ~= "" then
+      local useHw = true
+      if type(Engine) == "table" and type(Engine.Audio) == "table" and type(Engine.Audio.getCanUseHardware) == "function" then
+        local okHw, hwVal = pcall(Engine.Audio.getCanUseHardware)
+        if okHw and type(hwVal) == "boolean" then
+          useHw = hwVal
+        end
+      end
+      local okDev = pcall(sfxCreateDevice, prov, useHw, -1)
+      if okDev then
+        reloaded = true
+      end
+    end
+  end
+
+  -- 2. Trigger BeamNG's FMOD bank hotloading to recover stuck/corrupted audio channels
+  local coreAudio = (type(extensions) == "table" and rawget(extensions, "core_audio"))
+    or rawget(_G, "core_audio")
+  if type(coreAudio) == "table" and type(coreAudio.triggerBankHotloading) == "function" then
+    local ok = pcall(coreAudio.triggerBankHotloading)
+    if ok then
+      reloaded = true
+    end
+  end
+
+  -- 3. Notify core_sounds & re-apply master/channel volumes (mirrors core_settings_audio.lua)
+  local coreSounds = (type(extensions) == "table" and rawget(extensions, "core_sounds"))
+    or rawget(_G, "core_sounds")
+  if type(coreSounds) == "table" and type(coreSounds.onSettingsChanged) == "function" then
+    pcall(coreSounds.onSettingsChanged)
+  end
+
+  local masterVol = safeGetFiniteNumberSetting("AudioMasterVol", 1.0, 0.0, 1.5)
+  if type(Engine) == "table" and type(Engine.Audio) == "table" and type(Engine.Audio.setChannelVolume) == "function" then
+    local ok = pcall(Engine.Audio.setChannelVolume, "AudioChannelMaster", masterVol)
+    if ok then
+      reloaded = true
+    end
+  end
+
+  if type(settings) == "table" and type(settings.setValue) == "function" then
+    local okRestore = pcall(settings.setValue, "AudioMasterVol", masterVol)
+    if okRestore then
+      reloaded = true
+    end
+  end
+
+  -- 4. Silence any stuck horn on player vehicle
+  if be and type(be.getPlayerVehicle) == "function" then
+    local okV, veh = pcall(be.getPlayerVehicle, be, 0)
+    if okV and veh and type(veh.queueLuaCommand) == "function" then
+      pcall(veh.queueLuaCommand, veh, "if electrics and electrics.horn then electrics.horn(false) end")
+    end
+  end
+
+  logInfo("resetAudioEngine completed (reloaded=" .. tostring(reloaded) .. ").")
+  return {
+    ok = true,
+    reloaded = reloaded,
+    message = "Motor de áudio reiniciado.",
+  }
 end
 
 -- ============================================================================
@@ -5040,6 +5204,33 @@ function M.getMapEntities()
   local mapObjs = (type(mapExt) == "table" and type(mapExt.objects) == "table") and mapExt.objects or nil
 
   local friends = {}
+  local traffic = {}
+  local seenTrafficIds = {}
+
+  local function isMapTrafficVehicle(vehObj, vData)
+    if type(vData) == "table" then
+      local jbm = type(vData.jbeam) == "string" and vData.jbeam:lower() or ""
+      if jbm == "simple_traffic" or vData.isTraffic == true or vData.isTraffic == "true" then
+        return true
+      end
+    end
+    if vehObj then
+      if type(vehObj.getJBeamFilename) == "function" then
+        local okJ, jbm = pcall(vehObj.getJBeamFilename, vehObj)
+        if okJ and type(jbm) == "string" and jbm:lower() == "simple_traffic" then
+          return true
+        end
+      end
+      if type(vehObj.getDynDataFieldbyName) == "function" then
+        local okD, dyn = pcall(vehObj.getDynDataFieldbyName, vehObj, "isTraffic", 0)
+        if okD and dyn == "true" then
+          return true
+        end
+      end
+    end
+    return false
+  end
+
   if isMultiplayer and type(MPVehicleGE) == "table" and type(MPVehicleGE.getVehicles) == "function" then
     local okMpV, mpVehs = pcall(MPVehicleGE.getVehicles)
     if okMpV and type(mpVehs) == "table" then
@@ -5048,73 +5239,98 @@ function M.getMapEntities()
         if type(vData) == "table" then
           local gId = tonumber(vData.gameVehicleID)
           if gId and gId >= 0 and gId ~= localPid and not seenFriends[gId] then
-            local isOwn = false
-            if type(MPVehicleGE.isOwn) == "function" then
-              local okOwn, own = pcall(MPVehicleGE.isOwn, gId)
-              if okOwn and own == true then
-                isOwn = true
+            local vehObj = nil
+            if be and type(be.getObjectByID) == "function" then
+              local okObj, rawObj = pcall(be.getObjectByID, be, gId)
+              if okObj and rawObj then
+                vehObj = rawObj
               end
             end
-            if not isOwn then
-              seenFriends[gId] = true
-              local vehObj = nil
-              if be and type(be.getObjectByID) == "function" then
-                local okObj, rawObj = pcall(be.getObjectByID, be, gId)
-                if okObj and rawObj then
-                  vehObj = rawObj
-                end
-              end
-              if not (vehObj and isUnicycleVehicle(vehObj)) then
-                local mObj = mapObjs and mapObjs[gId] or nil
-                local fx, fy, fz = nil, nil, nil
-                local yawRad = 0
-                local spdKmh = 0
 
+            -- Classify synced simple_traffic / isTraffic vehicles as TRAFFIC (never remote players!)
+            if isMapTrafficVehicle(vehObj, vData) then
+              if not seenTrafficIds[gId] then
+                seenTrafficIds[gId] = true
+                local mObj = mapObjs and mapObjs[gId] or nil
+                local tx, ty, tz = nil, nil, nil
                 if mObj and mObj.pos then
-                  fx = tonumber(mObj.pos.x)
-                  fy = tonumber(mObj.pos.y)
-                  fz = tonumber(mObj.pos.z)
-                  if mObj.dirVec and isFinite(tonumber(mObj.dirVec.x)) and isFinite(tonumber(mObj.dirVec.y)) then
-                    yawRad = math.atan2(tonumber(mObj.dirVec.y), tonumber(mObj.dirVec.x))
-                  end
-                  if mObj.vel then
-                    local vx, vy, vz = tonumber(mObj.vel.x) or 0, tonumber(mObj.vel.y) or 0, tonumber(mObj.vel.z) or 0
-                    spdKmh = math.floor(math.sqrt(vx * vx + vy * vy + vz * vz) * 3.6 + 0.5)
-                  end
+                  tx = tonumber(mObj.pos.x)
+                  ty = tonumber(mObj.pos.y)
+                  tz = tonumber(mObj.pos.z)
                 elseif vehObj and type(vehObj.getPosition) == "function" then
                   local okP, pos = pcall(vehObj.getPosition, vehObj)
                   if okP and pos then
-                    fx, fy, fz = tonumber(pos.x), tonumber(pos.y), tonumber(pos.z)
-                  end
-                  if type(vehObj.getDirectionVector) == "function" then
-                    local okD, dir = pcall(vehObj.getDirectionVector, vehObj)
-                    if okD and dir and isFinite(tonumber(dir.x)) and isFinite(tonumber(dir.y)) then
-                      yawRad = math.atan2(tonumber(dir.y), tonumber(dir.x))
-                    end
-                  end
-                  if type(vehObj.getVelocity) == "function" then
-                    local okVel, vel = pcall(vehObj.getVelocity, vehObj)
-                    if okVel and vel then
-                      local vx, vy, vz = tonumber(vel.x) or 0, tonumber(vel.y) or 0, tonumber(vel.z) or 0
-                      spdKmh = math.floor(math.sqrt(vx * vx + vy * vy + vz * vz) * 3.6 + 0.5)
-                    end
+                    tx, ty, tz = tonumber(pos.x), tonumber(pos.y), tonumber(pos.z)
                   end
                 end
+                if isFinite(tx) and isFinite(ty) then
+                  traffic[#traffic + 1] = MapSys.round1(tx)
+                  traffic[#traffic + 1] = MapSys.round1(ty)
+                  traffic[#traffic + 1] = MapSys.round1(isFinite(tz) and tz or 0)
+                end
+              end
+            else
+              local isOwn = false
+              if type(MPVehicleGE.isOwn) == "function" then
+                local okOwn, own = pcall(MPVehicleGE.isOwn, gId)
+                if okOwn and own == true then
+                  isOwn = true
+                end
+              end
+              if not isOwn then
+                seenFriends[gId] = true
+                if not (vehObj and isUnicycleVehicle(vehObj)) then
+                  local mObj = mapObjs and mapObjs[gId] or nil
+                  local fx, fy, fz = nil, nil, nil
+                  local yawRad = 0
+                  local spdKmh = 0
 
-                if isFinite(fx) and isFinite(fy) then
-                  local pName = (type(vData.ownerName) == "string" and vData.ownerName ~= "")
-                    and vData.ownerName
-                    or ("Jogador #" .. tostring(gId))
-                  friends[#friends + 1] = {
-                    vehId = gId,
-                    name = pName,
-                    x = MapSys.round2(fx),
-                    y = MapSys.round2(fy),
-                    z = MapSys.round2(isFinite(fz) and fz or 0),
-                    yawRad = MapSys.round3(yawRad),
-                    speedKmh = spdKmh,
-                    model = type(vData.jbeam) == "string" and vData.jbeam or "",
-                  }
+                  if mObj and mObj.pos then
+                    fx = tonumber(mObj.pos.x)
+                    fy = tonumber(mObj.pos.y)
+                    fz = tonumber(mObj.pos.z)
+                    if mObj.dirVec and isFinite(tonumber(mObj.dirVec.x)) and isFinite(tonumber(mObj.dirVec.y)) then
+                      yawRad = math.atan2(tonumber(mObj.dirVec.y), tonumber(mObj.dirVec.x))
+                    end
+                    if mObj.vel then
+                      local vx, vy, vz = tonumber(mObj.vel.x) or 0, tonumber(mObj.vel.y) or 0, tonumber(mObj.vel.z) or 0
+                      spdKmh = math.floor(math.sqrt(vx * vx + vy * vy + vz * vz) * 3.6 + 0.5)
+                    end
+                  elseif vehObj and type(vehObj.getPosition) == "function" then
+                    local okP, pos = pcall(vehObj.getPosition, vehObj)
+                    if okP and pos then
+                      fx, fy, fz = tonumber(pos.x), tonumber(pos.y), tonumber(pos.z)
+                    end
+                    if type(vehObj.getDirectionVector) == "function" then
+                      local okD, dir = pcall(vehObj.getDirectionVector, vehObj)
+                      if okD and dir and isFinite(tonumber(dir.x)) and isFinite(tonumber(dir.y)) then
+                        yawRad = math.atan2(tonumber(dir.y), tonumber(dir.x))
+                      end
+                    end
+                    if type(vehObj.getVelocity) == "function" then
+                      local okVel, vel = pcall(vehObj.getVelocity, vehObj)
+                      if okVel and vel then
+                        local vx, vy, vz = tonumber(vel.x) or 0, tonumber(vel.y) or 0, tonumber(vel.z) or 0
+                        spdKmh = math.floor(math.sqrt(vx * vx + vy * vy + vz * vz) * 3.6 + 0.5)
+                      end
+                    end
+                  end
+
+                  if isFinite(fx) and isFinite(fy) then
+                    local pName = (type(vData.ownerName) == "string" and vData.ownerName ~= "")
+                      and vData.ownerName
+                      or ("Jogador #" .. tostring(gId))
+                    friends[#friends + 1] = {
+                      vehId = gId,
+                      name = pName,
+                      x = MapSys.round2(fx),
+                      y = MapSys.round2(fy),
+                      z = MapSys.round2(isFinite(fz) and fz or 0),
+                      yawRad = MapSys.round3(yawRad),
+                      speedKmh = spdKmh,
+                      model = type(vData.jbeam) == "string" and vData.jbeam or "",
+                    }
+                  end
                 end
               end
             end
@@ -5124,20 +5340,22 @@ function M.getMapEntities()
     end
   end
 
-  local traffic = {}
   local gt = rawget(_G, "gameplay_traffic") or (type(extensions) == "table" and rawget(extensions, "gameplay_traffic") or nil)
   if type(gt) == "table" and type(gt.getTrafficList) == "function" and mapObjs then
     local okTr, tList = pcall(gt.getTrafficList)
     if okTr and type(tList) == "table" then
       for i = 1, #tList do
         local tid = tList[i]
-        local tObj = mapObjs[tid]
-        if tObj and tObj.pos then
-          local tx, ty, tz = tonumber(tObj.pos.x), tonumber(tObj.pos.y), tonumber(tObj.pos.z)
-          if isFinite(tx) and isFinite(ty) then
-            traffic[#traffic + 1] = MapSys.round1(tx)
-            traffic[#traffic + 1] = MapSys.round1(ty)
-            traffic[#traffic + 1] = MapSys.round1(isFinite(tz) and tz or 0)
+        if not seenTrafficIds[tid] then
+          seenTrafficIds[tid] = true
+          local tObj = mapObjs[tid]
+          if tObj and tObj.pos then
+            local tx, ty, tz = tonumber(tObj.pos.x), tonumber(tObj.pos.y), tonumber(tObj.pos.z)
+            if isFinite(tx) and isFinite(ty) then
+              traffic[#traffic + 1] = MapSys.round1(tx)
+              traffic[#traffic + 1] = MapSys.round1(ty)
+              traffic[#traffic + 1] = MapSys.round1(isFinite(tz) and tz or 0)
+            end
           end
         end
       end
@@ -5423,6 +5641,7 @@ function M.onAfterRouteChange(entry)
 
   if toName == "nohesiMain" then
     S.useVanillaMenu = false
+    S.explicitVanillaMenuRequest = false
     S.allowVanillaOptions = false
     S.allowVanillaBigMap = false
     S.pendingRedirectToMain = false
@@ -5464,14 +5683,9 @@ function M.onAfterRouteChange(entry)
         pcall(gp.setUiState, false, false)
       end
     end
-    local mpJoining = false
-    local mpNet = getBeamMPNet()
-    if mpNet and type(mpNet.isGoingMPSession) == "function" then
-      local okGoing, isGoing = pcall(mpNet.isGoingMPSession)
-      mpJoining = (okGoing and isGoing == true)
-    end
-    if fromName == "nohesiMain" and (not S.routesUnregistering) and S.vueRoutesReady and (not mpJoining) then
-      -- Infinite-loop guard: stay on vanilla menu only when user intentionally left nohesiMain
+    -- ONLY stay on vanilla menu if the user explicitly clicked Menu Clássico / closeHub!
+    -- Otherwise (e.g. BeamNG's 19s boot `show main menu (true)`), snap right back to nohesiMain!
+    if S.explicitVanillaMenuRequest == true then
       S.useVanillaMenu = true
       S.pendingRedirectToMain = false
       S.redirectRetries = 0
@@ -5506,6 +5720,7 @@ end
 
 function M.onClientStartMission()
   S.useVanillaMenu = false
+  S.explicitVanillaMenuRequest = false
   S.mpActivatedMods = {}
   S.mpActivatedCount = 0
   S.mpLastModName = ""
@@ -5573,6 +5788,7 @@ end
 function M.onWorldReadyState(readyState)
   if readyState == 2 then
     S.useVanillaMenu = false
+    S.explicitVanillaMenuRequest = false
     S.allowVanillaBigMap = false
     S.pendingRedirectToMain = false
     S.redirectRetries = 0

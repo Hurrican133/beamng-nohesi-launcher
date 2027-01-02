@@ -27,7 +27,7 @@ export const DEFAULT_SERVER_CONFIG: ServerConfig = {
   authKey: '',
   map: '/levels/west_coast_usa/info.json',
   maxPlayers: 10,
-  maxCars: 20,
+  maxCars: 24,
   port: 30814,
   isPrivate: false,
   debug: false,
@@ -755,7 +755,12 @@ export class ConfigStore {
         ...safeInput,
         port: clampInt(safeInput.port, 1024, 65535, current.serverConfig.port || 30814),
         maxPlayers: clampInt(safeInput.maxPlayers, 1, 100, current.serverConfig.maxPlayers || 10),
-        maxCars: clampInt(safeInput.maxCars, 1, 200, current.serverConfig.maxCars || 20),
+        maxCars: clampInt(
+          safeInput.maxCars,
+          1,
+          200,
+          current.serverConfig.maxCars || DEFAULT_SERVER_CONFIG.maxCars
+        ),
       },
     });
   }

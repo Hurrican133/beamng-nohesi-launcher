@@ -42,6 +42,8 @@ local C = {
   WAVE_ADJ_LANE_STAGGER_M = 14.0,
   WAVE_MIN_3D_CLEAR_M = 22.0,
   WAVE_MIN_PLAYER_CLEAR_M = 90.0,
+  WAVE_MIN_REMOTE_PLAYER_CLEAR_M = 45.0,
+  WAVE_REMOTE_PLAYER_DZ_M = 12.0,
   WAVE_RECENT_TTL_SEC = 0.85,
 
   -- C1 Loop containment & blocked points
@@ -194,7 +196,12 @@ local function logInfo(msg)
   end
 end
 
+local function isFinite(val)
+  return type(val) == "number" and val == val and val ~= math.huge and val ~= -math.huge
+end
+
 local function clamp(val, lo, hi)
+  if not isFinite(val) then return lo end
   if val < lo then return lo end
   if val > hi then return hi end
   return val
@@ -1097,7 +1104,7 @@ local function samplePathAtDist(pathSegs, targetDist)
   return nil
 end
 
-function M.findForwardWaveSpawn(playerSnap, aiSnapshots, cfg, blockedPoints, loopActive)
+function M.findForwardWaveSpawn(playerSnap, aiSnapshots, cfg, blockedPoints, loopActive, remotePlayers)
   if not M.ensureGraph() or st.graphEdges == 0 then
     return nil
   end
@@ -1106,7 +1113,7 @@ function M.findForwardWaveSpawn(playerSnap, aiSnapshots, cfg, blockedPoints, loo
   end
 
   local px, py, pz = extractXYZ(playerSnap)
-  if not px then
+  if not px or not isFinite(px) or not isFinite(py) or not isFinite(pz) then
     return nil
   end
 
@@ -1219,7 +1226,9 @@ function M.findForwardWaveSpawn(playerSnap, aiSnapshots, cfg, blockedPoints, loo
   local idealDist = clamp(195.0 + playerSpeed * 2.2, 200.0, 340.0)
   local distOffset = math.random() * 12.0
   local minPlayerSq = C.WAVE_MIN_PLAYER_CLEAR_M * C.WAVE_MIN_PLAYER_CLEAR_M
+  local minRemotePlayerSq = C.WAVE_MIN_REMOTE_PLAYER_CLEAR_M * C.WAVE_MIN_REMOTE_PLAYER_CLEAR_M
   local min3dSq = C.WAVE_MIN_3D_CLEAR_M * C.WAVE_MIN_3D_CLEAR_M
+  local remoteList = (type(remotePlayers) == "table" and #remotePlayers > 0) and remotePlayers or nil
 
   local best = nil
   local bestScore = 1e18
@@ -1247,6 +1256,27 @@ function M.findForwardWaveSpawn(playerSnap, aiSnapshots, cfg, blockedPoints, loo
         local playerDistSq = pdx * pdx + pdy * pdy + pdz * pdz
         local clear = (playerDistSq >= minPlayerSq)
         local minAiDistSq = 1e12
+
+        -- CRITICAL ANTI-SPAWN-ON-FRIEND: enforce >= 45m clear radius around EVERY real remote player!
+        if clear and remoteList then
+          for rIdx = 1, #remoteList do
+            local rp = remoteList[rIdx]
+            if type(rp) == "table" then
+              local rpx, rpy, rpz = extractXYZ(rp)
+              if rpx and isFinite(rpx) and isFinite(rpy) and isFinite(rpz) then
+                if math.abs(rpz - cz) <= C.WAVE_REMOTE_PLAYER_DZ_M then
+                  local rdx, rdy = rpx - cx, rpy - cy
+                  local minR = tonumber(rp.radius) or C.WAVE_MIN_REMOTE_PLAYER_CLEAR_M
+                  local limSq = (minR >= C.WAVE_MIN_REMOTE_PLAYER_CLEAR_M) and (minR * minR) or minRemotePlayerSq
+                  if (rdx * rdx + rdy * rdy) < limSq then
+                    clear = false
+                    break
+                  end
+                end
+              end
+            end
+          end
+        end
 
         -- Check spacing against all active AI vehicles
         if clear and aiList then
@@ -1345,8 +1375,14 @@ function M.findForwardWaveSpawn(playerSnap, aiSnapshots, cfg, blockedPoints, loo
   end
 
   local posZ = snapSurfaceZ(best.cx, best.cy, best.cz)
+  if not isFinite(best.cx) or not isFinite(best.cy) or not isFinite(posZ) then
+    return nil
+  end
   local jitter = (math.random() * 2.0 - 1.0) * C.VARIANCE_JITTER
   local cruiseMps = computeLaneCruiseMps(best.laneIdx, best.lanes, st.isRightHandDrive, cfg, jitter)
+  if not isFinite(cruiseMps) then
+    cruiseMps = 28.0
+  end
 
   st.forwardWaveSpawns = st.forwardWaveSpawns + 1
   st.spawnLaneCursor = st.spawnLaneCursor + 1
@@ -1710,10 +1746,12 @@ function M.registerSpawnedSlot(vehId, spawnInfo, cfg, blockedPoints, loopActive,
     local latM = clamp(initLatM, -safeMaxLat, safeMaxLat)
     local tx = tx0 + tRightX * latM
     local ty = ty0 + tRightY * latM
-    queueVehLua(vehObj, string.format(
-      "if ai and ai.setSlotTrafficTarget then ai.setSlotTrafficTarget(%.2f,%.2f,%.2f,%.2f); ai.setTractionModel(2); ai.setAggression(0.75) end; if obj then obj:setSelfCollisionMode(2); obj:setAerodynamicsMode(2) end; if electrics then if electrics.set_warn_signal then electrics.set_warn_signal(false) end if electrics.set_left_signal then electrics.set_left_signal(false) end if electrics.set_right_signal then electrics.set_right_signal(false) end end",
-      tx, ty, tz0, cruiseMps
-    ))
+    if isFinite(tx) and isFinite(ty) and isFinite(tz0) and isFinite(cruiseMps) then
+      queueVehLua(vehObj, string.format(
+        "if ai and ai.setSlotTrafficTarget then ai.setSlotTrafficTarget(%.2f,%.2f,%.2f,%.2f); ai.setTractionModel(2); ai.setAggression(0.75) end; if obj then obj:setSelfCollisionMode(2); obj:setAerodynamicsMode(2) end; if electrics then if electrics.set_warn_signal then electrics.set_warn_signal(false) end if electrics.set_left_signal then electrics.set_left_signal(false) end if electrics.set_right_signal then electrics.set_right_signal(false) end if electrics.horn then electrics.horn(false) end end",
+        tx, ty, tz0, cruiseMps
+      ))
+    end
   end
 
   return true
@@ -2415,17 +2453,19 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
               end
 
               -- 8. Queue ONE tiny command at 20 Hz (on adoption, setSlotTrafficTarget runs BEFORE fast physics!)
-              if not slot.fastPhysApplied then
-                slot.fastPhysApplied = true
-                queueVehLua(vehObj, string.format(
-                  "if ai and ai.setSlotTrafficTarget then ai.setSlotTrafficTarget(%.2f,%.2f,%.2f,%.2f); ai.setTractionModel(2); ai.setAggression(0.75) end; if obj then obj:setSelfCollisionMode(2); obj:setAerodynamicsMode(2) end",
-                  tx, ty, tz, cmdSpeed
-                ))
-              else
-                queueVehLua(vehObj, string.format(
-                  "if ai and ai.setSlotTrafficTarget then ai.setSlotTrafficTarget(%.2f,%.2f,%.2f,%.2f) end",
-                  tx, ty, tz, cmdSpeed
-                ))
+              if isFinite(tx) and isFinite(ty) and isFinite(tz) and isFinite(cmdSpeed) then
+                if not slot.fastPhysApplied then
+                  slot.fastPhysApplied = true
+                  queueVehLua(vehObj, string.format(
+                    "if ai and ai.setSlotTrafficTarget then ai.setSlotTrafficTarget(%.2f,%.2f,%.2f,%.2f); ai.setTractionModel(2); ai.setAggression(0.75) end; if obj then obj:setSelfCollisionMode(2); obj:setAerodynamicsMode(2) end",
+                    tx, ty, tz, cmdSpeed
+                  ))
+                else
+                  queueVehLua(vehObj, string.format(
+                    "if ai and ai.setSlotTrafficTarget then ai.setSlotTrafficTarget(%.2f,%.2f,%.2f,%.2f) end",
+                    tx, ty, tz, cmdSpeed
+                  ))
+                end
               end
 
               directedCount = directedCount + 1

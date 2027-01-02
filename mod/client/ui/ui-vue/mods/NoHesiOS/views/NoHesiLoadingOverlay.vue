@@ -101,11 +101,20 @@ import { nohesiOs } from "../shared/nohesiBridge.js"
 const COVER_CLASS = "nh-loading-cover"
 const COVER_STYLE_ID = "nohesi-loading-cover-style"
 const COVER_STYLE_CSS = [
-  "body.nh-loading-cover dialog.loading-screen.loading-screen-progress {",
-  "  background-color: transparent !important;",
-  "}",
-  "body.nh-loading-cover dialog.loading-screen.loading-screen-progress > * {",
+  "body.nh-loading-cover dialog.loading-screen,",
+  "body.nh-loading-cover dialog.loading-screen::backdrop,",
+  "body.nh-loading-cover .loading-screen,",
+  "body.nh-loading-cover .loading-screen-progress,",
+  "body.nh-loading-cover .loading-screen-custom,",
+  "body.nh-loading-cover #loadingScreen,",
+  "body.nh-loading-cover dialog.loading-screen *,",
+  "body.nh-loading-cover .loading-screen * {",
+  "  opacity: 0 !important;",
   "  visibility: hidden !important;",
+  "  pointer-events: none !important;",
+  "  background: transparent !important;",
+  "  background-color: transparent !important;",
+  "  background-image: none !important;",
   "}",
 ].join("\n")
 
@@ -172,6 +181,7 @@ let tipIntervalId = null
 let fadeTimeoutId = null
 let coverReleaseTimeoutId = null
 let cancelFallbackTimerId = null
+let domHydratePollTimerId = null
 let mpSyncPollTimerId = null
 let mpSyncIdleChecks = 0
 let lastNetworkDownloadTs = 0
@@ -307,6 +317,8 @@ function ensureCoverStyleTag() {
     styleEl.id = COVER_STYLE_ID
     styleEl.textContent = COVER_STYLE_CSS
     document.head.appendChild(styleEl)
+  } else if (styleEl.textContent !== COVER_STYLE_CSS) {
+    styleEl.textContent = COVER_STYLE_CSS
   }
 }
 
@@ -347,6 +359,32 @@ function clearCancelFallbackTimer() {
   }
 }
 
+function stopDomHydratePoll() {
+  if (domHydratePollTimerId !== null) {
+    clearInterval(domHydratePollTimerId)
+    domHydratePollTimerId = null
+  }
+}
+
+function hasOpenVanillaLoadingDialog() {
+  if (typeof document === "undefined") return false
+  return Boolean(
+    document.querySelector(
+      "dialog.loading-screen[open], dialog.loading-screen.loading-screen-progress, .loading-screen-progress, #loadingScreen[open]"
+    )
+  )
+}
+
+function isScreenCoverActive() {
+  try {
+    const ls = getScreenCoverRef()
+    const state = ls && typeof ls === "object" && "value" in ls ? ls.value : ls
+    return Boolean(state?.active)
+  } catch (_) {
+    return false
+  }
+}
+
 function stopTipTimer() {
   if (tipIntervalId !== null) {
     clearInterval(tipIntervalId)
@@ -369,8 +407,7 @@ function scheduleBodyCoverRelease(attempt = 0) {
   clearCoverReleaseTimer()
   if (isActive.value || isVisible.value) return
 
-  const vanillaStillPresent = typeof document !== "undefined" &&
-    Boolean(document.querySelector("dialog.loading-screen.loading-screen-progress"))
+  const vanillaStillPresent = hasOpenVanillaLoadingDialog()
 
   if (!vanillaStillPresent || attempt >= COVER_POLL_MAX_ATTEMPTS) {
     setBodyCover(false)
@@ -488,6 +525,7 @@ function deactivateOverlay() {
   mapLoadingActive.value = false
   stopTipTimer()
   stopMpSyncPoll()
+  stopDomHydratePoll()
   clearCancelFallbackTimer()
   cancelling.value = false
   infobox.value = ""
@@ -775,20 +813,61 @@ function getScreenCoverRef() {
   return sc?.loadingScreen || screenCover?.loadingScreen || null
 }
 
+function onWorldReadyState(payload) {
+  const readyState = typeof payload === "number"
+    ? payload
+    : Number(payload?.readyState ?? payload?.state ?? payload?.value)
+  if (readyState === 2) {
+    mapLoadingActive.value = false
+    stopDomHydratePoll()
+    if (!mpSyncActive.value && (isActive.value || isVisible.value)) {
+      deactivateOverlay()
+    } else if (!mpSyncActive.value) {
+      scheduleBodyCoverRelease()
+    }
+  }
+}
+
 function hydrateInitialState() {
   try {
     const ls = getScreenCoverRef()
     const state = ls && typeof ls === "object" && "value" in ls ? ls.value : ls
     const active = Boolean(state?.active)
-    const isCustom = Boolean(state?.custom) ||
-      (typeof document !== "undefined" &&
-        Boolean(document.querySelector("dialog.loading-screen.loading-screen-custom")) &&
-        !document.querySelector("dialog.loading-screen.loading-screen-progress"))
+    const openDialog = typeof document !== "undefined"
+      ? document.querySelector("dialog.loading-screen[open], dialog.loading-screen.loading-screen-progress")
+      : null
+    const isCustomOnly = Boolean(state?.custom) &&
+      !document.querySelector("dialog.loading-screen.loading-screen-progress")
 
-    if (active && !isCustom) {
+    if ((active && !isCustomOnly) || (Boolean(openDialog) && !isCustomOnly)) {
       mapLoadingActive.value = true
       mpSyncActive.value = false
       activateOverlay(state?.infobox || "")
+
+      // If hydrated purely from an already-open DOM <dialog> before screenCover synced,
+      // poll lightly so we always fade out cleanly once the dialog closes and never deadlock.
+      if (!active && openDialog) {
+        stopDomHydratePoll()
+        let emptyTicks = 0
+        domHydratePollTimerId = setInterval(() => {
+          if (!mapLoadingActive.value || mpSyncActive.value) {
+            stopDomHydratePoll()
+            return
+          }
+          if (hasOpenVanillaLoadingDialog() || isScreenCoverActive()) {
+            emptyTicks = 0
+            return
+          }
+          emptyTicks += 1
+          if (emptyTicks >= 2) {
+            stopDomHydratePoll()
+            mapLoadingActive.value = false
+            if (!mpSyncActive.value) {
+              deactivateOverlay()
+            }
+          }
+        }, 400)
+      }
     }
   } catch (err) {
     // ignore screenCover hydration errors
@@ -824,6 +903,8 @@ function setupScreenCoverWatcher() {
 onMounted(() => {
   ensureCoverStyleTag()
   events.on("LoadingScreen", onLoadingScreen)
+  events.on("WorldReadyState", onWorldReadyState)
+  events.on("worldReadyState", onWorldReadyState)
   events.on("UpdateLoadingProgressV2", onProgressUpdate)
   events.on("LoadingInfo", onBeamMpLoadingInfo)
   events.on("onBeamMPServerJoined", onBeamMpServerJoined)
@@ -836,6 +917,7 @@ onMounted(() => {
 onUnmounted(() => {
   stopTipTimer()
   stopMpSyncPoll()
+  stopDomHydratePoll()
   clearFadeTimer()
   clearCoverReleaseTimer()
   clearCancelFallbackTimer()
@@ -844,6 +926,8 @@ onUnmounted(() => {
     stopScreenCoverWatch = null
   }
   events.off("LoadingScreen", onLoadingScreen)
+  events.off("WorldReadyState", onWorldReadyState)
+  events.off("worldReadyState", onWorldReadyState)
   events.off("UpdateLoadingProgressV2", onProgressUpdate)
   events.off("LoadingInfo", onBeamMpLoadingInfo)
   events.off("onBeamMPServerJoined", onBeamMpServerJoined)
@@ -857,7 +941,7 @@ onUnmounted(() => {
 .nh-load-root {
   position: fixed;
   inset: 0;
-  z-index: 13500;
+  z-index: 2147483640;
   background-color: #090b0e;
   color: #f4f6f8;
   font-family: "Segoe UI", "Inter", Roboto, Arial, sans-serif;

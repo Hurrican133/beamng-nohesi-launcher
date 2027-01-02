@@ -288,6 +288,10 @@ const nohesi = ref({
   presetId: "nohesi_classic",
   activeSpawnZoneId: "default",
   isMultiplayer: false,
+  isAdmin: true,
+  isHost: true,
+  isTrafficHost: true,
+  sharedTraffic: false,
   spawnZones: [],
   leaderboard: [],
   onlinePlayers: [],
@@ -434,6 +438,12 @@ function applyNoHesiPayload(data, options = {}) {
   state.presetId = data.presetId || "nohesi_classic"
   state.activeSpawnZoneId = data.activeSpawnZoneId || "default"
   state.isMultiplayer = !!data.isMultiplayer
+  state.isAdmin = data.isMultiplayer ? data.isAdmin === true : data.isAdmin !== false
+  state.isHost = data.isMultiplayer ? data.isHost === true : data.isHost !== false
+  state.isTrafficHost = data.isMultiplayer
+    ? (data.isTrafficHost === true || data.isHost === true)
+    : data.isTrafficHost !== false
+  state.sharedTraffic = data.sharedTraffic === true || !!data.isMultiplayer
 
   const forceLists = options.forceLists === true
   if (data.spawnZones !== undefined && (forceLists || activeTab.value === "world")) {

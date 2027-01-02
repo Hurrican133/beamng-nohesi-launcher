@@ -171,6 +171,37 @@
       pointer-events: none;
     }
 
+    #ui-boot.ui-boot-fade-out.nh-boot-hold {
+      opacity: 1 !important;
+      pointer-events: all !important;
+    }
+
+    #nh-boot-veil {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      inset: 0;
+      background-color: #090b0e;
+      background-image:
+        linear-gradient(180deg, rgba(9, 11, 14, 0.72) 0%, rgba(9, 11, 14, 0.45) 45%, rgba(9, 11, 14, 0.94) 100%),
+        linear-gradient(90deg, rgba(9, 11, 14, 0.88) 0%, rgba(9, 11, 14, 0.32) 55%, rgba(9, 11, 14, 0.65) 100%),
+        url("/ui/ui-vue/mods/NoHesiOS/assets/bg-loading.jpg");
+      background-size: cover;
+      background-position: center;
+      background-repeat: no-repeat;
+      opacity: 1;
+      transition: opacity 420ms ease-out;
+      pointer-events: all;
+      z-index: 2147483646;
+    }
+
+    #nh-boot-veil.nh-boot-veil-out {
+      opacity: 0;
+      pointer-events: none;
+    }
+
     .nh-boot-top {
       display: flex;
       align-items: center;
@@ -390,14 +421,14 @@
             if (bootObs) { bootObs.disconnect(); bootObs = null; }
             if (cleanupTimer !== null) { clearTimeout(cleanupTimer); cleanupTimer = null; }
           };
-          if (bootEl && bootEl.classList.contains("ui-boot-fade-out")) {
+          if (bootEl && bootEl.classList.contains("ui-boot-fade-out") && !bootEl.classList.contains("nh-boot-hold")) {
             return;
           }
           textObs = new MutationObserver(apply);
           textObs.observe(el, { childList: true, characterData: true, subtree: true });
           if (bootEl) {
             bootObs = new MutationObserver(() => {
-              if (!bootEl.isConnected || bootEl.classList.contains("ui-boot-fade-out")) {
+              if (!bootEl.isConnected || (bootEl.classList.contains("ui-boot-fade-out") && !bootEl.classList.contains("nh-boot-hold"))) {
                 cleanup();
               }
             });
@@ -406,10 +437,144 @@
           cleanupTimer = setTimeout(cleanup, 30000);
         }
       }
-      if (document.readyState === "loading") {
-        document.addEventListener("DOMContentLoaded", attachTranslator, { once: true });
-      } else {
+
+      function attachBootGuard() {
+        const bootEl = document.getElementById("ui-boot");
+        if (!bootEl) return;
+
+        const MAX_HOLD_MS = 6000;
+        const READY_ROUTES = new Set(["nohesiMain", "nohesiOS", "nohesiOptions", "nohesiBigMap", "play", "loading"]);
+        let released = false;
+        let holding = false;
+        let holdSafetyTimer = null;
+        let holdPollTimer = null;
+        let classObs = null;
+        let bodyObs = null;
+        let veilEl = null;
+
+        function isNoHesiReady() {
+          if (window.__nohesiBootReleased === true) return true;
+          try {
+            const rName = window.vueRouter && window.vueRouter.currentRoute && window.vueRouter.currentRoute.value
+              ? window.vueRouter.currentRoute.value.name
+              : "";
+            if (rName && READY_ROUTES.has(rName)) return true;
+          } catch (_) {}
+          if (document.querySelector(".nh-main-root, .nh-load-root, .nhp-root, .nho-root")) {
+            return true;
+          }
+          return false;
+        }
+
+        function ensureVeil() {
+          if (veilEl && veilEl.isConnected) return veilEl;
+          veilEl = document.getElementById("nh-boot-veil");
+          if (!veilEl && document.body) {
+            veilEl = document.createElement("div");
+            veilEl.id = "nh-boot-veil";
+            veilEl.setAttribute("aria-hidden", "true");
+            document.body.appendChild(veilEl);
+          }
+          return veilEl;
+        }
+
+        function releaseHold() {
+          if (released) return;
+          released = true;
+          holding = false;
+          window.__nohesiBootReleased = true;
+
+          if (holdSafetyTimer !== null) { clearTimeout(holdSafetyTimer); holdSafetyTimer = null; }
+          if (holdPollTimer !== null) { clearInterval(holdPollTimer); holdPollTimer = null; }
+          if (classObs) { classObs.disconnect(); classObs = null; }
+          if (bodyObs) { bodyObs.disconnect(); bodyObs = null; }
+          window.removeEventListener("nohesi-boot-release", onExternalRelease);
+
+          if (bootEl && bootEl.isConnected) {
+            bootEl.classList.remove("nh-boot-hold");
+            if (bootEl.classList.contains("ui-boot-fade-out")) {
+              setTimeout(() => {
+                if (bootEl.isConnected && bootEl.classList.contains("ui-boot-fade-out")) {
+                  try { bootEl.remove(); } catch (_) {}
+                }
+              }, 700);
+            }
+          }
+
+          if (veilEl && veilEl.isConnected) {
+            const v = veilEl;
+            veilEl = null;
+            v.classList.add("nh-boot-veil-out");
+            setTimeout(() => {
+              try { v.remove(); } catch (_) {}
+            }, 480);
+          }
+        }
+
+        function onExternalRelease() {
+          releaseHold();
+        }
+
+        function engageHold() {
+          if (released || holding) return;
+          if (isNoHesiReady()) {
+            releaseHold();
+            return;
+          }
+          holding = true;
+          if (bootEl && bootEl.isConnected) {
+            bootEl.classList.add("nh-boot-hold");
+          }
+          // Place seamless veil right under #ui-boot so if boot.js removes #ui-boot before nohesiMain paints, zero vanilla menu flashes.
+          ensureVeil();
+
+          holdSafetyTimer = setTimeout(releaseHold, MAX_HOLD_MS);
+          holdPollTimer = setInterval(() => {
+            if (isNoHesiReady()) {
+              releaseHold();
+            }
+          }, 50);
+        }
+
+        window.addEventListener("nohesi-boot-release", onExternalRelease);
+
+        if (bootEl.classList.contains("ui-boot-fade-out")) {
+          engageHold();
+        }
+
+        if (!released && typeof MutationObserver === "function") {
+          classObs = new MutationObserver(() => {
+            if (released) return;
+            if (bootEl.classList.contains("ui-boot-fade-out") && !bootEl.classList.contains("nh-boot-hold")) {
+              engageHold();
+            }
+          });
+          classObs.observe(bootEl, { attributes: true, attributeFilter: ["class"] });
+
+          if (document.body) {
+            bodyObs = new MutationObserver(() => {
+              if (released) return;
+              if (!bootEl.isConnected) {
+                if (isNoHesiReady()) {
+                  releaseHold();
+                } else {
+                  engageHold();
+                }
+              }
+            });
+            bodyObs.observe(document.body, { childList: true });
+          }
+        }
+      }
+
+      function onBootReady() {
         attachTranslator();
+        attachBootGuard();
+      }
+      if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", onBootReady, { once: true });
+      } else {
+        onBootReady();
       }
     })();
   </script>

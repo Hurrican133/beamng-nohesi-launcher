@@ -1,9 +1,14 @@
 <template>
   <section class="nh-panel nh-world-panel">
+    <div v-if="isRoomLocked" class="nh-host-banner" role="status">
+      <span class="nh-host-badge">MODO CONVIDADO</span>
+      <p>Sala controlada pelo Host — tráfego, clima, barreiras e spawns são sincronizados automaticamente.</p>
+    </div>
+
     <div class="nh-world-grid">
       <!-- LEFT COLUMN: TRÁFEGO & IA -->
       <div class="nh-col">
-        <div class="nh-card">
+        <div class="nh-card" :class="{ 'is-room-locked': isRoomLocked }">
           <div class="nh-card-head">
             <div>
               <span class="nh-kicker">TRÁFEGO DA AUTOESTRADA</span>
@@ -22,6 +27,7 @@
               type="button"
               class="nh-preset-btn"
               :class="{ 'is-active': nohesi.presetId === preset.id }"
+              :disabled="isRoomLocked"
               @click="applyPreset(preset)"
             >
               <div class="nh-preset-top">
@@ -29,7 +35,7 @@
                 <span v-if="nohesi.presetId === preset.id" class="nh-tag-active">ATIVO</span>
                 <span v-else class="nh-tag-muted">{{ preset.tag }}</span>
               </div>
-              <span class="nh-preset-meta nh-num">{{ preset.cars }} carros · {{ preset.speed }} km/h</span>
+              <span class="nh-preset-meta nh-num">{{ props.isMultiplayer ? Math.min(16, preset.cars) : preset.cars }} carros · {{ preset.speed }} km/h</span>
             </button>
           </div>
 
@@ -38,28 +44,47 @@
             <div class="nh-mini-box">
               <span class="nh-label">CARROS</span>
               <div class="nh-stepper">
-                <button type="button" class="nh-step" @click="adjustTrafficCount(-2)">−2</button>
-                <button type="button" class="nh-step" @click="adjustTrafficCount(-1)">−1</button>
+                <button type="button" class="nh-step" :disabled="isRoomLocked" @click="adjustTrafficCount(-2)">−2</button>
+                <button type="button" class="nh-step" :disabled="isRoomLocked" @click="adjustTrafficCount(-1)">−1</button>
                 <strong class="nh-step-val nh-num">{{ nohesi.configuredTrafficCount }}</strong>
-                <button type="button" class="nh-step" @click="adjustTrafficCount(1)">+1</button>
-                <button type="button" class="nh-step" @click="adjustTrafficCount(2)">+2</button>
+                <button type="button" class="nh-step" :disabled="isRoomLocked" @click="adjustTrafficCount(1)">+1</button>
+                <button type="button" class="nh-step" :disabled="isRoomLocked" @click="adjustTrafficCount(2)">+2</button>
               </div>
             </div>
 
             <div class="nh-mini-box">
               <span class="nh-label">VELOCIDADE</span>
               <div class="nh-stepper">
-                <button type="button" class="nh-step" @click="adjustTrafficSpeed(-20)">−20</button>
-                <button type="button" class="nh-step" @click="adjustTrafficSpeed(-10)">−10</button>
+                <button type="button" class="nh-step" :disabled="isRoomLocked" @click="adjustTrafficSpeed(-20)">−20</button>
+                <button type="button" class="nh-step" :disabled="isRoomLocked" @click="adjustTrafficSpeed(-10)">−10</button>
                 <strong class="nh-step-val nh-num">{{ nohesi.trafficSpeedKmh }}</strong>
-                <button type="button" class="nh-step" @click="adjustTrafficSpeed(10)">+10</button>
-                <button type="button" class="nh-step" @click="adjustTrafficSpeed(20)">+20</button>
+                <button type="button" class="nh-step" :disabled="isRoomLocked" @click="adjustTrafficSpeed(10)">+10</button>
+                <button type="button" class="nh-step" :disabled="isRoomLocked" @click="adjustTrafficSpeed(20)">+20</button>
               </div>
             </div>
           </div>
 
-          <!-- Local PC Traffic Cap (moved here from Sistema so traffic isn't split) -->
-          <div class="nh-cap-line">
+          <!-- Solo: Local PC Traffic Cap | MP: Shared Room Traffic Count (6-16 synced for all players) -->
+          <div v-if="props.isMultiplayer" class="nh-cap-line">
+            <span class="nh-label">
+              TRÁFEGO PARTILHADO MP
+              <em class="nh-hint nh-num">(6–16 carros sincronizados para todos)</em>
+            </span>
+            <div class="nh-seg4">
+              <button
+                v-for="cap in MP_SHARED_COUNTS"
+                :key="cap.val"
+                type="button"
+                class="nh-seg-btn nh-num"
+                :class="{ 'is-active': nohesi.configuredTrafficCount === cap.val }"
+                :disabled="isRoomLocked"
+                @click="setSharedMpTrafficCount(cap.val)"
+              >
+                {{ cap.label }}
+              </button>
+            </div>
+          </div>
+          <div v-else class="nh-cap-line">
             <span class="nh-label">
               LIMITE PC
               <template v-if="nohesi.perf.localMaxTraffic === 0 && nohesi.perf.effectiveTrafficCap > 0">
@@ -78,6 +103,7 @@
                 type="button"
                 class="nh-seg-btn nh-num"
                 :class="{ 'is-active': nohesi.perf.localMaxTraffic === cap.val }"
+                :disabled="isRoomLocked"
                 @click="setLocalTrafficCap(cap.val, cap.label)"
               >
                 {{ cap.label }}
@@ -85,16 +111,16 @@
             </div>
           </div>
 
-          <!-- Primary Traffic Actions -->
+          <!-- Primary Traffic Actions (Reiniciar Run ALWAYS enabled for Guests!) -->
           <div class="nh-btn-row">
-            <button type="button" class="nh-btn-primary" @click="spawnTraffic">Gerar Tráfego</button>
-            <button type="button" class="nh-btn-danger" @click="clearTraffic">Limpar</button>
+            <button type="button" class="nh-btn-primary" :disabled="isRoomLocked" @click="spawnTraffic">Gerar Tráfego</button>
+            <button type="button" class="nh-btn-danger" :disabled="isRoomLocked" @click="clearTraffic">Limpar</button>
             <button type="button" class="nh-btn-ghost" @click="resetRun">Reiniciar Run</button>
           </div>
         </div>
 
         <!-- Collapsible Advanced: Regras & Comportamento da IA -->
-        <div class="nh-adv-card">
+        <div class="nh-adv-card" :class="{ 'is-room-locked': isRoomLocked }">
           <button
             type="button"
             class="nh-adv-head"
@@ -120,6 +146,7 @@
                   type="button"
                   class="nh-seg-btn"
                   :class="{ 'is-active': nohesi.trafficAiStyle === style.id }"
+                  :disabled="isRoomLocked || updatingAiStyle"
                   @click="setTrafficAiStyle(style)"
                 >
                   {{ style.label }}
@@ -131,7 +158,7 @@
                   type="button"
                   role="switch"
                   :aria-checked="nohesi.modernTrafficFleet"
-                  :disabled="updatingFleet"
+                  :disabled="isRoomLocked || updatingFleet"
                   class="nh-toggle-row"
                   :class="{ 'is-on': nohesi.modernTrafficFleet }"
                   @click="toggleModernTrafficFleet"
@@ -144,6 +171,7 @@
                   type="button"
                   role="switch"
                   :aria-checked="nohesi.trafficSignalsAndLights"
+                  :disabled="isRoomLocked || updatingSignals"
                   class="nh-toggle-row"
                   :class="{ 'is-on': nohesi.trafficSignalsAndLights }"
                   @click="toggleTrafficSignalsAndLights"
@@ -156,7 +184,7 @@
                   type="button"
                   role="switch"
                   :aria-checked="nohesi.trafficPoliceEnabled"
-                  :disabled="updatingPolice"
+                  :disabled="isRoomLocked || updatingPolice"
                   class="nh-toggle-row"
                   :class="{ 'is-on': nohesi.trafficPoliceEnabled }"
                   @click="toggleTrafficPolice"
@@ -173,7 +201,7 @@
       <!-- RIGHT COLUMN: AMBIENTE & SPAWNS -->
       <div class="nh-col">
         <!-- Compact Ambiente & Hora Card -->
-        <div class="nh-card">
+        <div class="nh-card" :class="{ 'is-room-locked': isRoomLocked }">
           <div class="nh-card-head">
             <div>
               <span class="nh-kicker">ATMOSFERA &amp; RELÓGIO</span>
@@ -185,6 +213,7 @@
                 type="button"
                 role="switch"
                 :aria-checked="localPlay"
+                :disabled="isRoomLocked"
                 class="nh-mini-toggle"
                 :class="{ 'is-on': localPlay }"
                 title="Ativar ou pausar passagem dinâmica do tempo"
@@ -198,6 +227,7 @@
                 type="button"
                 role="switch"
                 :aria-checked="syncWithRoom"
+                :disabled="isRoomLocked"
                 class="nh-mini-toggle"
                 :class="{ 'is-on': syncWithRoom }"
                 title="Sincronizar clima e hora para toda a sala (Host/Admin)"
@@ -215,6 +245,7 @@
               type="button"
               class="nh-env-pill"
               :class="['env-' + preset.id, { 'is-active': activeEnvPreset === preset.id }]"
+              :disabled="isRoomLocked"
               @click="applyEnvPreset(preset)"
             >
               <span class="nh-env-bar" aria-hidden="true" />
@@ -247,6 +278,7 @@
             min="0"
             max="23.95"
             step="0.05"
+            :disabled="isRoomLocked"
             aria-label="Hora do dia"
             @input="onTimeSliderInput"
             @change="onTimeSliderCommit"
@@ -263,7 +295,7 @@
             <span class="nh-count-pill nh-num">{{ displaySpawnZones.length }} locais</span>
           </div>
 
-          <!-- Multiplayer Friends Direct Teleport -->
+          <!-- Multiplayer Friends Direct Teleport (ALWAYS enabled for Guests!) -->
           <div v-if="nohesi.isMultiplayer && otherPlayers.length > 0" class="nh-friends-strip">
             <div v-for="player in otherPlayers" :key="`${player.vehId || player.name}`" class="nh-friend-item">
               <div class="nh-friend-info">
@@ -282,19 +314,20 @@
             </div>
           </div>
 
-          <div class="nh-save-row">
+          <div class="nh-save-row" :class="{ 'is-locked-row': isRoomLocked }">
             <input
               v-model.trim="newSpawnName"
               type="text"
               maxlength="32"
-              placeholder="Guardar posição atual (ex: Reta Principal)..."
+              :disabled="isRoomLocked"
+              :placeholder="isRoomLocked ? 'Apenas o Host pode guardar novos spawns...' : 'Guardar posição atual (ex: Reta Principal)...'"
               autocomplete="off"
               spellcheck="false"
               @focus="setCEFTyping(true)"
               @blur="setCEFTyping(false)"
               @keydown.enter="saveCurrentSpawn"
             />
-            <button type="button" class="nh-btn-primary nh-save-btn" @click="saveCurrentSpawn">
+            <button type="button" class="nh-btn-primary nh-save-btn" :disabled="isRoomLocked" @click="saveCurrentSpawn">
               Guardar
             </button>
           </div>
@@ -322,7 +355,7 @@
         </div>
 
         <!-- Collapsible Advanced: Barreiras Loop Infinito C1 -->
-        <div v-if="barriers.isC1" class="nh-adv-card">
+        <div v-if="barriers.isC1" class="nh-adv-card" :class="{ 'is-room-locked': isRoomLocked }">
           <button
             type="button"
             class="nh-adv-head"
@@ -345,7 +378,7 @@
                 type="button"
                 role="switch"
                 :aria-checked="barriers.loopEnabled"
-                :disabled="barrierBusy"
+                :disabled="isRoomLocked || barrierBusy"
                 class="nh-toggle-row"
                 :class="{ 'is-on': barriers.loopEnabled }"
                 @click="toggleLoopBarriers"
@@ -355,14 +388,14 @@
               </button>
 
               <div class="nh-btn-row">
-                <button type="button" class="nh-btn-primary" :disabled="barrierBusy" @click="placeBarrierAtPlayer">
+                <button type="button" class="nh-btn-primary" :disabled="isRoomLocked || barrierBusy" @click="placeBarrierAtPlayer">
                   Bloquear Rampa Aqui
                 </button>
                 <button
                   v-if="barriers.customCount > 0"
                   type="button"
                   class="nh-btn-ghost"
-                  :disabled="barrierBusy"
+                  :disabled="isRoomLocked || barrierBusy"
                   @click="undoLastCustomBarrier"
                 >
                   Desfazer ({{ barriers.customCount }})
@@ -371,7 +404,7 @@
                   v-if="barriers.customCount > 0"
                   type="button"
                   class="nh-btn-danger"
-                  :disabled="barrierBusy"
+                  :disabled="isRoomLocked || barrierBusy"
                   @click="clearAllCustomBarriers"
                 >
                   Limpar Extras
@@ -414,6 +447,23 @@ const TRAFFIC_CAPS = [
   { val: 8, label: "8" },
   { val: 12, label: "12" },
 ]
+
+const MP_SHARED_COUNTS = [
+  { val: 6, label: "6" },
+  { val: 10, label: "10" },
+  { val: 12, label: "12" },
+  { val: 16, label: "16" },
+]
+
+const fallbackIsAdmin = ref(null)
+
+const resolvedIsAdmin = computed(() => {
+  if (typeof props.nohesi?.isAdmin === "boolean") return props.nohesi.isAdmin
+  if (typeof fallbackIsAdmin.value === "boolean") return fallbackIsAdmin.value
+  return props.isMultiplayer ? false : true
+})
+
+const isRoomLocked = computed(() => Boolean(props.isMultiplayer && resolvedIsAdmin.value === false))
 
 const TRAFFIC_AI_STYLES = [
   { id: "realistic", label: "Realista" },
@@ -505,6 +555,7 @@ const displaySpawnZones = computed(() => {
 
 // ==================== Traffic Handlers ====================
 async function applyPreset(preset) {
+  if (isRoomLocked.value) return
   const prevPresetId = props.nohesi.presetId
   const prevAiStyle = props.nohesi.trafficAiStyle
   const patch = { presetId: preset.id }
@@ -514,7 +565,7 @@ async function applyPreset(preset) {
     const res = await nohesiMain.applyPreset(preset.id)
     if (res === false || res?.ok === false) {
       emit("patch-nohesi", { presetId: prevPresetId, trafficAiStyle: prevAiStyle })
-      emit("toast", { text: "Não foi possível aplicar o preset.", kind: "error" })
+      emit("toast", { text: res?.error || "Não foi possível aplicar o preset.", kind: "error" })
       return
     }
     emit("toast", { text: `Preset: ${preset.title}`, kind: "success" })
@@ -525,29 +576,55 @@ async function applyPreset(preset) {
 }
 
 async function adjustTrafficCount(delta) {
+  if (isRoomLocked.value) return
   try {
-    await nohesiMain.adjustTrafficCount(delta)
+    const res = await nohesiMain.adjustTrafficCount(delta)
+    if (res?.ok === false) {
+      emit("toast", { text: res?.error || "Não foi possível ajustar o número de carros.", kind: "error" })
+    }
   } catch (err) {
     emit("toast", { text: "Não foi possível ajustar o número de carros.", kind: "error" })
   }
 }
 
-async function adjustTrafficSpeed(delta) {
+async function setSharedMpTrafficCount(targetCount) {
+  if (isRoomLocked.value) return
+  const current = Math.floor(Number(props.nohesi?.configuredTrafficCount) || 12)
+  const delta = targetCount - current
+  if (delta === 0) return
   try {
-    await nohesiMain.adjustTrafficSpeed(delta)
+    const res = await nohesiMain.adjustTrafficCount(delta)
+    if (res?.ok === false) {
+      emit("toast", { text: res?.error || "Não foi possível ajustar o tráfego partilhado.", kind: "error" })
+      return
+    }
+    emit("toast", { text: `Tráfego partilhado MP: ${targetCount} carros`, kind: "info" })
+  } catch (err) {
+    emit("toast", { text: "Não foi possível ajustar o tráfego partilhado.", kind: "error" })
+  }
+}
+
+async function adjustTrafficSpeed(delta) {
+  if (isRoomLocked.value) return
+  try {
+    const res = await nohesiMain.adjustTrafficSpeed(delta)
+    if (res?.ok === false) {
+      emit("toast", { text: res?.error || "Não foi possível ajustar a velocidade.", kind: "error" })
+    }
   } catch (err) {
     emit("toast", { text: "Não foi possível ajustar a velocidade.", kind: "error" })
   }
 }
 
 async function setLocalTrafficCap(val, label) {
+  if (isRoomLocked.value) return
   const prev = props.nohesi.perf.localMaxTraffic
   emit("patch-nohesi", { perf: { localMaxTraffic: val } })
   try {
     const res = await nohesiMain.setLocalTrafficCap(val)
     if (res === false || res?.ok === false) {
       emit("patch-nohesi", { perf: { localMaxTraffic: prev } })
-      emit("toast", { text: "Não foi possível definir o limite de tráfego.", kind: "error" })
+      emit("toast", { text: res?.error || "Não foi possível definir o limite de tráfego.", kind: "error" })
       return
     }
     emit("toast", { text: `Limite local de tráfego: ${label}`, kind: "info" })
@@ -558,8 +635,13 @@ async function setLocalTrafficCap(val, label) {
 }
 
 async function spawnTraffic() {
+  if (isRoomLocked.value) return
   try {
-    await nohesiMain.spawnTraffic()
+    const res = await nohesiMain.spawnTraffic()
+    if (res === false || res?.ok === false) {
+      emit("toast", { text: res?.error || "Não foi possível gerar tráfego.", kind: "error" })
+      return
+    }
     emit("toast", { text: "A gerar tráfego na autoestrada...", kind: "info" })
   } catch (err) {
     emit("toast", { text: "Não foi possível gerar tráfego.", kind: "error" })
@@ -567,8 +649,13 @@ async function spawnTraffic() {
 }
 
 async function clearTraffic() {
+  if (isRoomLocked.value) return
   try {
-    await nohesiMain.clearTraffic()
+    const res = await nohesiMain.clearTraffic()
+    if (res === false || res?.ok === false) {
+      emit("toast", { text: res?.error || "Não foi possível limpar o tráfego.", kind: "error" })
+      return
+    }
     emit("toast", { text: "Tráfego limpo.", kind: "info" })
   } catch (err) {
     emit("toast", { text: "Não foi possível limpar o tráfego.", kind: "error" })
@@ -585,7 +672,7 @@ async function resetRun() {
 }
 
 async function setTrafficAiStyle(style) {
-  if (updatingAiStyle.value) return
+  if (isRoomLocked.value || updatingAiStyle.value) return
   const prev = props.nohesi.trafficAiStyle
   updatingAiStyle.value = true
   emit("lock-field", { field: "trafficAiStyle", locked: true })
@@ -594,7 +681,7 @@ async function setTrafficAiStyle(style) {
     const res = await nohesiMain.setTrafficAiStyle(style.id)
     if (res === false || res?.ok === false) {
       emit("patch-nohesi", { trafficAiStyle: prev })
-      emit("toast", { text: "Não foi possível alterar o perfil da IA.", kind: "error" })
+      emit("toast", { text: res?.error || "Não foi possível alterar o perfil da IA.", kind: "error" })
       return
     }
     emit("toast", { text: `Perfil IA: ${style.label}`, kind: "success" })
@@ -608,7 +695,7 @@ async function setTrafficAiStyle(style) {
 }
 
 async function toggleModernTrafficFleet() {
-  if (updatingFleet.value) return
+  if (isRoomLocked.value || updatingFleet.value) return
   const prev = props.nohesi.modernTrafficFleet
   const next = !prev
   updatingFleet.value = true
@@ -618,7 +705,7 @@ async function toggleModernTrafficFleet() {
     const res = await nohesiMain.setModernTrafficFleet(next)
     if (res === false || res?.ok === false) {
       emit("patch-nohesi", { modernTrafficFleet: prev })
-      emit("toast", { text: "Não foi possível alterar a frota.", kind: "error" })
+      emit("toast", { text: res?.error || "Não foi possível alterar a frota.", kind: "error" })
       return
     }
     emit("toast", { text: next ? "Frota moderna ativada." : "Frota mista ativada.", kind: "info" })
@@ -632,7 +719,7 @@ async function toggleModernTrafficFleet() {
 }
 
 async function toggleTrafficSignalsAndLights() {
-  if (updatingSignals.value) return
+  if (isRoomLocked.value || updatingSignals.value) return
   const prev = props.nohesi.trafficSignalsAndLights
   const next = !prev
   updatingSignals.value = true
@@ -642,7 +729,7 @@ async function toggleTrafficSignalsAndLights() {
     const res = await nohesiMain.setTrafficSignalsAndLights(next)
     if (res === false || res?.ok === false) {
       emit("patch-nohesi", { trafficSignalsAndLights: prev })
-      emit("toast", { text: "Não foi possível alterar piscas e luzes.", kind: "error" })
+      emit("toast", { text: res?.error || "Não foi possível alterar piscas e luzes.", kind: "error" })
       return
     }
     emit("toast", { text: next ? "Piscas & faróis IA ativados." : "Piscas & faróis IA desligados.", kind: "info" })
@@ -656,7 +743,7 @@ async function toggleTrafficSignalsAndLights() {
 }
 
 async function toggleTrafficPolice() {
-  if (updatingPolice.value) return
+  if (isRoomLocked.value || updatingPolice.value) return
   const prev = props.nohesi.trafficPoliceEnabled
   const next = !prev
   updatingPolice.value = true
@@ -666,7 +753,7 @@ async function toggleTrafficPolice() {
     const res = await nohesiMain.setTrafficPolice(next)
     if (res === false || res?.ok === false) {
       emit("patch-nohesi", { trafficPoliceEnabled: prev })
-      emit("toast", { text: "Não foi possível alterar a Polícia IA.", kind: "error" })
+      emit("toast", { text: res?.error || "Não foi possível alterar a Polícia IA.", kind: "error" })
       return
     }
     emit("toast", { text: next ? "Polícia IA ativada." : "Polícia IA desligada.", kind: "info" })
@@ -681,7 +768,7 @@ async function toggleTrafficPolice() {
 
 // ==================== Environment Handlers ====================
 function toggleRoomSync() {
-  if (!props.isMultiplayer) return
+  if (!props.isMultiplayer || isRoomLocked.value) return
   userToggledSync.value = true
   syncWithRoom.value = !syncWithRoom.value
   emit("toast", {
@@ -707,7 +794,7 @@ async function refreshEnvironment() {
 }
 
 async function syncRoomEnvIfEnabled(payload) {
-  if (!effectiveRoomSync.value || typeof nohesiMain.syncRoomEnvironment !== "function") return
+  if (isRoomLocked.value || !effectiveRoomSync.value || typeof nohesiMain.syncRoomEnvironment !== "function") return
   try {
     await nohesiMain.syncRoomEnvironment(payload)
   } catch (err) {
@@ -716,13 +803,14 @@ async function syncRoomEnvIfEnabled(payload) {
 }
 
 async function applyEnvPreset(preset) {
+  if (isRoomLocked.value) return
   activeEnvPreset.value = preset.id
   localHour24.value = preset.hour
   localPlay.value = false
   try {
     const nextEnv = await nohesiOs.applyEnvironmentPreset(preset.id)
     if (nextEnv === false || nextEnv?.ok === false) {
-      emit("toast", { text: "Não foi possível alterar o ambiente.", kind: "error" })
+      emit("toast", { text: nextEnv?.error || "Não foi possível alterar o ambiente.", kind: "error" })
       return
     }
     const hour24 = Number.isFinite(Number(nextEnv?.hour24)) ? Number(nextEnv.hour24) : preset.hour
@@ -739,6 +827,7 @@ async function applyEnvPreset(preset) {
 }
 
 function sendTimeHour(commit = false) {
+  if (isRoomLocked.value) return
   activeEnvPreset.value = ""
   const hour24 = Number(localHour24.value) || 0
   const play = !!localPlay.value
@@ -748,6 +837,7 @@ function sendTimeHour(commit = false) {
 }
 
 function onTimeSliderInput() {
+  if (isRoomLocked.value) return
   if (timeSliderTimer) return
   timeSliderTimer = setTimeout(() => {
     timeSliderTimer = null
@@ -756,6 +846,7 @@ function onTimeSliderInput() {
 }
 
 function onTimeSliderCommit() {
+  if (isRoomLocked.value) return
   if (timeSliderTimer) {
     clearTimeout(timeSliderTimer)
     timeSliderTimer = null
@@ -764,6 +855,7 @@ function onTimeSliderCommit() {
 }
 
 function toggleTimePlay() {
+  if (isRoomLocked.value) return
   localPlay.value = !localPlay.value
   sendTimeHour(true)
   emit("toast", { text: localPlay.value ? "Tempo dinâmico ativado." : "Hora fixa.", kind: "info" })
@@ -795,14 +887,14 @@ async function refreshBarriersState() {
 }
 
 async function toggleLoopBarriers() {
-  if (barrierBusy.value) return
+  if (isRoomLocked.value || barrierBusy.value) return
   barrierBusy.value = true
   const next = !barriers.value.loopEnabled
   try {
     const res = await nohesiBarriers.setLoopEnabled(next)
     if (res == null || res?.ok === false) {
       await refreshBarriersState()
-      emit("toast", { text: "Não foi possível alterar o Loop C1.", kind: "error" })
+      emit("toast", { text: res?.error || "Não foi possível alterar o Loop C1.", kind: "error" })
       return
     }
     barriers.value.loopEnabled = Boolean(res?.enabled ?? next)
@@ -816,13 +908,13 @@ async function toggleLoopBarriers() {
 }
 
 async function placeBarrierAtPlayer() {
-  if (barrierBusy.value) return
+  if (isRoomLocked.value || barrierBusy.value) return
   barrierBusy.value = true
   try {
     const res = await nohesiBarriers.addCustomBarrierAtPlayer()
     await refreshBarriersState()
     if (res == null || res === false || res?.ok === false) {
-      emit("toast", { text: "Não foi possível colocar a barreira.", kind: "error" })
+      emit("toast", { text: res?.error || "Não foi possível colocar a barreira.", kind: "error" })
       return
     }
     emit("toast", { text: "Barreira colocada na rampa!", kind: "success" })
@@ -834,11 +926,15 @@ async function placeBarrierAtPlayer() {
 }
 
 async function undoLastCustomBarrier() {
-  if (barrierBusy.value) return
+  if (isRoomLocked.value || barrierBusy.value) return
   barrierBusy.value = true
   try {
-    await nohesiBarriers.removeLastCustomBarrier()
+    const res = await nohesiBarriers.removeLastCustomBarrier()
     await refreshBarriersState()
+    if (res?.ok === false) {
+      emit("toast", { text: res?.error || "Falha ao remover barreira.", kind: "error" })
+      return
+    }
     emit("toast", { text: "Última barreira removida.", kind: "info" })
   } catch (err) {
     emit("toast", { text: "Falha ao remover barreira.", kind: "error" })
@@ -848,11 +944,15 @@ async function undoLastCustomBarrier() {
 }
 
 async function clearAllCustomBarriers() {
-  if (barrierBusy.value) return
+  if (isRoomLocked.value || barrierBusy.value) return
   barrierBusy.value = true
   try {
-    await nohesiBarriers.clearCustomBarriers()
+    const res = await nohesiBarriers.clearCustomBarriers()
     await refreshBarriersState()
+    if (res?.ok === false) {
+      emit("toast", { text: res?.error || "Falha ao limpar barreiras.", kind: "error" })
+      return
+    }
     emit("toast", { text: "Barreiras extras limpas.", kind: "info" })
   } catch (err) {
     emit("toast", { text: "Falha ao limpar barreiras.", kind: "error" })
@@ -895,6 +995,7 @@ async function teleportToFriend(player) {
 }
 
 async function saveCurrentSpawn() {
+  if (isRoomLocked.value) return
   const name = String(newSpawnName.value || "").trim()
   if (!name) {
     emit("toast", { text: "Escreve um nome para o local.", kind: "error" })
@@ -904,7 +1005,7 @@ async function saveCurrentSpawn() {
   try {
     const res = await nohesiMain.saveCurrentSpawn(name)
     if (res === false || res?.ok === false) {
-      emit("toast", { text: "Não foi possível guardar o local.", kind: "error" })
+      emit("toast", { text: res?.error || "Não foi possível guardar o local.", kind: "error" })
       return
     }
     newSpawnName.value = ""
@@ -914,11 +1015,38 @@ async function saveCurrentSpawn() {
   }
 }
 
+function onNoHesiRoleUpdate(payload) {
+  if (payload && typeof payload.isAdmin === "boolean") {
+    fallbackIsAdmin.value = payload.isAdmin
+  }
+}
+
+async function refreshRoleState() {
+  if (typeof props.nohesi?.isAdmin === "boolean") {
+    fallbackIsAdmin.value = props.nohesi.isAdmin
+    return
+  }
+  if (!props.isMultiplayer) {
+    fallbackIsAdmin.value = true
+    return
+  }
+  try {
+    const snap = await nohesiOs.getHubSnapshot()
+    if (snap?.nohesi && typeof snap.nohesi.isAdmin === "boolean") {
+      fallbackIsAdmin.value = snap.nohesi.isAdmin
+    }
+  } catch (err) {
+    // ignore
+  }
+}
+
 onMounted(() => {
   refreshEnvironment()
   refreshBarriersState()
+  refreshRoleState()
   if (events && typeof events.on === "function") {
     events.on("NoHesiBarriersUpdated", onBarriersUpdated)
+    events.on("NoHesiUpdate", onNoHesiRoleUpdate)
   }
 })
 
@@ -929,6 +1057,7 @@ onUnmounted(() => {
   }
   if (events && typeof events.off === "function") {
     events.off("NoHesiBarriersUpdated", onBarriersUpdated)
+    events.off("NoHesiUpdate", onNoHesiRoleUpdate)
   }
 })
 </script>
@@ -949,6 +1078,48 @@ onUnmounted(() => {
   min-height: 0;
   display: flex;
   flex-direction: column;
+  gap: 10px;
+}
+
+.nh-host-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 13px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  border-left: 3px solid #f59e0b;
+  flex-shrink: 0;
+}
+
+.nh-host-badge {
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: #0b0e14;
+  background: #f59e0b;
+  padding: 2px 7px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.nh-host-banner p {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: #fde68a;
+  line-height: 1.35;
+}
+
+.nh-card.is-room-locked button:disabled,
+.nh-adv-card.is-room-locked button:disabled,
+.nh-card.is-room-locked input:disabled,
+.nh-save-row.is-locked-row input:disabled,
+.nh-save-row.is-locked-row button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
 }
 
 .nh-world-grid {
