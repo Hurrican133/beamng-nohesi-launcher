@@ -3247,32 +3247,6 @@ onUnmounted(() => {
   background: #22c55e;
 }
 
-.nho-dot.is-on::after {
-  content: "";
-  position: absolute;
-  inset: -3px;
-  border-radius: 50%;
-  background: #22c55e;
-  opacity: 0;
-  pointer-events: none;
-  animation: nho-pulse-dot 2.1s cubic-bezier(0.22, 1, 0.36, 1) infinite;
-}
-
-@keyframes nho-pulse-dot {
-  0% {
-    opacity: 0.55;
-    transform: scale(0.55);
-  }
-  70% {
-    opacity: 0;
-    transform: scale(1.65);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(1.65);
-  }
-}
-
 .nho-vulkan-bar {
   padding: 0 16px 14px;
 }

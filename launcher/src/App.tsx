@@ -1,13 +1,22 @@
-import React, { useEffect } from 'react';
+import React, { Suspense, lazy, useEffect } from 'react';
 import { cleanupIPC, useAppStore } from './store/useAppStore';
 import { TitleBar } from './components/TitleBar';
 import { ToastContainer } from './components/ToastContainer';
 import { UpdateBanner } from './components/UpdateBanner';
 import { HomeScreen } from './screens/HomeScreen';
-import { ContentScreen } from './screens/ContentScreen';
-import { HostConsoleScreen } from './screens/HostConsoleScreen';
-import { SettingsScreen } from './screens/SettingsScreen';
-import { SetupScreen } from './screens/SetupScreen';
+
+const ContentScreen = lazy(() =>
+  import('./screens/ContentScreen').then((m) => ({ default: m.ContentScreen })),
+);
+const HostConsoleScreen = lazy(() =>
+  import('./screens/HostConsoleScreen').then((m) => ({ default: m.HostConsoleScreen })),
+);
+const SettingsScreen = lazy(() =>
+  import('./screens/SettingsScreen').then((m) => ({ default: m.SettingsScreen })),
+);
+const SetupScreen = lazy(() =>
+  import('./screens/SetupScreen').then((m) => ({ default: m.SetupScreen })),
+);
 
 export const App: React.FC = () => {
   const activeTab = useAppStore((s) => s.activeTab);
@@ -60,7 +69,15 @@ export const App: React.FC = () => {
           </div>
         ) : (
           <div className="mx-auto flex min-h-full w-full max-w-[1280px] flex-1 flex-col px-7 py-6">
-            {renderScreen()}
+            <Suspense
+              fallback={
+                <div className="flex flex-1 items-center justify-center">
+                  <div className="h-6 w-6 animate-spin rounded-full border-2 border-white/70 border-t-transparent" />
+                </div>
+              }
+            >
+              {renderScreen()}
+            </Suspense>
           </div>
         )}
       </main>

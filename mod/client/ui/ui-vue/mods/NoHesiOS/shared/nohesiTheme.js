@@ -120,7 +120,6 @@ body,
   transform: scale(0.92) !important;
   margin: 0.15rem 0.15rem !important;
   padding-bottom: 0.25rem !important;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45) !important;
 }
 
 .radial-menu .radial-categories .radial-category:hover {
@@ -167,7 +166,6 @@ body,
   border-radius: 6px !important;
   color: #cbd5e1 !important;
   font-size: 0.92em !important;
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.6) !important;
 }
 
 /* 3. Clean TopBar, InfoBar & Vanilla Fallback Screens (Controls, BeamMP, Parts Selector) */

@@ -1,12 +1,13 @@
 {
   "name": "beamng-nohesi-mod-proj",
-  "version": "3.0.0",
+  "version": "5.8.0",
   "private": true,
   "description": "BeamNG.drive & BeamMP NoHesi Multiplayer Launcher + Mod",
   "scripts": {
     "install:all": "npm --prefix launcher install",
     "dev": "npm --prefix launcher run dev",
-    "build": "npm --prefix launcher run build",
-    "dist": "npm --prefix launcher run dist"
+    "check": "node scripts/check-project.mjs",
+    "build": "npm run check && npm --prefix launcher run build",
+    "dist": "npm run build && npm --prefix launcher run dist"
   }
 }

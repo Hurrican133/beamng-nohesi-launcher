@@ -3717,25 +3717,12 @@ onUnmounted(() => {
   color: #334155;
 }
 
-/* Pulse Dot */
+/* Status Dot (0 idle repaints) */
 .nh-pulse-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   flex-shrink: 0;
-  animation: nh-dot-pulse 1.8s ease-in-out infinite;
-}
-
-@keyframes nh-dot-pulse {
-  0%,
-  100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.4;
-    transform: scale(0.75);
-  }
 }
 
 /* Loading Pill */

@@ -1798,32 +1798,6 @@ onUnmounted(() => {
   background-color: #10b981;
 }
 
-.nh-mp-dot.is-online::after {
-  content: "";
-  position: absolute;
-  inset: -3px;
-  border-radius: 50%;
-  background-color: #10b981;
-  opacity: 0;
-  pointer-events: none;
-  animation: nh-mm-pulse-dot 2.1s cubic-bezier(0.22, 1, 0.36, 1) infinite;
-}
-
-@keyframes nh-mm-pulse-dot {
-  0% {
-    opacity: 0.55;
-    transform: scale(0.55);
-  }
-  70% {
-    opacity: 0;
-    transform: scale(1.65);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(1.65);
-  }
-}
-
 .nh-nav-divider {
   height: 1px;
   background-color: rgba(255, 255, 255, 0.08);
@@ -2612,17 +2586,6 @@ onUnmounted(() => {
 
 .nh-status-tag.is-ready .nh-status-dot {
   background-color: #10b981;
-}
-
-.nh-status-tag.is-ready .nh-status-dot::after {
-  content: "";
-  position: absolute;
-  inset: -3px;
-  border-radius: 50%;
-  background-color: #10b981;
-  opacity: 0;
-  pointer-events: none;
-  animation: nh-mm-pulse-dot 2.1s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }
 
 .nh-status-tag.is-warn .nh-status-dot {
