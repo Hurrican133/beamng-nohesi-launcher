@@ -1,4 +1,4 @@
--- NoHesi v6.4.0 - Hybrid Highway Slot Director & Traffic AI Engine (BeamNG.drive v0.41 Client GE Lua)
+-- NoHesi v6.4.1 - Hybrid Highway Slot Director & Traffic AI Engine (BeamNG.drive v0.41 Client GE Lua)
 -- Features:
 --   * >= 20 Hz Highway Slot Traffic Director integration (nohesi_traffic_director -> VLua nohesiTrafficCtrl)
 --   * Zero-pop occlusion-first forward wave recycling (0.6s alpha fade-in + staggered initial spawns)
@@ -254,6 +254,8 @@ local rt = {
   tracked = {},
   recycleCooldowns = {},
   fadeInTimers = {},
+  pendingVelocityBoosts = {},
+  lastWaveFailWarnClock = -999,
   pendingInitialWaveSpawns = nil,
   activeCount = 0,
   isActive = false,
@@ -529,6 +531,8 @@ local function resetTracking(preserveSpawnGuard)
   rt.tracked = {}
   rt.recycleCooldowns = {}
   rt.fadeInTimers = {}
+  rt.pendingVelocityBoosts = {}
+  rt.lastWaveFailWarnClock = -999
   if not preserveSpawnGuard then
     rt.pendingInitialWaveSpawns = nil
   end
@@ -1087,6 +1091,70 @@ local function stepVehicleFadeIns(dtSim)
       local tv = trafficData and trafficData[vehId] or nil
       if type(tv) == "table" then
         tv.alpha = alpha
+      end
+    end
+  end
+end
+
+local function stepPendingVelocityBoosts()
+  if next(rt.pendingVelocityBoosts) == nil then
+    return
+  end
+  local playerVehId = (be and type(be.getPlayerVehicleID) == "function") and be:getPlayerVehicleID(0) or -1
+  local trafficData = nil
+  local trafficDataLoaded = false
+  local dir = nil
+  local dirLoaded = false
+
+  for vehId, entry in pairs(rt.pendingVelocityBoosts) do
+    if type(entry) ~= "table" then
+      rt.pendingVelocityBoosts[vehId] = nil
+    else
+      local rem = (tonumber(entry.framesLeft) or 1) - 1
+      if rem > 0 then
+        entry.framesLeft = rem
+      else
+        rt.pendingVelocityBoosts[vehId] = nil
+        if vehId ~= playerVehId then
+          local veh = (be and type(be.getObjectByID) == "function") and select(2, pcall(be.getObjectByID, be, vehId)) or nil
+          if veh then
+            if not trafficDataLoaded then
+              trafficDataLoaded = true
+              if gameplay_traffic and type(gameplay_traffic.getTrafficData) == "function" then
+                local okTd, td = pcall(gameplay_traffic.getTrafficData)
+                if okTd and type(td) == "table" then
+                  trafficData = td
+                end
+              end
+            end
+            local tv = trafficData and trafficData[vehId] or nil
+            if type(tv) == "table" then
+              tv.respawnSpeed = nil
+            end
+            local cruiseMps = clamp(tonumber(entry.cruiseMps) or 28.0, 10.0, 55.0)
+            local lightsCmd = (entry.lightsArg ~= nil)
+              and string.format('electrics.setLightsState(%d);', entry.lightsArg)
+              or ''
+            queueVehLua(veh, string.format(
+              'if electrics then electrics.stop_turn_signal(); electrics.set_warn_signal(false); if electrics.horn then electrics.horn(false) end; %s end; if obj then obj:setSelfCollisionMode(2); obj:setAerodynamicsMode(2) end; if thrusters and thrusters.applyVelocity and obj then local _dv = obj:getDirectionVector(); if _dv and _dv.x == _dv.x then local _fwd = 0; if obj.getVelocity then local _vv = obj:getVelocity(); if _vv and _vv.x == _vv.x then _fwd = _vv:dot(_dv) end end; local _need = %.2f - _fwd; if _need > %.2f then _need = %.2f end; if _need > 2.0 then thrusters.applyVelocity(_dv * _need, 0.25) end end end',
+              lightsCmd,
+              cruiseMps,
+              cruiseMps,
+              cruiseMps
+            ))
+            if entry.slotDirected then
+              if not dirLoaded then
+                dirLoaded = true
+                dir = getDirectorExt()
+              end
+              if dir and type(dir.rearmSlot) == "function" then
+                pcall(dir.rearmSlot, vehId)
+              else
+                queueVehLua(veh, "if not nohesiTrafficCtrl then extensions.load('nohesiTrafficCtrl') end")
+              end
+            end
+          end
+        end
       end
     end
   end
@@ -2287,154 +2355,190 @@ local function recycleVehicleAhead(vehId, tv, isPolice, baseMps, playerPos, play
       remotePlayers
     )
 
-    if okWave and type(spawnInfo) == "table" and spawnInfo.pos and spawnInfo.dir and type(quatFromDir) == "function" then
-      local posVec = toVec3OrNil(spawnInfo.pos)
-      local dirVec = toVec3OrNil(spawnInfo.dir, 0, 1, 0)
-      local normalVec = toVec3OrNil(spawnInfo.normal, 0, 0, 1)
-      local okRot, newRot = (isVecFinite(posVec) and isVecFinite(dirVec) and isVecFinite(normalVec))
-        and pcall(quatFromDir, dirVec, normalVec)
-        or false, nil
-      if okRot and isQuatFinite(newRot) and not isPosTooCloseToRemotePlayers(posVec, remotePlayers) then
-        -- Silence stuck horn/siren and pause VLua controller cleanly before teleporting
-        silenceVehicleAudio(veh)
-        disableTrafficCtrl(veh, false)
-
-        -- Lock civilian role BEFORE respawn/onRefresh so BeamNG never resets AI to 80 km/h legal mode
-        if not isPolice and type(tv.role) == "table" then
-          tv.role.lockAction = true
+    if okWave and type(spawnInfo) == "table" then
+      if spawnInfo.pos and spawnInfo.dir and type(quatFromDir) == "function" then
+        local posVec = toVec3OrNil(spawnInfo.pos)
+        local dirVec = toVec3OrNil(spawnInfo.dir, 0, 1, 0)
+        local normalVec = toVec3OrNil(spawnInfo.normal, 0, 0, 1)
+        local okRot, newRot = false, nil
+        if isVecFinite(posVec) and isVecFinite(dirVec) and isVecFinite(normalVec) then
+          okRot, newRot = pcall(quatFromDir, dirVec, normalVec)
         end
-        -- Hide mesh before teleport so vehicle fades in smoothly (0 -> 1 over 0.6s) with ZERO pop-in!
-        tv.alpha = 0.0
-        if type(veh.setMeshAlpha) == "function" then
-          pcall(veh.setMeshAlpha, veh, 0.0, "")
-        end
-        tv.respawnSpeed = nil
-
-        local teleported = false
-        if gameplay_traffic and type(gameplay_traffic.respawnVehicle) == "function" then
-          local okResp, errResp = pcall(gameplay_traffic.respawnVehicle, vehId, posVec, newRot, true)
-          if okResp then
-            teleported = true
-          else
-            logWarn("strict respawnVehicle(" .. tostring(vehId) .. ") failed: " .. tostring(errResp))
-          end
-        end
-
-        if not teleported and type(spawn) == "table" and type(spawn.safeTeleport) == "function" then
-          local okSafe, errSafe = pcall(spawn.safeTeleport, veh, posVec, newRot, true, nil, false)
-          if okSafe then
-            teleported = true
-            tv.pos = posVec
-            tv._teleport = nil
-            if type(tv.onRespawn) == "function" then
-              pcall(tv.onRespawn, tv)
+        if okRot and isQuatFinite(newRot) then
+          if not isPosTooCloseToRemotePlayers(posVec, remotePlayers) then
+            local cruiseMps = clamp(tonumber(spawnInfo.cruiseMps) or clamp(baseMps, 18.0, 38.0), 10.0, 55.0)
+            if not isFinite(cruiseMps) then
+              cruiseMps = 28.0
             end
-          else
-            logWarn("fallback safeTeleport(" .. tostring(vehId) .. ") failed: " .. tostring(errSafe))
-          end
-        end
 
-        if teleported then
-          -- Flush BeamNG's onRefresh synchronously BEFORE queuing same-tick rolling velocity + slot target
-          if type(tv.onRefresh) == "function" then
-            pcall(tv.onRefresh, tv)
-          end
-          tv.respawnSpeed = nil
-          if not isPolice and rt.highwayMode then
-            tv.enableRespawn = false
-          end
-          startVehicleFadeIn(vehId, veh, tv)
-          neutralizeRoadRage(tv, veh, style or getStyleProfile(activeCfg), isPolice, not isPolice)
+            -- Silence stuck horn/siren and pause VLua controller cleanly before teleporting
+            silenceVehicleAudio(veh)
+            disableTrafficCtrl(veh, false)
 
-          local cruiseMps = clamp(tonumber(spawnInfo.cruiseMps) or clamp(baseMps, 18.0, 38.0), 10.0, 55.0)
-          if not isFinite(cruiseMps) then
-            cruiseMps = 28.0
-          end
-          if signalsOn and not rt.envLightsValid then
-            evaluateWorldLightNeeds()
-          end
-          local withinCullDist = true
-          if playerPos and spawnInfo.pos then
-            local spx, spy = extractVecXYZ(spawnInfo.pos)
-            local ppx, ppy = extractVecXYZ(playerPos)
-            if spx and ppx then
-              local ddx, ddy = spx - ppx, spy - ppy
-              withinCullDist = ((ddx * ddx + ddy * ddy) <= (C.HEADLIGHT_CULL_DIST_M * C.HEADLIGHT_CULL_DIST_M))
+            -- Lock civilian role BEFORE respawn/onRefresh so BeamNG never resets AI to 80 km/h legal mode
+            if not isPolice and type(tv.role) == "table" then
+              tv.role.lockAction = true
             end
-          end
-          local wantLightsOn = signalsOn and withinCullDist and (rt.envIsNight or rt.envIsDuskOrDawn or rt.envIsRainOrFog)
-          local lightsArg = wantLightsOn and 1 or 0
-          if wantLightsOn then
-            tv.headlights = (rt.envIsNight == true)
-          else
-            tv.headlights = false
-          end
-          if type(tv.queuedFuncs) == "table" then
-            tv.queuedFuncs.headlights = nil
-          end
+            -- Hide mesh before teleport so vehicle fades in smoothly (0 -> 1 over 0.6s) with ZERO pop-in!
+            tv.alpha = 0.0
+            if type(veh.setMeshAlpha) == "function" then
+              pcall(veh.setMeshAlpha, veh, 0.0, "")
+            end
+            tv.respawnSpeed = cruiseMps
 
-          -- Register slot FIRST so ai.setSlotTrafficTarget -> setMode('slotTraffic') runs
-          -- BEFORE fast-physics (setSelfCollisionMode(2) / setAerodynamicsMode(2)) & rolling velocity!
-          local registeredSlot = false
-          if not isPolice and type(dir.registerSpawnedSlot) == "function" then
-            local okReg, regRes = pcall(
-              dir.registerSpawnedSlot,
-              vehId,
-              spawnInfo,
-              activeCfg,
-              blockedPts,
-              rt.loopGuardActive == true
-            )
-            registeredSlot = (okReg and regRes == true)
-          elseif isPolice then
-            releaseDirectorSlot(dir, vehId)
-          end
-
-          -- Same-tick rolling velocity + fast physics + horn silence + headlights/night state
-          local sameTickCmd = string.format(
-            'if electrics then electrics.stop_turn_signal(); electrics.set_warn_signal(false); if electrics.horn then electrics.horn(false) end; electrics.setLightsState(%d) end; if obj then obj:setSelfCollisionMode(2); obj:setAerodynamicsMode(2) end; if thrusters and thrusters.applyVelocity then local _dv = obj:getDirectionVector(); if _dv and _dv.x == _dv.x then thrusters.applyVelocity(_dv * %.2f, 0.25) end end',
-            lightsArg,
-            cruiseMps
-          )
-          queueVehLua(veh, sameTickCmd)
-
-          if isPolice or not registeredSlot then
-            local pStyle = style or getStyleProfile(activeCfg)
-            queueVehLua(veh, string.format(
-              'ai.driveInLane("on"); ai.setAvoidCars("on"); ai.setTractionModel(2); ai.setSpeedMode("limit"); ai.setSpeed(%.2f); ai.setAggression(%.2f); %s; if obj then obj:setSelfCollisionMode(2); obj:setAerodynamicsMode(2) end',
-              cruiseMps,
-              pStyle.baseAgg,
-              buildFallbackParamsCmd(pStyle)
-            ))
-          end
-
-          local tr = rt.tracked[vehId]
-          if tr then
-            tr.respawnCount = tonumber(tv.respawnCount) or tr.respawnCount or 0
-            tr.stuckTimer = 0
-            tr.hornSilenced = false
-            tr.laneChange = nil
-            tr.hazardOn = false
-            tr.hazardHoldTimer = 0
-            tr.corridorLocked = false
-            tr.lastSpeed = cruiseMps
-            tr.needsReapplyAfterUnlock = false
-            tr.wasSlotDirected = registeredSlot
-            if signalsOn then
-              if wantLightsOn and rt.envIsNight then
-                tr.lightsMode = "night"
-                tr.lightsForced = true
-              elseif wantLightsOn then
-                tr.lightsMode = "day_forced"
-                tr.lightsForced = true
+            local teleported = false
+            if gameplay_traffic and type(gameplay_traffic.respawnVehicle) == "function" then
+              local okResp, errResp = pcall(gameplay_traffic.respawnVehicle, vehId, posVec, newRot, true)
+              if okResp then
+                teleported = true
               else
-                tr.lightsMode = "day_off"
-                tr.lightsForced = false
+                logWarn("strict respawnVehicle(" .. tostring(vehId) .. ") failed: " .. tostring(errResp))
+              end
+            end
+
+            if not teleported and type(spawn) == "table" and type(spawn.safeTeleport) == "function" then
+              local okSafe, errSafe = pcall(spawn.safeTeleport, veh, posVec, newRot, true, nil, false)
+              if okSafe then
+                teleported = true
+                tv.pos = posVec
+                tv._teleport = nil
+                if type(tv.onRespawn) == "function" then
+                  pcall(tv.onRespawn, tv)
+                end
+              else
+                logWarn("fallback safeTeleport(" .. tostring(vehId) .. ") failed: " .. tostring(errSafe))
+              end
+            end
+
+            if teleported then
+              -- Flush BeamNG's onRefresh synchronously BEFORE queuing rolling velocity + slot target
+              if type(tv.onRefresh) == "function" then
+                pcall(tv.onRefresh, tv)
+              end
+              tv.respawnSpeed = cruiseMps
+              if not isPolice and rt.highwayMode then
+                tv.enableRespawn = false
+              end
+              startVehicleFadeIn(vehId, veh, tv)
+              neutralizeRoadRage(tv, veh, style or getStyleProfile(activeCfg), isPolice, not isPolice)
+
+              if signalsOn and not rt.envLightsValid then
+                evaluateWorldLightNeeds()
+              end
+              local withinCullDist = true
+              if playerPos and spawnInfo.pos then
+                local spx, spy = extractVecXYZ(spawnInfo.pos)
+                local ppx, ppy = extractVecXYZ(playerPos)
+                if spx and ppx then
+                  local ddx, ddy = spx - ppx, spy - ppy
+                  withinCullDist = ((ddx * ddx + ddy * ddy) <= (C.HEADLIGHT_CULL_DIST_M * C.HEADLIGHT_CULL_DIST_M))
+                end
+              end
+              local wantLightsOn = signalsOn and withinCullDist and (rt.envIsNight or rt.envIsDuskOrDawn or rt.envIsRainOrFog)
+              local lightsArg = wantLightsOn and 1 or 0
+              if wantLightsOn then
+                tv.headlights = (rt.envIsNight == true)
+              else
+                tv.headlights = false
+              end
+              if type(tv.queuedFuncs) == "table" then
+                tv.queuedFuncs.headlights = nil
+              end
+
+              -- Register slot FIRST so nohesiTrafficCtrl/slotTraffic initializes cleanly
+              local registeredSlot = false
+              if not isPolice and type(dir.registerSpawnedSlot) == "function" then
+                local okReg, regRes = pcall(
+                  dir.registerSpawnedSlot,
+                  vehId,
+                  spawnInfo,
+                  activeCfg,
+                  blockedPts,
+                  rt.loopGuardActive == true
+                )
+                registeredSlot = (okReg and regRes == true)
+              elseif isPolice then
+                releaseDirectorSlot(dir, vehId)
+              end
+
+              -- Same-tick rolling velocity + fast physics + horn silence + headlights/night state
+              local sameTickCmd = string.format(
+                'if electrics then electrics.stop_turn_signal(); electrics.set_warn_signal(false); if electrics.horn then electrics.horn(false) end; electrics.setLightsState(%d) end; if obj then obj:setSelfCollisionMode(2); obj:setAerodynamicsMode(2) end; if thrusters and thrusters.applyVelocity and obj then local _dv = obj:getDirectionVector(); if _dv and _dv.x == _dv.x then local _fwd = 0; if obj.getVelocity then local _vv = obj:getVelocity(); if _vv and _vv.x == _vv.x then _fwd = _vv:dot(_dv) end end; local _need = %.2f - _fwd; if _need > %.2f then _need = %.2f end; if _need > 2.0 then thrusters.applyVelocity(_dv * _need, 0.25) end end end',
+                lightsArg,
+                cruiseMps,
+                cruiseMps,
+                cruiseMps
+              )
+              queueVehLua(veh, sameTickCmd)
+
+              -- Queue 2-frame deferred rolling velocity + nohesiTrafficCtrl re-arm so C++ onVehicleReset never wipes launch speed
+              rt.pendingVelocityBoosts[vehId] = {
+                framesLeft = 2,
+                cruiseMps = cruiseMps,
+                lightsArg = lightsArg,
+                slotDirected = registeredSlot,
+              }
+
+              if isPolice or not registeredSlot then
+                local pStyle = style or getStyleProfile(activeCfg)
+                queueVehLua(veh, string.format(
+                  'ai.driveInLane("on"); ai.setAvoidCars("on"); ai.setTractionModel(2); ai.setSpeedMode("limit"); ai.setSpeed(%.2f); ai.setAggression(%.2f); %s; if obj then obj:setSelfCollisionMode(2); obj:setAerodynamicsMode(2) end',
+                  cruiseMps,
+                  pStyle.baseAgg,
+                  buildFallbackParamsCmd(pStyle)
+                ))
+              end
+
+              local tr = rt.tracked[vehId]
+              if tr then
+                tr.respawnCount = tonumber(tv.respawnCount) or tr.respawnCount or 0
+                tr.stuckTimer = 0
+                tr.hornSilenced = false
+                tr.laneChange = nil
+                tr.hazardOn = false
+                tr.hazardHoldTimer = 0
+                tr.corridorLocked = false
+                tr.lastSpeed = cruiseMps
+                tr.needsReapplyAfterUnlock = false
+                tr.wasSlotDirected = registeredSlot
+                if signalsOn then
+                  if wantLightsOn and rt.envIsNight then
+                    tr.lightsMode = "night"
+                    tr.lightsForced = true
+                  elseif wantLightsOn then
+                    tr.lightsMode = "day_forced"
+                    tr.lightsForced = true
+                  else
+                    tr.lightsMode = "day_off"
+                    tr.lightsForced = false
+                  end
+                end
+              end
+
+              return true, spawnInfo
+            else
+              -- Restore visibility immediately so a failed teleport NEVER strands a car invisible!
+              tv.alpha = 1.0
+              if type(veh.setMeshAlpha) == "function" then
+                pcall(veh.setMeshAlpha, veh, 1.0, "")
+              end
+              tv.respawnSpeed = nil
+              if (rt.simClock - (rt.lastWaveFailWarnClock or -999)) >= 5.0 then
+                rt.lastWaveFailWarnClock = rt.simClock
+                logWarn(string.format("Wave recycle teleport failed for vehId=%s (respawnVehicle & safeTeleport both failed).", tostring(vehId)))
               end
             end
           end
-
-          return true, spawnInfo
+        else
+          if (rt.simClock - (rt.lastWaveFailWarnClock or -999)) >= 5.0 then
+            rt.lastWaveFailWarnClock = rt.simClock
+            logWarn(string.format("Wave recycle rotation failed for vehId=%s (okRot=%s, finite=%s).", tostring(vehId), tostring(okRot), tostring(isQuatFinite(newRot))))
+          end
+        end
+      else
+        if (rt.simClock - (rt.lastWaveFailWarnClock or -999)) >= 5.0 then
+          rt.lastWaveFailWarnClock = rt.simClock
+          logWarn(string.format("Wave recycle candidate unusable for vehId=%s (missing pos/dir or quatFromDir).", tostring(vehId)))
         end
       end
     end
@@ -2798,10 +2902,12 @@ local function applyPendingInitialWaveSpawns(vehIds)
       local posVec = toVec3OrNil(spawnInfo.pos)
       local dirVec = toVec3OrNil(spawnInfo.dir, 0, 1, 0)
       local normalVec = toVec3OrNil(spawnInfo.normal, 0, 0, 1)
-      local okRot, newRot = (isVecFinite(posVec) and isVecFinite(dirVec) and isVecFinite(normalVec))
-        and pcall(quatFromDir, dirVec, normalVec)
-        or false, nil
+      local okRot, newRot = false, nil
+      if isVecFinite(posVec) and isVecFinite(dirVec) and isVecFinite(normalVec) then
+        okRot, newRot = pcall(quatFromDir, dirVec, normalVec)
+      end
       if okRot and isQuatFinite(newRot) and not isPosTooCloseToRemotePlayers(posVec, remotePlayers) then
+        local cruiseMps = clamp(tonumber(spawnInfo.cruiseMps) or 28.0, 12.0, 52.0)
         silenceVehicleAudio(veh)
         if type(tv.role) == "table" then
           tv.role.lockAction = true
@@ -2810,7 +2916,7 @@ local function applyPendingInitialWaveSpawns(vehIds)
         if type(veh.setMeshAlpha) == "function" then
           pcall(veh.setMeshAlpha, veh, 0.0, "")
         end
-        tv.respawnSpeed = nil
+        tv.respawnSpeed = cruiseMps
         local okResp = false
         if type(gameplay_traffic.respawnVehicle) == "function" then
           okResp = pcall(gameplay_traffic.respawnVehicle, vehId, posVec, newRot, true)
@@ -2819,19 +2925,34 @@ local function applyPendingInitialWaveSpawns(vehIds)
           if type(tv.onRefresh) == "function" then
             pcall(tv.onRefresh, tv)
           end
-          tv.respawnSpeed = nil
+          tv.respawnSpeed = cruiseMps
           if rt.highwayMode then
             tv.enableRespawn = false
           end
           startVehicleFadeIn(vehId, veh, tv)
           neutralizeRoadRage(tv, veh, style, false, true)
-          local cruiseMps = clamp(tonumber(spawnInfo.cruiseMps) or 28.0, 12.0, 52.0)
-          pcall(dir.registerSpawnedSlot, vehId, spawnInfo, activeCfg, rt.loopBlockedPts, rt.loopGuardActive == true)
+          local okReg, regRes = pcall(dir.registerSpawnedSlot, vehId, spawnInfo, activeCfg, rt.loopBlockedPts, rt.loopGuardActive == true)
+          local registeredSlot = (okReg and regRes == true)
           queueVehLua(veh, string.format(
-            'if electrics then electrics.stop_turn_signal(); electrics.set_warn_signal(false); if electrics.horn then electrics.horn(false) end end; if obj then obj:setSelfCollisionMode(2); obj:setAerodynamicsMode(2) end; if thrusters and thrusters.applyVelocity then local _dv = obj:getDirectionVector(); if _dv and _dv.x == _dv.x then thrusters.applyVelocity(_dv * %.2f, 0.25) end end',
+            'if electrics then electrics.stop_turn_signal(); electrics.set_warn_signal(false); if electrics.horn then electrics.horn(false) end end; if obj then obj:setSelfCollisionMode(2); obj:setAerodynamicsMode(2) end; if thrusters and thrusters.applyVelocity and obj then local _dv = obj:getDirectionVector(); if _dv and _dv.x == _dv.x then local _fwd = 0; if obj.getVelocity then local _vv = obj:getVelocity(); if _vv and _vv.x == _vv.x then _fwd = _vv:dot(_dv) end end; local _need = %.2f - _fwd; if _need > %.2f then _need = %.2f end; if _need > 2.0 then thrusters.applyVelocity(_dv * _need, 0.25) end end end',
+            cruiseMps,
+            cruiseMps,
             cruiseMps
           ))
+          rt.pendingVelocityBoosts[vehId] = {
+            framesLeft = 2,
+            cruiseMps = cruiseMps,
+            lightsArg = nil,
+            slotDirected = registeredSlot,
+          }
           placedCount = placedCount + 1
+        else
+          -- Restore mesh visibility immediately so failed initial wave placement NEVER strands a car invisible!
+          tv.alpha = 1.0
+          if type(veh.setMeshAlpha) == "function" then
+            pcall(veh.setMeshAlpha, veh, 1.0, "")
+          end
+          tv.respawnSpeed = nil
         end
       end
     end
@@ -3033,11 +3154,13 @@ function M.spawnTraffic(cfg, remoteMpCount)
             local aPos = toVec3OrNil(anchor.pos)
             local aDir = toVec3OrNil(anchor.dir, 0, 1, 0)
             local aNorm = toVec3OrNil(anchor.normal, 0, 0, 1)
-            local okR, aRot = (isVecFinite(aPos) and isVecFinite(aDir) and isVecFinite(aNorm))
-              and pcall(quatFromDir, aDir, aNorm)
-              or false, nil
+            local okR, aRot = false, nil
+            if isVecFinite(aPos) and isVecFinite(aDir) and isVecFinite(aNorm) then
+              okR, aRot = pcall(quatFromDir, aDir, aNorm)
+            end
             if okR and isQuatFinite(aRot) then
               opts.pos = aPos
+              opts.dir = aDir
               opts.rot = aRot
             end
           end
@@ -3103,7 +3226,7 @@ function M.spawnTraffic(cfg, remoteMpCount)
 
   local style = getStyleProfile(cfg)
   logInfo(string.format(
-    "Spawned NoHesi v6.4.0 traffic: active=%d, pool=%d (req=%d, mp=%s, host=%s, remoteMP=%d, lowVram=%s), style=%s, modern=%s, police=%s, simple=%s, director=%s",
+    "Spawned NoHesi v6.4.1 traffic: active=%d, pool=%d (req=%d, mp=%s, host=%s, remoteMP=%d, lowVram=%s), style=%s, modern=%s, police=%s, simple=%s, director=%s",
     effectiveCount,
     poolCount,
     requestedCount,
@@ -3151,7 +3274,7 @@ function M.clearTraffic()
       logWarn("gameplay_traffic.deleteVehicles failed: " .. tostring(err))
     else
       deletedOk = true
-      logInfo("Cleared NoHesi v6.4.0 AI traffic.")
+      logInfo("Cleared NoHesi v6.4.1 AI traffic.")
     end
   end
 
@@ -3217,8 +3340,9 @@ function M.onUpdate(dtReal, dtSim)
     return
   end
 
-  -- Step smooth 0 -> 1 alpha fade-ins at full GFX frame rate (zero pop-in!)
+  -- Step smooth 0 -> 1 alpha fade-ins & 2-frame post-reset velocity/ctrl boosts at full GFX frame rate
   stepVehicleFadeIns(dtSim)
+  stepPendingVelocityBoosts()
 
   rt.dirStepAccum = rt.dirStepAccum + dtSim
   if rt.dirStepAccum < rt.dirStepInterval then
@@ -4167,6 +4291,11 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
       rt.fadeInTimers[id] = nil
     end
   end
+  for id, _ in pairs(rt.pendingVelocityBoosts) do
+    if not seenIds[id] then
+      rt.pendingVelocityBoosts[id] = nil
+    end
+  end
 
   rt.activeCount = aiCount
   rt.isActive = (aiCount > 0)
@@ -4260,6 +4389,7 @@ function M.onVehicleSwitched(oldId, newId)
     local dir = getDirectorExt()
     releaseDirectorSlot(dir, newId, false)
     rt.fadeInTimers[newId] = nil
+    rt.pendingVelocityBoosts[newId] = nil
     if be and type(be.getObjectByID) == "function" then
       local okObj, veh = pcall(be.getObjectByID, be, newId)
       if okObj and veh then
@@ -4288,7 +4418,7 @@ function M.onExtensionLoaded()
   else
     installBeamMPTrafficFilter()
   end
-  logInfo("NoHesi v6.4.0 Host-Synced Highway Traffic AI & Slot Director extension loaded.")
+  logInfo("NoHesi v6.4.1 Host-Synced Highway Traffic AI & Slot Director extension loaded.")
 end
 
 function M.onExtensionUnloaded()

@@ -118,9 +118,97 @@ const OBSOLETE_LOCAL_SETTINGS_KEYS = [
   'PostFXSSAO',
 ] as const;
 
-function selectPreferredAntialiasType(hwInfo: HardwareInfo | null | undefined): 'dlss' | 'fsr3' {
-  const gpuName = String(hwInfo?.gpuName || '');
-  return /\brtx\b/i.test(gpuName) ? 'dlss' : 'fsr3';
+const AUTO_QUALITY_DLSS_KEYS: ReadonlyArray<string> = [
+  'GraphicAntialias',
+  'GraphicAntialiasType',
+  'GraphicUpscalingQuality',
+  'GraphicUpscalingSharpness',
+];
+
+const RTX_DLSS_GPU_REGEX = /RTX\s*(?:20|30|40|50)\d\d/i;
+
+function isDlssCapableRtxGpu(
+  hwInfo: HardwareInfo | null | undefined,
+  localSettings?: Record<string, unknown>
+): boolean {
+  const gpuName = String(hwInfo?.gpuName || localSettings?.GraphicGPU || '');
+  return RTX_DLSS_GPU_REGEX.test(gpuName) || /\brtx\b/i.test(gpuName);
+}
+
+function selectPreferredAntialiasType(
+  hwInfo: HardwareInfo | null | undefined,
+  localSettings?: Record<string, unknown>
+): 'dlss' | 'fsr3' {
+  return isDlssCapableRtxGpu(hwInfo, localSettings) ? 'dlss' : 'fsr3';
+}
+
+function parseResolutionString(raw: unknown): { width: number; height: number } | null {
+  if (typeof raw !== 'string') return null;
+  const match = /^\s*(\d{3,5})\s*[xX×\s]\s*(\d{3,5})\s*$/.exec(raw);
+  if (!match) return null;
+  const width = Number(match[1]);
+  const height = Number(match[2]);
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return null;
+  }
+  return { width, height };
+}
+
+function isHighResolutionTarget(
+  localSettings: Record<string, unknown>,
+  perf: LocalPerformanceSettings,
+  hwInfo: HardwareInfo
+): boolean {
+  // Prefer BeamNG's configured display resolution in settings.json (e.g. "3440 1440") without ever mutating it.
+  const configured = parseResolutionString(localSettings.GraphicDisplayResolutions);
+  if (configured) {
+    return (
+      (configured.width >= 2560 && configured.height >= 1440) ||
+      configured.width * configured.height >= 2560 * 1440
+    );
+  }
+
+  const displays = hwInfo.displays;
+  if (Array.isArray(displays) && displays.length > 0) {
+    const chosenId = (
+      typeof perf.displayMonitor === 'string' &&
+      /^\/\/\.\/DISPLAY\d+$/i.test(perf.displayMonitor.trim())
+        ? perf.displayMonitor.trim()
+        : String(localSettings.GraphicDisplayDriver || '').trim()
+    ).toUpperCase();
+
+    const matched =
+      (chosenId
+        ? displays.find((d) => String(d.id || '').toUpperCase() === chosenId)
+        : undefined) ||
+      displays.find((d) => d.primary) ||
+      displays[0];
+
+    if (matched && matched.width > 0 && matched.height > 0) {
+      return (
+        (matched.width >= 2560 && matched.height >= 1440) ||
+        matched.width * matched.height >= 2560 * 1440
+      );
+    }
+  }
+
+  return false;
+}
+
+function restoreKeysInMemory(
+  currentData: Record<string, unknown>,
+  managedKeys: ReadonlyArray<string>,
+  originalKeys: Record<string, unknown>
+): Record<string, unknown> {
+  const restored: Record<string, unknown> = { ...currentData };
+  for (const key of managedKeys) {
+    if (Object.prototype.hasOwnProperty.call(originalKeys, key)) {
+      restored[key] = originalKeys[key];
+    } else {
+      delete restored[key];
+    }
+  }
+  return restored;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -378,8 +466,9 @@ export function applyPreLaunchPerfProfile(
   }
 
   const { localSettingsPath, cloudSettingsPath, backupPath } = getSettingsPaths(userDir);
+  const isAutoProfile = !perf.perfProfile || perf.perfProfile === 'auto';
 
-  if (resolvedProfile === 'quality') {
+  if (resolvedProfile === 'quality' && !isAutoProfile) {
     if (fs.existsSync(backupPath)) {
       const restoreRes = restoreBeamngGraphicsBackup(userDir);
       if (!restoreRes.ok) {
@@ -439,6 +528,176 @@ export function applyPreLaunchPerfProfile(
       };
     }
 
+    const effectiveBackend =
+      resolvedBackend ?? resolveGfxBackend(perf.gfxBackend, hwInfo, perf.perfProfile);
+
+    // High-tier GPU (`auto -> quality`) crisp high-FPS path:
+    // On high-resolution displays (>= 2560x1440, e.g. 3440x1440) OR targetFps >= 90, do NOT treat auto -> quality
+    // as a pure no-op: apply lossless, crisp upgrades (DLSS Quality on RTX D3D12/Vulkan + MotionBlur off +
+    // ClusteredQuality='Lowest') without ever touching GraphicDisplayResolutions or downgrading textures/meshes.
+    if (resolvedProfile === 'quality') {
+      const isDlssRtx = isDlssCapableRtxGpu(hwInfo, localRead.data);
+      const isHighRes = isHighResolutionTarget(localRead.data, perf, hwInfo);
+      const isHighTargetFps = (Number(perf.targetFps) || 0) >= 90;
+      const shouldApplyAutoQualityBoost = isHighRes || isHighTargetFps;
+
+      if (!shouldApplyAutoQualityBoost) {
+        if (fs.existsSync(backupPath)) {
+          const restoreRes = restoreBeamngGraphicsBackup(userDir);
+          if (!restoreRes.ok) {
+            return {
+              ok: false,
+              applied: false,
+              resolvedProfile: 'quality',
+              error:
+                restoreRes.error ||
+                'Não foi possível restaurar o backup de gráficos ao mudar para o perfil Qualidade.',
+            };
+          }
+        }
+        return {
+          ok: true,
+          applied: false,
+          resolvedProfile: 'quality',
+        };
+      }
+
+      // If transitioning back from balanced_70 / ultra_fps into auto -> quality, first restore original keys
+      // from the existing backup so previous texture/mesh/shadow downgrades are cleanly undone before applying
+      // only the crisp auto-quality upgrades.
+      let baseLocalData: Record<string, unknown> = { ...localRead.data };
+      let restoredCloudData: Record<string, unknown> | null = null;
+
+      if (!existingBackup) {
+        const backupPayload: NoHesiGraphicsBackupV2 = {
+          version: 2,
+          savedAt: Date.now(),
+          activeProfile: 'quality',
+          localSettingsExisted,
+          cloudSettingsExisted,
+          managedLocalKeys: [...MANAGED_LOCAL_KEYS],
+          localOriginalKeys: pickManagedKeys(localRead.data, MANAGED_LOCAL_KEYS),
+          managedCloudKeys: [...MANAGED_CLOUD_KEYS],
+          cloudOriginalKeys: pickManagedKeys(cloudRead.data, MANAGED_CLOUD_KEYS),
+        };
+        writeTextAtomic(backupPath, JSON.stringify(backupPayload, null, 2) + '\n');
+      } else {
+        if (existingBackup.activeProfile !== 'quality') {
+          if (existingBackup.version === 2) {
+            const managedLocal = Array.from(
+              new Set([...existingBackup.managedLocalKeys, ...MANAGED_LOCAL_KEYS])
+            );
+            baseLocalData = restoreKeysInMemory(
+              localRead.data,
+              managedLocal,
+              existingBackup.localOriginalKeys
+            );
+            if (cloudSettingsExisted) {
+              const managedCloud = Array.from(
+                new Set([...existingBackup.managedCloudKeys, ...MANAGED_CLOUD_KEYS])
+              );
+              restoredCloudData = restoreKeysInMemory(
+                cloudRead.data,
+                managedCloud,
+                existingBackup.cloudOriginalKeys
+              );
+            }
+          } else {
+            if (existingBackup.localSettingsExisted) {
+              const parsedOrigLocal = parseRawBackupSnapshot(
+                existingBackup.localSettingsRaw,
+                'settings.json'
+              );
+              if (parsedOrigLocal.ok) {
+                baseLocalData = restoreKeysInMemory(
+                  localRead.data,
+                  MANAGED_LOCAL_KEYS,
+                  pickManagedKeys(parsedOrigLocal.data, MANAGED_LOCAL_KEYS)
+                );
+              }
+            }
+            if (cloudSettingsExisted && existingBackup.cloudSettingsExisted) {
+              const parsedOrigCloud = parseRawBackupSnapshot(
+                existingBackup.cloudSettingsRaw,
+                'cloud/settings.json'
+              );
+              if (parsedOrigCloud.ok) {
+                restoredCloudData = restoreKeysInMemory(
+                  cloudRead.data,
+                  MANAGED_CLOUD_KEYS,
+                  pickManagedKeys(parsedOrigCloud.data, MANAGED_CLOUD_KEYS)
+                );
+              }
+            }
+          }
+          const updatedBackup: NoHesiGraphicsBackup = {
+            ...existingBackup,
+            activeProfile: 'quality',
+          };
+          writeTextAtomic(backupPath, JSON.stringify(updatedBackup, null, 2) + '\n');
+        }
+      }
+
+      const isTemporalApi = effectiveBackend === 'd3d12' || effectiveBackend === 'vulkan';
+      const applyDlss =
+        isDlssRtx && isTemporalApi && baseLocalData.GraphicLightingQuality !== 'Lowest';
+
+      // If DLSS was previously applied under activeProfile='quality' (e.g. D3D12) and the user
+      // switched to DX11 or Basic Lighting ('Lowest'), restore the 4 DLSS keys from backup so
+      // stale GraphicAntialiasType='dlss' never lingers on DX11.
+      if (!applyDlss && existingBackup && existingBackup.activeProfile === 'quality') {
+        if (existingBackup.version === 2) {
+          baseLocalData = restoreKeysInMemory(
+            baseLocalData,
+            AUTO_QUALITY_DLSS_KEYS,
+            existingBackup.localOriginalKeys
+          );
+        } else if (existingBackup.localSettingsExisted) {
+          const parsedOrigLocal = parseRawBackupSnapshot(
+            existingBackup.localSettingsRaw,
+            'settings.json'
+          );
+          if (parsedOrigLocal.ok) {
+            baseLocalData = restoreKeysInMemory(
+              baseLocalData,
+              AUTO_QUALITY_DLSS_KEYS,
+              pickManagedKeys(parsedOrigLocal.data, AUTO_QUALITY_DLSS_KEYS)
+            );
+          }
+        }
+      }
+
+      const autoQualityPatch: Record<string, string | number | boolean> = {
+        GraphicClusteredQuality: 'Lowest',
+        PostFXMotionBlurEnabled: false,
+      };
+      if (applyDlss) {
+        autoQualityPatch.GraphicAntialias = 4;
+        autoQualityPatch.GraphicAntialiasType = 'dlss';
+        autoQualityPatch.GraphicUpscalingQuality = 0.667;
+        autoQualityPatch.GraphicUpscalingSharpness = 0.35;
+      }
+
+      const mergedLocal: Record<string, unknown> = {
+        ...baseLocalData,
+        ...autoQualityPatch,
+      };
+      for (const obsoleteKey of OBSOLETE_LOCAL_SETTINGS_KEYS) {
+        delete mergedLocal[obsoleteKey];
+      }
+      writeTextAtomic(localSettingsPath, JSON.stringify(mergedLocal, null, 2) + '\n');
+
+      if (restoredCloudData) {
+        writeTextAtomic(cloudSettingsPath, JSON.stringify(restoredCloudData, null, 2) + '\n');
+      }
+
+      return {
+        ok: true,
+        applied: true,
+        resolvedProfile: 'quality',
+      };
+    }
+
     // Save key-level backup BEFORE first modification; preserve original snapshot on subsequent applies.
     if (!existingBackup) {
       const backupPayload: NoHesiGraphicsBackupV2 = {
@@ -462,8 +721,6 @@ export function applyPreLaunchPerfProfile(
     }
 
     // Merge verified v0.41 local graphics keys into settings/settings.json with backend-aware upscaling.
-    const effectiveBackend =
-      resolvedBackend ?? resolveGfxBackend(perf.gfxBackend, hwInfo, perf.perfProfile);
     const isLowVramGpu = hwInfo.gpuVramMB > 0 && hwInfo.gpuVramMB <= 4600;
     const basePatch =
       resolvedProfile === 'ultra_fps' ? ULTRA_FPS_GRAPHICS_PATCH : BALANCED_70_GRAPHICS_PATCH;
@@ -487,7 +744,7 @@ export function applyPreLaunchPerfProfile(
     } else {
       // Direct3D 12 / Vulkan (>= 5.5 GB VRAM): keep Advanced Lighting ('Low') so DLSS / FSR 3 remains active.
       backendOverrides.GraphicLightingQuality = 'Low';
-      backendOverrides.GraphicAntialiasType = selectPreferredAntialiasType(hwInfo);
+      backendOverrides.GraphicAntialiasType = selectPreferredAntialiasType(hwInfo, localRead.data);
       backendOverrides.GraphicUpscalingQuality = resolvedProfile === 'ultra_fps' ? 0.588 : 0.75;
     }
 

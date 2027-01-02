@@ -84,8 +84,31 @@ for (const f of files.filter((x) => x.endsWith('.lua'))) {
     console.error(`LUA_ERR: ${f} has ${topLocals} top-level locals (dangerously close to LuaJIT 200 limit)`);
     errors++;
   }
+  // Guard against Lua 5.1/LuaJIT multi-return truncation: `local a, b = cond and pcall(...) or false, nil`
+  // silently discards pcall's 2nd return value and binds `b = nil` unconditionally.
+  const strippedLines = raw
+    .replace(/--\[(=*)\[[\s\S]*?\]\1\]|--[^\n]*/g, (m) => m.replace(/[^\n]/g, ' '))
+    .split(/\r?\n/);
+  for (let i = 0; i < strippedLines.length; i++) {
+    let combined = strippedLines[i];
+    let j = i;
+    while (
+      j + 1 < strippedLines.length &&
+      (/\b(?:and|or)\s*$/.test(combined) || /^\s*(?:and|or)\b/.test(strippedLines[j + 1]))
+    ) {
+      j++;
+      combined += ' ' + strippedLines[j];
+    }
+    if (/\blocal\s+\w+\s*,\s*\w+(?:\s*,\s*\w+)*\s*=[^\n]*\band\s+x?pcall\b/.test(combined)) {
+      console.error(
+        `LUA_ERR: Lua 5.1 multi-return truncation via 'and pcall' in ${f}:${i + 1} (use an if-block instead)`
+      );
+      errors++;
+    }
+    i = j;
+  }
 }
-console.log('LUA: block balance & local limits checked');
+console.log('LUA: block balance, local limits & multi-return guards checked');
 
 // 3. Vue / JS syntax & CEF hygiene check (mod/)
 const modJsVue = files.filter((x) => x.startsWith(`mod${path.sep}`) && (x.endsWith('.vue') || x.endsWith('.js')));

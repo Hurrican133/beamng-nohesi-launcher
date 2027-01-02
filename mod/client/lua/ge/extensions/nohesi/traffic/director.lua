@@ -1,4 +1,4 @@
--- NoHesi v6.4.0 - Highway Slot Traffic Director & Occlusion-First Wave Spawner
+-- NoHesi v6.4.1 - Highway Slot Traffic Director & Occlusion-First Wave Spawner
 -- BeamNG.drive v0.41 Client GE Lua Extension
 --
 -- Features (v6.4.0 Overhaul):
@@ -46,6 +46,7 @@ local C = {
   WAVE_MIN_PLAYER_VISIBLE_CLEAR_M = 260.0,
   WAVE_PLAYER_LANE_PENALTY_DIST_M = 450.0,
   WAVE_OCCLUDED_BONUS = -420.0,
+  WAVE_RAY_BUDGET = 8,
   WAVE_MIN_REMOTE_PLAYER_CLEAR_M = 65.0,
   WAVE_REMOTE_CONE_MIN_M = 260.0,
   WAVE_REMOTE_CONE_TIME_S = 4.5,
@@ -1391,13 +1392,20 @@ function M.findForwardWaveSpawn(playerSnap, aiSnapshots, cfg, blockedPoints, loo
   local camX, camY, camZ = getCameraOriginForLOS(px, py, pz)
   local maxCandDist = math.min(C.WAVE_CAND_MAX_M, walked - 6.0)
   local visibleMinDist = clamp(math.max(C.WAVE_CAND_MIN_M, playerSpeed * C.WAVE_SPEED_HORIZON_S), C.WAVE_CAND_MIN_M, math.max(C.WAVE_CAND_MIN_M, maxCandDist - 25.0))
+  visibleMinDist = math.min(visibleMinDist, math.max(C.WAVE_CAND_OCCLUDED_MIN_M, maxCandDist - 15.0))
+  visibleMinDist = math.min(visibleMinDist, maxCandDist)
   local occludedMinDist = math.min(C.WAVE_CAND_OCCLUDED_MIN_M, maxCandDist)
-  local idealDist = clamp(visibleMinDist + 95.0, 415.0, maxCandDist)
-  local distOffset = math.random() * 14.0
+  local idealDist = clamp(visibleMinDist + 95.0, math.min(415.0, maxCandDist), maxCandDist)
+  local maxOffset = math.min(14.0, math.max(0.0, (maxCandDist - occludedMinDist) * 0.5))
+  local distOffset = math.random() * maxOffset
   local minPlayerOcclSq = C.WAVE_MIN_PLAYER_CLEAR_M * C.WAVE_MIN_PLAYER_CLEAR_M
-  local minPlayerVisSq = C.WAVE_MIN_PLAYER_VISIBLE_CLEAR_M * C.WAVE_MIN_PLAYER_VISIBLE_CLEAR_M
+  local effectiveVisClearM = math.min(C.WAVE_MIN_PLAYER_VISIBLE_CLEAR_M, math.max(C.WAVE_MIN_PLAYER_CLEAR_M, visibleMinDist - 12.0))
+  local minPlayerVisSq = effectiveVisClearM * effectiveVisClearM
   local min3dSq = C.WAVE_MIN_3D_CLEAR_M * C.WAVE_MIN_3D_CLEAR_M
   local remoteList = (type(remotePlayers) == "table" and #remotePlayers > 0) and remotePlayers or nil
+  local RAY_BUDGET = C.WAVE_RAY_BUDGET or 8
+  local losRayBudget = math.max(0, RAY_BUDGET - 1) -- reserve 1 ray for snapSurfaceZ so total castRayStatic <= 8
+  local raysUsed = 0
 
   local best = nil
   local bestScore = 1e18
@@ -1413,6 +1421,7 @@ function M.findForwardWaveSpawn(playerSnap, aiSnapshots, cfg, blockedPoints, loo
       local laneW = width / lanes
       local sameLaneLatTol = math.max(1.65, laneW * 0.55)
       local adjLaneLatTol = math.max(5.20, laneW * 1.65)
+      local sliceOccluded = nil
 
       for laneIdx = 1, lanes do
         local latNorm = laneIdxToLatNorm(laneIdx, lanes)
@@ -1494,8 +1503,16 @@ function M.findForwardWaveSpawn(playerSnap, aiSnapshots, cfg, blockedPoints, loo
         end
 
         if clear then
-          -- Occlusion-first LOS check (castRayStatic from active camera to candidate +1.2m Z)
-          local occluded = isPointOccludedFromCamera(camX, camY, camZ, cx, cy, cz)
+          -- Budgeted occlusion-first LOS check (<= 1 ray per distance slice, hard-capped to RAY_BUDGET total rays)
+          if sliceOccluded == nil then
+            if raysUsed < losRayBudget then
+              raysUsed = raysUsed + 1
+              sliceOccluded = isPointOccludedFromCamera(camX, camY, camZ, cx, cy, cz)
+            else
+              sliceOccluded = false
+            end
+          end
+          local occluded = sliceOccluded
           if (not occluded) and (d < visibleMinDist or playerDistSq < minPlayerVisSq) then
             clear = false
           end
@@ -1541,7 +1558,11 @@ function M.findForwardWaveSpawn(playerSnap, aiSnapshots, cfg, blockedPoints, loo
       end
     end
 
-    d = d + C.WAVE_CAND_STEP_M
+    if d < maxCandDist and (d + C.WAVE_CAND_STEP_M) > maxCandDist and (maxCandDist - d) >= 4.0 and not best then
+      d = maxCandDist
+    else
+      d = d + C.WAVE_CAND_STEP_M
+    end
   end
 
   if not best then
@@ -2137,6 +2158,38 @@ function M.registerSpawnedSlot(vehId, spawnInfo, cfg, blockedPoints, loopActive)
   return true
 end
 
+function M.rearmSlot(vehId)
+  local slot = st.slots[vehId]
+  if not slot then
+    return false
+  end
+  local e = st.edges[slot.edgeIdx]
+  local vehObj = getVehicleObj(vehId)
+  if not e or not vehObj then
+    return false
+  end
+  local spd = slot.curCruiseMps or slot.desiredCruiseMps or 28.0
+  local tx0, ty0, tz0, tDirX, tDirY, tRightX, tRightY, tWidth, tLanes, _, _, _, _, commNext =
+    sampleLookaheadAndCurvature(e, slot.s or 0.0, spd, slot.lanes)
+  slot.committedNextEdgeIdx = commNext
+  local safeMaxLat = computeSafeMaxLat(tWidth, tLanes)
+  slot.smoothedSafeMaxLat = safeMaxLat
+  local latM = clamp(slot.curLatM or 0.0, -safeMaxLat, safeMaxLat)
+  local tx = tx0 + tRightX * latM
+  local ty = ty0 + tRightY * latM
+  if isFinite(tx) and isFinite(ty) and isFinite(tz0) and isFinite(spd) then
+    slot.ctrlLoaded = true
+    slot.cmdSeq = (slot.cmdSeq or 1) + 1
+    queueVehLua(vehObj, string.format(
+      "if not nohesiTrafficCtrl then extensions.load('nohesiTrafficCtrl') end; if nohesiTrafficCtrl and nohesiTrafficCtrl.setTarget then nohesiTrafficCtrl.setTarget(%.2f,%.2f,%.2f,%.4f,%.4f,%.2f,0.0,%.2f,%d) elseif ai and ai.setSlotTrafficTarget then ai.setSlotTrafficTarget(%.2f,%.2f,%.2f,%.2f) end; if obj then obj:setSelfCollisionMode(2); obj:setAerodynamicsMode(2) end",
+      tx, ty, tz0, tDirX, tDirY, spd, C.CURVE_LAT_G, slot.cmdSeq,
+      tx, ty, tz0, spd
+    ))
+    return true
+  end
+  return false
+end
+
 function M.releaseSlot(vehId, restoreTrafficAi)
   local slot = st.slots[vehId]
   local vehObj = getVehicleObj(vehId)
@@ -2425,7 +2478,7 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
 
   st.simClock = st.simClock + dtSim
   st.stepAccum = st.stepAccum + dtSim
-  if st.stepAccum < C.STEP_INTERVAL_SEC then
+  if st.stepAccum < (C.STEP_INTERVAL_SEC - 1e-4) then
     return {
       slotDirectedCount = st.slotDirectedCount,
       laneChangesActive = st.laneChangesActive,
@@ -3160,7 +3213,7 @@ end
 
 function M.onExtensionLoaded()
   M.reset()
-  logInfo("NoHesi v6.4.0 Highway Slot Traffic Director loaded.")
+  logInfo("NoHesi v6.4.1 Highway Slot Traffic Director loaded.")
 end
 
 function M.onExtensionUnloaded()

@@ -1,7 +1,7 @@
--- NoHesi v5.9.0 - Triple 3D GPU Virtual Mirrors with Blind-Spot LEDs (BeamNG.drive v0.41 Client GE Lua)
--- Renders Center + Left Wing + Right Wing backward-facing RenderViews with per-view GPU RenderSettings
--- overrides, synced main-view exposure, 30 Hz low/perf-cap GPU frame-pacing, zero-GPU menu pause,
--- non-destructive session perf capping, and ImGui DrawList Blind-Spot Warning LED strips.
+-- NoHesi v6.4.0 - Triple 3D GPU Virtual Mirrors with Blind-Spot LEDs (BeamNG.drive v0.41 Client GE Lua)
+-- Renders Center + Left Wing + Right Wing backward-facing RenderViews with strict at-most-1-mirror-per-frame
+-- round-robin pacing (zero GpuCull 4-view pool stalls), zero mirror shadows/PostFX, tightened mirror LOD,
+-- cached ~4 Hz main-view exposure sync, zero-GPU menu pause, non-destructive perf capping, and BSM LED strips.
 
 local M = {}
 
@@ -96,10 +96,15 @@ local SIDE_FOV_SCALE = 0.85
 local SIDE_FOV_MIN = 48
 local SIDE_FOV_MAX = 105
 local NEAR_CLIP = 0.25
-local FAR_CLIP = 280.0
-local FAR_CLIP_MIN = 100.0
+local LEGACY_DEFAULT_FAR_CLIP = 280.0
+local FAR_CLIP_CENTER_DEFAULT = 160.0
+local FAR_CLIP_SIDE_DEFAULT = 120.0
+local FAR_CLIP_SIDE_MAX = 130.0
+local FAR_CLIP_MIN = 80.0
 local FAR_CLIP_MAX = 600.0
-local PACE_INTERVAL_SEC = 0.033
+local EXPOSURE_SYNC_INTERVAL_SEC = 0.25
+local EXPOSURE_OBJ_REFRESH_SEC = 5.0
+local PACE_FRAME_WRAP = 12000000
 
 local SIDE_YAW_RAD = math.rad(14.0)
 local SIDE_YAW_COS = math.cos(SIDE_YAW_RAD)
@@ -139,6 +144,8 @@ local cfg = {
   quality = DEFAULT_CFG.quality,
   size = DEFAULT_CFG.size,
   fov = DEFAULT_CFG.fov,
+  farClip = nil,
+  farClipCustomized = false,
   position = DEFAULT_CFG.position,
   layout = {
     left = { x = 8, y = 2, scale = 1.0 },
@@ -156,6 +163,7 @@ local views = {
     appliedFov = nil,
     appliedFarClip = nil,
     appliedShadows = nil,
+    appliedPostEffects = nil,
     needsExposureSync = true,
     needsCameraSync = true,
     texObj = nil,
@@ -169,6 +177,7 @@ local views = {
     appliedFov = nil,
     appliedFarClip = nil,
     appliedShadows = nil,
+    appliedPostEffects = nil,
     needsExposureSync = true,
     needsCameraSync = true,
     texObj = nil,
@@ -182,6 +191,7 @@ local views = {
     appliedFov = nil,
     appliedFarClip = nil,
     appliedShadows = nil,
+    appliedPostEffects = nil,
     needsExposureSync = true,
     needsCameraSync = true,
     texObj = nil,
@@ -199,11 +209,20 @@ local perfCap = {
   qualityOverridden = false,
 }
 
+local exposureCache = {
+  obj = nil,
+  objRefreshAccum = 999.0,
+  syncAccum = 999.0,
+  valid = false,
+  useManual = false,
+  manualEV = 0,
+  curExp = nil,
+}
+
 local imUtils = nil
 local imUtilsTried = false
 local pulseT = 0.0
-local sidePaceToggle = 0
-local centerPaceAccum = 0.0
+local paceFrameIdx = 0
 
 -- ============================================================================
 -- Helpers
@@ -376,11 +395,27 @@ local function getEffectiveQuality()
   return base
 end
 
-local function getEffectiveFarClip()
-  if perfCap.active and type(perfCap.farClipM) == "number" and perfCap.farClipM > 0 then
-    return clamp(perfCap.farClipM, FAR_CLIP_MIN, FAR_CLIP_MAX)
+local function getBaseCenterFarClip()
+  if cfg.farClipCustomized == true and type(cfg.farClip) == "number" and cfg.farClip > 0 then
+    return clamp(cfg.farClip, FAR_CLIP_MIN, FAR_CLIP_MAX)
   end
-  return FAR_CLIP
+  return FAR_CLIP_CENTER_DEFAULT
+end
+
+local function getEffectiveFarClip()
+  local base = getBaseCenterFarClip()
+  if perfCap.active and type(perfCap.farClipM) == "number" and perfCap.farClipM > 0 then
+    return math.min(base, clamp(perfCap.farClipM, FAR_CLIP_MIN, FAR_CLIP_MAX))
+  end
+  return base
+end
+
+local function getEffectiveSideFarClip(centerFarClip)
+  local centerClip = centerFarClip or getEffectiveFarClip()
+  if cfg.farClipCustomized == true and type(cfg.farClip) == "number" and cfg.farClip > 0 then
+    return math.min(centerClip, FAR_CLIP_SIDE_MAX)
+  end
+  return math.min(centerClip, FAR_CLIP_SIDE_DEFAULT)
 end
 
 local function isPerfCapActive()
@@ -393,7 +428,7 @@ local function isPerfCapActive()
   if perfCap.maxQuality ~= nil and not perfCap.qualityOverridden then
     return true
   end
-  if type(perfCap.farClipM) == "number" and perfCap.farClipM < FAR_CLIP then
+  if type(perfCap.farClipM) == "number" and perfCap.farClipM > 0 and perfCap.farClipM < getBaseCenterFarClip() then
     return true
   end
   return false
@@ -453,6 +488,10 @@ local function persistSettings()
     layoutVersion = LAYOUT_VERSION,
     layout = cloneLayout(cfg.layout),
   }
+  if cfg.farClipCustomized == true and tonumber(cfg.farClip) then
+    payload.farClip = math.floor(clamp(tonumber(cfg.farClip), FAR_CLIP_MIN, FAR_CLIP_MAX) + 0.5)
+    payload.farClipCustomized = true
+  end
   local ok, err = pcall(jsonWriteFile, SETTINGS_PATH, payload, true)
   if not ok then
     logWarn("Failed to write " .. SETTINGS_PATH .. ": " .. tostring(err))
@@ -468,6 +507,8 @@ local function loadSettings()
   cfg.quality = DEFAULT_CFG.quality
   cfg.size = DEFAULT_CFG.size
   cfg.fov = DEFAULT_CFG.fov
+  cfg.farClip = nil
+  cfg.farClipCustomized = false
   cfg.position = DEFAULT_CFG.position
   cfg.layout = makeDefaultLayout()
 
@@ -512,6 +553,14 @@ local function loadSettings()
     if tonumber(loaded.fov) then
       cfg.fov = math.floor(clamp(tonumber(loaded.fov), FOV_MIN, FOV_MAX) + 0.5)
     end
+    if tonumber(loaded.farClip) then
+      local rawFar = tonumber(loaded.farClip)
+      -- Upgrade legacy 280m default smoothly to new 160m center / 120m side defaults unless explicitly customized.
+      if loaded.farClipCustomized == true or (math.abs(rawFar - LEGACY_DEFAULT_FAR_CLIP) > 0.5 and math.abs(rawFar - FAR_CLIP_CENTER_DEFAULT) > 0.5) then
+        cfg.farClip = math.floor(clamp(rawFar, FAR_CLIP_MIN, FAR_CLIP_MAX) + 0.5)
+        cfg.farClipCustomized = true
+      end
+    end
     if type(loaded.position) == "string" then
       local p = loaded.position:lower()
       if VALID_POSITIONS[p] then
@@ -546,12 +595,23 @@ local function invalidateSlotTexCache(slot)
   slot.texObjValid = false
 end
 
+local function resetExposureCache()
+  exposureCache.obj = nil
+  exposureCache.objRefreshAccum = 999.0
+  exposureCache.syncAccum = 999.0
+  exposureCache.valid = false
+  exposureCache.useManual = false
+  exposureCache.manualEV = 0
+  exposureCache.curExp = nil
+end
+
 local function destroyViewSlot(slot)
   if not slot then return end
   slot.appliedQuality = nil
   slot.appliedFov = nil
   slot.appliedFarClip = nil
   slot.appliedShadows = nil
+  slot.appliedPostEffects = nil
   slot.needsExposureSync = true
   slot.needsCameraSync = true
   invalidateSlotTexCache(slot)
@@ -575,7 +635,8 @@ local function destroyAllViews()
   destroyViewSlot(views.center)
   destroyViewSlot(views.left)
   destroyViewSlot(views.right)
-  centerPaceAccum = 0.0
+  paceFrameIdx = 0
+  resetExposureCache()
 end
 
 local function applyRenderSettingsOverride(rv)
@@ -584,10 +645,17 @@ local function applyRenderSettingsOverride(rv)
     local okS, s = pcall(RenderSettings.getGlobals)
     if okS and s then
       pcall(function()
-        s.meshDetailAdjust = math.max(0.50, (s.meshDetailAdjust or 1) * 0.65)
+        s.meshDetailAdjust = 0.50
         s.groundCoverScale = 0
         s.vehicleMirrorsEnabled = false
         s.vehicleDynamicReflectionsEnabled = false
+      end)
+      pcall(function()
+        if s.detailAdjust ~= nil then
+          s.detailAdjust = 0.50
+        end
+      end)
+      pcall(function()
         rv.settingsOverride = s
         rv.settingsOverrideEnabled = true
       end)
@@ -602,7 +670,7 @@ local function setViewActiveSafe(rv, isActive)
   end)
 end
 
-local function ensureViewSlot(slot, presets, fov, quality, farClip, renderShadows)
+local function ensureViewSlot(slot, presets, fov, quality, farClip)
   if not RenderViewManagerInstance or type(RenderViewManagerInstance.getOrCreateView) ~= "function" then
     return false
   end
@@ -634,25 +702,36 @@ local function ensureViewSlot(slot, presets, fov, quality, farClip, renderShadow
       end
       return false
     end
+    -- Start inactive until round-robin selects this slot so newly created triple views never spike >1 active view.
     pcall(function()
       rv.renderEditorGizmo = false
-      rv.active = true
+      rv.renderShadows = false
+      rv.usePostEffects = false
+      rv.active = false
     end)
     applyRenderSettingsOverride(rv)
     slot.appliedQuality = nil
     slot.appliedFov = nil
     slot.appliedFarClip = nil
-    slot.appliedShadows = nil
+    slot.appliedShadows = false
+    slot.appliedPostEffects = false
     slot.needsExposureSync = true
     slot.needsCameraSync = true
     invalidateSlotTexCache(slot)
   end
 
-  if slot.appliedShadows ~= renderShadows then
+  -- Rearview HUD mirrors must NEVER cast shadows or run full post-effects on any preset.
+  if slot.appliedShadows ~= false then
     pcall(function()
-      rv.renderShadows = (renderShadows == true)
+      rv.renderShadows = false
     end)
-    slot.appliedShadows = renderShadows
+    slot.appliedShadows = false
+  end
+  if slot.appliedPostEffects ~= false then
+    pcall(function()
+      rv.usePostEffects = false
+    end)
+    slot.appliedPostEffects = false
   end
 
   if slot.appliedQuality ~= quality or slot.appliedFov ~= fov or slot.appliedFarClip ~= farClip then
@@ -688,17 +767,38 @@ local function ensureViewSlot(slot, presets, fov, quality, farClip, renderShadow
   return true
 end
 
+local function getCachedLocalExposureObject()
+  if exposureCache.obj == nil or exposureCache.objRefreshAccum >= EXPOSURE_OBJ_REFRESH_SEC then
+    exposureCache.objRefreshAccum = 0.0
+    if scenetree and type(scenetree.findObject) == "function" then
+      local ok, obj = pcall(scenetree.findObject, "PostEffectLocalExposureObject")
+      exposureCache.obj = (ok and obj) and obj or nil
+    else
+      exposureCache.obj = nil
+    end
+  end
+  return exposureCache.obj
+end
+
 local function readMainViewExposure()
-  local localExposure = scenetree and scenetree.findObject and scenetree.findObject("PostEffectLocalExposureObject") or nil
+  local localExposure = getCachedLocalExposureObject()
   local mainView = RenderViewManagerInstance and RenderViewManagerInstance.getView and RenderViewManagerInstance:getView("main") or nil
 
   if localExposure then
-    local autoExp = localExposure.autoExposure == true
-    if not autoExp and localExposure.manualEV ~= nil then
-      return true, localExposure.manualEV, nil
+    local okAuto, autoExp, manualEV = pcall(function()
+      return localExposure.autoExposure == true, localExposure.manualEV
+    end)
+    if okAuto then
+      if not autoExp and manualEV ~= nil then
+        return true, manualEV, nil
+      end
+      local exp = (mainView and mainView.currentExposure and mainView.currentExposure > 0) and mainView.currentExposure or nil
+      return false, 0, exp
+    else
+      -- Cached SimObject became stale (e.g. level reload); clear so next refresh re-queries scenetree.
+      exposureCache.obj = nil
+      exposureCache.objRefreshAccum = EXPOSURE_OBJ_REFRESH_SEC
     end
-    local exp = (mainView and mainView.currentExposure and mainView.currentExposure > 0) and mainView.currentExposure or nil
-    return false, 0, exp
   end
 
   local exp = (mainView and mainView.currentExposure and mainView.currentExposure > 0) and mainView.currentExposure or nil
@@ -723,22 +823,36 @@ local function syncMainViewExposures(updateCenter, updateLeft, updateRight)
   if not (updateCenter or updateLeft or updateRight) then
     return
   end
-  local okExp, useManual, manualEV, curExp = pcall(readMainViewExposure)
-  if not okExp then
+
+  -- Throttle exposure reads from main view / scenetree to ~4 Hz; distribute cached value to each mirror on its turn.
+  if (not exposureCache.valid) or (exposureCache.syncAccum >= EXPOSURE_SYNC_INTERVAL_SEC) then
+    exposureCache.syncAccum = 0.0
+    local okExp, useManual, manualEV, curExp = pcall(readMainViewExposure)
+    if okExp then
+      exposureCache.useManual = useManual == true
+      exposureCache.manualEV = manualEV or 0
+      exposureCache.curExp = curExp
+      exposureCache.valid = true
+      if views.center.rv then views.center.needsExposureSync = true end
+      if views.left.rv then views.left.needsExposureSync = true end
+      if views.right.rv then views.right.needsExposureSync = true end
+    end
+  end
+
+  if not exposureCache.valid then
     return
   end
 
-  if updateCenter and views.center.rv then
-    pcall(applyExposureToView, views.center.rv, useManual, manualEV, curExp)
+  if updateCenter and views.center.rv and views.center.needsExposureSync then
+    pcall(applyExposureToView, views.center.rv, exposureCache.useManual, exposureCache.manualEV, exposureCache.curExp)
     views.center.needsExposureSync = false
   end
-
-  if updateLeft and views.left.rv and (views.left.needsExposureSync or sidePaceToggle == 0) then
-    pcall(applyExposureToView, views.left.rv, useManual, manualEV, curExp)
+  if updateLeft and views.left.rv and views.left.needsExposureSync then
+    pcall(applyExposureToView, views.left.rv, exposureCache.useManual, exposureCache.manualEV, exposureCache.curExp)
     views.left.needsExposureSync = false
   end
-  if updateRight and views.right.rv and (views.right.needsExposureSync or sidePaceToggle == 1) then
-    pcall(applyExposureToView, views.right.rv, useManual, manualEV, curExp)
+  if updateRight and views.right.rv and views.right.needsExposureSync then
+    pcall(applyExposureToView, views.right.rv, exposureCache.useManual, exposureCache.manualEV, exposureCache.curExp)
     views.right.needsExposureSync = false
   end
 end
@@ -1148,6 +1262,7 @@ function M.getState()
   local effMode = getEffectiveMode()
   local effQuality = getEffectiveQuality()
   local effFarClip = getEffectiveFarClip()
+  local effSideFarClip = getEffectiveSideFarClip(effFarClip)
   local preset = getCenterPreset(effQuality)
   local capped = isPerfCapActive()
   return {
@@ -1163,6 +1278,7 @@ function M.getState()
     width = preset.w,
     height = preset.h,
     farClip = effFarClip,
+    sideFarClip = effSideFarClip,
     active = isAnyViewActive(),
     perfCapped = capped,
     perfCap = {
@@ -1320,6 +1436,20 @@ function M.setFov(f)
   return cfg.fov
 end
 
+function M.setFarClip(f)
+  if f == nil or tonumber(f) == nil or tonumber(f) <= 0 then
+    cfg.farClip = nil
+    cfg.farClipCustomized = false
+  else
+    cfg.farClip = math.floor(clamp(tonumber(f), FAR_CLIP_MIN, FAR_CLIP_MAX) + 0.5)
+    cfg.farClipCustomized = true
+  end
+  persistSettings()
+  local effCenter = getEffectiveFarClip()
+  logInfo(string.format("Virtual mirrors farClip=%.0f (side=%.0f)", effCenter, getEffectiveSideFarClip(effCenter)))
+  return effCenter
+end
+
 function M.setPosition(p)
   local clean = tostring(p or "top_center"):lower()
   if not VALID_POSITIONS[clean] then
@@ -1380,6 +1510,7 @@ end
 
 function M.onUpdate(dtReal, dtSim, dtRaw)
   local dt = tonumber(dtReal) or 0.016
+  local clampedDt = (dt > 0 and dt < 0.25) and dt or 0.016
   if dt > 0 and dt < 0.25 then
     pulseT = pulseT + dt
     if pulseT > 6283.185 then
@@ -1405,10 +1536,13 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
     return
   end
 
+  exposureCache.syncAccum = exposureCache.syncAccum + clampedDt
+  exposureCache.objRefreshAccum = exposureCache.objRefreshAccum + clampedDt
+
   local effQuality = getEffectiveQuality()
-  local effFarClip = getEffectiveFarClip()
-  local isPaced = (effQuality == "low") or isPerfCapActive()
-  local renderShadows = not isPaced
+  local effCenterFarClip = getEffectiveFarClip()
+  local effSideFarClip = getEffectiveSideFarClip(effCenterFarClip)
+  local isLowOrPerfCapped = (effQuality == "low") or isPerfCapActive()
 
   local includeSides = (effMode == "triple")
   if not includeSides and (views.left.rv or views.right.rv) then
@@ -1416,70 +1550,64 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
   end
 
   local centerFov = clamp(tonumber(cfg.fov) or DEFAULT_CFG.fov, FOV_MIN, FOV_MAX)
-  local centerOk = ensureViewSlot(views.center, CENTER_PRESETS, centerFov, effQuality, effFarClip, renderShadows)
+  local centerOk = ensureViewSlot(views.center, CENTER_PRESETS, centerFov, effQuality, effCenterFarClip)
 
   local leftOk = false
   local rightOk = false
   if includeSides then
     local sideFov = getSideFov(centerFov)
-    leftOk = ensureViewSlot(views.left, SIDE_PRESETS, sideFov, effQuality, effFarClip, renderShadows)
-    rightOk = ensureViewSlot(views.right, SIDE_PRESETS, sideFov, effQuality, effFarClip, renderShadows)
+    leftOk = ensureViewSlot(views.left, SIDE_PRESETS, sideFov, effQuality, effSideFarClip)
+    rightOk = ensureViewSlot(views.right, SIDE_PRESETS, sideFov, effQuality, effSideFarClip)
   end
 
   if not (centerOk or leftOk or rightOk) then
     return
   end
 
-  sidePaceToggle = (sidePaceToggle + 1) % 2
+  -- Strict at-most-1-mirror-active-per-frame round-robin pacing:
+  -- Keeps total culled views <= 2 (Main + 1 mirror), eliminating BeamNG v0.41's 4-view GpuCull pool wrap stalls!
+  local updateCenter = false
+  local updateLeft = false
+  local updateRight = false
 
-  -- Real ~30 Hz GPU frame-pacing in low quality or perf-capped mode using rv.active
-  local updateCenter = centerOk
-  local updateLeft = leftOk
-  local updateRight = rightOk
-
-  if isPaced then
-    if dt > 0 and dt < 0.25 then
-      centerPaceAccum = centerPaceAccum + dt
+  if includeSides then
+    if isLowOrPerfCapped then
+      -- 6-frame cycle: 0->center, 1->skip, 2->left, 3->center, 4->skip, 5->right
+      local phase = paceFrameIdx % 6
+      if phase == 0 or phase == 3 then
+        updateCenter = centerOk
+      elseif phase == 2 then
+        updateLeft = leftOk
+      elseif phase == 5 then
+        updateRight = rightOk
+      end
     else
-      centerPaceAccum = centerPaceAccum + 0.016
-    end
-
-    if centerOk then
-      local centerMustRender = views.center.needsCameraSync or (views.center.texObjValid ~= true)
-      if centerMustRender or centerPaceAccum >= PACE_INTERVAL_SEC then
-        updateCenter = true
-        if centerPaceAccum >= PACE_INTERVAL_SEC then
-          centerPaceAccum = centerPaceAccum - PACE_INTERVAL_SEC
-          if centerPaceAccum >= PACE_INTERVAL_SEC then
-            centerPaceAccum = 0.0
-          end
-        end
+      -- 4-frame cycle: 0->center, 1->left, 2->center, 3->right (55 Hz Center + 27.5 Hz Left/Right @ 110 FPS)
+      local phase = paceFrameIdx % 4
+      if phase == 0 or phase == 2 then
+        updateCenter = centerOk
+      elseif phase == 1 then
+        updateLeft = leftOk
       else
-        updateCenter = false
-      end
-      setViewActiveSafe(views.center.rv, updateCenter)
-    end
-
-    if includeSides then
-      if leftOk then
-        local leftMustRender = views.left.needsCameraSync or (views.left.texObjValid ~= true)
-        updateLeft = leftMustRender or (sidePaceToggle == 0)
-        setViewActiveSafe(views.left.rv, updateLeft)
-      end
-      if rightOk then
-        local rightMustRender = views.right.needsCameraSync or (views.right.texObjValid ~= true)
-        updateRight = rightMustRender or (sidePaceToggle == 1)
-        setViewActiveSafe(views.right.rv, updateRight)
+        updateRight = rightOk
       end
     end
   else
-    centerPaceAccum = 0.0
-    if centerOk then setViewActiveSafe(views.center.rv, true) end
-    if leftOk then setViewActiveSafe(views.left.rv, true) end
-    if rightOk then setViewActiveSafe(views.right.rv, true) end
+    -- Single mirror mode ("center"): alternating frames (every 3rd frame when low / perf-capped)
+    local stride = isLowOrPerfCapped and 3 or 2
+    updateCenter = centerOk and ((paceFrameIdx % stride) == 0)
   end
 
+  paceFrameIdx = (paceFrameIdx + 1) % PACE_FRAME_WRAP
+
+  if views.center.rv then setViewActiveSafe(views.center.rv, updateCenter) end
+  if views.left.rv then setViewActiveSafe(views.left.rv, updateLeft) end
+  if views.right.rv then setViewActiveSafe(views.right.rv, updateRight) end
+
   if not updateCameraTransforms(veh, updateCenter, updateLeft, updateRight) then
+    if views.center.rv then setViewActiveSafe(views.center.rv, false) end
+    if views.left.rv then setViewActiveSafe(views.left.rv, false) end
+    if views.right.rv then setViewActiveSafe(views.right.rv, false) end
     return
   end
 
@@ -1495,6 +1623,8 @@ end
 function M.onWorldReadyState(readyState)
   if readyState == 0 then
     destroyAllViews()
+  elseif readyState == 2 then
+    resetExposureCache()
   end
 end
 
@@ -1517,22 +1647,24 @@ end
 
 function M.onExtensionLoaded()
   loadSettings()
+  local effCenter = getEffectiveFarClip()
   logInfo(string.format(
-    "NoHesi v6.3.0 triple virtual mirrors loaded (v%d, mode=%s, enabled=%s, quality=%s, size=%s, fov=%d, farClip=%.0f, position=%s).",
+    "NoHesi v6.4.0 triple virtual mirrors loaded (v%d, mode=%s, enabled=%s, quality=%s, size=%s, fov=%d, farClip=%.0f/%.0f, position=%s).",
     LAYOUT_VERSION,
     tostring(cfg.mode),
     tostring(cfg.enabled),
     tostring(cfg.quality),
     tostring(cfg.size),
     cfg.fov,
-    getEffectiveFarClip(),
+    effCenter,
+    getEffectiveSideFarClip(effCenter),
     tostring(cfg.position)
   ))
 end
 
 function M.onExtensionUnloaded()
   destroyAllViews()
-  logInfo("NoHesi v6.3.0 triple virtual mirrors unloaded.")
+  logInfo("NoHesi v6.4.0 triple virtual mirrors unloaded.")
 end
 
 return M

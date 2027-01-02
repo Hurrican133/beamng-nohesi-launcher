@@ -157,6 +157,7 @@ local rt = {
   hasModifiedGraphics = false,
   boostTier = 0,
   emaFps = 0,
+  tier1FpsTimer = 0,
   lowFpsTimer = 0,
   heavyFpsTimer = 0,
   extremeFpsTimer = 0,
@@ -1017,10 +1018,12 @@ local function applyClusterShadingOptimizations(levelTier)
   if ClusterShading == nil then
     return
   end
-  local minScreen = 0.07
+  local minScreen = 0.08
   if levelTier >= 4 then
-    minScreen = 0.14
-  elseif levelTier >= 2 then
+    minScreen = 0.15
+  elseif levelTier == 3 then
+    minScreen = 0.12
+  elseif levelTier == 2 then
     minScreen = 0.10
   end
   pcall(function()
@@ -1053,7 +1056,7 @@ local function applyC1NightShadowSuppression()
   return false
 end
 
-local function applySceneOptimizations(levelTier)
+local function applySceneOptimizations(levelTier, skipNightSuppression)
   if not isInMission() then
     if levelTier <= 0 then
       rt.c1NightShadowSuppressed = false
@@ -1089,7 +1092,9 @@ local function applySceneOptimizations(levelTier)
       restoreMeshDetailAdjustFromBackup()
     end
     rt.c1NightShadowSuppressed = false
-    applyC1NightShadowSuppression()
+    if skipNightSuppression ~= true and perfCfg.adaptiveFpsEnabled then
+      applyC1NightShadowSuppression()
+    end
     return
   end
 
@@ -1097,18 +1102,17 @@ local function applySceneOptimizations(levelTier)
   rt.c1NightShadowSuppressed = false
 
   local onC1 = isShutokoC1()
-  -- Shutoko C1 highway chunks are massive 500-1200m TSStatic prefabs (default visibleDistance=4000).
-  -- Never drop visibleDistance below 1800m on C1 (or 1200m on other maps) so roads NEVER disappear under the car!
-  local visCap = onC1 and 2600 or 1800
+  -- Shutoko C1 defaults to visibleDistance=4000m across 238k instances; cap progressively by tier.
+  local visCap = onC1 and 2400 or 1800
   local fogMin = 0.0010
   if levelTier == 2 then
-    visCap = onC1 and 2200 or 1500
+    visCap = onC1 and 1800 or 1500
     fogMin = 0.0012
   elseif levelTier == 3 then
-    visCap = onC1 and 1950 or 1300
+    visCap = onC1 and 1300 or 1250
     fogMin = 0.0013
   elseif levelTier >= 4 then
-    visCap = onC1 and 1800 or 1200
+    visCap = onC1 and 1200 or 1150
     fogMin = 0.0014
   end
 
@@ -1314,9 +1318,15 @@ local function applyMirrorCapForTier(levelTier, resolved)
   -- On 4 GB VRAM or ultra_fps (or Tier 4 emergency): disable 3D mirror RenderViews by default (+10-18 FPS!)
   -- Non-destructive: player can still press Alt+M or turn on Center Mirror manually in HUD & Espelhos.
   if levelTier >= 4 or resolved == "ultra_fps" or (isLowVramGpu() and resolved ~= "quality") then
-    applyMirrorPerfCap("off", "low", 220)
+    applyMirrorPerfCap("off", "low", 100)
   elseif levelTier >= 3 then
-    applyMirrorPerfCap("center", "low", 280)
+    applyMirrorPerfCap("center", "low", 110)
+  elseif levelTier == 2 then
+    -- Keep triple mirrors if user enabled them, cap resolution to normal + 120m farClip + 6-frame low cadence.
+    applyMirrorPerfCap(nil, "normal", 120)
+  elseif levelTier == 1 then
+    -- Gentle Tier 1 cap: preserve user's triple mode & resolution, tighten farClip to 140m + 6-frame low cadence.
+    applyMirrorPerfCap(nil, nil, 140)
   else
     applyMirrorPerfCap(nil, nil, nil)
   end
@@ -1403,6 +1413,25 @@ local function applyUpscalingForProfile(resolvedProfile, allowMenuVulkan)
     tostring(resolvedProfile), tostring(aaMode), scale, tostring(isDx11), tostring(allowMenu)))
 end
 
+local function applyTier0(resolved)
+  -- Keep Shutoko C1 baseline scene optimizations active while adaptiveFpsEnabled is on (restored when disabled/unloaded).
+  if isInMission() and perfCfg.adaptiveFpsEnabled and isShutokoC1() then
+    applySceneOptimizations(1)
+  else
+    applySceneOptimizations(0)
+  end
+  applyMirrorCapForTier(0, resolved)
+
+  rt.boostTier = 0
+  rt.tier1FpsTimer = 0
+  rt.lowFpsTimer = 0
+  rt.heavyFpsTimer = 0
+  rt.extremeFpsTimer = 0
+  rt.vramEmergencyTimer = 0
+  rt.highFpsTimer = 0
+  rt.clusterGuardTimer = 0
+end
+
 local function applyTier1(showToast, isInitialApply)
   local resolved = resolveProfile()
   if isInitialApply == true then
@@ -1416,6 +1445,7 @@ local function applyTier1(showToast, isInitialApply)
 
   rt.boostTier = 1
   rt.tierCooldown = TIER_COOLDOWN_SEC
+  rt.tier1FpsTimer = 0
   rt.lowFpsTimer = 0
   rt.heavyFpsTimer = 0
   rt.extremeFpsTimer = 0
@@ -1423,10 +1453,10 @@ local function applyTier1(showToast, isInitialApply)
   rt.highFpsTimer = 0
   rt.clusterGuardTimer = 0
 
-  logInfo(string.format("Applied Boost Tier 1 (initial=%s, profile=%s, vis=%d, minLight=0.07, EMA=%.1f, target=%d, C1=%s)",
-    tostring(isInitialApply == true), resolved, isShutokoC1() and 2600 or 1800, rt.emaFps, perfCfg.targetFps, tostring(isShutokoC1())))
+  logInfo(string.format("Applied Boost Tier 1 (initial=%s, profile=%s, vis=%d, minLight=0.08, mirror=140m/paced, EMA=%.1f, target=%d, C1=%s)",
+    tostring(isInitialApply == true), resolved, isShutokoC1() and 2400 or 1800, rt.emaFps, perfCfg.targetFps, tostring(isShutokoC1())))
   if showToast then
-    showUiMessage("[NoHesi 70+ FPS] Otimização equilibrada ativa", 4, "nohesi_perf", "info")
+    showUiMessage("[NoHesi Boost N1] Otimização equilibrada ativa", 4, "nohesi_perf", "info")
   end
 end
 
@@ -1436,12 +1466,13 @@ local function applyTier2(showToast, isInitialApply)
     applyBaseBalancedSettings(false, "Disabled", "Low")
     applyUiUpscalingForContext(2, resolved)
   end
-  -- Zero-stall runtime step: ClusterShading + safe visibleDistance (>= 2200m on C1) without touching Graphic* keys
+  -- Zero-stall runtime step: ClusterShading + tighter visibleDistance + gentle mirror cap without touching Graphic* keys
   applySceneOptimizations(2)
   applyMirrorCapForTier(2, resolved)
 
   rt.boostTier = 2
   rt.tierCooldown = TIER_COOLDOWN_SEC
+  rt.tier1FpsTimer = 0
   rt.lowFpsTimer = 0
   rt.heavyFpsTimer = 0
   rt.extremeFpsTimer = 0
@@ -1449,8 +1480,8 @@ local function applyTier2(showToast, isInitialApply)
   rt.highFpsTimer = 0
   rt.clusterGuardTimer = 0
 
-  logInfo(string.format("Applied Boost Tier 2 (zero-stall, vis=%d, minLight=0.10, EMA=%.1f, target=%d)",
-    isShutokoC1() and 2200 or 1500, rt.emaFps, perfCfg.targetFps))
+  logInfo(string.format("Applied Boost Tier 2 (zero-stall, vis=%d, minLight=0.10, mirror=normal/120m, EMA=%.1f, target=%d)",
+    isShutokoC1() and 1800 or 1500, rt.emaFps, perfCfg.targetFps))
   if showToast then
     showUiMessage("[NoHesi Boost N2] Otimização adaptativa ativa", 4, "nohesi_perf", "info")
   end
@@ -1471,12 +1502,13 @@ local function applyTier3(isUltraBaseline, showToast, isInitialApply)
     applyUiUpscalingForContext(3, resolved)
   end
 
-  -- Zero-stall runtime step: safe visibleDistance (>= 1950m on C1), ClusterShading & non-destructive mirror cap
+  -- Zero-stall runtime step: tighter visibleDistance, ClusterShading & non-destructive mirror cap
   applySceneOptimizations(3)
   applyMirrorCapForTier(3, resolved)
 
   rt.boostTier = 3
   rt.tierCooldown = TIER_COOLDOWN_SEC
+  rt.tier1FpsTimer = 0
   rt.lowFpsTimer = 0
   rt.heavyFpsTimer = 0
   rt.extremeFpsTimer = 0
@@ -1484,9 +1516,9 @@ local function applyTier3(isUltraBaseline, showToast, isInitialApply)
   rt.highFpsTimer = 0
   rt.clusterGuardTimer = 0
 
-  logInfo(string.format("Applied Boost Tier 3 (initial=%s, ultraBaseline=%s, mesh=Low, vis=%d, mirror=%s, EMA=%.1f, VRAM=%d MB)",
-    tostring(isInitialApply == true), tostring(isUltraBaseline), isShutokoC1() and 1950 or 1300,
-    (resolved == "ultra_fps" or isLowVramGpu()) and "off" or "center/low/280", rt.emaFps, hw.vramAvailableMB))
+  logInfo(string.format("Applied Boost Tier 3 (initial=%s, ultraBaseline=%s, mesh=Low, vis=%d, minLight=0.12, mirror=%s, EMA=%.1f, VRAM=%d MB)",
+    tostring(isInitialApply == true), tostring(isUltraBaseline), isShutokoC1() and 1300 or 1250,
+    (resolved == "ultra_fps" or isLowVramGpu()) and "off" or "center/low/110", rt.emaFps, hw.vramAvailableMB))
   if showToast then
     local msg = isUltraBaseline
       and "[NoHesi Ultra FPS] Modo máxima fluidez ativo"
@@ -1503,6 +1535,7 @@ local function applyTier4(showToast)
 
   rt.boostTier = 4
   rt.tierCooldown = TIER_COOLDOWN_SEC
+  rt.tier1FpsTimer = 0
   rt.lowFpsTimer = 0
   rt.heavyFpsTimer = 0
   rt.extremeFpsTimer = 0
@@ -1510,14 +1543,14 @@ local function applyTier4(showToast)
   rt.highFpsTimer = 0
   rt.clusterGuardTimer = 0
 
-  logInfo(string.format("Applied Boost Tier 4 (zero-stall, vis=%d, minLight=0.14, mirror=off, trafficCap=2, EMA=%.1f, VRAM=%d MB)",
-    isShutokoC1() and 1800 or 1200, rt.emaFps, hw.vramAvailableMB))
+  logInfo(string.format("Applied Boost Tier 4 (zero-stall, vis=%d, minLight=0.15, mirror=off, trafficCap=2, EMA=%.1f, VRAM=%d MB)",
+    isShutokoC1() and 1200 or 1150, rt.emaFps, hw.vramAvailableMB))
   if showToast then
     showUiMessage("[NoHesi Boost N4] Modo emergência FPS/VRAM ativo", 4, "nohesi_perf", "warning")
   end
 end
 
-local function restoreGraphicsKeysInternal(allowMenuVulkan)
+local function restoreGraphicsKeysInternal(allowMenuVulkan, skipNightSuppression)
   if not hasValidBackup() then
     loadBackupFromDisk()
   end
@@ -1537,10 +1570,11 @@ local function restoreGraphicsKeysInternal(allowMenuVulkan)
     end
   end
 
-  applySceneOptimizations(0)
+  applySceneOptimizations(0, skipNightSuppression == true)
   applyMirrorPerfCap(nil, nil, nil)
   rt.boostTier = 0
   rt.hasModifiedGraphics = false
+  rt.tier1FpsTimer = 0
   rt.lowFpsTimer = 0
   rt.heavyFpsTimer = 0
   rt.extremeFpsTimer = 0
@@ -1555,12 +1589,19 @@ local function applyResolvedProfile(showToast, explicitSwitch)
   local restartRequired = false
 
   if resolved == "quality" then
-    if rt.boostTier > 0 or rt.hasModifiedGraphics or (explicitSwitch == true) then
-      restoreGraphicsKeysInternal(not inMissionNow)
+    if rt.hasModifiedGraphics or (explicitSwitch == true) then
+      restoreGraphicsKeysInternal(not inMissionNow, not perfCfg.adaptiveFpsEnabled)
     else
-      applySceneOptimizations(0)
+      applySceneOptimizations(0, not perfCfg.adaptiveFpsEnabled)
       applyMirrorPerfCap(nil, nil, nil)
       rt.boostTier = 0
+    end
+    -- Even on 8 GB+ / RTX GPUs (auto -> quality), apply Shutoko C1 zero-stall scene optimizations
+    -- on mission load whenever adaptiveFpsEnabled is on (caps visibleDistance<=2400, hides 7k Forest_1 godrays,
+    -- suppresses 10.5k clustered light flares/shadows) while keeping crisp user graphics & 4-frame mirrors!
+    if inMissionNow and perfCfg.adaptiveFpsEnabled and isShutokoC1() then
+      applySceneOptimizations(1)
+      logInfo("Applied Shutoko C1 scene baseline on mission load (vis<=2400, Forest_1 hidden, ClusterShading flares/shadows off).")
     end
     if explicitSwitch == true then
       restartRequired = applyProfileHeavyKeys("quality", not inMissionNow)
@@ -1631,6 +1672,7 @@ function M.onMissionLoaded()
   rt.inMission = true
   rt.missionApplied = true
   rt.warmupTimer = WARMUP_SEC
+  rt.tier1FpsTimer = 0
   rt.lowFpsTimer = 0
   rt.heavyFpsTimer = 0
   rt.extremeFpsTimer = 0
@@ -1649,13 +1691,19 @@ function M.onMissionLoaded()
 end
 
 function M.onMissionUnloaded()
-  -- Restore engine-global ClusterShading & meshDetailAdjust BEFORE clearing sceneBackup so values never leak across maps
+  -- Restore engine-global ClusterShading, meshDetailAdjust, & C1 scene state BEFORE clearing sceneBackup so nothing leaks
   rt.c1NightShadowSuppressed = false
-  restoreClusterShadingFromBackup()
-  restoreMeshDetailAdjustFromBackup()
+  if sceneBackup.captured then
+    applySceneOptimizations(0, true)
+  else
+    restoreClusterShadingFromBackup()
+    restoreMeshDetailAdjustFromBackup()
+  end
   applyMirrorPerfCap(nil, nil, nil)
-  if rt.hasModifiedGraphics or rt.boostTier > 0 then
-    restoreGraphicsKeysInternal(false)
+  if rt.hasModifiedGraphics then
+    restoreGraphicsKeysInternal(false, true)
+  else
+    rt.boostTier = 0
   end
   -- Preserve any Vulkan keys staged during mission for next launch after restore touches live settings
   if type(rt.pendingVulkanPatch) == "table" and next(rt.pendingVulkanPatch) ~= nil then
@@ -1664,6 +1712,7 @@ function M.onMissionUnloaded()
 
   rt.inMission = false
   rt.missionApplied = false
+  rt.tier1FpsTimer = 0
   rt.lowFpsTimer = 0
   rt.heavyFpsTimer = 0
   rt.extremeFpsTimer = 0
@@ -1682,10 +1731,12 @@ function M.update(dtReal, dtSim)
 
   -- Periodic scene guards while in-mission:
   --   * Shutoko C1 Forest_1 godray guard (~3s) against mainlevel.lua night flip
-  --   * All-map ClusterShading shadow guard (~5s) so C1 mainlevel.lua / engine never re-enables local shadows
-  --   * Shutoko C1 night shadow suppression even when resolved profile is "quality" (boostTier == 0)
+  --   * All-map ClusterShading shadow/flare guard (~5s) so C1 mainlevel.lua / engine never re-enables local shadows
+  --   * Applies on Tier 1+ AND on Shutoko C1 baseline when adaptiveFpsEnabled is on (even on 8 GB+ RTX GPUs!)
   if rt.inMission then
-    if rt.boostTier >= 1 then
+    local c1BaselineActive = (rt.boostTier == 0 and perfCfg.adaptiveFpsEnabled and isShutokoC1())
+    if rt.boostTier >= 1 or c1BaselineActive then
+      local guardTier = math.max(1, rt.boostTier)
       if isShutokoC1() then
         rt.c1ForestTimer = rt.c1ForestTimer + dtReal
         if rt.c1ForestTimer >= C1_FOREST_GUARD_INTERVAL_SEC then
@@ -1697,9 +1748,9 @@ function M.update(dtReal, dtSim)
       rt.clusterGuardTimer = rt.clusterGuardTimer + dtReal
       if rt.clusterGuardTimer >= CLUSTER_GUARD_INTERVAL_SEC then
         rt.clusterGuardTimer = 0
-        applyClusterShadingOptimizations(rt.boostTier)
+        applyClusterShadingOptimizations(guardTier)
       end
-    elseif isShutokoC1() then
+    elseif isShutokoC1() and perfCfg.adaptiveFpsEnabled then
       rt.clusterGuardTimer = rt.clusterGuardTimer + dtReal
       if rt.clusterGuardTimer >= CLUSTER_GUARD_INTERVAL_SEC then
         rt.clusterGuardTimer = 0
@@ -1737,8 +1788,10 @@ function M.update(dtReal, dtSim)
     rt.tierCooldown = math.max(0, rt.tierCooldown - dtReal)
   end
 
-  local resolved = resolveProfile()
-  if not perfCfg.adaptiveFpsEnabled or resolved == "quality" then
+  -- Run Adaptive FPS whenever adaptiveFpsEnabled is true (including auto -> quality on 8 GB+ RTX GPUs!).
+  -- Only short-circuit when adaptiveFpsEnabled is explicitly disabled.
+  if not perfCfg.adaptiveFpsEnabled then
+    rt.tier1FpsTimer = 0
     rt.lowFpsTimer = 0
     rt.heavyFpsTimer = 0
     rt.extremeFpsTimer = 0
@@ -1747,11 +1800,16 @@ function M.update(dtReal, dtSim)
     return
   end
 
-  local baseTier = (resolved == "ultra_fps") and 3 or 1
+  local resolved = resolveProfile()
+  local baseTier = (resolved == "ultra_fps") and 3 or ((resolved == "balanced_70") and 1 or 0)
   local target = clamp(tonumber(perfCfg.targetFps) or TARGET_FPS_DEFAULT, TARGET_FPS_MIN, TARGET_FPS_MAX)
-  local tier2Thresh = math.max(20, target - 12)
-  local tier3Thresh = math.max(15, math.min(target - 24, 52))
-  local tier4Thresh = math.max(15, math.min(target - 28, 40))
+
+  -- Clean target-relative thresholds with strictly ordered sane floors (no broken 52 FPS hard ceiling!).
+  -- Example at target=120: tier1=108, tier2=94, tier3=78, tier4=60.
+  local tier1Thresh = math.max(math.min(45, target - 3), math.floor(target * 0.90 + 0.5))
+  local tier2Thresh = math.max(math.min(38, tier1Thresh - 3), math.floor(target * 0.78 + 0.5))
+  local tier3Thresh = math.max(math.min(32, tier2Thresh - 3), math.floor(target * 0.65 + 0.5))
+  local tier4Thresh = math.max(math.min(25, tier3Thresh - 3), math.floor(target * 0.50 + 0.5))
 
   local lowVram = isLowVramGpu()
   local vramEmergThresh = lowVram and VRAM_EMERGENCY_LOW_GPU_MB or VRAM_EMERGENCY_MB
@@ -1759,7 +1817,7 @@ function M.update(dtReal, dtSim)
   local vramEmergency = (hw.vramQueryValid == true and hw.vramAvailableMB < vramEmergThresh)
   local vramHealthy = (hw.vramQueryValid ~= true) or (hw.vramAvailableMB > vramHealthyThresh)
 
-  -- Escalation: Tier 1 -> Tier 2 -> Tier 3 -> Tier 4 (including above ultra_fps baseTier = 3!)
+  -- Escalation: Tier 0 -> Tier 1 -> Tier 2 -> Tier 3 -> Tier 4 (including above ultra_fps baseTier = 3!)
   if rt.boostTier == 3 then
     if vramEmergency then
       rt.vramEmergencyTimer = rt.vramEmergencyTimer + dtReal
@@ -1810,13 +1868,30 @@ function M.update(dtReal, dtSim)
     end
   end
 
-  -- Smooth De-Escalation back down to profile baseline (1 for balanced_70, 3 for ultra_fps)
+  if rt.boostTier < 1 then
+    if rt.emaFps < tier1Thresh then
+      rt.tier1FpsTimer = rt.tier1FpsTimer + dtReal
+    else
+      rt.tier1FpsTimer = math.max(0, rt.tier1FpsTimer - dtReal * 2.0)
+    end
+
+    if rt.tierCooldown <= 0 and rt.tier1FpsTimer >= ESCALATE_TRIGGER_SEC then
+      applyTier1(true, false)
+      return
+    end
+  end
+
+  -- Smooth target-relative De-Escalation back down to profile baseline (0 for quality, 1 for balanced_70, 3 for ultra_fps)
   if rt.boostTier > baseTier then
-    local deescFps = target + 10
+    local deescFps = target + 8
     if rt.boostTier >= 4 then
-      deescFps = math.max(tier4Thresh + 12, math.min(target, 55))
+      deescFps = math.max(tier4Thresh + 12, math.floor(target * 0.72 + 0.5))
     elseif rt.boostTier == 3 then
-      deescFps = math.min(target + 10, 68)
+      deescFps = math.max(tier3Thresh + 10, math.floor(target * 0.84 + 0.5))
+    elseif rt.boostTier == 2 then
+      deescFps = math.max(tier2Thresh + 8, math.floor(target * 0.94 + 0.5))
+    elseif rt.boostTier == 1 then
+      deescFps = math.max(tier1Thresh + 6, target + 2)
     end
 
     if rt.emaFps > deescFps and vramHealthy then
@@ -1827,8 +1902,10 @@ function M.update(dtReal, dtSim)
           applyTier3(resolved == "ultra_fps", false)
         elseif nextTier == 2 then
           applyTier2(false)
+        elseif nextTier == 1 then
+          applyTier1(false, false)
         else
-          applyTier1(false)
+          applyTier0(resolved)
         end
         rt.tierCooldown = DEESCALATE_COOLDOWN_SEC
         logInfo(string.format("De-escalated Boost Tier -> %d (EMA=%.1f, VRAM=%d MB)", nextTier, rt.emaFps, hw.vramAvailableMB))
@@ -1847,7 +1924,7 @@ end
 
 function M.restoreOriginalSettings()
   local inMissionNow = isInMission()
-  local restoredCount = restoreGraphicsKeysInternal(not inMissionNow)
+  local restoredCount = restoreGraphicsKeysInternal(not inMissionNow, true)
   rt.pendingVulkanKeys = false
   rt.pendingVulkanPatch = nil
   if isVulkanAdapter() and inMissionNow then
@@ -1888,6 +1965,7 @@ function M.setPerfProfile(id)
   end
   persistLocalPerf()
 
+  rt.tier1FpsTimer = 0
   rt.lowFpsTimer = 0
   rt.heavyFpsTimer = 0
   rt.extremeFpsTimer = 0
@@ -1912,6 +1990,7 @@ end
 function M.setTargetFps(fps)
   if tonumber(fps) then
     perfCfg.targetFps = math.floor(clamp(tonumber(fps), TARGET_FPS_MIN, TARGET_FPS_MAX))
+    rt.tier1FpsTimer = 0
     rt.lowFpsTimer = 0
     rt.heavyFpsTimer = 0
     rt.extremeFpsTimer = 0
@@ -1924,12 +2003,24 @@ end
 
 function M.setAdaptive(enabled)
   perfCfg.adaptiveFpsEnabled = (enabled == true)
+  rt.tier1FpsTimer = 0
   rt.lowFpsTimer = 0
   rt.heavyFpsTimer = 0
   rt.extremeFpsTimer = 0
   rt.vramEmergencyTimer = 0
   rt.highFpsTimer = 0
   persistLocalPerf()
+  if rt.inMission and resolveProfile() == "quality" then
+    if perfCfg.adaptiveFpsEnabled then
+      if rt.boostTier == 0 and isShutokoC1() then
+        applySceneOptimizations(1)
+      end
+    else
+      applySceneOptimizations(0, true)
+      applyMirrorPerfCap(nil, nil, nil)
+      rt.boostTier = 0
+    end
+  end
   logInfo("Adaptive FPS set to " .. tostring(perfCfg.adaptiveFpsEnabled))
   return perfCfg.adaptiveFpsEnabled
 end
@@ -2121,11 +2212,17 @@ end
 
 function M.onExtensionUnloaded()
   rt.c1NightShadowSuppressed = false
-  restoreClusterShadingFromBackup()
-  restoreMeshDetailAdjustFromBackup()
+  if sceneBackup.captured then
+    applySceneOptimizations(0, true)
+  else
+    restoreClusterShadingFromBackup()
+    restoreMeshDetailAdjustFromBackup()
+  end
   applyMirrorPerfCap(nil, nil, nil)
-  if rt.hasModifiedGraphics or rt.boostTier > 0 then
-    restoreGraphicsKeysInternal(false)
+  if rt.hasModifiedGraphics then
+    restoreGraphicsKeysInternal(false, true)
+  else
+    rt.boostTier = 0
   end
   if type(rt.pendingVulkanPatch) == "table" and next(rt.pendingVulkanPatch) ~= nil then
     stageVulkanKeysToSettingsJson(rt.pendingVulkanPatch)
