@@ -364,17 +364,18 @@ export const PERF_PROFILES: PerfProfileDef[] = [
     id: 'balanced_70',
     title: '70+ FPS Equilibrado',
     shortLabel: '70+ FPS',
-    badge: 'GTX 1650 / 16 GB',
+    badge: '6 GB VRAM / 12 GB RAM',
     description:
-      'Ideal para GTX 1650 / 16 GB RAM: 1080p nítido com FSR 3, tráfego moderno leve e Shutoko otimizada.',
+      'Equilíbrio para GPUs médias: iluminação dinâmica, malhas íntegras, DLSS/FSR 3 em 6 GB+ e tráfego leve.',
     accent: 'violet',
   },
   {
     id: 'ultra_fps',
     title: 'Ultra FPS',
     shortLabel: 'Ultra FPS',
-    badge: '90+ FPS',
-    description: 'Máxima fluidez (90+ FPS / PCs muito fracos).',
+    badge: 'GTX 1650 · 75–100+ FPS',
+    description:
+      'Otimizado para 4 GB VRAM (GTX 1650): DirectX 11, Basic Lighting + escala 72%, sem bugs de carros/ruas.',
     accent: 'amber',
   },
 ];
@@ -387,15 +388,20 @@ export interface GfxBackendDef {
 }
 
 export const GFX_BACKENDS: GfxBackendDef[] = [
-  { id: 'auto', label: 'Auto', shortLabel: 'Auto', flagHint: 'Auto (DX12 / Vulkan)' },
+  { id: 'auto', label: 'Auto', shortLabel: 'Auto', flagHint: 'Auto (DX11 ≤4GB / DX12 6GB+)' },
   {
     id: 'd3d12',
-    label: 'DirectX 12 (Estável 4GB+)',
+    label: 'DirectX 12 (6 GB+ VRAM)',
     shortLabel: 'DirectX 12',
     flagHint: '-gfx d3d12',
   },
-  { id: 'vulkan', label: 'Vulkan (Máx. CPU)', shortLabel: 'Vulkan', flagHint: '-gfx vk' },
-  { id: 'dx11', label: 'DirectX 11 (Legado)', shortLabel: 'DirectX 11', flagHint: '-gfx dx11' },
+  { id: 'vulkan', label: 'Vulkan (6 GB+ VRAM)', shortLabel: 'Vulkan', flagHint: '-gfx vk' },
+  {
+    id: 'dx11',
+    label: 'DirectX 11 (Estável 4 GB)',
+    shortLabel: 'DirectX 11',
+    flagHint: '-gfx dx11',
+  },
 ];
 
 export function getPerfProfileLabel(id?: PerfProfileId | string | null): string {

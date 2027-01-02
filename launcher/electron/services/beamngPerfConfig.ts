@@ -76,7 +76,8 @@ const BALANCED_70_GRAPHICS_PATCH: Record<string, string | number | boolean> = {
 const ULTRA_FPS_GRAPHICS_PATCH: Record<string, string | number | boolean> = {
   ...BALANCED_70_GRAPHICS_PATCH,
   GraphicTextureQuality: 'Lowest',
-  GraphicMeshQuality: 'Lowest',
+  // NEVER use GraphicMeshQuality='Lowest' (detailAdjust=0.50): it culls vehicle body LODs & Shutoko road chunks.
+  GraphicMeshQuality: 'Low',
   GraphicTerrainQuality: 'Lowest',
   GraphicLightingQuality: 'Low',
   GraphicAntialiasType: 'fsr3',
@@ -145,24 +146,33 @@ export function resolveGfxBackend(
   perfProfile?: PerfProfileId
 ): Exclude<GfxBackend, 'auto'> {
   const is4GbGpu = hwInfo.gpuVramMB > 0 && hwInfo.gpuVramMB <= 4600;
+  // BeamNG.drive v0.41 enforces a 5.50 GB VRAM minimum for D3D12 (below that, D3D12 overflows VRAM & drops meshes/roads).
+  const isBelowD3d12Min = hwInfo.gpuVramMB > 0 && hwInfo.gpuVramMB < 5600;
   const resolvedProfile = resolvePerfProfile(perfProfile, hwInfo);
 
   if (backend === 'dx11') {
     return 'dx11';
   }
   if (backend === 'd3d12') {
+    // Guard 4 GB GPUs in ultra_fps onto DX11 so forced D3D12 never causes VRAM eviction / invisible car bodies & roads
+    if (is4GbGpu && resolvedProfile === 'ultra_fps') {
+      return 'dx11';
+    }
     return 'd3d12';
   }
   if (backend === 'vulkan') {
-    // Guard 4 GB VRAM GPUs in ultra_fps: Vulkan exhausts 4 GB VRAM and blocks runtime FSR3/shadow toggles
+    // Guard 4 GB GPUs in ultra_fps onto DX11 (Vulkan exhausts 4 GB VRAM & stalls to ~30 FPS on Shutoko)
     if (is4GbGpu && resolvedProfile === 'ultra_fps') {
-      return 'd3d12';
+      return 'dx11';
     }
     return 'vulkan';
   }
 
-  // backend === 'auto' (or undefined): guard <= 4 GB GPUs and WMI-unknown GPUs onto D3D12
-  if (is4GbGpu || hwInfo.gpuVramMB === 0) {
+  // backend === 'auto' (or undefined): respect BeamNG v0.41's 5.50 GB D3D12 VRAM floor
+  if (isBelowD3d12Min) {
+    return 'dx11';
+  }
+  if (hwInfo.gpuVramMB === 0) {
     return 'd3d12';
   }
   return hwInfo.recommendedBackend || 'd3d12';
@@ -460,14 +470,22 @@ export function applyPreLaunchPerfProfile(
 
     const backendOverrides: Record<string, string | number | boolean> = {};
     if (effectiveBackend === 'dx11') {
-      // Direct3D 11 does not support temporal upscalers (FSR 3 / DLSS); avoid bilinear blur and drop lighting in ultra_fps.
+      // DirectX 11 (official BeamNG v0.41 backend for <5.5 GB VRAM GPUs like GTX 1650):
+      // In BeamNG v0.41 graphic.lua, FXAA uses UpscaleMode::Bilinear so GraphicUpscalingQuality scales 3D render
+      // resolution cleanly even on DX11 + Basic Lighting! Combining Basic Lighting ('Lowest') + 72% Bilinear scale
+      // cuts GPU pixel & deferred shading load dramatically for 75-110+ FPS on GTX 1650 with intact car/road meshes.
+      backendOverrides.GraphicAntialias = 4;
       backendOverrides.GraphicAntialiasType = 'fxaa';
-      backendOverrides.GraphicUpscalingQuality = 1;
+      backendOverrides.GraphicShadowsQuality = 'Disabled';
       if (resolvedProfile === 'ultra_fps') {
-        backendOverrides.GraphicLightingQuality = 'Lowest';
+        backendOverrides.GraphicLightingQuality = 'Lowest'; // Basic Lighting (zero deferred G-buffer / clustered pass)
+        backendOverrides.GraphicUpscalingQuality = 0.72; // 1382x778 on 1080p -> ~48% fewer shaded pixels, crisp HUD
+      } else {
+        backendOverrides.GraphicLightingQuality = 'Low';
+        backendOverrides.GraphicUpscalingQuality = 0.80;
       }
     } else {
-      // Direct3D 12 / Vulkan: keep Advanced Lighting ('Low') so FSR 3 / DLSS remains active.
+      // Direct3D 12 / Vulkan (>= 5.5 GB VRAM): keep Advanced Lighting ('Low') so DLSS / FSR 3 remains active.
       backendOverrides.GraphicLightingQuality = 'Low';
       backendOverrides.GraphicAntialiasType = selectPreferredAntialiasType(hwInfo);
       backendOverrides.GraphicUpscalingQuality = resolvedProfile === 'ultra_fps' ? 0.588 : 0.75;

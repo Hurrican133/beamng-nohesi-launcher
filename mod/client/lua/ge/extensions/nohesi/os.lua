@@ -2992,7 +2992,7 @@ local OPTION_SCHEMAS = {
   GraphicMeshQuality = { kind = "enum", values = { Lowest = true, Low = true, Normal = true, High = true } },
   GraphicTextureQuality = { kind = "enum", values = { Lowest = true, Low = true, Normal = true, High = true } },
   GraphicLightingQuality = { kind = "enum", values = { Lowest = true, Low = true, Normal = true, High = true } },
-  GraphicShadowsQuality = { kind = "enum", values = { Disabled = true, Lowest = true, Partial = true, All = true } },
+  GraphicShadowsQuality = { kind = "enum", values = { Disabled = true, Lowest = true, Low = true, Normal = true, High = true, Ultra = true, Partial = true, All = true } },
   GraphicDynReflectionQuality = { kind = "enum", values = { Disabled = true, Low = true, Medium = true, High = true } },
   GraphicGrassDensity = { kind = "number", min = 0.0, max = 1.0 },
   PostFXSSAOGeneralEnabled = { kind = "boolean" },
@@ -3634,8 +3634,10 @@ function M.getOptionsSnapshot()
   local resolutions = extractGraphicModes("GraphicDisplayResolutions")
   local refreshRates = extractGraphicModes("GraphicDisplayRefreshRates")
 
-  local rawShadows = tostring(safeGetSetting("GraphicShadowsQuality", "Partial"))
+  local rawShadows = tostring(safeGetSetting("GraphicShadowsQuality", "Low"))
   if rawShadows == "None" then rawShadows = "Disabled" end
+  if rawShadows == "Partial" then rawShadows = "Low" end
+  if rawShadows == "All" then rawShadows = "High" end
 
   local rawRefl = tostring(safeGetSetting("GraphicDynReflectionQuality", "Low"))
   if rawRefl == "Off" then rawRefl = "Disabled" end
@@ -3744,6 +3746,12 @@ function M.setOptionValue(key, value)
   end
   if k == "minimapMode" and normalizedVal == "on" then
     normalizedVal = "circle"
+  elseif k == "GraphicShadowsQuality" then
+    if normalizedVal == "Partial" then normalizedVal = "Low"
+    elseif normalizedVal == "All" then normalizedVal = "High" end
+  end
+  if k == "GraphicAntialiasType" and normalizedVal ~= "off" and normalizedVal ~= "none" then
+    pcall(settings.setValue, "GraphicAntialias", 4)
   end
   local ok, err = pcall(settings.setValue, k, normalizedVal)
   if not ok then

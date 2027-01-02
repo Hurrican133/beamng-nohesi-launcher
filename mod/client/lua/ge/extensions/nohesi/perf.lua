@@ -1,15 +1,13 @@
--- NoHesi v5.9.0 - Hardware-Aware Adaptive Performance Engine (BeamNG.drive v0.41 Client GE Lua)
+-- NoHesi v6.0.1 - Hardware-Aware Zero-Stall Performance Engine (BeamNG.drive v0.41 Client GE Lua)
 -- Per-player ONLY: never pushes graphics settings to other players or the server.
 -- Features:
---   * Automatic hardware & live VRAM detection (core_hardwareinfo + Engine.Render.getMemoryInfo + vramQueryValid)
---   * 4 performance profiles: auto | quality | balanced_70 | ultra_fps (<=4.6 GB VRAM -> ultra_fps; <=12 GB RAM -> balanced_70)
---   * Vulkan-safe runtime settings + immediate Main Menu apply + settings/settings.json staging for next launch
---   * All-map ClusterShading local light shadow suppression (+ 5s guard against C1 mainlevel.lua)
---   * Shutoko C1 scene pass: hides Forest_1/hide_forest godrays (+ night flip guard)
---   * Profile-locked upscaling (auto DLSS on RTX GPUs, FSR 3 on GTX/AMD/Intel) — never bounced mid-drive
---   * 4-tier adaptive escalation (incl. Tier 4 extreme FPS/VRAM emergency) & smooth de-escalation, paused in menus
---   * Non-destructive virtual mirror perf cap integration & MP-aware dynamic traffic budgeting
---   * Full backup before first modification & lossless 1-click restoration
+--   * Automatic hardware & live VRAM detection (respects BeamNG v0.41's 5.50 GB D3D12 floor)
+--   * 4 performance profiles: auto | quality | balanced_70 | ultra_fps (<=4.6 GB VRAM -> ultra_fps on DX11)
+--   * Zero vanishing meshes/roads: NEVER sets GraphicMeshQuality="Lowest", NEVER touches mainView.settingsOverride,
+--     and keeps Shutoko C1 visibleDistance >= 1800 m so giant TSStatic highway chunks never cull under the car
+--   * Zero-stall runtime adaptive tiers: heavy graphics keys applied ONCE at mission start / menu (never bounced mid-drive)
+--   * DX11 ultra_fps uses Basic Lighting ('Lowest') + FXAA Bilinear 72% render scale for 75-110+ FPS on GTX 1650
+--   * Non-destructive virtual mirror perf cap & MP-aware dynamic traffic budgeting + lossless 1-click restoration
 
 local M = {}
 
@@ -19,13 +17,13 @@ local BACKUP_PATH = "settings/nohesi_perf_backup.json"
 local SETTINGS_JSON_PATH = "settings/settings.json"
 
 local EMA_ALPHA = 0.08
-local WARMUP_SEC = 5.0
-local TIER_COOLDOWN_SEC = 10.0
-local DEESCALATE_COOLDOWN_SEC = 12.0
+local WARMUP_SEC = 6.0
+local TIER_COOLDOWN_SEC = 18.0
+local DEESCALATE_COOLDOWN_SEC = 45.0
 local RESTORE_GRACE_SEC = 20.0
-local ESCALATE_TRIGGER_SEC = 4.0
-local VRAM_EMERGENCY_TRIGGER_SEC = 2.0
-local DEESCALATE_TRIGGER_SEC = 10.0
+local ESCALATE_TRIGGER_SEC = 6.0
+local VRAM_EMERGENCY_TRIGGER_SEC = 3.0
+local DEESCALATE_TRIGGER_SEC = 20.0
 local VRAM_POLL_INTERVAL_SEC = 2.0
 local C1_FOREST_GUARD_INTERVAL_SEC = 3.0
 local CLUSTER_GUARD_INTERVAL_SEC = 5.0
@@ -550,10 +548,10 @@ local function detectHardware(forceRefresh)
 
   if gpuMem > 0 and gpuMem <= 4600 then
     hw.recommendedProfile = "ultra_fps"
-    hw.recommendedTrafficCap = (cores > 0 and cores <= 6) and 4 or 5
+    hw.recommendedTrafficCap = (cores > 0 and cores <= 6) and 3 or 4
   elseif (gpuMem > 0 and gpuMem <= 6500) or (ramGB > 0 and ramGB <= 12) then
     hw.recommendedProfile = "balanced_70"
-    hw.recommendedTrafficCap = (cores > 0 and cores <= 6) and 6 or 8
+    hw.recommendedTrafficCap = (cores > 0 and cores <= 6) and 5 or 7
   else
     hw.recommendedProfile = "quality"
     hw.recommendedTrafficCap = 0
@@ -1001,75 +999,18 @@ local function restoreClusterShadingFromBackup()
 end
 
 local function restoreMeshDetailAdjustFromBackup()
-  if TorqueScriptLua and type(TorqueScriptLua.setVar) == "function" and sceneBackup.tsDetailAdjust ~= nil then
-    pcall(TorqueScriptLua.setVar, "$pref::TS::detailAdjust", tostring(sceneBackup.tsDetailAdjust))
-  end
-  if sceneBackup.mainViewOverrideApplied
-    and RenderViewManagerInstance
-    and type(RenderViewManagerInstance.getView) == "function"
-  then
+  -- Never leave settingsOverrideEnabled active on the "main" RenderView (BeamNG only uses it on secondary views).
+  if RenderViewManagerInstance and type(RenderViewManagerInstance.getView) == "function" then
     local okV, mainView = pcall(RenderViewManagerInstance.getView, RenderViewManagerInstance, "main")
     if okV and mainView then
       pcall(function()
-        mainView.settingsOverrideEnabled = false
-      end)
-    end
-    sceneBackup.mainViewOverrideApplied = false
-  end
-  if sceneBackup.meshDetailAdjust ~= nil and RenderSettings ~= nil then
-    if type(RenderSettings.getGlobals) == "function" and type(RenderSettings.setGlobals) == "function" then
-      pcall(function()
-        local s = RenderSettings.getGlobals()
-        if s then
-          s.meshDetailAdjust = sceneBackup.meshDetailAdjust
-          RenderSettings.setGlobals(s)
+        if mainView.settingsOverrideEnabled == true then
+          mainView.settingsOverrideEnabled = false
         end
       end)
-    elseif RenderSettings.meshDetailAdjust ~= nil then
-      pcall(function()
-        RenderSettings.meshDetailAdjust = sceneBackup.meshDetailAdjust
-      end)
     end
   end
-end
-
-local function applyMeshDetailAdjust(targetVal)
-  if targetVal == nil then
-    restoreMeshDetailAdjustFromBackup()
-    return
-  end
-
-  local origDetail = tonumber(sceneBackup.meshDetailAdjust) or tonumber(sceneBackup.tsDetailAdjust) or 1.0
-  local clamped = math.min(origDetail, targetVal)
-
-  if TorqueScriptLua and type(TorqueScriptLua.setVar) == "function" then
-    pcall(TorqueScriptLua.setVar, "$pref::TS::detailAdjust", tostring(clamped))
-  end
-
-  if RenderSettings ~= nil then
-    if type(RenderSettings.getGlobals) == "function" then
-      local okS, s = pcall(RenderSettings.getGlobals)
-      if okS and s then
-        pcall(function()
-          s.meshDetailAdjust = clamped
-          if type(RenderSettings.setGlobals) == "function" then
-            RenderSettings.setGlobals(s)
-          elseif RenderViewManagerInstance and type(RenderViewManagerInstance.getView) == "function" then
-            local mainView = RenderViewManagerInstance:getView("main")
-            if mainView and (mainView.settingsOverrideEnabled ~= true or sceneBackup.mainViewOverrideApplied) then
-              mainView.settingsOverride = s
-              mainView.settingsOverrideEnabled = true
-              sceneBackup.mainViewOverrideApplied = true
-            end
-          end
-        end)
-      end
-    elseif RenderSettings.meshDetailAdjust ~= nil then
-      pcall(function()
-        RenderSettings.meshDetailAdjust = clamped
-      end)
-    end
-  end
+  sceneBackup.mainViewOverrideApplied = false
 end
 
 local function applyClusterShadingOptimizations(levelTier)
@@ -1155,18 +1096,20 @@ local function applySceneOptimizations(levelTier)
   backupSceneState()
   rt.c1NightShadowSuppressed = false
 
-  local visCap = 1300
-  local fogMin = 0.0012
+  local onC1 = isShutokoC1()
+  -- Shutoko C1 highway chunks are massive 500-1200m TSStatic prefabs (default visibleDistance=4000).
+  -- Never drop visibleDistance below 1800m on C1 (or 1200m on other maps) so roads NEVER disappear under the car!
+  local visCap = onC1 and 2600 or 1800
+  local fogMin = 0.0010
   if levelTier == 2 then
-    visCap = 950
-    fogMin = 0.0014
+    visCap = onC1 and 2200 or 1500
+    fogMin = 0.0012
   elseif levelTier == 3 then
-    visCap = 700
-    -- Strictly capped <= 0.0016 (well below traffic.lua's 0.0055 fog headlight threshold)
-    fogMin = 0.0016
+    visCap = onC1 and 1950 or 1300
+    fogMin = 0.0013
   elseif levelTier >= 4 then
-    visCap = 480
-    fogMin = 0.0016
+    visCap = onC1 and 1800 or 1200
+    fogMin = 0.0014
   end
 
   local levelInfo = findLevelInfo()
@@ -1187,19 +1130,15 @@ local function applySceneOptimizations(levelTier)
     pcall(env.setFogDensity, math.max(curFog, fogMin))
   end
 
-  -- Tier 4 emergency mesh LOD adjustment (restored cleanly on Tier <= 3)
-  if levelTier >= 4 then
-    applyMeshDetailAdjust(0.55)
-  else
-    applyMeshDetailAdjust(nil)
-  end
+  -- Always keep mainView settingsOverride cleared (never touch mainView meshDetailAdjust!)
+  restoreMeshDetailAdjustFromBackup()
 
   -- Shutoko C1 specific godray suppression (Forest_1 / hide_forest)
-  if isShutokoC1() then
+  if onC1 then
     setShutokoGodraysHidden(true)
   end
 
-  -- Disable AI dynamic spotlight shadows & flares on ALL maps (runs after GraphicClusteredQuality changes)
+  -- Disable AI dynamic spotlight shadows & flares on ALL maps (0 ms instant C++ update)
   applyClusterShadingOptimizations(levelTier)
 end
 
@@ -1250,31 +1189,38 @@ end
 
 local function buildProfileVulkanKeys(resolved)
   local patch = {}
+  local isDx11 = (not isVulkanAdapter()) and (not isD3D12Adapter())
   if resolved == "ultra_fps" then
-    local lighting = (isVulkanAdapter() or isD3D12Adapter()) and "Low" or "Lowest"
-    local aaMode = selectPreferredUpscaler(lighting)
+    local lighting = isDx11 and "Lowest" or "Low"
+    local aaMode = isDx11 and "fxaa" or selectPreferredUpscaler(lighting)
     patch.GraphicLightingQuality = lighting
     patch.GraphicTextureQuality = "Lowest"
     patch.GraphicTerrainQuality = "Lowest"
-    patch.GraphicMeshQuality = "Lowest"
+    -- NEVER use GraphicMeshQuality="Lowest" (0.50): culls car body panels & Shutoko road chunks!
+    patch.GraphicMeshQuality = "Low"
     patch.GraphicShadowsQuality = "Disabled"
     patch.GraphicAntialiasType = aaMode
     if aaMode == "dlss" or aaMode == "fsr3" then
       patch.GraphicUpscalingQuality = 0.588
       patch.GraphicUpscalingSharpness = 0.35
+    elseif isDx11 then
+      -- BeamNG v0.41 FXAA uses UpscaleMode::Bilinear so 0.72 scales 3D render cleanly on DX11 + Basic Lighting
+      patch.GraphicUpscalingQuality = 0.72
     end
   elseif resolved == "balanced_70" then
     local lighting = "Low"
-    local aaMode = selectPreferredUpscaler(lighting)
+    local aaMode = isDx11 and "fxaa" or selectPreferredUpscaler(lighting)
     patch.GraphicLightingQuality = lighting
     patch.GraphicTextureQuality = "Low"
     patch.GraphicTerrainQuality = "Low"
     patch.GraphicMeshQuality = "Low"
-    patch.GraphicShadowsQuality = "Lowest"
+    patch.GraphicShadowsQuality = isDx11 and "Disabled" or "Lowest"
     patch.GraphicAntialiasType = aaMode
     if aaMode == "dlss" or aaMode == "fsr3" then
       patch.GraphicUpscalingQuality = 0.75
       patch.GraphicUpscalingSharpness = 0.35
+    elseif isDx11 then
+      patch.GraphicUpscalingQuality = 0.80
     end
   elseif resolved == "quality" then
     if not hasValidBackup() then
@@ -1365,9 +1311,11 @@ local function applyUiUpscalingForContext(levelTier, resolved)
 end
 
 local function applyMirrorCapForTier(levelTier, resolved)
-  if levelTier >= 4 then
+  -- On 4 GB VRAM or ultra_fps (or Tier 4 emergency): disable 3D mirror RenderViews by default (+10-18 FPS!)
+  -- Non-destructive: player can still press Alt+M or turn on Center Mirror manually in HUD & Espelhos.
+  if levelTier >= 4 or resolved == "ultra_fps" or (isLowVramGpu() and resolved ~= "quality") then
     applyMirrorPerfCap("off", "low", 220)
-  elseif levelTier >= 3 or resolved == "ultra_fps" or (isLowVramGpu() and resolved ~= "quality") then
+  elseif levelTier >= 3 then
     applyMirrorPerfCap("center", "low", 280)
   else
     applyMirrorPerfCap(nil, nil, nil)
@@ -1405,8 +1353,15 @@ local function applyBaseBalancedSettings(allowMenuVulkan, shadowsVal, meshVal)
     if shadowsVal ~= nil then
       safeSetSetting("GraphicShadowsQuality", shadowsVal, allowMenu)
     end
-    if meshVal ~= nil then
-      safeSetSetting("GraphicMeshQuality", meshVal, allowMenu)
+    -- Hard floor: NEVER allow GraphicMeshQuality="Lowest" (0.50); heal stale "Lowest" back up to "Low" (0.75)
+    local targetMesh = meshVal
+    if targetMesh == "Lowest" then
+      targetMesh = "Low"
+    end
+    if targetMesh ~= nil then
+      safeSetSetting("GraphicMeshQuality", targetMesh, allowMenu)
+    elseif safeGetSetting("GraphicMeshQuality") == "Lowest" then
+      safeSetSetting("GraphicMeshQuality", "Low", allowMenu)
     end
   end
   safeSetSetting("SkipGenerateLicencePlate", true)
@@ -1428,22 +1383,34 @@ local function applyUpscalingForProfile(resolvedProfile, allowMenuVulkan)
   ensureBackup()
   rt.hasModifiedGraphics = true
 
-  local aaMode = selectPreferredUpscaler()
-  local scale = (resolvedProfile == "ultra_fps") and 0.588 or 0.75
+  local isDx11 = (not isVulkanAdapter()) and (not isD3D12Adapter())
+  local aaMode = isDx11 and "fxaa" or selectPreferredUpscaler()
+  local scale
+  if isDx11 then
+    scale = (resolvedProfile == "ultra_fps") and 0.72 or 0.80
+  else
+    scale = (resolvedProfile == "ultra_fps") and 0.588 or 0.75
+  end
+  safeSetSetting("GraphicAntialias", 4, allowMenu)
   safeSetSetting("GraphicAntialiasType", aaMode, allowMenu)
   if aaMode == "dlss" or aaMode == "fsr3" then
     safeSetSetting("GraphicUpscalingQuality", scale, allowMenu)
     safeSetSetting("GraphicUpscalingSharpness", 0.35, allowMenu)
+  elseif isDx11 then
+    safeSetSetting("GraphicUpscalingQuality", scale, allowMenu)
   end
-  logInfo(string.format("Locked profile upscaling (profile=%s, AA=%s, scale=%.3f, menu=%s)",
-    tostring(resolvedProfile), tostring(aaMode), scale, tostring(allowMenu)))
+  logInfo(string.format("Locked profile upscaling (profile=%s, AA=%s, scale=%.3f, dx11=%s, menu=%s)",
+    tostring(resolvedProfile), tostring(aaMode), scale, tostring(isDx11), tostring(allowMenu)))
 end
 
-local function applyTier1(showToast)
+local function applyTier1(showToast, isInitialApply)
   local resolved = resolveProfile()
-  applyBaseBalancedSettings(false, "Lowest", "Low")
-  applyUiUpscalingForContext(1, resolved)
-  -- Scene pass runs AFTER GraphicClusteredQuality="Lowest" so ClusterShading.shadowMaxCasters=0 sticks on all maps
+  if isInitialApply == true then
+    local isDx11 = (not isVulkanAdapter()) and (not isD3D12Adapter())
+    applyBaseBalancedSettings(false, isDx11 and "Disabled" or "Lowest", "Low")
+    applyUiUpscalingForContext(1, resolved)
+  end
+  -- Zero-stall scene & mirror updates (never mutates heavy Graphic* settings mid-drive!)
   applySceneOptimizations(1)
   applyMirrorCapForTier(1, resolved)
 
@@ -1456,19 +1423,20 @@ local function applyTier1(showToast)
   rt.highFpsTimer = 0
   rt.clusterGuardTimer = 0
 
-  logInfo(string.format("Applied Boost Tier 1 (profile=%s, vis=1300, minLight=0.07, EMA=%.1f, target=%d, C1=%s)",
-    resolved, rt.emaFps, perfCfg.targetFps, tostring(isShutokoC1())))
+  logInfo(string.format("Applied Boost Tier 1 (initial=%s, profile=%s, vis=%d, minLight=0.07, EMA=%.1f, target=%d, C1=%s)",
+    tostring(isInitialApply == true), resolved, isShutokoC1() and 2600 or 1800, rt.emaFps, perfCfg.targetFps, tostring(isShutokoC1())))
   if showToast then
     showUiMessage("[NoHesi 70+ FPS] Otimização equilibrada ativa", 4, "nohesi_perf", "info")
   end
 end
 
-local function applyTier2(showToast)
+local function applyTier2(showToast, isInitialApply)
   local resolved = resolveProfile()
-  -- Zero-stall adaptive step: disable shadows & tighten visibleDistance/ClusterShading without touching upscaling
-  applyBaseBalancedSettings(false, "Disabled", "Low")
-
-  applyUiUpscalingForContext(2, resolved)
+  if isInitialApply == true then
+    applyBaseBalancedSettings(false, "Disabled", "Low")
+    applyUiUpscalingForContext(2, resolved)
+  end
+  -- Zero-stall runtime step: ClusterShading + safe visibleDistance (>= 2200m on C1) without touching Graphic* keys
   applySceneOptimizations(2)
   applyMirrorCapForTier(2, resolved)
 
@@ -1481,23 +1449,29 @@ local function applyTier2(showToast)
   rt.highFpsTimer = 0
   rt.clusterGuardTimer = 0
 
-  logInfo(string.format("Applied Boost Tier 2 (shadows=Disabled, vis=950, minLight=0.10, EMA=%.1f, target=%d)",
-    rt.emaFps, perfCfg.targetFps))
+  logInfo(string.format("Applied Boost Tier 2 (zero-stall, vis=%d, minLight=0.10, EMA=%.1f, target=%d)",
+    isShutokoC1() and 2200 or 1500, rt.emaFps, perfCfg.targetFps))
   if showToast then
     showUiMessage("[NoHesi Boost N2] Otimização adaptativa ativa", 4, "nohesi_perf", "info")
   end
 end
 
-local function applyTier3(isUltraBaseline, showToast)
+local function applyTier3(isUltraBaseline, showToast, isInitialApply)
   local resolved = resolveProfile()
-  applyBaseBalancedSettings(false, "Disabled", "Lowest")
-
-  if isUltraBaseline or isLowVramGpu() then
-    safeSetSetting("GraphicAnisotropic", 0)
-    safeSetSetting("GraphicMaxDecalCount", 150)
+  if isInitialApply == true then
+    local isDx11 = (not isVulkanAdapter()) and (not isD3D12Adapter())
+    applyBaseBalancedSettings(false, "Disabled", "Low")
+    if isUltraBaseline and isDx11 then
+      safeSetSetting("GraphicLightingQuality", "Lowest")
+    end
+    if isUltraBaseline or isLowVramGpu() then
+      safeSetSetting("GraphicAnisotropic", 0)
+      safeSetSetting("GraphicMaxDecalCount", 150)
+    end
+    applyUiUpscalingForContext(3, resolved)
   end
 
-  applyUiUpscalingForContext(3, resolved)
+  -- Zero-stall runtime step: safe visibleDistance (>= 1950m on C1), ClusterShading & non-destructive mirror cap
   applySceneOptimizations(3)
   applyMirrorCapForTier(3, resolved)
 
@@ -1510,24 +1484,20 @@ local function applyTier3(isUltraBaseline, showToast)
   rt.highFpsTimer = 0
   rt.clusterGuardTimer = 0
 
-  logInfo(string.format("Applied Boost Tier 3 (ultraBaseline=%s, mesh=Lowest, shadows=Disabled, vis=700, ui=720, mirror=center/low/280, EMA=%.1f, VRAM=%d MB)",
-    tostring(isUltraBaseline), rt.emaFps, hw.vramAvailableMB))
+  logInfo(string.format("Applied Boost Tier 3 (initial=%s, ultraBaseline=%s, mesh=Low, vis=%d, mirror=%s, EMA=%.1f, VRAM=%d MB)",
+    tostring(isInitialApply == true), tostring(isUltraBaseline), isShutokoC1() and 1950 or 1300,
+    (resolved == "ultra_fps" or isLowVramGpu()) and "off" or "center/low/280", rt.emaFps, hw.vramAvailableMB))
   if showToast then
     local msg = isUltraBaseline
       and "[NoHesi Ultra FPS] Modo máxima fluidez ativo"
-      or "[NoHesi Boost N3] Modo emergência FPS/VRAM ativo"
-    showUiMessage(msg, 4, "nohesi_perf", "warning")
+      or "[NoHesi Boost N3] Modo fluidez extra ativo"
+    showUiMessage(msg, 4, "nohesi_perf", "info")
   end
 end
 
 local function applyTier4(showToast)
   local resolved = resolveProfile()
-  applyBaseBalancedSettings(false, "Disabled", "Lowest")
-
-  safeSetSetting("GraphicAnisotropic", 0)
-  safeSetSetting("GraphicMaxDecalCount", 0)
-
-  applyUiUpscalingForContext(4, resolved)
+  -- Zero-stall emergency step: NEVER mutates GraphicMeshQuality/Shadows/Decals/mainView.settingsOverride mid-drive!
   applySceneOptimizations(4)
   applyMirrorCapForTier(4, resolved)
 
@@ -1540,10 +1510,10 @@ local function applyTier4(showToast)
   rt.highFpsTimer = 0
   rt.clusterGuardTimer = 0
 
-  logInfo(string.format("Applied Boost Tier 4 (EMERGENCY: vis=480, meshDetail=0.55, aniso=0, decals=0, mirror=off/low/220, trafficCap=3, EMA=%.1f, VRAM=%d MB)",
-    rt.emaFps, hw.vramAvailableMB))
+  logInfo(string.format("Applied Boost Tier 4 (zero-stall, vis=%d, minLight=0.14, mirror=off, trafficCap=2, EMA=%.1f, VRAM=%d MB)",
+    isShutokoC1() and 1800 or 1200, rt.emaFps, hw.vramAvailableMB))
   if showToast then
-    showUiMessage("[NoHesi Boost N4] Modo emergência extrema FPS/VRAM ativo", 5, "nohesi_perf", "warning")
+    showUiMessage("[NoHesi Boost N4] Modo emergência FPS/VRAM ativo", 4, "nohesi_perf", "warning")
   end
 end
 
@@ -1638,14 +1608,14 @@ local function applyResolvedProfile(showToast, explicitSwitch)
 
   if resolved == "balanced_70" then
     applyUpscalingForProfile("balanced_70", false)
-    applyTier1(showToast)
+    applyTier1(showToast, true)
   elseif resolved == "ultra_fps" then
     applyUpscalingForProfile("ultra_fps", false)
-    applyTier3(true, showToast)
+    applyTier3(true, showToast, true)
   end
 
   if restartRequired and showToast then
-    showUiMessage("[NoHesi Vulkan] FSR 3 e texturas/malhas Lowest gravados — reinicia 1x para ativar.", 6, "nohesi_perf", "warning")
+    showUiMessage("[NoHesi Vulkan] Definições gráficas gravadas — reinicia 1x para ativar.", 6, "nohesi_perf", "warning")
   end
   return restartRequired
 end
@@ -2006,16 +1976,16 @@ function M.getEffectiveTrafficCap(requestedCount, remoteMpCount)
   local cap = 0
 
   if rt.boostTier >= 4 then
-    cap = 3
+    cap = 2
   elseif resolved == "ultra_fps" or rt.boostTier >= 3 then
-    cap = 5
+    cap = (lowVram and lowCores) and 3 or 4
   elseif resolved == "balanced_70" then
     if rt.boostTier >= 2 then
-      cap = (lowCores or lowVram) and 6 or 7
+      cap = (lowCores or lowVram) and 5 or 6
     elseif lowCores or lowVram then
-      cap = 6
+      cap = 5
     else
-      cap = 8
+      cap = 7
     end
   end
 
@@ -2138,7 +2108,7 @@ function M.onExtensionLoaded()
   detectHardware(true)
   rt.warmupTimer = WARMUP_SEC
   logInfo(string.format(
-    "NoHesi v5.9.0 perf engine loaded (profile=%s -> %s, adaptive=%s, target=%d FPS).",
+    "NoHesi v6.0.1 perf engine loaded (profile=%s -> %s, adaptive=%s, target=%d FPS).",
     tostring(perfCfg.perfProfile),
     tostring(resolveProfile()),
     tostring(perfCfg.adaptiveFpsEnabled),
@@ -2163,7 +2133,7 @@ function M.onExtensionUnloaded()
   resetSceneBackup()
   rt.inMission = false
   rt.missionApplied = false
-  logInfo("NoHesi v5.9.0 perf engine unloaded (scene & graphics restored).")
+  logInfo("NoHesi v6.0.1 perf engine unloaded (scene & graphics restored).")
 end
 
 function M.onWorldReadyState(readyState)

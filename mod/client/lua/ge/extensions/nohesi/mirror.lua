@@ -578,7 +578,7 @@ local function applyRenderSettingsOverride(rv)
     local okS, s = pcall(RenderSettings.getGlobals)
     if okS and s then
       pcall(function()
-        s.meshDetailAdjust = (s.meshDetailAdjust or 1) * 0.30
+        s.meshDetailAdjust = math.max(0.50, (s.meshDetailAdjust or 1) * 0.65)
         s.groundCoverScale = 0
         s.vehicleMirrorsEnabled = false
         s.vehicleDynamicReflectionsEnabled = false

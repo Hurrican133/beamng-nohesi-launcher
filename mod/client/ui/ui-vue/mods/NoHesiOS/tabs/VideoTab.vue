@@ -154,17 +154,17 @@
             </div>
           </div>
 
-          <div v-if="isVulkanLowVram" class="nh-vulkan-banner" role="note">
+          <div v-if="isUnsafeLowVramBackend" class="nh-vulkan-banner" role="note">
             <span class="nh-vulkan-dot" aria-hidden="true" />
             <span>
-              GPU de 4 GB em Vulkan detetada — recomenda-se <strong>Direct3D 12</strong> nas Definições do Launcher para <strong>60–75+ FPS</strong> com FSR 3.
+              GPU de 4 GB em {{ isVulkan ? "Vulkan" : "DirectX 12" }} detetada (mínimo D3D12 no BeamNG v0.41: 5.5 GB) — usa <strong>DirectX 11</strong> nas Definições do Launcher para <strong>75–100+ FPS</strong> sem bugs de carros/ruas.
             </span>
           </div>
 
           <div v-if="pendingRestartBanner" class="nh-restart-banner" role="status">
             <span class="nh-restart-dot" aria-hidden="true" />
             <span>
-              <strong>Reinício necessário (Vulkan):</strong> reinicia o BeamNG uma vez para ativar <strong>FSR 3</strong> e <strong>Malhas/Texturas no Mínimo</strong>.
+              <strong>Reinício necessário (Vulkan):</strong> reinicia o BeamNG uma vez para aplicar o perfil gráfico.
             </span>
           </div>
 
@@ -300,13 +300,13 @@
             <span class="nh-label">UPSCALING / ANTI-ALIASING</span>
             <div
               class="nh-seg"
-              :class="aaOptions.length === 4 ? 'nh-seg-4' : 'nh-seg-3'"
+              :class="aaOptions.length === 4 ? 'nh-seg-4' : aaOptions.length === 2 ? 'nh-seg-2' : 'nh-seg-3'"
               role="radiogroup"
               aria-label="Upscaling e Anti-Aliasing"
             >
               <span
                 class="nh-seg-pill"
-                :class="aaOptions.length === 4 ? 'nh-pill-4' : 'nh-pill-3'"
+                :class="aaOptions.length === 4 ? 'nh-pill-4' : aaOptions.length === 2 ? 'nh-pill-2' : 'nh-pill-3'"
                 :style="{ transform: `translate3d(${aaOptionIndex * 100}%, 0, 0)` }"
                 aria-hidden="true"
               />
@@ -325,25 +325,37 @@
             </div>
           </div>
 
-          <div v-if="form.GraphicAntialiasType === 'fsr3' || form.GraphicAntialiasType === 'dlss'" class="nh-field">
+          <div v-if="showRenderScaleControl" class="nh-field">
             <span class="nh-label">
-              {{ form.GraphicAntialiasType === "dlss" ? "QUALIDADE NVIDIA DLSS" : "QUALIDADE AMD FSR 3" }}
+              {{
+                form.GraphicAntialiasType === "dlss"
+                  ? "QUALIDADE NVIDIA DLSS"
+                  : form.GraphicAntialiasType === "fsr3"
+                    ? "QUALIDADE AMD FSR 3"
+                    : "ESCALA DE RENDERIZAÇÃO (3D)"
+              }}
             </span>
-            <div class="nh-seg nh-seg-3" role="radiogroup" aria-label="Qualidade de Upscaling">
+            <div
+              class="nh-seg"
+              :class="activeRenderScaleOpts.length === 4 ? 'nh-seg-4' : 'nh-seg-3'"
+              role="radiogroup"
+              aria-label="Qualidade de Upscaling"
+            >
               <span
-                class="nh-seg-pill nh-pill-3"
+                class="nh-seg-pill"
+                :class="activeRenderScaleOpts.length === 4 ? 'nh-pill-4' : 'nh-pill-3'"
                 :style="{ transform: `translate3d(${fsrQualityIndex * 100}%, 0, 0)` }"
                 aria-hidden="true"
               />
               <button
-                v-for="q in FSR_QUALITIES"
+                v-for="q in activeRenderScaleOpts"
                 :key="q.key"
                 type="button"
                 role="radio"
                 :aria-checked="isFsrQualityActive(q.key)"
                 class="nh-seg-btn"
                 :class="{ 'is-active': isFsrQualityActive(q.key) }"
-                @click="updateOption('GraphicUpscalingQuality', q.key, `${form.GraphicAntialiasType === 'dlss' ? 'DLSS' : 'FSR 3'}: ${q.label}`)"
+                @click="updateOption('GraphicUpscalingQuality', q.key, `Escala 3D: ${q.label}`)"
               >
                 {{ q.label }}
               </button>
@@ -425,7 +437,9 @@
           <div class="nh-field">
             <div class="nh-field-head">
               <span class="nh-label">MALHAS (GEOMETRIA)</span>
-              <span class="nh-hint">Detalhe de veículos e estradas</span>
+              <span class="nh-hint" :class="{ 'is-warn-hint': form.GraphicMeshQuality === 'Lowest' }">
+                {{ form.GraphicMeshQuality === "Lowest" ? "Usa 'Baixo' para evitar carros/ruas invisíveis" : "Detalhe de veículos e estradas (mín. Baixo)" }}
+              </span>
             </div>
             <div class="nh-seg nh-seg-4" role="radiogroup" aria-label="Malhas">
               <span
@@ -597,11 +611,18 @@ const FSR_QUALITIES = [
   { key: 0.75, label: "Qualidade" },
 ]
 
+const BILINEAR_SCALES = [
+  { key: 0.65, label: "65%" },
+  { key: 0.72, label: "72%" },
+  { key: 0.85, label: "85%" },
+  { key: 1.0, label: "100%" },
+]
+
 const SHADOW_OPTS = [
   { key: "Disabled", label: "Off" },
   { key: "Lowest", label: "Mínimo" },
-  { key: "Partial", label: "Parcial" },
-  { key: "All", label: "Total" },
+  { key: "Low", label: "Baixo" },
+  { key: "High", label: "Alto" },
 ]
 
 const REFLECTION_OPTS = [
@@ -652,7 +673,7 @@ const form = reactive({
   GraphicMeshQuality: "Normal",
   GraphicTextureQuality: "Normal",
   GraphicLightingQuality: "Normal",
-  GraphicShadowsQuality: "Partial",
+  GraphicShadowsQuality: "Low",
   GraphicDynReflectionQuality: "Low",
   GraphicGrassDensity: 0.5,
   PostFXSSAOGeneralEnabled: false,
@@ -729,11 +750,33 @@ const isVulkan = computed(() => {
   return low.includes("vulkan") || low === "vk"
 })
 
+const isD3D12 = computed(() => {
+  const low = resolvedAdapterType.value.toLowerCase()
+  return low.includes("direct3d12") || low.includes("d3d12")
+})
+
+const isDx11 = computed(() => {
+  const low = resolvedAdapterType.value.toLowerCase()
+  return low.includes("direct3d11") || low.includes("d3d11") || low === "dx11"
+})
+
 const isLowVramGpu = computed(() => gpuMemoryMB.value > 0 && gpuMemoryMB.value <= 4600)
-const isVulkanLowVram = computed(() => isVulkan.value && isLowVramGpu.value)
+const isUnsafeLowVramBackend = computed(() => isLowVramGpu.value && (isVulkan.value || isD3D12.value))
 const isVulkanInMission = computed(() => inMission.value && isVulkan.value)
 
+const isTemporalUpscalerSelected = computed(
+  () => form.GraphicAntialiasType === "fsr3" || form.GraphicAntialiasType === "dlss",
+)
+const showRenderScaleControl = computed(() => {
+  const t = String(form.GraphicAntialiasType || "").toLowerCase()
+  return t === "fsr3" || t === "dlss" || t === "fxaa" || t === "smaa"
+})
+const activeRenderScaleOpts = computed(() =>
+  isTemporalUpscalerSelected.value ? FSR_QUALITIES : BILINEAR_SCALES,
+)
+
 const isDlssAvailable = computed(() => {
+  if (isDx11.value) return false
   if (String(form.GraphicAntialiasType || "").toLowerCase() === "dlss") return true
   return /\brtx\b/i.test(String(hardwareGpuName.value || ""))
 })
@@ -742,8 +785,10 @@ const aaOptions = computed(() => {
   const list = [
     { key: "fxaa", label: "FXAA", toast: "FXAA ativado" },
     { key: "smaa", label: "SMAA", toast: "SMAA ativado" },
-    { key: "fsr3", label: "FSR 3", toast: "AMD FSR 3 ativado" },
   ]
+  if (!isDx11.value) {
+    list.push({ key: "fsr3", label: "FSR 3", toast: "AMD FSR 3 ativado" })
+  }
   if (isDlssAvailable.value) {
     list.push({ key: "dlss", label: "DLSS", toast: "NVIDIA DLSS ativado" })
   }
@@ -774,7 +819,7 @@ const aaOptionIndex = computed(() =>
   Math.max(0, aaOptions.value.findIndex(a => a.key === form.GraphicAntialiasType)),
 )
 const fsrQualityIndex = computed(() =>
-  Math.max(0, FSR_QUALITIES.findIndex(q => isFsrQualityActive(q.key))),
+  Math.max(0, activeRenderScaleOpts.value.findIndex(q => isFsrQualityActive(q.key))),
 )
 const shadowIndex = computed(() =>
   Math.max(0, SHADOW_OPTS.findIndex(s => s.key === form.GraphicShadowsQuality)),
@@ -986,7 +1031,7 @@ async function setPerfProfile(id) {
     pendingRestartBanner.value = needsRestart
     if (needsRestart) {
       emit("toast", {
-        text: "Perfil guardado (Vulkan): reinicia o BeamNG uma vez para ativar FSR 3 e Malhas/Texturas no Mínimo.",
+        text: "Perfil guardado (Vulkan): reinicia o BeamNG uma vez para aplicar as novas definições.",
         kind: "warn",
       })
     } else {

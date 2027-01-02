@@ -338,9 +338,12 @@ export async function launchBeamMP(
         ? resolveGfxBackend(localPerf.gfxBackend, hwInfo, localPerf.perfProfile)
         : undefined;
 
-    if (localPerf?.gfxBackend === 'vulkan' && resolvedBackend === 'd3d12') {
+    if (
+      (localPerf?.gfxBackend === 'vulkan' || localPerf?.gfxBackend === 'd3d12') &&
+      resolvedBackend === 'dx11'
+    ) {
       console.warn(
-        '[gameLauncher] 4 GB VRAM GPU in ultra_fps mode: overriding Vulkan -> Direct3D 12 to prevent VRAM exhaustion.'
+        `[gameLauncher] 4 GB VRAM GPU in ultra_fps mode: overriding ${localPerf.gfxBackend} -> DirectX 11 (below BeamNG v0.41's 5.50 GB D3D12 floor) to prevent vanishing meshes/roads & boost FPS.`
       );
     }
 
@@ -574,9 +577,12 @@ export async function launchSolo(config: PersistedAppConfig): Promise<ActionResu
     const hwInfo = await detectHardware();
     const resolvedBackend = resolveGfxBackend(localPerf.gfxBackend, hwInfo, localPerf.perfProfile);
 
-    if (localPerf.gfxBackend === 'vulkan' && resolvedBackend === 'd3d12') {
+    if (
+      (localPerf.gfxBackend === 'vulkan' || localPerf.gfxBackend === 'd3d12') &&
+      resolvedBackend === 'dx11'
+    ) {
       console.warn(
-        '[gameLauncher] 4 GB VRAM GPU in ultra_fps mode: overriding Vulkan -> Direct3D 12 to prevent VRAM exhaustion.'
+        `[gameLauncher] 4 GB VRAM GPU in ultra_fps mode: overriding ${localPerf.gfxBackend} -> DirectX 11 (below BeamNG v0.41's 5.50 GB D3D12 floor) to prevent vanishing meshes/roads & boost FPS.`
       );
     }
 

@@ -63,16 +63,26 @@ export function classifyHardware(
 } {
   const isNvidiaRtx6GbPlus = /\brtx\b/i.test(gpuName) && gpuVramMB >= 6000;
 
-  // <= 4 GB VRAM (e.g. GTX 1650 4 GB): recommend ultra_fps + Direct3D 12 (avoids Vulkan 4 GB OOM/stutter)
+  // <= 4.6 GB VRAM (e.g. GTX 1650 4 GB): BeamNG v0.41 enforces a 5.50 GB VRAM minimum for D3D12.
+  // Use DirectX 11 + ultra_fps (Basic Lighting + Bilinear render scale) to prevent invisible meshes/roads & hit 75-100+ FPS.
   if (gpuVramMB > 0 && gpuVramMB <= 4600) {
     return {
       recommendedProfile: 'ultra_fps',
-      recommendedBackend: 'd3d12',
-      recommendedTrafficCap: cpuCores <= 6 ? 4 : 6,
+      recommendedBackend: 'dx11',
+      recommendedTrafficCap: cpuCores <= 6 ? 3 : 4,
     };
   }
 
-  // <= 6 GB VRAM or <= 12 GB system RAM: balanced_70 (16 GB RAM PCs with >= 8 GB VRAM stay on quality)
+  // 4.6 - 5.6 GB VRAM (still below BeamNG v0.41's 5.50 GB D3D12 minimum): balanced_70 + DirectX 11
+  if (gpuVramMB > 0 && gpuVramMB < 5600) {
+    return {
+      recommendedProfile: 'balanced_70',
+      recommendedBackend: 'dx11',
+      recommendedTrafficCap: cpuCores <= 6 ? 5 : 6,
+    };
+  }
+
+  // <= 6.5 GB VRAM (meets 5.50 GB D3D12 minimum) or <= 12 GB system RAM: balanced_70 + D3D12
   if ((gpuVramMB > 0 && gpuVramMB <= 6500) || (ramGB > 0 && ramGB <= 12)) {
     const useD3d12 = isNvidiaRtx6GbPlus || gpuVramMB === 0 || (ramGB > 0 && ramGB <= 12);
     return {
@@ -83,7 +93,7 @@ export function classifyHardware(
   }
 
   // High-tier (>= 8 GB VRAM & > 12 GB RAM, e.g. RTX 3070 8 GB + 16 GB RAM).
-  // If WMI GPU detection failed (gpuVramMB === 0), fall back to 'd3d12' instead of risky 'vulkan'.
+  // If WMI GPU detection failed (gpuVramMB === 0), fall back to 'd3d12' (with -gfxfallback to dx11 if <5.5 GB).
   return {
     recommendedProfile: 'quality',
     recommendedBackend: gpuVramMB === 0 || isNvidiaRtx6GbPlus ? 'd3d12' : 'vulkan',

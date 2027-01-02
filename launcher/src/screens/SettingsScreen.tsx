@@ -1053,12 +1053,12 @@ export const SettingsScreen: React.FC = () => {
       tab: 'performance',
       tier: 'advanced',
       title: 'Motor Gráfico (Renderer)',
-      description: 'DX12 e Vulkan ativam Texture Streaming + FSR 3 no BeamNG v0.41 (DX12 mais seguro em 4 GB VRAM).',
+      description: 'Auto escolhe DirectX 11 em GPUs ≤4 GB (mínimo D3D12 no BeamNG v0.41 é 5.5 GB) e DirectX 12 em 6 GB+.',
       keywords: 'motor grafico renderer directx dx12 d3d12 vulkan dx11 api vram texture streaming fsr',
       render: (showAdvancedBadge) => (
         <SettingRow
           label="Motor Gráfico (Renderer)"
-          description="DX12 e Vulkan ativam Texture Streaming + FSR 3 no BeamNG v0.41 (DX12 mais seguro em 4 GB VRAM)."
+          description="Auto escolhe DirectX 11 em GPUs ≤4 GB (mínimo D3D12 no BeamNG v0.41 é 5.5 GB) e DirectX 12 em 6 GB+."
           badge={
             <>
               {showAdvancedBadge && <AdvancedSearchBadge />}
