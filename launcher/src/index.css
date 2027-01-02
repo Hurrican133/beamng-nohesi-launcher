@@ -3,26 +3,64 @@
 @layer base {
   :root {
     color-scheme: dark;
-    --bg-canvas: #07090d;
-    --bg-topbar: #07090d;
-    --bg-surface: #0d1117;
-    --bg-elevated: #131923;
-    --border-hairline: rgba(255, 255, 255, 0.07);
-    --border-hover: rgba(255, 255, 255, 0.2);
-    --text-primary: #f4f6f8;
-    --text-secondary: #94a3b8;
-    --text-muted: #8292a8;
-    --accent-cta: #ffffff;
-    --accent-cta-hover: #e2e8f0;
-    --accent-racing: #e11d48;
-    --status-online: #10b981;
-    --status-warning: #f59e0b;
-    --status-error: #e11d48;
+    /* Canonical NoHesi OS Matte Carbon Hierarchy (zero blur, zero neon glow) */
+    --nh-floor: #090b0e;
+    --nh-well: #0b0e13;
+    --nh-well-deep: #0b0e14;
+    --nh-modal: #0d1016;
+    --nh-card: #0f1218;
+    --nh-card-alt: #10141c;
+    --nh-elevated: #141821;
+    --nh-control: #151a24;
+    --nh-hover: #1a2130;
+    --nh-hover-strong: #1e2636;
+
+    /* Hairline Borders */
+    --nh-border-subtle: rgba(255, 255, 255, 0.08);
+    --nh-border-default: rgba(255, 255, 255, 0.1);
+    --nh-border-strong: rgba(255, 255, 255, 0.14);
+    --nh-border-hover: rgba(255, 255, 255, 0.24);
+
+    /* Text Hierarchy */
+    --nh-text-heading: #ffffff;
+    --nh-text-primary: #f4f6f8;
+    --nh-text-secondary: #cbd5e1;
+    --nh-text-muted: #94a3b8;
+    --nh-text-kicker: #64748b;
+    --nh-text-label: #8292a8;
+
+    /* Primary CTA (Pure White) & Precision Telemetry Accents */
+    --nh-cta: #ffffff;
+    --nh-cta-hover: #e2e8f0;
+    --nh-crimson: #e11d48;
+    --nh-crimson-dark: #be123c;
+    --nh-emerald: #10b981;
+    --nh-amber: #f59e0b;
+
+    /* Universal NoHesi Motion Curve */
+    --nh-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+    /* Legacy token aliases (kept synced to matte carbon) */
+    --bg-canvas: var(--nh-floor);
+    --bg-topbar: var(--nh-well);
+    --bg-surface: var(--nh-card);
+    --bg-elevated: var(--nh-elevated);
+    --border-hairline: var(--nh-border-subtle);
+    --border-hover: var(--nh-border-hover);
+    --text-primary: var(--nh-text-primary);
+    --text-secondary: var(--nh-text-muted);
+    --text-muted: var(--nh-text-label);
+    --accent-cta: var(--nh-cta);
+    --accent-cta-hover: var(--nh-cta-hover);
+    --accent-racing: var(--nh-crimson);
+    --status-online: var(--nh-emerald);
+    --status-warning: var(--nh-amber);
+    --status-error: var(--nh-crimson);
   }
 
   * {
     box-sizing: border-box;
-    border-color: rgba(255, 255, 255, 0.07);
+    border-color: rgba(255, 255, 255, 0.08);
   }
 
   html,
@@ -33,9 +71,9 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
-    background-color: #07090d;
+    background-color: #090b0e;
     color: #f4f6f8;
-    font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    font-family: 'Inter', 'Segoe UI', Roboto, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -66,47 +104,87 @@
   -webkit-app-region: no-drag;
 }
 
-/* Tabular monospace telemetry numbers */
-.telemetry-num {
-  font-family: 'JetBrains Mono', 'Cascadia Code', 'Fira Code', Consolas, monospace;
+/* Tabular telemetry numerals */
+.nh-num {
   font-variant-numeric: tabular-nums;
 }
 
-/* Obsidian motorsport surface helper */
-.panel-card {
-  background-color: #0d1117;
-  border: 1px solid rgba(255, 255, 255, 0.07);
+.telemetry-num {
+  font-family: 'JetBrains Mono', 'Cascadia Mono', 'Fira Code', Consolas, ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
 }
 
-/* Minimal thin scrollbars */
+/* Typography micro-kickers & field labels */
+.nh-kicker {
+  display: block;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  line-height: 1.2;
+  color: #64748b;
+  text-transform: uppercase;
+}
+
+.nh-label {
+  display: block;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  line-height: 1.2;
+  color: #8292a8;
+  text-transform: uppercase;
+}
+
+/* Matte carbon card surface helper */
+.panel-card {
+  background-color: #0f1218;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+/* Minimal thin scrollbars matching NoHesiOS.vue */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #07090d;
+  background: rgba(255, 255, 255, 0.02);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
+  background: rgba(148, 163, 184, 0.24);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.26);
+  background: rgba(225, 29, 72, 0.65);
 }
 
-/* Clean motorsport range slider */
+/* Clean motorsport range slider with dynamic filled progress track */
 input[type='range'].nohesi-slider {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
-  height: 4px;
+  height: 5px;
   border-radius: 9999px;
-  background: #131923;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: linear-gradient(
+    to right,
+    var(--slider-fill, #ffffff) 0%,
+    var(--slider-fill, #ffffff) var(--slider-progress, 0%),
+    #141821 var(--slider-progress, 0%),
+    #141821 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.09);
   cursor: pointer;
+}
+
+input[type='range'].nohesi-slider.crimson {
+  --slider-fill: #e11d48;
+}
+
+input[type='range'].nohesi-slider:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 input[type='range'].nohesi-slider:focus-visible {
@@ -125,58 +203,140 @@ input[type='range'].nohesi-slider::-webkit-slider-thumb {
   height: 14px;
   border-radius: 9999px;
   background: #ffffff;
-  border: 2px solid #07090d;
-  transition: transform 0.14s ease, background-color 0.14s ease;
+  border: 2px solid #090b0e;
+  transition: transform 0.14s var(--nh-ease), background-color 0.14s ease;
 }
 
 input[type='range'].nohesi-slider::-webkit-slider-thumb:hover {
-  transform: scale(1.12);
+  transform: scale(1.14);
   background: #e2e8f0;
 }
 
 input[type='range'].nohesi-slider.crimson::-webkit-slider-thumb {
   background: #e11d48;
+  border-color: #090b0e;
 }
 
 input[type='range'].nohesi-slider.crimson::-webkit-slider-thumb:hover {
   background: #f43f5e;
 }
 
-/* Subtle screen & toast motion */
-@keyframes screenEnter {
+/* Signature GPU-only NoHesi OS micro-animations (100% transform/opacity) */
+@keyframes nhTopSweepIn {
+  0% {
+    opacity: 0.95;
+    transform: scaleX(0);
+  }
+  65% {
+    opacity: 0.85;
+    transform: scaleX(1);
+  }
+  100% {
+    opacity: 0.25;
+    transform: scaleX(1);
+  }
+}
+
+.nh-top-sweep {
+  width: 100%;
+  height: 2px;
+  background: linear-gradient(
+    90deg,
+    rgba(225, 29, 72, 0) 0%,
+    #e11d48 50%,
+    rgba(255, 255, 255, 0.75) 100%
+  );
+  transform-origin: left center;
+  will-change: transform, opacity;
+  animation: nhTopSweepIn 340ms var(--nh-ease) both;
+}
+
+@keyframes nhCardIn {
   from {
     opacity: 0;
-    transform: translateY(4px);
+    transform: translate3d(0, 8px, 0);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.nh-card-in {
+  animation: nhCardIn 220ms var(--nh-ease) both;
+}
+
+@keyframes nhModalIn {
+  from {
+    opacity: 0;
+    transform: scale(0.985) translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.nh-modal-in {
+  animation: nhModalIn 160ms var(--nh-ease) both;
+}
+
+@keyframes nhScrimIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.nh-scrim-in {
+  animation: nhScrimIn 140ms ease-out both;
+}
+
+@keyframes screenEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 5px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
   }
 }
 
 .screen-enter {
-  animation: screenEnter 0.16s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: screenEnter 180ms var(--nh-ease) both;
 }
 
 @keyframes toastSlideIn {
   from {
     opacity: 0;
-    transform: translateX(16px);
+    transform: translate3d(16px, 0, 0);
   }
   to {
     opacity: 1;
-    transform: translateX(0);
+    transform: translate3d(0, 0, 0);
   }
 }
 
 .animate-toast-in {
-  animation: toastSlideIn 0.18s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: toastSlideIn 180ms var(--nh-ease) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .nh-top-sweep,
+  .nh-card-in,
+  .nh-modal-in,
+  .nh-scrim-in,
   .screen-enter,
   .animate-toast-in {
     animation: none !important;
+  }
+
+  .nh-top-sweep {
+    opacity: 0.25;
+    transform: scaleX(1);
   }
 
   *,

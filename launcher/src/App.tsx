@@ -1,21 +1,21 @@
 import React, { Suspense, lazy, useEffect } from 'react';
 import { cleanupIPC, useAppStore } from './store/useAppStore';
 import { TitleBar } from './components/TitleBar';
+import { StatusFooter } from './components/StatusFooter';
+import { FirstRunSetupModal } from './components/FirstRunSetupModal';
+import { UpdatePopover } from './components/UpdatePopover';
 import { ToastContainer } from './components/ToastContainer';
-import { UpdateBanner } from './components/UpdateBanner';
+import { NoHesiTopSweep } from './components/ui';
 import { HomeScreen } from './screens/HomeScreen';
 
 const ContentScreen = lazy(() =>
-  import('./screens/ContentScreen').then((m) => ({ default: m.ContentScreen })),
+  import('./screens/ContentScreen').then((m) => ({ default: m.ContentScreen }))
 );
 const HostConsoleScreen = lazy(() =>
-  import('./screens/HostConsoleScreen').then((m) => ({ default: m.HostConsoleScreen })),
+  import('./screens/HostConsoleScreen').then((m) => ({ default: m.HostConsoleScreen }))
 );
 const SettingsScreen = lazy(() =>
-  import('./screens/SettingsScreen').then((m) => ({ default: m.SettingsScreen })),
-);
-const SetupScreen = lazy(() =>
-  import('./screens/SetupScreen').then((m) => ({ default: m.SetupScreen })),
+  import('./screens/SettingsScreen').then((m) => ({ default: m.SettingsScreen }))
 );
 
 export const App: React.FC = () => {
@@ -39,21 +39,19 @@ export const App: React.FC = () => {
       case 'console':
         return <HostConsoleScreen />;
       case 'settings':
-        return <SettingsScreen />;
       case 'setup':
-        return <SetupScreen />;
+        return <SettingsScreen />;
       default:
         return <HomeScreen />;
     }
   };
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#07090D] text-[#F4F6F8]">
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#090B0E] text-[#F4F6F8]">
       <TitleBar />
+      <NoHesiTopSweep triggerKey={activeTab} />
 
-      {isInitialized && <UpdateBanner />}
-
-      <main className="relative flex min-h-0 flex-1 flex-col overflow-y-auto bg-[#07090D]">
+      <main className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[#090B0E]">
         {!isInitialized ? (
           <div className="flex h-full flex-1 items-center justify-center">
             <div className="flex flex-col items-center gap-3">
@@ -63,15 +61,11 @@ export const App: React.FC = () => {
               </span>
             </div>
           </div>
-        ) : activeTab === 'home' ? (
-          <div className="flex min-h-full w-full flex-1 flex-col">
-            <HomeScreen />
-          </div>
         ) : (
-          <div className="mx-auto flex min-h-full w-full max-w-[1280px] flex-1 flex-col px-7 py-6">
+          <div className="flex h-full w-full min-h-0 flex-1 flex-col">
             <Suspense
               fallback={
-                <div className="flex flex-1 items-center justify-center">
+                <div className="flex h-full flex-1 items-center justify-center">
                   <div className="h-6 w-6 animate-spin rounded-full border-2 border-white/70 border-t-transparent" />
                 </div>
               }
@@ -82,6 +76,9 @@ export const App: React.FC = () => {
         )}
       </main>
 
+      <StatusFooter />
+      <FirstRunSetupModal />
+      <UpdatePopover />
       <ToastContainer />
     </div>
   );

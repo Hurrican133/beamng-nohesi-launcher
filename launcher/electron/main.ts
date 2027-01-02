@@ -497,7 +497,7 @@ function createWindow(): void {
     minWidth: 1024,
     minHeight: 680,
     frame: false,
-    backgroundColor: '#07090D',
+    backgroundColor: '#090B0E',
     show: false,
     title: 'BeamNG NoHesi Launcher',
     ...(windowIcon ? { icon: windowIcon } : {}),

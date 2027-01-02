@@ -9,7 +9,7 @@ import type {
 } from '../types/ipc';
 import { MAP_BANNERS } from '../assets/banners';
 
-export type PresetAccent = 'emerald' | 'cyan' | 'violet' | 'crimson';
+export type PresetAccent = 'emerald' | 'neutral' | 'amber' | 'crimson';
 
 export interface GameplayPresetValues {
   trafficCount: number;
@@ -69,7 +69,7 @@ export const GAMEPLAY_PRESETS: GameplayPresetDef[] = [
     shortLabel: 'Classic',
     tag: 'Recomendado',
     description: 'Equilíbrio oficial Assetto Corsa NoHesi para autoestrada.',
-    accent: 'cyan',
+    accent: 'neutral',
     values: {
       trafficCount: 12,
       trafficSpeedKmh: 110,
@@ -93,7 +93,7 @@ export const GAMEPLAY_PRESETS: GameplayPresetDef[] = [
     shortLabel: 'Insano',
     tag: 'Denso',
     description: 'Autoestrada lotada a 135 km/h — cortes cirúrgicos sem margem.',
-    accent: 'violet',
+    accent: 'amber',
     values: {
       trafficCount: 18,
       trafficSpeedKmh: 135,
@@ -181,7 +181,7 @@ export interface StarterVehicleDef {
   label: string;
   subtitle: string;
   tag: string;
-  accent: 'cyan' | 'crimson' | 'violet' | 'amber' | 'emerald';
+  accent: PresetAccent;
   defaultConfig: string;
 }
 
@@ -191,7 +191,7 @@ export const STARTER_VEHICLES: StarterVehicleDef[] = [
     label: 'ETK K-Series',
     subtitle: 'Coupe GT Alemão · Recomendado',
     tag: 'GT',
-    accent: 'cyan',
+    accent: 'neutral',
     defaultConfig: '',
   },
   {
@@ -207,7 +207,7 @@ export const STARTER_VEHICLES: StarterVehicleDef[] = [
     label: 'Ibishu BX-Series',
     subtitle: 'JDM Clássico Shutoko',
     tag: 'JDM',
-    accent: 'violet',
+    accent: 'amber',
     defaultConfig: '',
   },
   {
@@ -249,7 +249,7 @@ export interface BuiltinMapDef {
   subtitle: string;
   mapPath: string;
   badge: string;
-  accent: 'cyan' | 'amber' | 'crimson' | 'violet';
+  accent: PresetAccent;
   banner: string;
 }
 
@@ -260,7 +260,7 @@ export const BUILTIN_MAPS: BuiltinMapDef[] = [
     subtitle: 'Autoestrada Belasco + Cidade',
     mapPath: '/levels/west_coast_usa/info.json',
     badge: 'Recomendado',
-    accent: 'cyan',
+    accent: 'neutral',
     banner: MAP_BANNERS.west_coast_usa,
   },
   {
@@ -287,7 +287,7 @@ export const BUILTIN_MAPS: BuiltinMapDef[] = [
     subtitle: 'Tóquio C1 · Wangan · .zip',
     mapPath: '/levels/shutoko_revival_project/info.json',
     badge: 'Shutoko / Mod',
-    accent: 'violet',
+    accent: 'crimson',
     banner: MAP_BANNERS.custom,
   },
 ];
@@ -339,7 +339,7 @@ export interface PerfProfileDef {
   shortLabel: string;
   badge: string;
   description: string;
-  accent: 'cyan' | 'emerald' | 'violet' | 'amber';
+  accent: PresetAccent;
 }
 
 export const PERF_PROFILES: PerfProfileDef[] = [
@@ -350,7 +350,7 @@ export const PERF_PROFILES: PerfProfileDef[] = [
     badge: 'Inteligente',
     description:
       'Deteta automaticamente o PC (ex: ativa 70+ FPS na GTX 1650 e mantém Qualidade num PC forte).',
-    accent: 'cyan',
+    accent: 'neutral',
   },
   {
     id: 'quality',
@@ -367,7 +367,7 @@ export const PERF_PROFILES: PerfProfileDef[] = [
     badge: '6 GB VRAM / 12 GB RAM',
     description:
       'Equilíbrio para GPUs médias: iluminação dinâmica, malhas íntegras, DLSS/FSR 3 em 6 GB+ e tráfego leve.',
-    accent: 'violet',
+    accent: 'amber',
   },
   {
     id: 'ultra_fps',
@@ -376,7 +376,7 @@ export const PERF_PROFILES: PerfProfileDef[] = [
     badge: 'GTX 1650 · 75–100+ FPS',
     description:
       'Otimizado para 4 GB VRAM (GTX 1650): DirectX 11, Basic Lighting + escala 72%, sem bugs de carros/ruas.',
-    accent: 'amber',
+    accent: 'crimson',
   },
 ];
 

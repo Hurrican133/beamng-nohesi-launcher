@@ -45,7 +45,8 @@ import {
 
 export type AppTab = 'home' | 'content' | 'console' | 'settings' | 'setup';
 export type NavTab = AppTab;
-export type SettingsSubTab = 'performance' | 'traffic' | 'server';
+export type SettingsSubTab = 'performance' | 'traffic' | 'server' | 'setup';
+export type ContentSubTab = 'maps' | 'cars' | 'starter';
 
 export interface ToastItem {
   id: string;
@@ -270,6 +271,18 @@ const DEFAULT_UPDATE_STATE: UpdateState = {
   downloadedBytes: 0,
   totalBytes: 0,
   isPortable: false,
+};
+
+const PREVIEW_UPDATE_STATE: UpdateState = {
+  status: 'up-to-date',
+  repo: 'Hurrican133/beamng-nohesi-launcher',
+  currentVersion: '6.4.0',
+  latestVersion: '6.4.0',
+  downloadPercent: 0,
+  downloadedBytes: 0,
+  totalBytes: 0,
+  isPortable: false,
+  checkedAt: Date.now() - 1000 * 60 * 4,
 };
 
 // Mock data used strictly when previewing the Vite UI outside Electron
@@ -500,6 +513,9 @@ export function cleanupIPC(): void {
 interface AppStoreState {
   activeTab: NavTab;
   settingsSubTab: SettingsSubTab;
+  contentSubTab: ContentSubTab;
+  firstRunDismissed: boolean;
+  updatePopoverOpen: boolean;
   isInitialized: boolean;
   isPreviewMode: boolean;
   isBusy: {
@@ -521,7 +537,6 @@ interface AppStoreState {
   upnpBusy: boolean;
   firewallBusy: boolean;
   updateState: UpdateState;
-  updateBannerDismissed: boolean;
   logs: LogEntry[];
   nearMissFeed: NearMissEvent[];
   toasts: ToastItem[];
@@ -537,9 +552,12 @@ interface AppStoreState {
   setActiveTab: (tab: NavTab) => void;
   setSettingsSubTab: (tab: SettingsSubTab) => void;
   openSettingsTab: (tab: SettingsSubTab) => void;
+  setContentSubTab: (tab: ContentSubTab) => void;
+  openContent: (subTab?: ContentSubTab) => void;
+  dismissFirstRun: () => void;
+  setUpdatePopoverOpen: (open: boolean) => void;
   addToast: (toast: Omit<ToastItem, 'id'>) => void;
   dismissToast: (id: string) => void;
-  dismissUpdateBanner: () => void;
   dismissMapInstallError: () => void;
   dismissCarPackInstallError: () => void;
   clearNetworkDiagnostic: () => void;
@@ -612,6 +630,7 @@ interface AppStoreState {
   setupUpnp: (silent?: boolean) => Promise<NetworkStatus>;
   openFirewall: () => Promise<boolean>;
   copyFriendInvite: (preferredMethod?: InviteMethod) => Promise<boolean>;
+  copyNetworkInvite: (preferredMethod?: InviteMethod) => Promise<boolean>;
 
   launchBeamMP: (connectAddress?: string) => Promise<void>;
   launchSolo: () => Promise<void>;
@@ -628,6 +647,9 @@ interface AppStoreState {
 export const useAppStore = create<AppStoreState>((set, get) => ({
   activeTab: 'home',
   settingsSubTab: 'performance',
+  contentSubTab: 'maps',
+  firstRunDismissed: false,
+  updatePopoverOpen: false,
   isInitialized: false,
   isPreviewMode: typeof window === 'undefined' || !window.nohesi,
   isBusy: {
@@ -649,7 +671,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   upnpBusy: false,
   firewallBusy: false,
   updateState: DEFAULT_UPDATE_STATE,
-  updateBannerDismissed: false,
   logs: [],
   nearMissFeed: [],
   toasts: [],
@@ -662,13 +683,29 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   savingShutokoUrl: false,
   savingPerf: false,
 
-  setActiveTab: (tab) => set({ activeTab: tab }),
+  setActiveTab: (tab) => {
+    if (tab === 'setup') {
+      set({ activeTab: 'settings', settingsSubTab: 'setup' });
+      return;
+    }
+    set({ activeTab: tab });
+  },
 
   setSettingsSubTab: (tab) => set({ settingsSubTab: tab }),
 
   openSettingsTab: (tab) => set({ activeTab: 'settings', settingsSubTab: tab }),
 
-  dismissUpdateBanner: () => set({ updateBannerDismissed: true }),
+  setContentSubTab: (tab) => set({ contentSubTab: tab }),
+
+  openContent: (subTab) =>
+    set((state) => ({
+      activeTab: 'content',
+      contentSubTab: subTab ?? state.contentSubTab,
+    })),
+
+  dismissFirstRun: () => set({ firstRunDismissed: true }),
+
+  setUpdatePopoverOpen: (open) => set({ updatePopoverOpen: open }),
 
   dismissMapInstallError: () =>
     set((state) =>
@@ -714,7 +751,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           modStatus: PREVIEW_MOD_STATUS,
           serverState: PREVIEW_SERVER_STATE,
           networkStatus: PREVIEW_NETWORK_STATUS,
-          updateState: DEFAULT_UPDATE_STATE,
+          updateState: PREVIEW_UPDATE_STATE,
           logs: PREVIEW_LOGS,
           nearMissFeed: PREVIEW_NEAR_MISSES,
           installedMaps: [],
@@ -758,14 +795,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       });
 
       const unsubUpdater = api.updater.onStateChanged((nextUpdateState) => {
-        set((state) => ({
-          updateState: nextUpdateState,
-          updateBannerDismissed:
-            nextUpdateState.status === 'available' &&
-            state.updateState.latestVersion !== nextUpdateState.latestVersion
-              ? false
-              : state.updateBannerDismissed,
-        }));
+        set({ updateState: nextUpdateState });
       });
 
       const unsubNetwork = api.network.onStatusChanged((networkStatus) => {
@@ -3171,6 +3201,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
+  copyNetworkInvite: async (preferredMethod) => {
+    return get().copyFriendInvite(preferredMethod);
+  },
+
   copyFriendInvite: async (preferredMethod) => {
     const api = window.nohesi;
     try {
@@ -3548,10 +3582,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
 
     const next = await api.updater.check();
-    set((s) => ({
-      updateState: next,
-      updateBannerDismissed: next.status === 'available' ? false : s.updateBannerDismissed,
-    }));
+    set({ updateState: next });
 
     if (!silent) {
       if (next.status === 'available') {
@@ -3589,7 +3620,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
     downloadingUpdateInFlight = true;
     const api = window.nohesi;
-    set({ updateBannerDismissed: false });
 
     try {
       if (!api) {

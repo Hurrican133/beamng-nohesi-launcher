@@ -1,9 +1,10 @@
--- NoHesi v4.8.0 - Hybrid Highway Slot Director & Traffic AI Engine (BeamNG.drive v0.41 Client GE Lua)
+-- NoHesi v6.4.0 - Hybrid Highway Slot Director & Traffic AI Engine (BeamNG.drive v0.41 Client GE Lua)
 -- Features:
---   * 20 Hz Highway Slot Traffic Director integration (nohesi_traffic_director -> ai.setSlotTrafficTarget)
---   * Zero-pop rolling forward-path same-deck wave recycling (strict respawn + same-tick thruster velocity)
+--   * >= 20 Hz Highway Slot Traffic Director integration (nohesi_traffic_director -> VLua nohesiTrafficCtrl)
+--   * Zero-pop occlusion-first forward wave recycling (0.6s alpha fade-in + staggered initial spawns)
+--   * Velocity-scaled MP Guest forward-cone spawn exclusion & behind-Host recycle protection
 --   * Competing BeamNG auto-respawner suppression on one-way expressways (Shutoko C1 + WCUSA/Italy freeways)
---   * Hardened fallback traffic AI for 2-way city streets & active police pursuits (high corner aggression, zero wall-scrape)
+--   * Hardened fallback traffic AI for 2-way city streets & active police pursuits (with organic speed variation)
 --   * Civilian pullOver & road-rage neutralization (tv.role.lockAction = true) + instant post-respawn re-apply
 --   * Curated modern highway fleet (Simple Traffic & Full-Detail) + optional modern Police patrols
 --   * 4 Piscas / hazard lights + automatic headlights/taillights for night, dusk/dawn, rain & fog
@@ -16,13 +17,14 @@ local C = {
   FAST_INTERVAL_SEC = 0.25,
   SLOW_INTERVAL_SEC = 1.50,
 
-  DIRECTOR_STEP_NORMAL_SEC = 0.05, -- 20 Hz normal
-  DIRECTOR_STEP_LOW_SEC = 0.10,    -- 10 Hz under ultra_fps / Tier >= 3 / < 45 FPS
+  DIRECTOR_STEP_NORMAL_SEC = 0.05, -- 20 Hz minimum (never drop steering updates to 10 Hz!)
+  DIRECTOR_STEP_LOW_SEC = 0.05,    -- keep 20 Hz even under ultra_fps / low FPS so steering stays rock-solid
   DIRECTOR_LOW_FPS_THRESH = 45.0,
 
   RECYCLE_COOLDOWN_SEC = 5.0,
   HIGHWAY_RECYCLE_COOLDOWN_SEC = 3.5,
   HIGHWAY_MAX_RECYCLES_PER_TICK = 2,
+  WAVE_FADE_IN_SEC = 0.60,
   STUCK_SPEED_MPS = 1.5,
   STUCK_CLEAR_SEC = 4.2,
   HIGHWAY_STALL_SPEED_MPS = 2.0,
@@ -32,8 +34,15 @@ local C = {
   CRASH_RECYCLE_DELAY_SEC = 1.2,
   HAZARD_DAMAGE_THRESHOLD = 80.0,
   MP_MAX_SHARED_TRAFFIC = 16,
-  REMOTE_PLAYER_EXCLUSION_M = 45.0,
+  REMOTE_PLAYER_EXCLUSION_M = 65.0,
   REMOTE_PLAYER_EXCLUSION_DZ_M = 12.0,
+  REMOTE_PLAYER_CONE_MIN_M = 260.0,
+  REMOTE_PLAYER_CONE_TIME_S = 4.5,
+  REMOTE_PLAYER_CONE_HALF_W_M = 14.0,
+  REMOTE_PLAYER_CONE_BACK_M = 20.0,
+  REMOTE_PLAYER_RECYCLE_BACK_M = -40.0,
+  REMOTE_PLAYER_RECYCLE_AHEAD_M = 360.0,
+  REMOTE_PLAYER_RECYCLE_LAT_M = 18.0,
   NAMETAG_SUPPRESS_INTERVAL_SEC = 0.5,
   HAZARD_HARD_DECEL_MPS2 = 4.5,
   HAZARD_PREV_SPEED_MPS = 15.0,
@@ -46,7 +55,7 @@ local C = {
   HIGHWAY_BEHIND_MIN_M = 65.0,
   HIGHWAY_BEHIND_MAX_M = 85.0,
   BASE_MAX_DIST_M = 380.0,
-  HIGHWAY_MAX_DIST_2D_M = 560.0,
+  HIGHWAY_MAX_DIST_2D_M = 780.0,
   HIGHWAY_WRONG_DECK_DZ_M = 10.0,
   HIGHWAY_EXTREME_DZ_M = 16.0,
   HIGHWAY_WRONG_DECK_NEAR_2D_M = 180.0,
@@ -58,8 +67,11 @@ local C = {
   LOW_VRAM_MB_THRESH = 4600,
   LOW_VRAM_MAX_SHARED_CHASSIS = 2,
 
-  LANE_CHANGE_BLINK_SEC = 1.3,
-  LANE_CHANGE_FINISH_SEC = 2.2,
+  FALLBACK_PERSONALITY_KMH = 9.0,
+  FALLBACK_DRIFT_KMH = 6.0,
+
+  LANE_CHANGE_BLINK_SEC = 1.6,
+  LANE_CHANGE_FINISH_SEC = 2.6,
   CORRIDOR_MIN_LONG_M = 12.0,
   CORRIDOR_MAX_LONG_M = 115.0,
   CORRIDOR_CLOSING_MPS = 12.0,
@@ -84,6 +96,7 @@ local C = {
 
 local DEFAULT_TRAFFIC_CFG = {
   trafficSpeedKmh = 110,
+  trafficRisk = 0.60,
   trafficAiStyle = "highway_flow",
   trafficSignalsAndLights = true,
   smartTrafficVariance = true,
@@ -240,6 +253,8 @@ local rt = {
   envIsRainOrFog = false,
   tracked = {},
   recycleCooldowns = {},
+  fadeInTimers = {},
+  pendingInitialWaveSpawns = nil,
   activeCount = 0,
   isActive = false,
   isSpawningTraffic = false,
@@ -342,8 +357,13 @@ local function resetDirector()
   rt.dirGraphEnsured = false
   rt.hasSlotDirected = false
   local dir = getDirectorExt()
-  if dir and type(dir.reset) == "function" then
-    pcall(dir.reset)
+  if dir then
+    if type(dir.clearSlots) == "function" then
+      pcall(dir.clearSlots)
+    end
+    if type(dir.reset) == "function" then
+      pcall(dir.reset)
+    end
   end
 end
 
@@ -377,9 +397,31 @@ local function isVehicleSlotDirected(dir, vehId)
   return false
 end
 
-local function releaseDirectorSlot(dir, vehId)
+local function queueVehLua(veh, cmd)
+  if veh and type(veh.queueLuaCommand) == "function" and type(cmd) == "string" then
+    pcall(veh.queueLuaCommand, veh, cmd)
+  end
+end
+
+local function disableTrafficCtrl(veh, restoreAiMode)
+  if veh then
+    queueVehLua(
+      veh,
+      restoreAiMode == true
+        and "if nohesiTrafficCtrl and nohesiTrafficCtrl.disable then nohesiTrafficCtrl.disable(true) end"
+        or "if nohesiTrafficCtrl and nohesiTrafficCtrl.disable then nohesiTrafficCtrl.disable(false) end"
+    )
+  end
+end
+
+local function releaseDirectorSlot(dir, vehId, restoreAiMode)
   if dir and type(dir.releaseSlot) == "function" then
-    pcall(dir.releaseSlot, vehId)
+    pcall(dir.releaseSlot, vehId, restoreAiMode == true)
+  elseif be and type(be.getObjectByID) == "function" and type(vehId) == "number" then
+    local okObj, veh = pcall(be.getObjectByID, be, vehId)
+    if okObj and veh then
+      disableTrafficCtrl(veh, restoreAiMode == true)
+    end
   end
 end
 
@@ -406,12 +448,6 @@ local function ensurePoliceExtension()
     pcall(extensions.load, "gameplay_police")
   end
   return gameplay_police ~= nil
-end
-
-local function queueVehLua(veh, cmd)
-  if veh and type(veh.queueLuaCommand) == "function" and type(cmd) == "string" then
-    pcall(veh.queueLuaCommand, veh, cmd)
-  end
 end
 
 local function silenceVehicleAudio(veh)
@@ -492,6 +528,10 @@ local function resetTracking(preserveSpawnGuard)
   end
   rt.tracked = {}
   rt.recycleCooldowns = {}
+  rt.fadeInTimers = {}
+  if not preserveSpawnGuard then
+    rt.pendingInitialWaveSpawns = nil
+  end
 end
 
 -- ============================================================================
@@ -827,15 +867,62 @@ local function collectRemotePlayerExclusions()
               end
               if not isUni and not isTrafficVehicleObject(veh, v) then
                 local rx, ry, rz = nil, nil, nil
+                local rvx, rvy, rvz = 0, 0, 0
+                local rfx, rfy = 0, 1
+                local rSpd = 0
                 local mObj = mapObjs and mapObjs[gId] or nil
                 if mObj and mObj.pos then
                   rx = tonumber(mObj.pos.x)
                   ry = tonumber(mObj.pos.y)
                   rz = tonumber(mObj.pos.z)
+                  if mObj.vel then
+                    rvx = tonumber(mObj.vel.x) or 0
+                    rvy = tonumber(mObj.vel.y) or 0
+                    rvz = tonumber(mObj.vel.z) or 0
+                    rSpd = math.sqrt(rvx * rvx + rvy * rvy + rvz * rvz)
+                  end
+                  if rSpd > 2.0 then
+                    local hLen = math.sqrt(rvx * rvx + rvy * rvy)
+                    if hLen > 0.001 then
+                      rfx, rfy = rvx / hLen, rvy / hLen
+                    end
+                  elseif mObj.dirVec then
+                    local dx0 = tonumber(mObj.dirVec.x) or 0
+                    local dy0 = tonumber(mObj.dirVec.y) or 1
+                    local dLen = math.sqrt(dx0 * dx0 + dy0 * dy0)
+                    if dLen > 0.001 then
+                      rfx, rfy = dx0 / dLen, dy0 / dLen
+                    end
+                  end
                 elseif veh and type(veh.getPosition) == "function" then
                   local okP, pos = pcall(veh.getPosition, veh)
                   if okP and pos then
                     rx, ry, rz = tonumber(pos.x), tonumber(pos.y), tonumber(pos.z)
+                  end
+                  if type(veh.getVelocity) == "function" then
+                    local okV, vel = pcall(veh.getVelocity, veh)
+                    if okV and vel then
+                      rvx = tonumber(vel.x) or 0
+                      rvy = tonumber(vel.y) or 0
+                      rvz = tonumber(vel.z) or 0
+                      rSpd = math.sqrt(rvx * rvx + rvy * rvy + rvz * rvz)
+                    end
+                  end
+                  if rSpd > 2.0 then
+                    local hLen = math.sqrt(rvx * rvx + rvy * rvy)
+                    if hLen > 0.001 then
+                      rfx, rfy = rvx / hLen, rvy / hLen
+                    end
+                  elseif type(veh.getDirectionVector) == "function" then
+                    local okD, dv = pcall(veh.getDirectionVector, veh)
+                    if okD and dv then
+                      local dx0 = tonumber(dv.x) or 0
+                      local dy0 = tonumber(dv.y) or 1
+                      local dLen = math.sqrt(dx0 * dx0 + dy0 * dy0)
+                      if dLen > 0.001 then
+                        rfx, rfy = dx0 / dLen, dy0 / dLen
+                      end
+                    end
                   end
                 end
                 if isFinite(rx) and isFinite(ry) and isFinite(rz) then
@@ -848,6 +935,11 @@ local function collectRemotePlayerExclusions()
                   slot.x = rx
                   slot.y = ry
                   slot.z = rz
+                  slot.vx = rvx
+                  slot.vy = rvy
+                  slot.fx = rfx
+                  slot.fy = rfy
+                  slot.speedMps = rSpd
                   slot.radius = C.REMOTE_PLAYER_EXCLUSION_M
                   out[count] = slot
                 end
@@ -879,16 +971,125 @@ local function isPosTooCloseToRemotePlayers(pos, remotePlayers)
     local rp = remotePlayers[i]
     if type(rp) == "table" and isFinite(rp.x) and isFinite(rp.y) and isFinite(rp.z) then
       if math.abs(rp.z - z) <= C.REMOTE_PLAYER_EXCLUSION_DZ_M then
-        local dx = rp.x - x
-        local dy = rp.y - y
-        local r = tonumber(rp.radius) or C.REMOTE_PLAYER_EXCLUSION_M
+        local dx = x - rp.x
+        local dy = y - rp.y
+        local r = math.max(C.REMOTE_PLAYER_EXCLUSION_M, tonumber(rp.radius) or C.REMOTE_PLAYER_EXCLUSION_M)
         if (dx * dx + dy * dy) < (r * r) then
           return true
+        end
+        local rfx = tonumber(rp.fx) or 0
+        local rfy = tonumber(rp.fy) or 0
+        local dLenSq = rfx * rfx + rfy * rfy
+        if dLenSq > 0.01 then
+          local invD = 1.0 / math.sqrt(dLenSq)
+          rfx, rfy = rfx * invD, rfy * invD
+          local relLong = dx * rfx + dy * rfy
+          local rSpd = tonumber(rp.speedMps) or 0
+          local coneLen = math.max(C.REMOTE_PLAYER_CONE_MIN_M, rSpd * C.REMOTE_PLAYER_CONE_TIME_S)
+          if relLong >= -C.REMOTE_PLAYER_CONE_BACK_M and relLong <= coneLen then
+            local relLat = math.abs(dx * rfy - dy * rfx)
+            if relLat <= C.REMOTE_PLAYER_CONE_HALF_W_M then
+              return true
+            end
+          end
         end
       end
     end
   end
   return false
+end
+
+-- Protects healthy moving AI cars actively in front of (or near) ANY MP Guest from premature recycling
+local function isVehicleProtectedByRemotePlayers(ax, ay, az, remotePlayers, remoteCount)
+  if not remotePlayers or (remoteCount or 0) <= 0 then
+    return false
+  end
+  local radialSq = C.REMOTE_PLAYER_EXCLUSION_M * C.REMOTE_PLAYER_EXCLUSION_M
+  for rIdx = 1, remoteCount do
+    local rp = remotePlayers[rIdx]
+    if rp and math.abs(rp.z - az) <= C.REMOTE_PLAYER_EXCLUSION_DZ_M then
+      local dx = ax - rp.x
+      local dy = ay - rp.y
+      if (dx * dx + dy * dy) < radialSq then
+        return true
+      end
+      local rfx = tonumber(rp.fx) or 0
+      local rfy = tonumber(rp.fy) or 0
+      local dLenSq = rfx * rfx + rfy * rfy
+      if dLenSq > 0.01 then
+        local invD = 1.0 / math.sqrt(dLenSq)
+        rfx, rfy = rfx * invD, rfy * invD
+        local relLong = dx * rfx + dy * rfy
+        if relLong >= C.REMOTE_PLAYER_RECYCLE_BACK_M and relLong <= C.REMOTE_PLAYER_RECYCLE_AHEAD_M then
+          local relLat = math.abs(dx * rfy - dy * rfx)
+          if relLat <= C.REMOTE_PLAYER_RECYCLE_LAT_M then
+            return true
+          end
+        end
+      end
+    end
+  end
+  return false
+end
+
+local function startVehicleFadeIn(vehId, veh, tv)
+  if type(vehId) ~= "number" or not veh then
+    return
+  end
+  if type(veh.setMeshAlpha) == "function" then
+    pcall(veh.setMeshAlpha, veh, 0.0, "")
+  end
+  if type(tv) == "table" then
+    tv.alpha = 0.0
+    if tv.enableRespawn == false then
+      -- Highway slot-directed civilian: lock BeamNG state so vehicle.lua neither fights our 0.6s fade nor logs warnings
+      tv.state = "locked"
+      rt.fadeInTimers[vehId] = 0.0
+    else
+      -- Police / non-highway (enableRespawn == true): let BeamNG's native fadeIn handle alpha cleanly with zero conflict
+      tv.state = "fadeIn"
+      rt.fadeInTimers[vehId] = nil
+    end
+  else
+    rt.fadeInTimers[vehId] = 0.0
+  end
+end
+
+local function stepVehicleFadeIns(dtSim)
+  if next(rt.fadeInTimers) == nil then
+    return
+  end
+  local trafficData = nil
+  if gameplay_traffic and type(gameplay_traffic.getTrafficData) == "function" then
+    local okTd, td = pcall(gameplay_traffic.getTrafficData)
+    if okTd and type(td) == "table" then
+      trafficData = td
+    end
+  end
+  local dur = math.max(0.15, C.WAVE_FADE_IN_SEC)
+  for vehId, elapsed in pairs(rt.fadeInTimers) do
+    local veh = (be and type(be.getObjectByID) == "function") and select(2, pcall(be.getObjectByID, be, vehId)) or nil
+    if not veh then
+      rt.fadeInTimers[vehId] = nil
+    else
+      local nextT = elapsed + dtSim
+      local u = clamp(nextT / dur, 0.0, 1.0)
+      local alpha = u * u * (3.0 - 2.0 * u)
+      if u >= 1.0 then
+        alpha = 1.0
+        rt.fadeInTimers[vehId] = nil
+      else
+        rt.fadeInTimers[vehId] = nextT
+      end
+      if type(veh.setMeshAlpha) == "function" then
+        pcall(veh.setMeshAlpha, veh, alpha, "")
+      end
+      local tv = trafficData and trafficData[vehId] or nil
+      if type(tv) == "table" then
+        tv.alpha = alpha
+      end
+    end
+  end
 end
 
 local function restoreHostPlayerVehicleFocus()
@@ -1775,6 +1976,15 @@ local function computeFallbackSpeedAndAgg(tr, style, laneInfo, baseMps, variance
     targetMps = math.max(6.0, baseMps)
   end
 
+  if varianceOn and tr then
+    local pOff = tonumber(tr.personalityMps) or 0.0
+    local driftOff = 0.0
+    if tr.driftOmega and tr.driftPhase then
+      driftOff = (C.FALLBACK_DRIFT_KMH / 3.6) * math.sin(rt.simClock * tr.driftOmega + tr.driftPhase)
+    end
+    targetMps = clamp(targetMps + pOff + driftOff, 6.0, 50.0)
+  end
+
   if laneInfo and ((not laneInfo.isOneWay) or (laneInfo.roadSpeedLimit > 0 and laneInfo.roadSpeedLimit < 22.0)) then
     local cityLimit = (laneInfo.roadSpeedLimit > 0) and laneInfo.roadSpeedLimit or 16.0
     targetMps = math.max(6.0, math.min(targetMps, cityLimit * 1.15))
@@ -1858,6 +2068,9 @@ local function initTrackedVehicle(vehId, tv, veh, style, isPolice, curSpeed, lan
     lastTargetAgg = nil,
     lastStyleId = style.id,
     laneTier = "mid",
+    personalityMps = (math.random() * 2.0 - 1.0) * (C.FALLBACK_PERSONALITY_KMH / 3.6),
+    driftPhase = math.random() * 6.2831853,
+    driftOmega = 6.2831853 / (24.0 + math.random() * 10.0),
     stuckTimer = 0,
     hornSilenced = false,
     hazardOn = false,
@@ -2082,18 +2295,18 @@ local function recycleVehicleAhead(vehId, tv, isPolice, baseMps, playerPos, play
         and pcall(quatFromDir, dirVec, normalVec)
         or false, nil
       if okRot and isQuatFinite(newRot) and not isPosTooCloseToRemotePlayers(posVec, remotePlayers) then
-        -- Silence any stuck horn/siren before recycling
+        -- Silence stuck horn/siren and pause VLua controller cleanly before teleporting
         silenceVehicleAudio(veh)
+        disableTrafficCtrl(veh, false)
 
         -- Lock civilian role BEFORE respawn/onRefresh so BeamNG never resets AI to 80 km/h legal mode
         if not isPolice and type(tv.role) == "table" then
           tv.role.lockAction = true
         end
-        if tv.alpha ~= nil and tv.alpha < 1 then
-          tv.alpha = 1
-          if type(veh.setMeshAlpha) == "function" then
-            pcall(veh.setMeshAlpha, veh, 1, "")
-          end
+        -- Hide mesh before teleport so vehicle fades in smoothly (0 -> 1 over 0.6s) with ZERO pop-in!
+        tv.alpha = 0.0
+        if type(veh.setMeshAlpha) == "function" then
+          pcall(veh.setMeshAlpha, veh, 0.0, "")
         end
         tv.respawnSpeed = nil
 
@@ -2130,6 +2343,7 @@ local function recycleVehicleAhead(vehId, tv, isPolice, baseMps, playerPos, play
           if not isPolice and rt.highwayMode then
             tv.enableRespawn = false
           end
+          startVehicleFadeIn(vehId, veh, tv)
           neutralizeRoadRage(tv, veh, style or getStyleProfile(activeCfg), isPolice, not isPolice)
 
           local cruiseMps = clamp(tonumber(spawnInfo.cruiseMps) or clamp(baseMps, 18.0, 38.0), 10.0, 55.0)
@@ -2520,6 +2734,115 @@ function M.setSignalsAndLightsEnabled(enabled)
   return true
 end
 
+local function applyPendingInitialWaveSpawns(vehIds)
+  local waves = rt.pendingInitialWaveSpawns
+  if type(waves) ~= "table" or #waves == 0 then
+    return
+  end
+  if not gameplay_traffic or type(gameplay_traffic.getTrafficData) ~= "function" then
+    return
+  end
+  local okTd, trafficData = pcall(gameplay_traffic.getTrafficData)
+  if not okTd or type(trafficData) ~= "table" or next(trafficData) == nil then
+    return
+  end
+
+  local dir = getDirectorExt()
+  if not dir or type(dir.registerSpawnedSlot) ~= "function" or type(quatFromDir) ~= "function" then
+    rt.pendingInitialWaveSpawns = nil
+    return
+  end
+
+  local activeCfg = rt.lastCfg or DEFAULT_TRAFFIC_CFG
+  local style = getStyleProfile(activeCfg)
+  local signalsOn = (activeCfg.trafficSignalsAndLights ~= false)
+  if signalsOn and not rt.envLightsValid then
+    evaluateWorldLightNeeds()
+  end
+
+  -- Build ordered list of newly spawned civilian AI IDs
+  local targetIds = {}
+  local seen = {}
+  if type(vehIds) == "table" and #vehIds > 0 then
+    for i = 1, #vehIds do
+      local vid = tonumber(vehIds[i])
+      local tv = vid and trafficData[vid] or nil
+      if vid and type(tv) == "table" and tv.isAi and not seen[vid] and getRoleName(tv) ~= "police" then
+        seen[vid] = true
+        targetIds[#targetIds + 1] = vid
+      end
+    end
+  end
+  if #targetIds == 0 then
+    for vid, tv in pairs(trafficData) do
+      if type(vid) == "number" and type(tv) == "table" and tv.isAi and not seen[vid] and getRoleName(tv) ~= "police" then
+        seen[vid] = true
+        targetIds[#targetIds + 1] = vid
+      end
+    end
+  end
+  if #targetIds == 0 then
+    return
+  end
+
+  rt.pendingInitialWaveSpawns = nil
+  local remotePlayers = isMultiplayerSession() and collectRemotePlayerExclusions() or nil
+  local placedCount = 0
+
+  for i = 1, math.min(#targetIds, #waves) do
+    local vehId = targetIds[i]
+    local tv = trafficData[vehId]
+    local spawnInfo = waves[i]
+    local veh = (be and type(be.getObjectByID) == "function") and be:getObjectByID(vehId) or nil
+    if veh and tv and type(spawnInfo) == "table" and spawnInfo.pos and spawnInfo.dir then
+      local posVec = toVec3OrNil(spawnInfo.pos)
+      local dirVec = toVec3OrNil(spawnInfo.dir, 0, 1, 0)
+      local normalVec = toVec3OrNil(spawnInfo.normal, 0, 0, 1)
+      local okRot, newRot = (isVecFinite(posVec) and isVecFinite(dirVec) and isVecFinite(normalVec))
+        and pcall(quatFromDir, dirVec, normalVec)
+        or false, nil
+      if okRot and isQuatFinite(newRot) and not isPosTooCloseToRemotePlayers(posVec, remotePlayers) then
+        silenceVehicleAudio(veh)
+        if type(tv.role) == "table" then
+          tv.role.lockAction = true
+        end
+        tv.alpha = 0.0
+        if type(veh.setMeshAlpha) == "function" then
+          pcall(veh.setMeshAlpha, veh, 0.0, "")
+        end
+        tv.respawnSpeed = nil
+        local okResp = false
+        if type(gameplay_traffic.respawnVehicle) == "function" then
+          okResp = pcall(gameplay_traffic.respawnVehicle, vehId, posVec, newRot, true)
+        end
+        if okResp then
+          if type(tv.onRefresh) == "function" then
+            pcall(tv.onRefresh, tv)
+          end
+          tv.respawnSpeed = nil
+          if rt.highwayMode then
+            tv.enableRespawn = false
+          end
+          startVehicleFadeIn(vehId, veh, tv)
+          neutralizeRoadRage(tv, veh, style, false, true)
+          local cruiseMps = clamp(tonumber(spawnInfo.cruiseMps) or 28.0, 12.0, 52.0)
+          pcall(dir.registerSpawnedSlot, vehId, spawnInfo, activeCfg, rt.loopBlockedPts, rt.loopGuardActive == true)
+          queueVehLua(veh, string.format(
+            'if electrics then electrics.stop_turn_signal(); electrics.set_warn_signal(false); if electrics.horn then electrics.horn(false) end end; if obj then obj:setSelfCollisionMode(2); obj:setAerodynamicsMode(2) end; if thrusters and thrusters.applyVelocity then local _dv = obj:getDirectionVector(); if _dv and _dv.x == _dv.x then thrusters.applyVelocity(_dv * %.2f, 0.25) end end',
+            cruiseMps
+          ))
+          placedCount = placedCount + 1
+        end
+      end
+    end
+  end
+
+  if placedCount > 0 then
+    rt.hasSlotDirected = true
+    logInfo(string.format("Placed %d initial highway traffic vehicles onto staggered forward wave slots.", placedCount))
+  end
+end
+
 function M.spawnTraffic(cfg, remoteMpCount)
   rt.lastCfg = cfg or rt.lastCfg
   if not ensureTrafficExtension() then
@@ -2666,6 +2989,63 @@ function M.spawnTraffic(cfg, remoteMpCount)
     opts.vehGroup = group
   end
 
+  -- Pre-compute staggered forward highway wave transforms (255-640m ahead) BEFORE setupTraffic
+  -- so initial multiSpawn spawns far ahead instead of dumping cars on top of the player!
+  local preDir = getDirectorExt()
+  local preInitialWaves = nil
+  if preDir then
+    ensureDirectorGraph(preDir)
+    refreshLoopGuardState()
+    if type(preDir.findInitialWaveSpawns) == "function"
+      and be and type(be.getPlayerVehicleID) == "function"
+      and type(map) == "table" and type(map.objects) == "table"
+    then
+      local pId = be:getPlayerVehicleID(0)
+      local pObj = (pId and pId >= 0) and map.objects[pId] or nil
+      if pObj and pObj.pos then
+        local px0, py0, pz0 = extractVecXYZ(pObj.pos)
+        local pvx0, pvy0, pvz0 = extractVecXYZ(pObj.vel)
+        local pSpd0 = pvx0 and math.sqrt(pvx0 * pvx0 + pvy0 * pvy0 + pvz0 * pvz0) or 0
+        local pFx0, pFy0, pFz0 = 0, 1, 0
+        if pvx0 and pSpd0 > 1.5 then
+          pFx0, pFy0, pFz0 = pvx0 / pSpd0, pvy0 / pSpd0, pvz0 / pSpd0
+        elseif pObj.dirVec then
+          pFx0, pFy0, pFz0 = normalize3D(tonumber(pObj.dirVec.x) or 0, tonumber(pObj.dirVec.y) or 1, tonumber(pObj.dirVec.z) or 0)
+        end
+        local wSnap = rt.wavePlayerSnap
+        wSnap.x, wSnap.y, wSnap.z = px0, py0, pz0
+        wSnap.fx, wSnap.fy, wSnap.fz = pFx0, pFy0, pFz0
+        wSnap.speedMps = pSpd0
+        local remList = isMp and collectRemotePlayerExclusions() or nil
+        local okW, waves = pcall(
+          preDir.findInitialWaveSpawns,
+          wSnap,
+          effectiveCount,
+          cfg or rt.lastCfg or DEFAULT_TRAFFIC_CFG,
+          rt.loopBlockedPts,
+          rt.loopGuardActive == true,
+          remList
+        )
+        if okW and type(waves) == "table" and #waves > 0 then
+          preInitialWaves = waves
+          local anchor = waves[1]
+          if anchor and anchor.pos and anchor.dir and type(quatFromDir) == "function" then
+            local aPos = toVec3OrNil(anchor.pos)
+            local aDir = toVec3OrNil(anchor.dir, 0, 1, 0)
+            local aNorm = toVec3OrNil(anchor.normal, 0, 0, 1)
+            local okR, aRot = (isVecFinite(aPos) and isVecFinite(aDir) and isVecFinite(aNorm))
+              and pcall(quatFromDir, aDir, aNorm)
+              or false, nil
+            if okR and isQuatFinite(aRot) then
+              opts.pos = aPos
+              opts.rot = aRot
+            end
+          end
+        end
+      end
+    end
+  end
+
   -- Save Host's active player vehicle so setupTraffic never steals camera/control focus
   local savedHostVehId = (be and type(be.getPlayerVehicleID) == "function") and be:getPlayerVehicleID(0) or -1
   if isMp and isHost then
@@ -2677,12 +3057,14 @@ function M.spawnTraffic(cfg, remoteMpCount)
 
   resetTracking(true)
   clearDirectorSlots()
+  rt.pendingInitialWaveSpawns = preInitialWaves
   rt.savedHostPlayerVehId = (type(savedHostVehId) == "number" and savedHostVehId >= 0) and savedHostVehId or -1
   -- Keep isSpawningTraffic active across BeamNG's 1-2s async multiSpawn window for focus & tagging
   rt.isSpawningTraffic = true
   rt.spawnGuardTimer = C.SPAWN_SYNC_GUARD_SEC
   local ok, res = pcall(gameplay_traffic.setupTraffic, poolCount, opts)
   if not ok or res == false then
+    rt.pendingInitialWaveSpawns = nil
     rt.isSpawningTraffic = false
     rt.spawnGuardTimer = 0
     rt.savedHostPlayerVehId = -1
@@ -2721,7 +3103,7 @@ function M.spawnTraffic(cfg, remoteMpCount)
 
   local style = getStyleProfile(cfg)
   logInfo(string.format(
-    "Spawned NoHesi v6.3.0 traffic: active=%d, pool=%d (req=%d, mp=%s, host=%s, remoteMP=%d, lowVram=%s), style=%s, modern=%s, police=%s, simple=%s, director=%s",
+    "Spawned NoHesi v6.4.0 traffic: active=%d, pool=%d (req=%d, mp=%s, host=%s, remoteMP=%d, lowVram=%s), style=%s, modern=%s, police=%s, simple=%s, director=%s",
     effectiveCount,
     poolCount,
     requestedCount,
@@ -2745,7 +3127,7 @@ function M.clearTraffic()
   rt.activeCount = 0
   rt.varsNeedReapply = false
 
-  -- Silence any stuck horns/sirens on AI vehicles before deleting
+  -- Silence any stuck horns/sirens & disable VLua traffic controller on AI vehicles before deleting
   if gameplay_traffic and type(gameplay_traffic.getTrafficList) == "function" and be and type(be.getObjectByID) == "function" then
     local okList, tList = pcall(gameplay_traffic.getTrafficList)
     if okList and type(tList) == "table" then
@@ -2755,6 +3137,7 @@ function M.clearTraffic()
           local okObj, veh = pcall(be.getObjectByID, be, vid)
           if okObj and veh then
             silenceVehicleAudio(veh)
+            disableTrafficCtrl(veh, false)
           end
         end
       end
@@ -2768,11 +3151,12 @@ function M.clearTraffic()
       logWarn("gameplay_traffic.deleteVehicles failed: " .. tostring(err))
     else
       deletedOk = true
-      logInfo("Cleared NoHesi v6.3.0 AI traffic.")
+      logInfo("Cleared NoHesi v6.4.0 AI traffic.")
     end
   end
 
   resetTracking(true)
+  rt.pendingInitialWaveSpawns = nil
   rt.isSpawningTraffic = false
   rt.spawnGuardTimer = 0
   rt.savedHostPlayerVehId = -1
@@ -2833,6 +3217,9 @@ function M.onUpdate(dtReal, dtSim)
     return
   end
 
+  -- Step smooth 0 -> 1 alpha fade-ins at full GFX frame rate (zero pop-in!)
+  stepVehicleFadeIns(dtSim)
+
   rt.dirStepAccum = rt.dirStepAccum + dtSim
   if rt.dirStepAccum < rt.dirStepInterval then
     return
@@ -2840,24 +3227,8 @@ function M.onUpdate(dtReal, dtSim)
   local stepDt = rt.dirStepAccum
   rt.dirStepAccum = 0
 
-  -- Dynamically drop director cadence from 20 Hz (0.05s) to 10 Hz (0.10s) on ultra_fps / < 45 FPS
-  local nextInterval = C.DIRECTOR_STEP_NORMAL_SEC
-  local perf = getPerfExt()
-  if perf and type(perf.getState) == "function" then
-    local okPs, ps = pcall(perf.getState, false)
-    if okPs and type(ps) == "table" then
-      local fps = tonumber(ps.fps) or 0
-      if ps.resolvedProfile == "ultra_fps"
-        or (tonumber(ps.boostTier) or 0) >= 3
-        or (fps > 0 and fps < C.DIRECTOR_LOW_FPS_THRESH)
-      then
-        nextInterval = C.DIRECTOR_STEP_LOW_SEC
-      end
-    end
-  elseif type(dtReal) == "number" and dtReal > (1.0 / C.DIRECTOR_LOW_FPS_THRESH) then
-    nextInterval = C.DIRECTOR_STEP_LOW_SEC
-  end
-  rt.dirStepInterval = nextInterval
+  -- Always keep highway director target cadence >= 20 Hz (never drop to 10 Hz even on low-FPS/ultra_fps!)
+  rt.dirStepInterval = C.DIRECTOR_STEP_NORMAL_SEC
 
   local dir = getDirectorExt()
   if not dir or type(dir.stepDirector) ~= "function" then
@@ -3595,7 +3966,7 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
         tr.hornSilenced = false
       end
 
-      -- Highway-only 4 Hz instant triggers: wrong-deck (|dz| > 10m), way off path (> 560m), or behind (-75m)
+      -- Highway-only 4 Hz instant triggers: wrong-deck (|dz| > 10m), way off path (> 780m), or behind (-75m)
       if (not queuedForRecycle) and highwayMode and px and (not policePursuit) then
         local slopeCompDz = math.abs((snap.pz - pz) - (longDist * pFz))
         local wrongDeck = (verticalGap > C.HIGHWAY_WRONG_DECK_DZ_M)
@@ -3603,18 +3974,11 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
         local tooFar2d = (dist2d > C.HIGHWAY_MAX_DIST_2D_M)
         local behindHighway = (longDist < behindThresh)
 
-        -- Avoid vanishing a healthy moving AI car right next to a remote friend (< 40m) when behind Host
-        if behindHighway and not wrongDeck and not tooFar2d and remotePlayerCount > 0 and dist2d < 250.0 then
-          for rIdx = 1, remotePlayerCount do
-            local rp = remotePlayers[rIdx]
-            if rp and math.abs(rp.z - snap.pz) <= C.REMOTE_PLAYER_EXCLUSION_DZ_M then
-              local rdx = rp.x - snap.px
-              local rdy = rp.y - snap.py
-              if (rdx * rdx + rdy * rdy) < (40.0 * 40.0) then
-                behindHighway = false
-                break
-              end
-            end
+        -- Never vanish a healthy moving AI car actively within [-40m, +360m] corridor or <65m of ANY MP Guest!
+        if (behindHighway or tooFar2d) and not wrongDeck and remotePlayerCount > 0 then
+          if isVehicleProtectedByRemotePlayers(snap.px, snap.py, snap.pz, remotePlayers, remotePlayerCount) then
+            behindHighway = false
+            tooFar2d = false
           end
         end
 
@@ -3691,25 +4055,13 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
 
         if canLeft or canRight then
           local blockedAhead = hasSlowerCarAheadInLane(vehId, targetMps, aiSnap)
-          local chance = blockedAhead and math.min(0.75, style.laneChangeChance * 2.5) or (style.laneChangeChance * 0.45)
+          -- Overtake-only (zero unprovoked random shuffles when the road ahead is clear)
+          local chance = blockedAhead and math.min(0.75, style.laneChangeChance * 2.5) or 0.0
 
-          if math.random() < chance then
+          if blockedAhead and math.random() < chance then
             local passingDir = isRHD and 1 or -1
             local outerDir = -passingDir
-            local tryDirs = {}
-
-            if blockedAhead then
-              tryDirs[1] = passingDir
-              tryDirs[2] = outerDir
-            else
-              if math.random() < 0.5 then
-                tryDirs[1] = passingDir
-                tryDirs[2] = outerDir
-              else
-                tryDirs[1] = outerDir
-                tryDirs[2] = passingDir
-              end
-            end
+            local tryDirs = { passingDir, outerDir }
 
             for dIdx = 1, #tryDirs do
               local candDir = tryDirs[dIdx]
@@ -3801,12 +4153,18 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
   for id, _ in pairs(rt.tracked) do
     if not seenIds[id] then
       rt.tracked[id] = nil
+      rt.fadeInTimers[id] = nil
       releaseDirectorSlot(dir, id)
     end
   end
   for id, _ in pairs(rt.recycleCooldowns) do
     if not seenIds[id] then
       rt.recycleCooldowns[id] = nil
+    end
+  end
+  for id, _ in pairs(rt.fadeInTimers) do
+    if not seenIds[id] then
+      rt.fadeInTimers[id] = nil
     end
   end
 
@@ -3864,6 +4222,7 @@ function M.onTrafficStarted()
     M.applyTrafficVars(rt.lastCfg)
     rt.varsNeedReapply = false
   end
+  applyPendingInitialWaveSpawns(nil)
 end
 
 function M.onVehicleGroupSpawned(vehIds, groupId, groupName)
@@ -3887,9 +4246,29 @@ function M.onVehicleGroupSpawned(vehIds, groupId, groupName)
       rt.nametagQuickRecheck = 0.15
     end
   end
-  if isTrafficGroup and rt.lastCfg then
-    M.applyTrafficVars(rt.lastCfg)
-    rt.varsNeedReapply = false
+  if isTrafficGroup then
+    if rt.lastCfg then
+      M.applyTrafficVars(rt.lastCfg)
+      rt.varsNeedReapply = false
+    end
+    applyPendingInitialWaveSpawns(vehIds)
+  end
+end
+
+function M.onVehicleSwitched(oldId, newId)
+  if type(newId) == "number" and newId >= 0 then
+    local dir = getDirectorExt()
+    releaseDirectorSlot(dir, newId, false)
+    rt.fadeInTimers[newId] = nil
+    if be and type(be.getObjectByID) == "function" then
+      local okObj, veh = pcall(be.getObjectByID, be, newId)
+      if okObj and veh then
+        disableTrafficCtrl(veh, false)
+        if type(veh.setMeshAlpha) == "function" then
+          pcall(veh.setMeshAlpha, veh, 1.0, "")
+        end
+      end
+    end
   end
 end
 
@@ -3909,7 +4288,7 @@ function M.onExtensionLoaded()
   else
     installBeamMPTrafficFilter()
   end
-  logInfo("NoHesi v6.3.0 Host-Synced Highway Traffic AI & Slot Director extension loaded.")
+  logInfo("NoHesi v6.4.0 Host-Synced Highway Traffic AI & Slot Director extension loaded.")
 end
 
 function M.onExtensionUnloaded()

@@ -1,16 +1,15 @@
--- NoHesi v4.8.0 - Highway Slot Traffic Director & Forward-Path Same-Deck Wave Spawner
+-- NoHesi v6.4.0 - Highway Slot Traffic Director & Occlusion-First Wave Spawner
 -- BeamNG.drive v0.41 Client GE Lua Extension
 --
--- Verified against BeamNG.drive v0.41 source:
---   * lua/vehicle/ai.lua:5212-5221, 5843-5882, 5053 -> ai.setSlotTrafficTarget(x, y, z, speed)
---     Note: setMode('slotTraffic') resets selfCollisionMode/aerodynamicsMode to 1, so fast-physics
---     calls (obj:setSelfCollisionMode(2); obj:setAerodynamicsMode(2)) MUST run AFTER the first
---     ai.setSlotTrafficTarget(...) call.
---   * lua/vehicle/electrics.lua:173-250, 795-805 -> set_warn_signal(bool), set_left_signal(bool, autoCancel),
---     set_right_signal(bool, autoCancel) require STRICT Lua booleans (0 is truthy in Lua!).
---   * lua/ge/map.lua:149-157, 740-760 -> map.getMap().nodes, link.drivability, link.oneWay,
---     link.inNode, link.inPos/outPos, link.inRadius/outRadius, map.getRoadRules().
---   * lua/ge/spawn.lua:299 -> castRayStatic(startVec3, dirVec3, maxDist) returns hitDist (< maxDist on hit).
+-- Features (v6.4.0 Overhaul):
+--   * Occlusion-first (castRayStatic) deep forward-horizon wave spawner (320-650m, walk 720m)
+--     with heavy player-lane avoidance (< 450m) & velocity-scaled MP Guest forward-cone exclusion
+--   * Dynamic VLua micro-controller (nohesiTrafficCtrl) dispatch with C1 Bezier edge-junction smoothing,
+--     front-bumper velocity-scaled lookahead (15-34m), and full 210m curvature horizon (0.54 G)
+--   * Zero unprovoked shuffles (LC_SHUFFLE_PROB_PER_SEC = 0.0), continuous safeMaxLat slew,
+--     edge re-lock curLatM resync, and real overtake state machine (quintic minimum-jerk 4.2-5.4s)
+--   * Combined 15-20 km/h organic speed variation (per-car personality +/-9..10 km/h + slow dual-sine
+--     breathing +/-6..7.5 km/h slew-limited <= 0.35 m/s^2, zero phantom brake lights via coasting)
 
 local M = {}
 
@@ -32,19 +31,28 @@ local C = {
   DEFAULT_MAX_DZ = 4.5,
   DEFAULT_MIN_DOT = 0.35,
 
-  -- Forward wave spawner constants
-  WAVE_WALK_MIN_M = 145.0,
-  WAVE_WALK_MAX_M = 460.0,
-  WAVE_CAND_MIN_M = 160.0,
-  WAVE_CAND_MAX_M = 440.0,
-  WAVE_CAND_STEP_M = 20.0,
-  WAVE_SAME_LANE_CLEAR_M = 36.0,
-  WAVE_ADJ_LANE_STAGGER_M = 14.0,
-  WAVE_MIN_3D_CLEAR_M = 22.0,
-  WAVE_MIN_PLAYER_CLEAR_M = 90.0,
-  WAVE_MIN_REMOTE_PLAYER_CLEAR_M = 45.0,
+  -- Forward wave spawner constants (zero pop-in horizon + occlusion-first + MP guest cone)
+  WAVE_WALK_MIN_M = 240.0,
+  WAVE_WALK_MAX_M = 720.0,
+  WAVE_CAND_MIN_M = 320.0,
+  WAVE_CAND_OCCLUDED_MIN_M = 240.0,
+  WAVE_CAND_MAX_M = 650.0,
+  WAVE_CAND_STEP_M = 25.0,
+  WAVE_SPEED_HORIZON_S = 5.5,
+  WAVE_SAME_LANE_CLEAR_M = 40.0,
+  WAVE_ADJ_LANE_STAGGER_M = 16.0,
+  WAVE_MIN_3D_CLEAR_M = 24.0,
+  WAVE_MIN_PLAYER_CLEAR_M = 220.0,
+  WAVE_MIN_PLAYER_VISIBLE_CLEAR_M = 260.0,
+  WAVE_PLAYER_LANE_PENALTY_DIST_M = 450.0,
+  WAVE_OCCLUDED_BONUS = -420.0,
+  WAVE_MIN_REMOTE_PLAYER_CLEAR_M = 65.0,
+  WAVE_REMOTE_CONE_MIN_M = 260.0,
+  WAVE_REMOTE_CONE_TIME_S = 4.5,
+  WAVE_REMOTE_CONE_HALF_W_M = 14.0,
+  WAVE_REMOTE_CONE_BACK_M = 20.0,
   WAVE_REMOTE_PLAYER_DZ_M = 12.0,
-  WAVE_RECENT_TTL_SEC = 0.85,
+  WAVE_RECENT_TTL_SEC = 1.10,
 
   -- Shutoko Loop containment & blocked points
   BLOCKED_Z_TOL_M = 5.5,
@@ -57,12 +65,17 @@ local C = {
   BLOCKED_LOOKAHEAD_HOPS = 10,
   BLOCKED_LOOKAHEAD_DIST_M = 450.0,
 
-  -- Speed tier bounds (km/h -> m/s)
+  -- Speed tier & combined organic variation bounds
   MIN_CRUISE_KMH = 65.0,
-  MAX_CRUISE_KMH = 175.0,
-  VARIANCE_JITTER = 0.05,
+  MAX_CRUISE_KMH = 180.0,
+  DRIFT_PERIOD1_MIN_S = 20.0,
+  DRIFT_PERIOD1_MAX_S = 32.0,
+  DRIFT_PERIOD2_MIN_S = 36.0,
+  DRIFT_PERIOD2_MAX_S = 54.0,
+  ORGANIC_ACCEL_LIMIT_MPS2 = 0.35, -- strictly <= 0.35 m/s^2 for organic speed breathing
+  PASSING_ACCEL_LIMIT_MPS2 = 0.90, -- gentle ramp for overtake passing boost
 
-  -- 20 Hz normal / 10 Hz low-FPS director loop
+  -- 20 Hz director loop
   STEP_INTERVAL_SEC = 0.05,
   STEP_MAX_DT_SEC = 0.20,
   OFF_HIGHWAY_RELEASE_SEC = 2.50,
@@ -71,53 +84,95 @@ local C = {
   RELOCK_MIN_DOT = 0.15,
   FORK_OVERRIDE_DIST_M = 4.0,
   LAT_SLEW_MAX_MPS = 0.85,
+  SAFE_LAT_SLEW_MPS = 0.90,
 
-  -- Pure-pursuit adaptive curve lookahead & macro-chord curvature
-  LOOKAHEAD_KV = 0.40,
-  LOOKAHEAD_MIN_M = 7.5,
-  LOOKAHEAD_MAX_M = 15.0,
-  LOOKAHEAD_MAX_SAGITTA_M = 0.18,
-  CURVE_WALK_MAX_M = 170.0,
-  CURVE_LAT_G = 0.75 * 9.81,
-  CURVE_DECEL_MPS2 = 3.0,
-  CURVE_CAP_MAX_DROP_MPS2 = 6.0,
+  -- Velocity-scaled front-bumper lookahead, C1 Bezier cornering & 210m curvature scan
+  LOOKAHEAD_KV = 0.65,
+  LOOKAHEAD_MIN_M = 15.0,
+  LOOKAHEAD_MAX_M = 34.0,
+  LOOKAHEAD_FRONT_OFFSET_M = 2.2,
+  LOOKAHEAD_MAX_SAGITTA_M = 0.65,
+  EDGE_JUNCTION_BLEND_M = 6.0,
+  CURVE_WALK_MAX_M = 210.0,
+  CURVE_LAT_G = 0.54 * 9.81,
+  CURVE_DECEL_MPS2 = 2.60,
+  CURVE_CAP_MAX_DROP_MPS2 = 5.0,
 
-  -- Same-lane IDM car-following
-  IDM_MAX_RANGE_M = 75.0,
+  -- Same-lane Frenet IDM car-following
+  IDM_MAX_RANGE_M = 95.0,
   IDM_DECK_DZ_M = 3.5,
   IDM_SAME_LANE_LAT_M = 1.55,
   IDM_VEHICLE_LEN_M = 4.8,
   IDM_MIN_GAP_M = 11.0,
-  IDM_TIME_HEADWAY_S = 1.15,
+  IDM_TIME_HEADWAY_S = 1.12,
   IDM_MAX_ACC = 2.2,
-  IDM_COMFORT_DEC = 3.5,
+  IDM_COMFORT_DEC = 3.2,
 
-  -- Smooth cosine blinker-telegraphed lane changes (early, never on curves/forks)
-  LC_SIGNAL_SEC = 2.30,
-  LC_SHIFT_SEC = 3.20,
-  LC_ABORT_RETURN_SEC = 0.90,
-  LC_ABORT_MAX_PROGRESS = 0.40,
-  LC_COOLDOWN_MIN_SEC = 8.0,
-  LC_COOLDOWN_MAX_SEC = 16.0,
+  -- Overtake-only state machine (ZERO random shuffles, early blinker, quintic minimum-jerk)
+  LC_SHUFFLE_PROB_PER_SEC = 0.0,
+  LC_SIGNAL_SEC = 1.70,
+  LC_RETURN_SIGNAL_SEC = 1.65,
+  LC_SHIFT_MIN_SEC = 4.20,
+  LC_SHIFT_MAX_SEC = 5.40,
+  LC_SHIFT_DIST_M = 115.0,
+  LC_ABORT_RETURN_SEC = 2.20,
+  LC_ABORT_MAX_PROGRESS = 0.25,
+  LC_COOLDOWN_MIN_SEC = 6.0,
+  LC_COOLDOWN_MAX_SEC = 12.0,
   LC_REAR_CLEAR_M = 38.0,
   LC_FRONT_CLEAR_M = 28.0,
-  LC_PLAYER_CORRIDOR_M = 120.0,
+  LC_RETURN_FRONT_CLEAR_M = 62.0,
+  LC_PLAYER_CORRIDOR_M = 125.0,
   LC_PLAYER_CLOSING_MPS = 12.0,
-  LC_TRIGGER_GAP_M = 38.0,
-  LC_TRIGGER_SPEED_RATIO = 0.90,
-  LC_MIN_CURVE_RADIUS_M = 220.0,
-  LC_FORK_NARROW_LOOKAHEAD_M = 160.0,
-  LC_SHUFFLE_PROB_PER_SEC = 0.16,
+  LC_TRIGGER_GAP_MIN_M = 58.0,
+  LC_TRIGGER_GAP_TIME_S = 2.0,
+  LC_TRIGGER_SPEED_DIFF_MPS = 2.2,
+  LC_PASSING_BOOST_MPS = 3.33,
+  LC_PASS_CLEAR_AHEAD_M = 22.0,
+  LC_PASS_MIN_HOLD_SEC = 1.0,
+  LC_PASS_MAX_SEC = 14.0,
+  LC_MIN_CURVE_RADIUS_M = 115.0,
+  LC_FORK_NARROW_LOOKAHEAD_M = 80.0,
 
-  -- Coasting deadband & gentle proportional braking for ai.lua:5053 targetFollowControl
-  COAST_DEADBAND_MPS = 1.2,
+  -- Fallback targetFollowControl deadband (used only if VLua nohesiTrafficCtrl is not yet loaded)
+  COAST_DEADBAND_MPS = 1.5,
   BRAKE_GAIN = 0.06,
   BRAKE_MIN_STEP = 0.0,
   BRAKE_MAX_STEP = 0.30,
-  EMERGENCY_BRAKE_GAP_M = 10.0,
+  EMERGENCY_BRAKE_GAP_M = 10.5,
   EMERGENCY_BRAKE_MIN_STEP = 0.75,
   EMERGENCY_BRAKE_MAX_STEP = 1.0,
   ACCEL_MAX_STEP = 4.5,
+}
+
+local STYLE_TUNING = {
+  realistic = {
+    personalitySpanKmh = 8.5,
+    driftAmpKmh = 6.0,
+    passBoostMps = 2.80,
+    cooldownMin = 9.0,
+    cooldownMax = 15.0,
+    rearClearM = 44.0,
+    idmHeadwayS = 1.24,
+  },
+  highway_flow = {
+    personalitySpanKmh = 9.5,
+    driftAmpKmh = 6.5,
+    passBoostMps = 3.33,
+    cooldownMin = 6.0,
+    cooldownMax = 11.5,
+    rearClearM = 38.0,
+    idmHeadwayS = 1.12,
+  },
+  aggressive = {
+    personalitySpanKmh = 10.0,
+    driftAmpKmh = 7.5,
+    passBoostMps = 3.90,
+    cooldownMin = 4.0,
+    cooldownMax = 8.0,
+    rearClearM = 32.0,
+    idmHeadwayS = 0.98,
+  },
 }
 
 local st = {
@@ -149,9 +204,6 @@ local st = {
   forwardWaveSpawns = 0,
   laneChangesActive = 0,
   spawnLaneCursor = 0,
-
-  lastCfgSpeedKmh = nil,
-  lastVarianceOn = nil,
 }
 
 -- Reusable scratch buffers to keep 20 Hz hot path allocation-free
@@ -168,21 +220,26 @@ local scratch = {
   walkedCount = 0,
   laneCounts = { 0, 0, 0, 0 },
   laneDirs = { 0, 0 },
+  rayStart = nil,
+  rayDir = nil,
 }
 
 local POLY_SAMPLE_DISTS = {
   10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0,
-  95.0, 115.0, 135.0, 155.0, 170.0,
+  95.0, 115.0, 135.0, 155.0, 175.0, 195.0, 210.0,
 }
 
--- 40m macro-chord index triples into ptsX/ptsY/ptsD (1=0m, 3=20m, 5=40m, 7=60m, 9=80m, 10=95m, 11=115m, 12=135m, 13=155m, 14=170m)
+-- 40m macro-chord index triples into ptsX/ptsY/ptsD (full 0..210m horizon)
+-- 1=0, 3=20, 5=40, 7=60, 9=80, 10=95, 11=115, 12=135, 13=155, 14=175, 15=195, 16=210
 local MACRO_CHORDS = {
-  { 1, 5, 9 },   -- 0 - 40 - 80m
-  { 3, 7, 10 },  -- 20 - 60 - 95m
-  { 5, 9, 11 },  -- 40 - 80 - 115m
-  { 7, 10, 12 }, -- 60 - 95 - 135m
-  { 9, 11, 13 }, -- 80 - 115 - 155m
-  { 10, 12, 14 },-- 95 - 135 - 170m
+  { 1, 5, 9 },    -- 0 - 40 - 80m
+  { 3, 7, 10 },   -- 20 - 60 - 95m
+  { 5, 9, 11 },   -- 40 - 80 - 115m
+  { 7, 10, 12 },  -- 60 - 95 - 135m
+  { 9, 11, 13 },  -- 80 - 115 - 155m
+  { 10, 12, 14 }, -- 95 - 135 - 175m
+  { 11, 13, 15 }, -- 115 - 155 - 195m
+  { 12, 14, 16 }, -- 135 - 175 - 210m
 }
 
 -- ============================================================================
@@ -204,6 +261,11 @@ local function clamp(val, lo, hi)
   if val < lo then return lo end
   if val > hi then return hi end
   return val
+end
+
+local function quinticEase(u)
+  local t = clamp(u, 0.0, 1.0)
+  return t * t * t * (10.0 + t * (-15.0 + 6.0 * t))
 end
 
 local function normalize2D(x, y)
@@ -282,6 +344,33 @@ local function sendBlinkerCmd(vehObj, dir)
   end
 end
 
+local function resolveStyleAndRisk(cfg)
+  local styleKey = (type(cfg) == "table" and type(cfg.trafficAiStyle) == "string") and cfg.trafficAiStyle or "highway_flow"
+  local tune = STYLE_TUNING[styleKey] or STYLE_TUNING.highway_flow
+  local risk = clamp(tonumber(cfg and cfg.trafficRisk) or 0.60, 0.20, 1.00)
+  local riskDelta = risk - 0.60 -- [-0.40, +0.40]
+  local cooldownScale = clamp(1.0 - riskDelta * 0.35, 0.72, 1.25)
+  local rearClearM = clamp(tune.rearClearM * (1.0 - riskDelta * 0.20), 28.0, 52.0)
+  local idmHeadwayS = clamp(tune.idmHeadwayS * (1.0 - riskDelta * 0.22), 0.85, 1.45)
+  return tune, risk, cooldownScale, rearClearM, idmHeadwayS
+end
+
+local function drawDriverPersonalityKmh(spanKmh)
+  local span = tonumber(spanKmh) or 9.5
+  -- Mild triangular-blended uniform across [-span, +span] for rich natural speed spread
+  local u = 0.65 * (math.random() * 2.0 - 1.0) + 0.35 * (math.random() - math.random())
+  return clamp(u * span, -span, span)
+end
+
+local function initOrganicDriftParams()
+  local p1 = C.DRIFT_PERIOD1_MIN_S + math.random() * (C.DRIFT_PERIOD1_MAX_S - C.DRIFT_PERIOD1_MIN_S)
+  local p2 = C.DRIFT_PERIOD2_MIN_S + math.random() * (C.DRIFT_PERIOD2_MAX_S - C.DRIFT_PERIOD2_MIN_S)
+  return math.random() * 6.2831853,
+    math.random() * 6.2831853,
+    6.2831853 / p1,
+    6.2831853 / p2
+end
+
 -- ============================================================================
 -- Level & RHD Detection
 -- ============================================================================
@@ -310,7 +399,6 @@ end
 local function detectRightHandDrive(levelKey)
   local lvl = levelKey or getCurrentLevelKey()
 
-  -- 1. BeamNG core_levels metadata (if available)
   if type(core_levels) == "table" and lvl ~= "" then
     if type(core_levels.getLevelByName) == "function" then
       local okL, lInfo = pcall(core_levels.getLevelByName, lvl)
@@ -336,7 +424,6 @@ local function detectRightHandDrive(levelKey)
     end
   end
 
-  -- 2. Direct levels/<lvl>/info.json check
   if lvl ~= "" and not lvl:find("/", 1, true) and type(jsonReadFile) == "function" then
     local okJ, jInfo = pcall(jsonReadFile, "levels/" .. lvl .. "/info.json")
     if okJ and type(jInfo) == "table" then
@@ -349,7 +436,6 @@ local function detectRightHandDrive(levelKey)
     end
   end
 
-  -- 3. BeamNG map roadRules
   if type(map) == "table" and type(map.getRoadRules) == "function" then
     local okR, rules = pcall(map.getRoadRules)
     if okR and type(rules) == "table" and rules.rightHandDrive == true then
@@ -357,7 +443,6 @@ local function detectRightHandDrive(levelKey)
     end
   end
 
-  -- 4. Known Shutoko C1 fallback (c1 / shuto / shutoko)
   if lvl == "c1"
     or lvl == "shuto"
     or lvl == "shutoko"
@@ -378,7 +463,7 @@ function M.isRightHandDrive()
 end
 
 -- ============================================================================
--- Lane Geometry & Speed Tiers
+-- Lane Geometry & Combined Organic Speed Model (Personality + Dual-Sine Drift)
 -- ============================================================================
 
 local function computeLaneCount(width)
@@ -432,33 +517,30 @@ local function latMetersToNearestLane(latOffset, width, lanes)
   return idx, rawNorm
 end
 
-local function computeLaneCruiseMps(laneIdx, lanes, isRHD, cfg, jitter)
+local function computeLaneBaseKmh(laneIdx, lanes, isRHD, cfg)
   local baseKmh = tonumber(cfg and cfg.trafficSpeedKmh) or 115.0
-  local varianceOn = (cfg == nil) or (cfg.smartTrafficVariance ~= false)
-
   local mult = 1.0
   if lanes >= 2 then
     local normPos = (clamp(laneIdx, 1, lanes) - 1) / (lanes - 1) -- 0 = leftmost, 1 = rightmost
     if isRHD then
-      -- RHD (Shutoko C1): left = slow (0.84x), middle = 1.00x, right = fast (1.16x)
-      mult = 0.84 + 0.32 * normPos
+      -- RHD (Shutoko C1): left = slow (0.86x), middle = 1.00x, right = fast (1.14x)
+      mult = 0.86 + 0.28 * normPos
     else
-      -- LHD (US/EU): left = fast (1.16x), middle = 1.00x, right = slow (0.84x)
-      mult = 1.16 - 0.32 * normPos
+      -- LHD (US/EU): left = fast (1.14x), middle = 1.00x, right = slow (0.86x)
+      mult = 1.14 - 0.28 * normPos
     end
   end
+  return baseKmh * mult
+end
 
-  local jitterMult = 1.0
+local function computeLaneCruiseMps(laneIdx, lanes, isRHD, cfg, personalityKmh, driftKmh)
+  local varianceOn = (cfg == nil) or (cfg.smartTrafficVariance ~= false)
+  local laneBaseKmh = computeLaneBaseKmh(laneIdx, lanes, isRHD, cfg)
+  local totalKmh = laneBaseKmh
   if varianceOn then
-    local j = tonumber(jitter)
-    if j == nil then
-      j = (math.random() * 2.0 - 1.0) * C.VARIANCE_JITTER
-    end
-    jitterMult = 1.0 + clamp(j, -C.VARIANCE_JITTER, C.VARIANCE_JITTER)
+    totalKmh = laneBaseKmh + (tonumber(personalityKmh) or 0.0) + (tonumber(driftKmh) or 0.0)
   end
-
-  local kmh = clamp(baseKmh * mult * jitterMult, C.MIN_CRUISE_KMH, C.MAX_CRUISE_KMH)
-  return kmh / 3.6
+  return clamp(totalKmh, C.MIN_CRUISE_KMH, C.MAX_CRUISE_KMH) / 3.6
 end
 
 -- ============================================================================
@@ -494,19 +576,21 @@ function M.reset()
   st.forwardWaveSpawns = 0
   st.laneChangesActive = 0
   st.spawnLaneCursor = 0
-
-  st.lastCfgSpeedKmh = nil
-  st.lastVarianceOn = nil
 end
 
--- Resets per-slot tracking/state WITHOUT destroying the cached road graph
--- or static OBB barrier precomputation when staying on the same map.
 function M.clearSlots()
   if st.graphBuilt then
     local curLevelKey = getCurrentLevelKey()
     if curLevelKey ~= "" and st.graphLevelKey ~= nil and curLevelKey ~= st.graphLevelKey then
       M.reset()
       return
+    end
+  end
+
+  for vehId in pairs(st.slots) do
+    local vehObj = getVehicleObj(vehId)
+    if vehObj then
+      queueVehLua(vehObj, "if nohesiTrafficCtrl and nohesiTrafficCtrl.disable then nohesiTrafficCtrl.disable(false) end")
     end
   end
 
@@ -519,9 +603,6 @@ function M.clearSlots()
   st.forwardWaveSpawns = 0
   st.laneChangesActive = 0
   st.spawnLaneCursor = 0
-
-  st.lastCfgSpeedKmh = nil
-  st.lastVarianceOn = nil
 end
 
 function M.ensureGraph()
@@ -541,8 +622,6 @@ function M.ensureGraph()
   end
 
   local curLevelKey = getCurrentLevelKey()
-
-  -- Rebuild one-way highway edge graph and 100m 2D spatial grid
   local edges = {}
   local outEdges = {}
   local edgeByPair = {}
@@ -558,8 +637,6 @@ function M.ensureGraph()
           and link.oneWay == true
           and link.inNode ~= nil
         then
-          -- BeamNG map.lua convertToSingleSided() stores each link only on outNode.links[inNode]
-          -- (so link.inNode == n2, link.outNode == n1). Resolve directed inId -> outId and dedupe.
           local inId = link.inNode
           local outId = link.outNode or ((inId == n1) and n2 or n1)
           local existingRow = edgeByPair[inId]
@@ -609,7 +686,7 @@ function M.ensureGraph()
                   dirZ = dz * inv3d,
                   dir2dX = dir2dX,
                   dir2dY = dir2dY,
-                  rightX = dir2dY,   -- BeamNG horizontal forward x (0, 0, 1)
+                  rightX = dir2dY,
                   rightY = -dir2dX,
                   r1 = r1,
                   r2 = r2,
@@ -673,14 +750,12 @@ function M.ensureGraph()
   st.isRightHandDrive = detectRightHandDrive(curLevelKey)
   st.graphBuilt = true
 
-  -- Force one-shot barrier flag precomputation on next query
   st.barriersValid = false
   st.barriersFingerprint = nil
   st.barriersRef = nil
   st.barriersCount = 0
   st.barriersLoopActive = false
 
-  -- Invalidate stale slot edge indices if map reloaded
   st.slots = {}
   st.recentSpawns = {}
   st.slotDirectedCount = 0
@@ -790,8 +865,6 @@ local function computeBarriersFingerprint(blockedPoints, loopFlag)
   return table.concat(parts, "|")
 end
 
--- Precomputes edge.blocked and edge.leadsToBlock ONCE per graph/barrier change.
--- Steady-state frames take the O(1) zero-allocation reference fast-path.
 local function ensureBarrierFlags(blockedPoints, loopActive)
   if not st.graphBuilt or st.graphEdges == 0 then
     return
@@ -829,13 +902,11 @@ local function ensureBarrierFlags(blockedPoints, loopActive)
       e.leadsToBlock = false
     end
   else
-    -- Pass 1: static OBB barrier check per edge
     for i = 1, edgeCount do
       local e = edges[i]
       e.blocked = isEdgeBlockedRaw(e, bpTable)
     end
 
-    -- Pass 2: multi-hop lookahead along straightest continuation (computed ONCE, O(1) at runtime!)
     for i = 1, edgeCount do
       local startEdge = edges[i]
       if startEdge.blocked then
@@ -904,7 +975,6 @@ local function pickNextEdge(curEdge)
       local dot = curEdge.dir2dX * cand.dir2dX + curEdge.dir2dY * cand.dir2dY
       if dot >= -0.15 then
         local score = dot
-        -- Mild tie-break favoring main multi-lane expressway decks over tiny 3-4m off-ramps
         if dot > 0.72 and cand.width >= 5.5 then
           score = score + 0.04
         end
@@ -1044,12 +1114,23 @@ function M.isHighwayOneWay(pos, dir)
 end
 
 -- ============================================================================
--- Local Downward Surface Z Snap (Tunnel & Multi-Deck Safe)
+-- Surface Z Snap, Camera Occlusion & Velocity-Scaled MP Guest Cone Checks
 -- ============================================================================
 
 local function snapSurfaceZ(cx, cy, cz)
   if type(castRayStatic) == "function" and type(vec3) == "function" then
-    local ok, hitDist = pcall(castRayStatic, vec3(cx, cy, cz + 1.5), vec3(0, 0, -1), 4.0)
+    local startV = scratch.rayStart
+    local dirV = scratch.rayDir
+    if not startV then
+      startV = vec3(cx, cy, cz + 1.5)
+      dirV = vec3(0, 0, -1)
+      scratch.rayStart = startV
+      scratch.rayDir = dirV
+    else
+      startV:set(cx, cy, cz + 1.5)
+      dirV:set(0, 0, -1)
+    end
+    local ok, hitDist = pcall(castRayStatic, startV, dirV, 4.0)
     if ok and type(hitDist) == "number" and hitDist < 3.99 then
       local hitZ = (cz + 1.5) - hitDist
       if math.abs(hitZ - cz) <= 2.2 then
@@ -1060,8 +1141,98 @@ local function snapSurfaceZ(cx, cy, cz)
   return cz + 0.15
 end
 
+local function getCameraOriginForLOS(px, py, pz)
+  if core_camera and type(core_camera.getPosition) == "function" then
+    local okC, cp = pcall(core_camera.getPosition)
+    if okC and cp and isFinite(cp.x) and isFinite(cp.y) and isFinite(cp.z) then
+      return cp.x, cp.y, cp.z
+    end
+  end
+  return px, py, pz + 1.65
+end
+
+local function isPointOccludedFromCamera(camX, camY, camZ, tx, ty, tz)
+  if type(castRayStatic) ~= "function" or type(vec3) ~= "function" then
+    return false
+  end
+  local dx = tx - camX
+  local dy = ty - camY
+  local dz = (tz + 1.20) - camZ
+  local distSq = dx * dx + dy * dy + dz * dz
+  if distSq < 25.0 then
+    return false
+  end
+  local dist = math.sqrt(distSq)
+  local inv = 1.0 / dist
+  local startV = scratch.rayStart
+  local dirV = scratch.rayDir
+  if not startV then
+    startV = vec3(camX, camY, camZ)
+    dirV = vec3(dx * inv, dy * inv, dz * inv)
+    scratch.rayStart = startV
+    scratch.rayDir = dirV
+  else
+    startV:set(camX, camY, camZ)
+    dirV:set(dx * inv, dy * inv, dz * inv)
+  end
+  local maxRay = dist - 2.0
+  local ok, hitDist = pcall(castRayStatic, startV, dirV, maxRay)
+  if ok and type(hitDist) == "number" and hitDist < (maxRay - 0.5) then
+    return true
+  end
+  return false
+end
+
+local function isCandidateBlockedByRemotePlayers(cx, cy, cz, remoteList)
+  if not remoteList or #remoteList == 0 then
+    return false
+  end
+  for rIdx = 1, #remoteList do
+    local rp = remoteList[rIdx]
+    if type(rp) == "table" then
+      local rpx, rpy, rpz = extractXYZ(rp)
+      if rpx and isFinite(rpx) and isFinite(rpy) and isFinite(rpz) then
+        if math.abs(rpz - cz) <= C.WAVE_REMOTE_PLAYER_DZ_M then
+          local dx = cx - rpx
+          local dy = cy - rpy
+          local minR = math.max(C.WAVE_MIN_REMOTE_PLAYER_CLEAR_M, tonumber(rp.radius) or C.WAVE_MIN_REMOTE_PLAYER_CLEAR_M)
+          if (dx * dx + dy * dy) < (minR * minR) then
+            return true
+          end
+
+          -- Velocity-scaled forward-cone exclusion: >= max(260m, guestSpeed * 4.5) in +/-14m corridor
+          local rSpd = tonumber(rp.speedMps) or 0.0
+          local rvx = tonumber(rp.vx) or 0.0
+          local rvy = tonumber(rp.vy) or 0.0
+          if rSpd <= 0.01 and (rvx ~= 0.0 or rvy ~= 0.0) then
+            rSpd = math.sqrt(rvx * rvx + rvy * rvy)
+          end
+          local rfx, rfy, hasDir = 0.0, 1.0, false
+          if rSpd > 2.0 and (rvx ~= 0.0 or rvy ~= 0.0) then
+            rfx, rfy, hasDir = normalize2D(rvx, rvy)
+          elseif rp.fx ~= nil or rp.fy ~= nil then
+            rfx, rfy, hasDir = normalize2D(rp.fx or 0.0, rp.fy or 1.0)
+          end
+
+          if hasDir then
+            local relLong = dx * rfx + dy * rfy
+            local coneLen = math.max(C.WAVE_REMOTE_CONE_MIN_M, rSpd * C.WAVE_REMOTE_CONE_TIME_S)
+            if relLong >= -C.WAVE_REMOTE_CONE_BACK_M and relLong <= coneLen then
+              local relLat = math.abs(dx * rfy - dy * rfx)
+              if relLat <= C.WAVE_REMOTE_CONE_HALF_W_M then
+                return true
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  return false
+end
+
 -- ============================================================================
--- Forward-Path Same-Deck Wave Spawner
+-- Occlusion-First Forward-Path Same-Deck Wave Spawner
 -- ============================================================================
 
 local function pruneRecentSpawns(nowClock)
@@ -1097,59 +1268,22 @@ local function samplePathAtDist(pathSegs, targetDist)
   return nil
 end
 
-function M.findForwardWaveSpawn(playerSnap, aiSnapshots, cfg, blockedPoints, loopActive, remotePlayers)
-  if not M.ensureGraph() or st.graphEdges == 0 then
-    return nil
-  end
-  if type(playerSnap) ~= "table" then
-    return nil
-  end
-
-  local px, py, pz = extractXYZ(playerSnap)
-  if not px or not isFinite(px) or not isFinite(py) or not isFinite(pz) then
-    return nil
-  end
-
-  local pfx, pfy = normalize2D(playerSnap.fx or 0.0, playerSnap.fy or 1.0)
-  local pfz = tonumber(playerSnap.fz) or 0.0
-  local playerSpeed = tonumber(playerSnap.speedMps) or 30.0
-
-  -- Anchor player's exact viaduct deck & one-way carriageway
-  local startMatch = M.findAlignedEdge(
-    { x = px, y = py, z = pz },
-    { x = pfx, y = pfy, z = pfz },
-    24.0,
-    4.5,
-    0.25
-  )
-  if not startMatch then
-    return nil
-  end
-
-  local row = st.edgeByPair[startMatch.n1]
-  local startEdgeIdx = row and row[startMatch.n2] or nil
-  local curEdge = startEdgeIdx and st.edges[startEdgeIdx] or nil
-  if not curEdge then
-    return nil
-  end
-
-  ensureBarrierFlags(blockedPoints, loopActive)
-
-  -- Walk forward along legal one-way continuation edges from 0..460m+
+local function walkForwardHighwayPath(startEdge, startS, maxWalkDist)
   local pathSegs = {}
   local visited = {}
-  local remFirst = math.max(0.0, curEdge.len - startMatch.s)
+  local remFirst = math.max(0.0, startEdge.len - startS)
   pathSegs[1] = {
-    edge = curEdge,
+    edge = startEdge,
     startDist = 0.0,
     endDist = remFirst,
-    startS = startMatch.s,
+    startS = startS,
   }
-  visited[curEdge.idx] = true
+  visited[startEdge.idx] = true
   local walked = remFirst
+  local curEdge = startEdge
 
-  for _ = 1, 80 do
-    if walked >= C.WAVE_WALK_MAX_M then
+  for _ = 1, 120 do
+    if walked >= maxWalkDist then
       break
     end
     local nextEdge = pickNextEdge(curEdge)
@@ -1167,15 +1301,56 @@ function M.findForwardWaveSpawn(playerSnap, aiSnapshots, cfg, blockedPoints, loo
     curEdge = nextEdge
   end
 
+  return pathSegs, walked
+end
+
+function M.findForwardWaveSpawn(playerSnap, aiSnapshots, cfg, blockedPoints, loopActive, remotePlayers)
+  if not M.ensureGraph() or st.graphEdges == 0 then
+    return nil
+  end
+  if type(playerSnap) ~= "table" then
+    return nil
+  end
+
+  local px, py, pz = extractXYZ(playerSnap)
+  if not px or not isFinite(px) or not isFinite(py) or not isFinite(pz) then
+    return nil
+  end
+
+  local pfx, pfy = normalize2D(playerSnap.fx or 0.0, playerSnap.fy or 1.0)
+  local pfz = tonumber(playerSnap.fz) or 0.0
+  local playerSpeed = tonumber(playerSnap.speedMps) or 30.0
+
+  local startMatch = M.findAlignedEdge(
+    { x = px, y = py, z = pz },
+    { x = pfx, y = pfy, z = pfz },
+    24.0,
+    4.5,
+    0.25
+  )
+  if not startMatch then
+    return nil
+  end
+
+  local row = st.edgeByPair[startMatch.n1]
+  local startEdgeIdx = row and row[startMatch.n2] or nil
+  local startEdge = startEdgeIdx and st.edges[startEdgeIdx] or nil
+  if not startEdge then
+    return nil
+  end
+
+  local playerLaneIdx = latMetersToNearestLane(startMatch.latOffset, startMatch.width, startMatch.lanes)
+  ensureBarrierFlags(blockedPoints, loopActive)
+
+  local pathSegs, walked = walkForwardHighwayPath(startEdge, startMatch.s, C.WAVE_WALK_MAX_M)
   if walked < C.WAVE_WALK_MIN_M then
     return nil
   end
 
-  -- Prune expired pending spawns (prevents same-tick double-spawns colliding)
   local nowClock = (os and type(os.clock) == "function") and os.clock() or st.simClock
   pruneRecentSpawns(nowClock)
 
-  -- Count current wave lane occupancy ahead of player to balance lanes cleanly
+  -- Count lane occupancy ahead of player (within 740m) to balance traffic across lanes
   local laneCounts = scratch.laneCounts
   laneCounts[1], laneCounts[2], laneCounts[3], laneCounts[4] = 0, 0, 0, 0
 
@@ -1188,7 +1363,7 @@ function M.findForwardWaveSpawn(playerSnap, aiSnapshots, cfg, blockedPoints, loo
         if ax and math.abs(az - pz) <= 6.0 then
           local rx, ry = ax - px, ay - py
           local dSq = rx * rx + ry * ry
-          if dSq <= (520.0 * 520.0) then
+          if dSq <= (740.0 * 740.0) then
             local slot = (a.id ~= nil) and st.slots[a.id] or nil
             if slot and slot.laneIdx >= 1 and slot.laneIdx <= C.MAX_LANES then
               laneCounts[slot.laneIdx] = laneCounts[slot.laneIdx] + 1
@@ -1213,22 +1388,23 @@ function M.findForwardWaveSpawn(playerSnap, aiSnapshots, cfg, blockedPoints, loo
     end
   end
 
-  -- Evaluate candidate distances (160..440m) and all lanes for least-occupied, staggered pockets
-  local maxCandDist = math.min(C.WAVE_CAND_MAX_M, walked - 5.0)
-  local minCandDist = math.min(C.WAVE_CAND_MIN_M, maxCandDist)
-  local idealDist = clamp(195.0 + playerSpeed * 2.2, 200.0, 340.0)
-  local distOffset = math.random() * 12.0
-  local minPlayerSq = C.WAVE_MIN_PLAYER_CLEAR_M * C.WAVE_MIN_PLAYER_CLEAR_M
-  local minRemotePlayerSq = C.WAVE_MIN_REMOTE_PLAYER_CLEAR_M * C.WAVE_MIN_REMOTE_PLAYER_CLEAR_M
+  local camX, camY, camZ = getCameraOriginForLOS(px, py, pz)
+  local maxCandDist = math.min(C.WAVE_CAND_MAX_M, walked - 6.0)
+  local visibleMinDist = clamp(math.max(C.WAVE_CAND_MIN_M, playerSpeed * C.WAVE_SPEED_HORIZON_S), C.WAVE_CAND_MIN_M, math.max(C.WAVE_CAND_MIN_M, maxCandDist - 25.0))
+  local occludedMinDist = math.min(C.WAVE_CAND_OCCLUDED_MIN_M, maxCandDist)
+  local idealDist = clamp(visibleMinDist + 95.0, 415.0, maxCandDist)
+  local distOffset = math.random() * 14.0
+  local minPlayerOcclSq = C.WAVE_MIN_PLAYER_CLEAR_M * C.WAVE_MIN_PLAYER_CLEAR_M
+  local minPlayerVisSq = C.WAVE_MIN_PLAYER_VISIBLE_CLEAR_M * C.WAVE_MIN_PLAYER_VISIBLE_CLEAR_M
   local min3dSq = C.WAVE_MIN_3D_CLEAR_M * C.WAVE_MIN_3D_CLEAR_M
   local remoteList = (type(remotePlayers) == "table" and #remotePlayers > 0) and remotePlayers or nil
 
   local best = nil
   local bestScore = 1e18
 
-  local d = minCandDist + distOffset
+  local d = occludedMinDist + distOffset
   if d > maxCandDist then
-    d = minCandDist
+    d = occludedMinDist
   end
 
   while d <= maxCandDist do
@@ -1247,31 +1423,17 @@ function M.findForwardWaveSpawn(playerSnap, aiSnapshots, cfg, blockedPoints, loo
 
         local pdx, pdy, pdz = cx - px, cy - py, cz - pz
         local playerDistSq = pdx * pdx + pdy * pdy + pdz * pdz
-        local clear = (playerDistSq >= minPlayerSq)
+        local clear = (playerDistSq >= minPlayerOcclSq)
         local minAiDistSq = 1e12
 
-        -- CRITICAL ANTI-SPAWN-ON-FRIEND: enforce >= 45m clear radius around EVERY real remote player!
+        -- Enforce radial >= 65m + velocity-scaled forward-cone >= max(260m, spd*4.5) for EVERY MP Guest
         if clear and remoteList then
-          for rIdx = 1, #remoteList do
-            local rp = remoteList[rIdx]
-            if type(rp) == "table" then
-              local rpx, rpy, rpz = extractXYZ(rp)
-              if rpx and isFinite(rpx) and isFinite(rpy) and isFinite(rpz) then
-                if math.abs(rpz - cz) <= C.WAVE_REMOTE_PLAYER_DZ_M then
-                  local rdx, rdy = rpx - cx, rpy - cy
-                  local minR = tonumber(rp.radius) or C.WAVE_MIN_REMOTE_PLAYER_CLEAR_M
-                  local limSq = (minR >= C.WAVE_MIN_REMOTE_PLAYER_CLEAR_M) and (minR * minR) or minRemotePlayerSq
-                  if (rdx * rdx + rdy * rdy) < limSq then
-                    clear = false
-                    break
-                  end
-                end
-              end
-            end
+          if isCandidateBlockedByRemotePlayers(cx, cy, cz, remoteList) then
+            clear = false
           end
         end
 
-        -- Check spacing against all active AI vehicles
+        -- Check spacing against active AI vehicles
         if clear and aiList then
           for i = 1, #aiList do
             local a = aiList[i]
@@ -1332,29 +1494,48 @@ function M.findForwardWaveSpawn(playerSnap, aiSnapshots, cfg, blockedPoints, loo
         end
 
         if clear then
-          local occ = laneCounts[laneIdx] or 0
-          local cursorBonus = (((st.spawnLaneCursor % lanes) + 1) == laneIdx) and -6.0 or 0.0
-          local multiLaneBonus = (lanes >= 2) and -25.0 or 0.0
-          local sepBonus = -math.min(math.sqrt(minAiDistSq), 120.0) * 0.15
-          local score = (occ * 100.0)
-            + math.abs(d - idealDist) * 0.25
-            + cursorBonus
-            + multiLaneBonus
-            + sepBonus
-            + math.random() * 8.0
+          -- Occlusion-first LOS check (castRayStatic from active camera to candidate +1.2m Z)
+          local occluded = isPointOccludedFromCamera(camX, camY, camZ, cx, cy, cz)
+          if (not occluded) and (d < visibleMinDist or playerDistSq < minPlayerVisSq) then
+            clear = false
+          end
 
-          if score < bestScore then
-            bestScore = score
-            best = {
-              edge = edge,
-              s = s,
-              cx = cx,
-              cy = cy,
-              cz = cz,
-              laneIdx = laneIdx,
-              lanes = lanes,
-              latNorm = latNorm,
-            }
+          if clear then
+            local occ = laneCounts[laneIdx] or 0
+            local cursorBonus = (((st.spawnLaneCursor % lanes) + 1) == laneIdx) and -6.0 or 0.0
+            local multiLaneBonus = (lanes >= 2) and -25.0 or 0.0
+            local sepBonus = -math.min(math.sqrt(minAiDistSq), 140.0) * 0.14
+            local occlusionScore = occluded and C.WAVE_OCCLUDED_BONUS or 0.0
+
+            -- Heavy player-lane avoidance penalty below 450m so spawns never materialize in player's windshield lane
+            local playerLanePenalty = 0.0
+            if lanes >= 2 and laneIdx == playerLaneIdx and d < C.WAVE_PLAYER_LANE_PENALTY_DIST_M then
+              playerLanePenalty = occluded and 85.0 or 280.0
+            end
+
+            local score = (occ * 95.0)
+              + math.abs(d - idealDist) * 0.22
+              + occlusionScore
+              + playerLanePenalty
+              + cursorBonus
+              + multiLaneBonus
+              + sepBonus
+              + math.random() * 8.0
+
+            if score < bestScore then
+              bestScore = score
+              best = {
+                edge = edge,
+                s = s,
+                cx = cx,
+                cy = cy,
+                cz = cz,
+                laneIdx = laneIdx,
+                lanes = lanes,
+                latNorm = latNorm,
+                occluded = occluded,
+              }
+            end
           end
         end
       end
@@ -1371,8 +1552,10 @@ function M.findForwardWaveSpawn(playerSnap, aiSnapshots, cfg, blockedPoints, loo
   if not isFinite(best.cx) or not isFinite(best.cy) or not isFinite(posZ) then
     return nil
   end
-  local jitter = (math.random() * 2.0 - 1.0) * C.VARIANCE_JITTER
-  local cruiseMps = computeLaneCruiseMps(best.laneIdx, best.lanes, st.isRightHandDrive, cfg, jitter)
+
+  local tune = resolveStyleAndRisk(cfg)
+  local personalityKmh = drawDriverPersonalityKmh(tune.personalitySpanKmh)
+  local cruiseMps = computeLaneCruiseMps(best.laneIdx, best.lanes, st.isRightHandDrive, cfg, personalityKmh, 0.0)
   if not isFinite(cruiseMps) then
     cruiseMps = 28.0
   end
@@ -1399,13 +1582,146 @@ function M.findForwardWaveSpawn(playerSnap, aiSnapshots, cfg, blockedPoints, loo
     laneIdx = best.laneIdx,
     lanes = best.lanes,
     cruiseMps = cruiseMps,
-    jitter = jitter,
+    personalityKmh = personalityKmh,
     curLatNorm = best.latNorm,
+    occluded = best.occluded == true,
   }
 end
 
+-- Pre-computes staggered forward highway wave transforms (250-640m ahead) for initial setupTraffic
+function M.findInitialWaveSpawns(playerSnap, count, cfg, blockedPoints, loopActive, remotePlayers)
+  local out = {}
+  local want = math.max(0, math.floor(tonumber(count) or 0))
+  if want <= 0 or not M.ensureGraph() or st.graphEdges == 0 or type(playerSnap) ~= "table" then
+    return out
+  end
+
+  local px, py, pz = extractXYZ(playerSnap)
+  if not px or not isFinite(px) or not isFinite(py) or not isFinite(pz) then
+    return out
+  end
+
+  local pfx, pfy = normalize2D(playerSnap.fx or 0.0, playerSnap.fy or 1.0)
+  local pfz = tonumber(playerSnap.fz) or 0.0
+  local startMatch = M.findAlignedEdge(
+    { x = px, y = py, z = pz },
+    { x = pfx, y = pfy, z = pfz },
+    26.0,
+    5.0,
+    0.20
+  )
+  if not startMatch then
+    return out
+  end
+
+  local row = st.edgeByPair[startMatch.n1]
+  local startEdgeIdx = row and row[startMatch.n2] or nil
+  local startEdge = startEdgeIdx and st.edges[startEdgeIdx] or nil
+  if not startEdge then
+    return out
+  end
+
+  ensureBarrierFlags(blockedPoints, loopActive)
+  local pathSegs, walked = walkForwardHighwayPath(startEdge, startMatch.s, C.WAVE_WALK_MAX_M)
+  if walked < C.WAVE_WALK_MIN_M then
+    return out
+  end
+
+  local playerLaneIdx = latMetersToNearestLane(startMatch.latOffset, startMatch.width, startMatch.lanes)
+  local remoteList = (type(remotePlayers) == "table" and #remotePlayers > 0) and remotePlayers or nil
+  local tune = resolveStyleAndRisk(cfg)
+  local hasVec3 = (type(vec3) == "function")
+
+  local startDist = math.min(255.0, walked - 30.0)
+  local endDist = math.min(C.WAVE_CAND_MAX_M, walked - 10.0)
+  local span = math.max(40.0, endDist - startDist)
+  local stepD = clamp(span / math.max(1, want), 22.0, 52.0)
+  local min3dSq = C.WAVE_MIN_3D_CLEAR_M * C.WAVE_MIN_3D_CLEAR_M
+  local minPlayerSq = (190.0 * 190.0)
+
+  local placed = {}
+  local laneCursor = 0
+  local d = startDist
+
+  while #out < want and d <= endDist do
+    local edge, s, cx0, cy0, cz0, width, lanes = samplePathAtDist(pathSegs, d)
+    if edge and not edge.blocked then
+      local laneW = width / lanes
+      local sameLaneLatTol = math.max(1.65, laneW * 0.55)
+      local adjLaneLatTol = math.max(5.20, laneW * 1.65)
+
+      for attempt = 1, lanes do
+        local candLane = ((laneCursor + attempt - 1) % lanes) + 1
+        -- Avoid putting the very closest initial car directly in player's own lane when alternatives exist
+        if #out < 2 and lanes >= 2 and candLane == playerLaneIdx and attempt < lanes then
+          candLane = (candLane % lanes) + 1
+        end
+        local latNorm = laneIdxToLatNorm(candLane, lanes)
+        local latMeters = latNormToLatMeters(latNorm, width, lanes)
+        local cx = cx0 + edge.rightX * latMeters
+        local cy = cy0 + edge.rightY * latMeters
+        local cz = cz0
+
+        local pdx, pdy, pdz = cx - px, cy - py, cz - pz
+        local okSpot = ((pdx * pdx + pdy * pdy + pdz * pdz) >= minPlayerSq)
+        if okSpot and remoteList and isCandidateBlockedByRemotePlayers(cx, cy, cz, remoteList) then
+          okSpot = false
+        end
+        if okSpot then
+          for pIdx = 1, #placed do
+            local pl = placed[pIdx]
+            local adx, ady, adz = pl.x - cx, pl.y - cy, pl.z - cz
+            if (adx * adx + ady * ady + adz * adz) < min3dSq then
+              okSpot = false
+              break
+            end
+            if math.abs(adz) <= 4.5 then
+              local relLong = math.abs(adx * edge.dir2dX + ady * edge.dir2dY)
+              local relLat = math.abs(adx * edge.rightX + ady * edge.rightY)
+              if (relLat < sameLaneLatTol and relLong < C.WAVE_SAME_LANE_CLEAR_M)
+                or (relLat < adjLaneLatTol and relLong < C.WAVE_ADJ_LANE_STAGGER_M)
+              then
+                okSpot = false
+                break
+              end
+            end
+          end
+        end
+
+        if okSpot then
+          local posZ = snapSurfaceZ(cx, cy, cz)
+          if isFinite(cx) and isFinite(cy) and isFinite(posZ) then
+            local personalityKmh = drawDriverPersonalityKmh(tune.personalitySpanKmh)
+            local cruiseMps = computeLaneCruiseMps(candLane, lanes, st.isRightHandDrive, cfg, personalityKmh, 0.0)
+            placed[#placed + 1] = { x = cx, y = cy, z = posZ }
+            out[#out + 1] = {
+              pos = hasVec3 and vec3(cx, cy, posZ) or { x = cx, y = cy, z = posZ },
+              dir = hasVec3 and vec3(edge.dirX, edge.dirY, edge.dirZ) or { x = edge.dirX, y = edge.dirY, z = edge.dirZ },
+              normal = hasVec3 and vec3(0, 0, 1) or { x = 0, y = 0, z = 1 },
+              n1 = edge.n1,
+              n2 = edge.n2,
+              s = s,
+              laneIdx = candLane,
+              lanes = lanes,
+              cruiseMps = cruiseMps,
+              personalityKmh = personalityKmh,
+              curLatNorm = latNorm,
+            }
+            laneCursor = laneCursor + 1
+            break
+          end
+        end
+      end
+    end
+
+    d = d + stepD
+  end
+
+  return out
+end
+
 -- ============================================================================
--- Forward Lookahead Target, 40m Macro-Chord Curvature & Road-Ahead Walk (170m)
+-- C1 Bezier Edge-Junction Lookahead & Full-Horizon 210m Curvature Scanner
 -- ============================================================================
 
 local function countForwardOutEdges(curEdge)
@@ -1416,7 +1732,8 @@ local function countForwardOutEdges(curEdge)
   local valid = 0
   for i = 1, #outs do
     local cand = st.edges[outs[i]]
-    if cand and cand.n2 ~= curEdge.n1 then
+    -- Ignore barrier-blocked exits (cand.leadsToBlock) so Shutoko loop exits don't false-flag forks!
+    if cand and cand.n2 ~= curEdge.n1 and not cand.leadsToBlock then
       local dot = curEdge.dir2dX * cand.dir2dX + curEdge.dir2dY * cand.dir2dY
       if dot >= -0.15 then
         valid = valid + 1
@@ -1424,6 +1741,93 @@ local function countForwardOutEdges(curEdge)
     end
   end
   return valid
+end
+
+local function sampleSmoothPointOnWalkedPath(wEdges, wStartS, wStartD, wEndD, wCount, targetDist, walkedTotal, fallbackEdge)
+  for w = 1, wCount do
+    if targetDist <= wEndD[w] then
+      local we = wEdges[w]
+      local sAt = clamp(wStartS[w] + (targetDist - wStartD[w]), 0.0, we.len)
+      local tt = (we.len > 1e-4) and (sAt / we.len) or 0.0
+      local tx0 = we.x1 + we.dx * tt
+      local ty0 = we.y1 + we.dy * tt
+      local tz0 = we.z1 + we.dz * tt
+      local tDirX = we.dir2dX
+      local tDirY = we.dir2dY
+      local tWidth = 2.0 * (we.r1 + (we.r2 - we.r1) * tt)
+      local halfBlend = math.min(C.EDGE_JUNCTION_BLEND_M, we.len * 0.45)
+
+      -- C1 quadratic Bezier corner & tangent blend near start vertex of `we`
+      if w > 1 and sAt < halfBlend then
+        local prevE = wEdges[w - 1]
+        local bLen = math.min(halfBlend, prevE.len * 0.45)
+        if bLen > 0.25 and sAt < bLen then
+          local u = 0.5 + 0.5 * (sAt / bLen)
+          local om = 1.0 - u
+          local tp0 = clamp((prevE.len - bLen) / math.max(1e-4, prevE.len), 0.0, 1.0)
+          local tp2 = clamp(bLen / math.max(1e-4, we.len), 0.0, 1.0)
+          local p0x = prevE.x1 + prevE.dx * tp0
+          local p0y = prevE.y1 + prevE.dy * tp0
+          local p0z = prevE.z1 + prevE.dz * tp0
+          local p1x, p1y, p1z = we.x1, we.y1, we.z1
+          local p2x = we.x1 + we.dx * tp2
+          local p2y = we.y1 + we.dy * tp2
+          local p2z = we.z1 + we.dz * tp2
+
+          tx0 = (om * om) * p0x + (2.0 * om * u) * p1x + (u * u) * p2x
+          ty0 = (om * om) * p0y + (2.0 * om * u) * p1y + (u * u) * p2y
+          tz0 = (om * om) * p0z + (2.0 * om * u) * p1z + (u * u) * p2z
+
+          local bdx = 2.0 * om * (p1x - p0x) + 2.0 * u * (p2x - p1x)
+          local bdy = 2.0 * om * (p1y - p0y) + 2.0 * u * (p2y - p1y)
+          tDirX, tDirY = normalize2D(bdx, bdy)
+        end
+      -- C1 quadratic Bezier corner & tangent blend near end vertex of `we`
+      elseif w < wCount then
+        local remEnd = we.len - sAt
+        if remEnd < halfBlend then
+          local nextE = wEdges[w + 1]
+          local bLen = math.min(halfBlend, nextE.len * 0.45)
+          if bLen > 0.25 and remEnd < bLen then
+            local u = 0.5 * (1.0 - (remEnd / bLen))
+            local om = 1.0 - u
+            local tp0 = clamp((we.len - bLen) / math.max(1e-4, we.len), 0.0, 1.0)
+            local tp2 = clamp(bLen / math.max(1e-4, nextE.len), 0.0, 1.0)
+            local p0x = we.x1 + we.dx * tp0
+            local p0y = we.y1 + we.dy * tp0
+            local p0z = we.z1 + we.dz * tp0
+            local p1x, p1y, p1z = we.x2, we.y2, we.z2
+            local p2x = nextE.x1 + nextE.dx * tp2
+            local p2y = nextE.y1 + nextE.dy * tp2
+            local p2z = nextE.z1 + nextE.dz * tp2
+
+            tx0 = (om * om) * p0x + (2.0 * om * u) * p1x + (u * u) * p2x
+            ty0 = (om * om) * p0y + (2.0 * om * u) * p1y + (u * u) * p2y
+            tz0 = (om * om) * p0z + (2.0 * om * u) * p1z + (u * u) * p2z
+
+            local bdx = 2.0 * om * (p1x - p0x) + 2.0 * u * (p2x - p1x)
+            local bdy = 2.0 * om * (p1y - p0y) + 2.0 * u * (p2y - p1y)
+            tDirX, tDirY = normalize2D(bdx, bdy)
+          end
+        end
+      end
+
+      return tx0, ty0, tz0, tDirX, tDirY, tDirY, -tDirX, tWidth, computeLaneCount(tWidth)
+    end
+  end
+
+  local lastEdge = wEdges[wCount] or fallbackEdge
+  local extra = math.max(0.0, targetDist - walkedTotal)
+  local tWidth = 2.0 * lastEdge.r2
+  return lastEdge.x2 + lastEdge.dirX * extra,
+    lastEdge.y2 + lastEdge.dirY * extra,
+    lastEdge.z2 + lastEdge.dirZ * extra,
+    lastEdge.dir2dX,
+    lastEdge.dir2dY,
+    lastEdge.rightX,
+    lastEdge.rightY,
+    tWidth,
+    computeLaneCount(tWidth)
 end
 
 local function sampleLookaheadAndCurvature(startEdge, startS, spd, slotLanes)
@@ -1440,7 +1844,6 @@ local function sampleLookaheadAndCurvature(startEdge, startS, spd, slotLanes)
   local walked = 0.0
   local wCount = 0
 
-  -- Sample anchor at d = 0
   local t0 = (cur.len > 1e-4) and (curS / cur.len) or 0.0
   local pCount = 1
   ptsX[1] = cur.x1 + cur.dx * t0
@@ -1454,7 +1857,7 @@ local function sampleLookaheadAndCurvature(startEdge, startS, spd, slotLanes)
   local committedNextEdgeIdx = nil
   local hops = 0
 
-  while walked < maxWalk and hops < 44 do
+  while walked < maxWalk and hops < 56 do
     local rem = math.max(0.0, cur.len - curS)
     wCount = wCount + 1
     wEdges[wCount] = cur
@@ -1462,7 +1865,7 @@ local function sampleLookaheadAndCurvature(startEdge, startS, spd, slotLanes)
     wStartD[wCount] = walked
     wEndD[wCount] = walked + rem
 
-    -- Detect lane-count drop or fork within LC_FORK_NARROW_LOOKAHEAD_M (160m)
+    -- Detect actual unblocked fork or lane-count drop within LC_FORK_NARROW_LOOKAHEAD_M (80m)
     if walked <= C.LC_FORK_NARROW_LOOKAHEAD_M then
       if slotLanes and cur.lanes < slotLanes then
         upcomingForkOrNarrow = true
@@ -1472,7 +1875,6 @@ local function sampleLookaheadAndCurvature(startEdge, startS, spd, slotLanes)
       end
     end
 
-    -- Collect centerline polyline samples up to 170m
     while nextSampleDist and nextSampleDist <= (walked + rem) do
       local sAtSamp = clamp(curS + (nextSampleDist - walked), 0.0, cur.len)
       local ts = (cur.len > 1e-4) and (sAtSamp / cur.len) or 0.0
@@ -1504,7 +1906,7 @@ local function sampleLookaheadAndCurvature(startEdge, startS, spd, slotLanes)
   scratch.walkedCount = wCount
   scratch.curvePtsCount = pCount
 
-  -- Compute 40m macro-chord curvature (0-40-80m, 20-60-95m, ..., 95-135-170m)
+  -- Scan curvature over the FULL 0..210m horizon (removed old <=95m blind spot!)
   local curveSpeedCap = 999.0
   local minR = 9999.0
   local minRClose = 9999.0
@@ -1531,60 +1933,29 @@ local function sampleLookaheadAndCurvature(startEdge, startS, spd, slotLanes)
           if R < minR then
             minR = R
           end
-          if ptsD[iB] <= 95.0 then
-            if R < minRClose then
-              minRClose = R
-            end
-            local vApex = math.sqrt(C.CURVE_LAT_G * R)
-            local distAhead = math.max(0.0, ptsD[iB] - 8.0)
-            local vEntry = math.sqrt(vApex * vApex + 2.0 * C.CURVE_DECEL_MPS2 * distAhead)
-            if vEntry < curveSpeedCap then
-              curveSpeedCap = vEntry
-            end
+          if ptsD[iB] <= 85.0 and R < minRClose then
+            minRClose = R
+          end
+          local vApex = math.sqrt(C.CURVE_LAT_G * R)
+          local distAhead = math.max(0.0, ptsD[iB] - 10.0)
+          local vEntry = math.sqrt(vApex * vApex + 2.0 * C.CURVE_DECEL_MPS2 * distAhead)
+          if vEntry < curveSpeedCap then
+            curveSpeedCap = vEntry
           end
         end
       end
     end
   end
 
-  -- Adaptive curve lookahead clamped so chord sagitta <= 0.18m
+  -- Velocity-scaled front-bumper lookahead (15-34m), gently bounded on tight corners
   local lookL = clamp(spd * C.LOOKAHEAD_KV, C.LOOKAHEAD_MIN_M, C.LOOKAHEAD_MAX_M)
-  lookL = math.min(lookL, math.sqrt(math.max(56.0, 8.0 * minRClose * C.LOOKAHEAD_MAX_SAGITTA_M)))
+  lookL = math.min(lookL, math.sqrt(math.max(210.0, 8.0 * minRClose * C.LOOKAHEAD_MAX_SAGITTA_M)))
+  local sampleDist = lookL + C.LOOKAHEAD_FRONT_OFFSET_M
 
-  -- Sample pure-pursuit centerline point at adaptive lookL from walked edges
-  local tx0, ty0, tz0
-  local tRightX, tRightY, tWidth, tLanes
-  local targetFound = false
-  for w = 1, wCount do
-    if lookL <= wEndD[w] then
-      local we = wEdges[w]
-      local sAtTarget = clamp(wStartS[w] + (lookL - wStartD[w]), 0.0, we.len)
-      local tt = (we.len > 1e-4) and (sAtTarget / we.len) or 0.0
-      tx0 = we.x1 + we.dx * tt
-      ty0 = we.y1 + we.dy * tt
-      tz0 = we.z1 + we.dz * tt
-      tRightX = we.rightX
-      tRightY = we.rightY
-      tWidth = 2.0 * (we.r1 + (we.r2 - we.r1) * tt)
-      tLanes = computeLaneCount(tWidth)
-      targetFound = true
-      break
-    end
-  end
+  local tx0, ty0, tz0, tDirX, tDirY, tRightX, tRightY, tWidth, tLanes =
+    sampleSmoothPointOnWalkedPath(wEdges, wStartS, wStartD, wEndD, wCount, sampleDist, walked, startEdge)
 
-  if not targetFound then
-    local lastEdge = wEdges[wCount] or startEdge
-    local extra = math.max(0.0, lookL - walked)
-    tWidth = 2.0 * lastEdge.r2
-    tLanes = computeLaneCount(tWidth)
-    tRightX = lastEdge.rightX
-    tRightY = lastEdge.rightY
-    tx0 = lastEdge.x2 + lastEdge.dirX * extra
-    ty0 = lastEdge.y2 + lastEdge.dirY * extra
-    tz0 = lastEdge.z2 + lastEdge.dirZ * extra
-  end
-
-  return tx0, ty0, tz0, tRightX, tRightY, tWidth, tLanes, curveSpeedCap, minR, upcomingForkOrNarrow, committedNextEdgeIdx
+  return tx0, ty0, tz0, tDirX, tDirY, tRightX, tRightY, tWidth, tLanes, curveSpeedCap, minR, minRClose, upcomingForkOrNarrow, committedNextEdgeIdx
 end
 
 local function projectOntoWalkedPolyline(ox, oy, ptsX, ptsY, ptsD, pCount)
@@ -1619,7 +1990,6 @@ local function projectOntoWalkedPolyline(ox, oy, ptsX, ptsY, ptsD, pCount)
         bestDirX = dirX
         bestDirY = dirY
         bestLongD = ptsD[k] + segT * segLen
-        -- Right normal: (dirY, -dirX)
         bestLatD = ex * dirY - ey * dirX
       end
     end
@@ -1643,7 +2013,6 @@ function M.registerSpawnedSlot(vehId, spawnInfo, cfg, blockedPoints, loopActive)
     return false
   end
 
-  -- Ensure Shutoko barriers & loop containment flags are up-to-date BEFORE frame-1 target selection
   if blockedPoints ~= nil or loopActive ~= nil then
     ensureBarrierFlags(blockedPoints, loopActive)
   elseif not st.barriersValid and type(extensions) == "table" and type(extensions.nohesi_barriers) == "table" then
@@ -1687,12 +2056,16 @@ function M.registerSpawnedSlot(vehId, spawnInfo, cfg, blockedPoints, loopActive)
   local lanes = clamp(tonumber(spawnInfo.lanes) or computeLaneCount(widthAtS), 1, C.MAX_LANES)
   local laneIdx = clamp(tonumber(spawnInfo.laneIdx) or 1, 1, lanes)
   local latNorm = tonumber(spawnInfo.curLatNorm) or laneIdxToLatNorm(laneIdx, lanes)
-  local jitter = tonumber(spawnInfo.jitter) or ((math.random() * 2.0 - 1.0) * C.VARIANCE_JITTER)
+
+  local tune, _, cooldownScale = resolveStyleAndRisk(cfg)
+  local personalityKmh = tonumber(spawnInfo.personalityKmh) or drawDriverPersonalityKmh(tune.personalitySpanKmh)
+  local dp1, dp2, do1, do2 = initOrganicDriftParams()
   local cruiseMps = tonumber(spawnInfo.cruiseMps)
-    or computeLaneCruiseMps(laneIdx, lanes, st.isRightHandDrive, cfg, jitter)
+    or computeLaneCruiseMps(laneIdx, lanes, st.isRightHandDrive, cfg, personalityKmh, 0.0)
 
   local initLatM = latNormToLatMeters(latNorm, widthAtS, lanes)
   local targetLatM = laneIdxToLatMeters(laneIdx, widthAtS, lanes)
+  local safeMaxLat0 = computeSafeMaxLat(widthAtS, lanes)
 
   local slot = {
     vehId = vehId,
@@ -1704,22 +2077,35 @@ function M.registerSpawnedSlot(vehId, spawnInfo, cfg, blockedPoints, loopActive)
     lanes = lanes,
     curLatM = initLatM,
     targetLatM = targetLatM,
-    cruiseMps = cruiseMps,
-    jitter = jitter,
+    smoothedSafeMaxLat = safeMaxLat0,
+    personalityKmh = personalityKmh,
+    driftPhase1 = dp1,
+    driftPhase2 = dp2,
+    driftOmega1 = do1,
+    driftOmega2 = do2,
+    desiredCruiseMps = cruiseMps,
+    curCruiseMps = cruiseMps,
+    passingBoostMps = 0.0,
     smoothedCurveCap = 999.0,
     committedNextEdgeIdx = nil,
 
     lcState = "idle",
     lcTimer = 0.0,
+    lcDuration = C.LC_SHIFT_MIN_SEC,
     lcFromLaneIdx = laneIdx,
     lcFromLatM = initLatM,
     lcTargetLaneIdx = laneIdx,
     lcAbortFromLatM = initLatM,
     lcDir = 0,
-    lcCooldown = C.LC_COOLDOWN_MIN_SEC + math.random() * (C.LC_COOLDOWN_MAX_SEC - C.LC_COOLDOWN_MIN_SEC),
+    lcCooldown = (tune.cooldownMin + math.random() * (tune.cooldownMax - tune.cooldownMin)) * cooldownScale,
+    overtakeLeadId = nil,
+    overtakeHomeLane = laneIdx,
+    passingTimer = 0.0,
+    passingClearedTimer = 0.0,
     blinkerDir = 0,
 
-    fastPhysApplied = true,
+    ctrlLoaded = true,
+    cmdSeq = 1,
     offRoadTimer = 0.0,
   }
   local wasTracked = (st.slots[vehId] ~= nil)
@@ -1728,20 +2114,21 @@ function M.registerSpawnedSlot(vehId, spawnInfo, cfg, blockedPoints, loopActive)
     st.slotDirectedCount = st.slotDirectedCount + 1
   end
 
-  -- Push initial ai.setSlotTrafficTarget BEFORE fast-physics on the exact same tick!
+  -- Load dynamic VLua nohesiTrafficCtrl ONLY on this AI car and send initial smooth target
   local vehObj = getVehicleObj(vehId)
   if vehObj then
-    local tx0, ty0, tz0, tRightX, tRightY, tWidth, tLanes, _, _, _, commNext = sampleLookaheadAndCurvature(
-      edge, s, cruiseMps, lanes
-    )
+    local tx0, ty0, tz0, tDirX, tDirY, tRightX, tRightY, tWidth, tLanes, _, _, _, _, commNext =
+      sampleLookaheadAndCurvature(edge, s, cruiseMps, lanes)
     slot.committedNextEdgeIdx = commNext
     local safeMaxLat = computeSafeMaxLat(tWidth, tLanes)
+    slot.smoothedSafeMaxLat = safeMaxLat
     local latM = clamp(initLatM, -safeMaxLat, safeMaxLat)
     local tx = tx0 + tRightX * latM
     local ty = ty0 + tRightY * latM
     if isFinite(tx) and isFinite(ty) and isFinite(tz0) and isFinite(cruiseMps) then
       queueVehLua(vehObj, string.format(
-        "if ai and ai.setSlotTrafficTarget then ai.setSlotTrafficTarget(%.2f,%.2f,%.2f,%.2f); ai.setTractionModel(2); ai.setAggression(0.75) end; if obj then obj:setSelfCollisionMode(2); obj:setAerodynamicsMode(2) end; if electrics then if electrics.set_warn_signal then electrics.set_warn_signal(false) end if electrics.set_left_signal then electrics.set_left_signal(false) end if electrics.set_right_signal then electrics.set_right_signal(false) end if electrics.horn then electrics.horn(false) end end",
+        "if not nohesiTrafficCtrl then extensions.load('nohesiTrafficCtrl') end; if nohesiTrafficCtrl and nohesiTrafficCtrl.setTarget then nohesiTrafficCtrl.setTarget(%.2f,%.2f,%.2f,%.4f,%.4f,%.2f,0.0,%.2f,1) elseif ai and ai.setSlotTrafficTarget then ai.setSlotTrafficTarget(%.2f,%.2f,%.2f,%.2f) end; if obj then obj:setSelfCollisionMode(2); obj:setAerodynamicsMode(2) end; if electrics then if electrics.set_warn_signal then electrics.set_warn_signal(false) end if electrics.set_left_signal then electrics.set_left_signal(false) end if electrics.set_right_signal then electrics.set_right_signal(false) end if electrics.horn then electrics.horn(false) end end",
+        tx, ty, tz0, tDirX, tDirY, cruiseMps, C.CURVE_LAT_G,
         tx, ty, tz0, cruiseMps
       ))
     end
@@ -1750,20 +2137,25 @@ function M.registerSpawnedSlot(vehId, spawnInfo, cfg, blockedPoints, loopActive)
   return true
 end
 
-function M.releaseSlot(vehId)
+function M.releaseSlot(vehId, restoreTrafficAi)
   local slot = st.slots[vehId]
-  if not slot then
-    return
-  end
-  if slot.blinkerDir ~= 0 then
-    local vehObj = getVehicleObj(vehId)
-    if vehObj then
+  local vehObj = getVehicleObj(vehId)
+  if slot then
+    if slot.blinkerDir ~= 0 and vehObj then
       sendBlinkerCmd(vehObj, 0)
     end
+    st.slots[vehId] = nil
+    if st.slotDirectedCount > 0 then
+      st.slotDirectedCount = st.slotDirectedCount - 1
+    end
   end
-  st.slots[vehId] = nil
-  if st.slotDirectedCount > 0 then
-    st.slotDirectedCount = st.slotDirectedCount - 1
+  if vehObj and (slot ~= nil or restoreTrafficAi == true) then
+    queueVehLua(
+      vehObj,
+      restoreTrafficAi == true
+        and "if nohesiTrafficCtrl and nohesiTrafficCtrl.disable then nohesiTrafficCtrl.disable(true) end"
+        or "if nohesiTrafficCtrl and nohesiTrafficCtrl.disable then nohesiTrafficCtrl.disable(false) end"
+    )
   end
 end
 
@@ -1772,10 +2164,10 @@ function M.isSlotDirected(vehId)
 end
 
 -- ============================================================================
--- Slot Edge Tracking & Lane-Change Safety Checks
+-- Slot Edge Tracking & Lane-Aware Overtake Safety Checks
 -- ============================================================================
 
-local function advanceSlotOnGraph(slot, vx, vy, vz, vfx, vfy, dt)
+local function advanceSlotOnGraph(slot, vehObj, vx, vy, vz, vfx, vfy, dt)
   local e = st.edges[slot.edgeIdx]
   if not e then
     return nil, 0.0, 0.0, 0.0
@@ -1783,7 +2175,6 @@ local function advanceSlotOnGraph(slot, vx, vy, vz, vfx, vfy, dt)
 
   local t = ((vx - e.x1) * e.dx + (vy - e.y1) * e.dy) / e.len2dSq
 
-  -- Advance cleanly across edge boundaries as the vehicle drives forward
   if t > 1.0 then
     for _ = 1, 6 do
       local outs = st.outEdges[e.n2]
@@ -1791,7 +2182,6 @@ local function advanceSlotOnGraph(slot, vx, vy, vz, vfx, vfy, dt)
         break
       end
 
-      -- Fork consensus: honor committedNextEdgeIdx unless car is physically >4m onto another branch
       local committedCand = nil
       local committedDist = 1e18
       local committedT = 0.0
@@ -1876,6 +2266,26 @@ local function advanceSlotOnGraph(slot, vx, vy, vz, vfx, vfy, dt)
         projY = e.y1 + e.dy * tClamped
         slot.committedNextEdgeIdx = nil
         slot.offRoadTimer = 0.0
+
+        -- Immediately resync physical curLatM to actual re-locked lateral offset (eliminates violent snap-swerve!)
+        local relockW = 2.0 * (e.r1 + (e.r2 - e.r1) * tClamped)
+        local relockLanes = computeLaneCount(relockW)
+        local relockMaxLat = computeSafeMaxLat(relockW, relockLanes)
+        slot.curLatM = clamp(relock.latOffset, -relockMaxLat, relockMaxLat)
+        slot.smoothedSafeMaxLat = relockMaxLat
+        slot.lanes = relockLanes
+        slot.laneIdx = latMetersToNearestLane(slot.curLatM, relockW, relockLanes)
+        slot.targetLatM = laneIdxToLatMeters(slot.laneIdx, relockW, relockLanes)
+        if slot.lcState ~= "idle" then
+          if slot.blinkerDir ~= 0 and vehObj then
+            sendBlinkerCmd(vehObj, 0)
+            slot.blinkerDir = 0
+          end
+          slot.lcState = "idle"
+          slot.passingBoostMps = 0.0
+          slot.overtakeLeadId = nil
+          slot.lcCooldown = 4.0 + math.random() * 4.0
+        end
       end
     else
       slot.offRoadTimer = slot.offRoadTimer + dt
@@ -1895,7 +2305,9 @@ local function advanceSlotOnGraph(slot, vx, vy, vz, vfx, vfy, dt)
   return e, projX, projY, widthAtS
 end
 
-local function isPlayerThreateningLaneChange(hasPlayer, px, py, pz, pvx, pvy, vx, vy, vz, aiVx, aiVy, e)
+-- Lane-aware player corridor protection: blocks shifts INTO or ACROSS the player's lane/corridor,
+-- while allowing AI cars in unrelated lanes (e.g. Lane 1 -> Lane 2 when player is in Lane 3) to overtake cleanly!
+local function isPlayerThreateningLaneChange(hasPlayer, px, py, pz, pvx, pvy, vx, vy, vz, aiVx, aiVy, e, projX, projY, curLatM, targetLatM)
   if not hasPlayer then
     return false
   end
@@ -1903,21 +2315,26 @@ local function isPlayerThreateningLaneChange(hasPlayer, px, py, pz, pvx, pvy, vx
     return false
   end
 
-  -- relLong > 0 means AI car is AHEAD of the player (player is approaching from behind)
   local relLong = (vx - px) * e.dir2dX + (vy - py) * e.dir2dY
-  if relLong >= -15.0 and relLong <= C.LC_PLAYER_CORRIDOR_M then
+  local pLat = (px - projX) * e.rightX + (py - projY) * e.rightY
+  local minLat = (curLatM < targetLatM) and curLatM or targetLatM
+  local maxLat = (curLatM > targetLatM) and curLatM or targetLatM
+
+  -- Fast-approaching player behind AI: block if player is in or immediately adjacent to maneuver corridor
+  if relLong >= -18.0 and relLong <= C.LC_PLAYER_CORRIDOR_M then
     local playerAlong = pvx * e.dir2dX + pvy * e.dir2dY
     local aiAlong = aiVx * e.dir2dX + aiVy * e.dir2dY
     local closing = playerAlong - aiAlong
     if closing > C.LC_PLAYER_CLOSING_MPS then
-      return true
+      if pLat >= (minLat - 2.6) and pLat <= (maxLat + 2.6) then
+        return true
+      end
     end
   end
 
-  -- Also block lane change if player is right alongside in close proximity
-  if math.abs(relLong) <= 22.0 then
-    local latGap = math.abs((px - vx) * e.rightX + (py - vy) * e.rightY)
-    if latGap <= 6.5 then
+  -- Player right alongside: block if player overlaps target lane or maneuver sweep
+  if math.abs(relLong) <= 24.0 then
+    if pLat >= (minLat - 2.4) and pLat <= (maxLat + 2.4) then
       return true
     end
   end
@@ -1925,36 +2342,41 @@ local function isPlayerThreateningLaneChange(hasPlayer, px, py, pz, pvx, pvy, vx
   return false
 end
 
-local function isTargetLaneClear(vehId, targetLaneIdx, slot, e, projX, projY, widthAtS, vx, vy, vz, aiList, hasPlayer, px, py, pz)
+local function isTargetLaneClear(vehId, targetLaneIdx, slot, e, projX, projY, widthAtS, vx, vy, vz, spd, rearClearM, frontClearM, aiList, hasPlayer, px, py, pz, pvx, pvy)
   local targetLatM = laneIdxToLatMeters(targetLaneIdx, widthAtS, slot.lanes)
   local laneTol = math.max(2.15, (widthAtS / slot.lanes) * 0.72)
 
-  -- Check player occupancy in target lane
+  -- Check player occupancy in target lane (with closing-speed rear margin)
   if hasPlayer and math.abs(pz - vz) <= 4.5 then
     local pLat = (px - projX) * e.rightX + (py - projY) * e.rightY
-    if math.abs(pLat - targetLatM) < laneTol then
+    if math.abs(pLat - targetLatM) < (laneTol + 0.5) then
       local pLong = (px - vx) * e.dir2dX + (py - vy) * e.dir2dY
-      if pLong > -C.LC_REAR_CLEAR_M and pLong < C.LC_FRONT_CLEAR_M then
+      local pAlong = pvx * e.dir2dX + pvy * e.dir2dY
+      local dynRear = math.max(rearClearM, (pAlong - spd) * 3.2)
+      if pLong > -dynRear and pLong < frontClearM then
         return false
       end
     end
   end
 
   -- Check every other active AI vehicle
+  local checkRange = math.max(rearClearM, frontClearM) + 28.0
+  local checkRangeSq = checkRange * checkRange
   for i = 1, #aiList do
     local o = aiList[i]
     if o.id ~= vehId and math.abs((o.z or 0.0) - vz) <= 4.5 then
       local ox = (o.x or 0.0) - vx
       local oy = (o.y or 0.0) - vy
-      if (ox * ox + oy * oy) <= (46.0 * 46.0) then
+      if (ox * ox + oy * oy) <= checkRangeSq then
         local oLong = ox * e.dir2dX + oy * e.dir2dY
-        if oLong > -C.LC_REAR_CLEAR_M and oLong < C.LC_FRONT_CLEAR_M then
+        local oSpd = tonumber(o.speedMps) or 0.0
+        local dynRear = math.max(rearClearM, (oSpd - spd) * 2.8)
+        if oLong > -dynRear and oLong < frontClearM then
           local oSlot = st.slots[o.id]
           local oLat = oSlot and oSlot.curLatM or (((o.x or 0.0) - projX) * e.rightX + ((o.y or 0.0) - projY) * e.rightY)
           if math.abs(oLat - targetLatM) < laneTol then
             return false
           end
-          -- Prevent simultaneous merges into the same target lane by another nearby AI
           if oSlot and oSlot.lcState ~= "idle" and oSlot.lcTargetLaneIdx == targetLaneIdx then
             return false
           end
@@ -1966,12 +2388,34 @@ local function isTargetLaneClear(vehId, targetLaneIdx, slot, e, projX, projY, wi
   return true
 end
 
+local function findRelativeLongOfVehicle(targetVehId, vx, vy, vz, e, aiList, hasPlayer, px, py, pz)
+  if targetVehId == nil then
+    return nil
+  end
+  if targetVehId == -1 then
+    if not hasPlayer or math.abs(pz - vz) > 5.0 then
+      return nil
+    end
+    return (px - vx) * e.dir2dX + (py - vy) * e.dir2dY
+  end
+  for i = 1, #aiList do
+    local o = aiList[i]
+    if o.id == targetVehId then
+      if math.abs((o.z or 0.0) - vz) > 5.0 then
+        return nil
+      end
+      -- Positive means `targetVehId` is AHEAD of us; negative means we have PASSED `targetVehId`!
+      return ((o.x or 0.0) - vx) * e.dir2dX + ((o.y or 0.0) - vy) * e.dir2dY
+    end
+  end
+  return nil
+end
+
 -- ============================================================================
 -- 20 Hz Highway Slot Director Step
 -- ============================================================================
 
 function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, loopActive)
-  -- Pause cleanly when physics is paused (J key) so timers/commands never desync
   if type(dtSim) ~= "number" or dtSim <= 0.0 then
     return {
       slotDirectedCount = st.slotDirectedCount,
@@ -1997,15 +2441,10 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
     return { slotDirectedCount = 0, laneChangesActive = 0 }
   end
 
-  local speedKmh = tonumber(cfg and cfg.trafficSpeedKmh) or 115.0
   local varianceOn = (cfg == nil) or (cfg.smartTrafficVariance ~= false)
   local signalsOn = (cfg == nil) or (cfg.trafficSignalsAndLights ~= false)
-  local aiStyle = (type(cfg) == "table" and type(cfg.trafficAiStyle) == "string") and cfg.trafficAiStyle or "highway_flow"
-  local cfgSpeedChanged = (st.lastCfgSpeedKmh ~= speedKmh) or (st.lastVarianceOn ~= varianceOn)
-  st.lastCfgSpeedKmh = speedKmh
-  st.lastVarianceOn = varianceOn
+  local tune, _, cooldownScale, rearClearM, idmHeadwayS = resolveStyleAndRisk(cfg)
 
-  -- Player snapshot for same-lane IDM & corridor protection
   local hasPlayer = false
   local px, py, pz = 0.0, 0.0, 0.0
   local pvx, pvy, pSpeed = 0.0, 0.0, 0.0
@@ -2032,6 +2471,7 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
   local isRHD = st.isRightHandDrive
   local passingDir = isRHD and 1 or -1
   local outerDir = -passingDir
+  local simClock = st.simClock
 
   for i = 1, #aiList do
     local item = aiList[i]
@@ -2041,7 +2481,7 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
 
       if item.isPolice then
         if st.slots[vehId] then
-          M.releaseSlot(vehId)
+          M.releaseSlot(vehId, true)
         end
       else
         local vehObj = getVehicleObj(vehId, item.obj)
@@ -2072,7 +2512,9 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
                 local maxLat = computeSafeMaxLat(match.width, match.lanes)
                 local initLatM = clamp(match.latOffset, -maxLat, maxLat)
                 local targetLatM = laneIdxToLatMeters(laneIdx, match.width, match.lanes)
-                local jitter = (math.random() * 2.0 - 1.0) * C.VARIANCE_JITTER
+                local personalityKmh = drawDriverPersonalityKmh(tune.personalitySpanKmh)
+                local dp1, dp2, do1, do2 = initOrganicDriftParams()
+                local initCruise = computeLaneCruiseMps(laneIdx, match.lanes, isRHD, cfg, personalityKmh, 0.0)
                 slot = {
                   vehId = vehId,
                   edgeIdx = edge.idx,
@@ -2083,22 +2525,35 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
                   lanes = match.lanes,
                   curLatM = initLatM,
                   targetLatM = targetLatM,
-                  cruiseMps = computeLaneCruiseMps(laneIdx, match.lanes, isRHD, cfg, jitter),
-                  jitter = jitter,
+                  smoothedSafeMaxLat = maxLat,
+                  personalityKmh = personalityKmh,
+                  driftPhase1 = dp1,
+                  driftPhase2 = dp2,
+                  driftOmega1 = do1,
+                  driftOmega2 = do2,
+                  desiredCruiseMps = initCruise,
+                  curCruiseMps = (spd > 8.0) and clamp(spd, C.MIN_CRUISE_KMH / 3.6, C.MAX_CRUISE_KMH / 3.6) or initCruise,
+                  passingBoostMps = 0.0,
                   smoothedCurveCap = 999.0,
                   committedNextEdgeIdx = nil,
 
                   lcState = "idle",
                   lcTimer = 0.0,
+                  lcDuration = C.LC_SHIFT_MIN_SEC,
                   lcFromLaneIdx = laneIdx,
                   lcFromLatM = initLatM,
                   lcTargetLaneIdx = laneIdx,
                   lcAbortFromLatM = initLatM,
                   lcDir = 0,
-                  lcCooldown = 6.0 + math.random() * 10.0,
+                  lcCooldown = (tune.cooldownMin + math.random() * (tune.cooldownMax - tune.cooldownMin)) * cooldownScale,
+                  overtakeLeadId = nil,
+                  overtakeHomeLane = laneIdx,
+                  passingTimer = 0.0,
+                  passingClearedTimer = 0.0,
                   blinkerDir = 0,
 
-                  fastPhysApplied = false,
+                  ctrlLoaded = false,
+                  cmdSeq = 0,
                   offRoadTimer = 0.0,
                 }
                 st.slots[vehId] = slot
@@ -2109,15 +2564,14 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
           -- 2. Direct active slot vehicle
           if slot then
             local e, projX, projY, widthAtS = advanceSlotOnGraph(
-              slot, vx, vy, vz, vfx, vfy, dt
+              slot, vehObj, vx, vy, vz, vfx, vfy, dt
             )
 
             if not e then
-              -- Left one-way highway onto 2-way road: hand off cleanly to standard BeamNG traffic mode
-              M.releaseSlot(vehId)
-              queueVehLua(vehObj, 'if ai and ai.mode == "slotTraffic" then ai.setMode("traffic") end')
+              -- Left one-way highway onto 2-way road: disable VLua controller & hand cleanly to stock traffic AI
+              M.releaseSlot(vehId, true)
             else
-              -- Handle dynamic lane-count transitions (e.g. 10m 3-lane -> 6m 2-lane on C1) in physical meters
+              -- Handle dynamic lane-count transitions (e.g. 3-lane -> 2-lane) smoothly in meters
               local newLanes = computeLaneCount(widthAtS)
               if newLanes ~= slot.lanes then
                 local mappedIdx = 1
@@ -2137,43 +2591,66 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
                     slot.blinkerDir = 0
                   end
                   slot.lcState = "idle"
+                  slot.passingBoostMps = 0.0
+                  slot.overtakeLeadId = nil
                   slot.lcCooldown = 4.0 + math.random() * 4.0
                 end
                 slot.targetLatM = laneIdxToLatMeters(mappedIdx, widthAtS, newLanes)
-                slot.cruiseMps = computeLaneCruiseMps(mappedIdx, newLanes, isRHD, cfg, slot.jitter)
               else
-                if slot.lcState == "idle" then
+                if slot.lcState == "idle" or slot.lcState == "passing" then
                   slot.targetLatM = laneIdxToLatMeters(slot.laneIdx, widthAtS, slot.lanes)
-                end
-                if cfgSpeedChanged then
-                  slot.cruiseMps = computeLaneCruiseMps(slot.laneIdx, slot.lanes, isRHD, cfg, slot.jitter)
                 end
               end
 
-              -- 3. Forward Walk (170m), Adaptive Lookahead, 40m Macro-Chord Curvature & Fork Consensus
-              local tx0, ty0, tz, tRightX, tRightY, tWidth, tLanes, rawCurveCap, minR, upcomingForkOrNarrow, commNext =
+              -- 2b. Combined Organic Speed Variation (Driver Personality + Slow Dual-Sine Breathing)
+              local driftKmh = 0.0
+              if varianceOn then
+                driftKmh = tune.driftAmpKmh * (
+                  0.70 * math.sin(simClock * slot.driftOmega1 + slot.driftPhase1)
+                  + 0.30 * math.sin(simClock * slot.driftOmega2 + slot.driftPhase2)
+                )
+              end
+              local baseDesiredMps = computeLaneCruiseMps(slot.laneIdx, slot.lanes, isRHD, cfg, slot.personalityKmh, driftKmh)
+              slot.desiredCruiseMps = baseDesiredMps
+
+              local wantPassingBoost = (slot.lcState == "shifting_out" or slot.lcState == "passing")
+              local targetBoost = wantPassingBoost and tune.passBoostMps or 0.0
+              local boostDelta = targetBoost - (slot.passingBoostMps or 0.0)
+              local maxBoostStep = (wantPassingBoost and C.PASSING_ACCEL_LIMIT_MPS2 or C.ORGANIC_ACCEL_LIMIT_MPS2) * dt
+              slot.passingBoostMps = (slot.passingBoostMps or 0.0) + clamp(boostDelta, -maxBoostStep, maxBoostStep)
+
+              local targetCruiseWithBoost = math.min(C.MAX_CRUISE_KMH / 3.6, baseDesiredMps + slot.passingBoostMps)
+              local cruiseErr = targetCruiseWithBoost - slot.curCruiseMps
+              local maxCruiseRate = (slot.passingBoostMps > 0.25 and cruiseErr > 0.0)
+                and C.PASSING_ACCEL_LIMIT_MPS2
+                or C.ORGANIC_ACCEL_LIMIT_MPS2
+              slot.curCruiseMps = slot.curCruiseMps + clamp(cruiseErr, -maxCruiseRate * dt, maxCruiseRate * dt)
+
+              -- 3. Forward Walk (210m), C1 Bezier Lookahead (15-34m), Full-Horizon Curvature & Fork Consensus
+              local tx0, ty0, tz, tDirX, tDirY, tRightX, tRightY, tWidth, tLanes, rawCurveCap, _, minRClose, upcomingForkOrNarrow, commNext =
                 sampleLookaheadAndCurvature(e, slot.s, spd, slot.lanes)
               slot.committedNextEdgeIdx = commNext
 
-              -- Slew-rate limit curve speed cap (max drop 6.0 m/s^2) to eliminate 1-tick kink spikes
               local prevCap = slot.smoothedCurveCap or 999.0
               if rawCurveCap < prevCap then
-                if prevCap > slot.cruiseMps + 10.0 then
-                  prevCap = math.max(spd, slot.cruiseMps)
+                if prevCap > slot.curCruiseMps + 10.0 then
+                  prevCap = math.max(spd, slot.curCruiseMps)
                 end
                 slot.smoothedCurveCap = math.max(rawCurveCap, prevCap - C.CURVE_CAP_MAX_DROP_MPS2 * dt)
               else
-                if rawCurveCap >= 999.0 and prevCap >= slot.cruiseMps then
+                if rawCurveCap >= 999.0 and prevCap >= slot.curCruiseMps then
                   slot.smoothedCurveCap = 999.0
                 else
-                  slot.smoothedCurveCap = math.min(rawCurveCap, prevCap + 12.0 * dt)
+                  slot.smoothedCurveCap = math.min(rawCurveCap, prevCap + 10.0 * dt)
                 end
               end
 
-              -- 4. Frenet Curve-Aware IDM Car Following (ZERO adjacent-lane curve phantom braking!)
+              -- 4. Frenet Curve-Aware IDM Car Following (range 95m -> detects slow traffic before braking!)
               local hasLead = false
               local leadDist = 999.0
               local leadSpeed = 999.0
+              local leadVehId = nil
+              local leadIsPlayer = false
               local ptsX = scratch.curvePtsX
               local ptsY = scratch.curvePtsY
               local ptsD = scratch.curvePtsD
@@ -2182,23 +2659,24 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
               local wStartS = scratch.walkedStartS
               local wStartD = scratch.walkedStartD
               local wCount = scratch.walkedCount
+              local idmCheckRangeSq = (C.IDM_MAX_RANGE_M + 8.0) * (C.IDM_MAX_RANGE_M + 8.0)
 
-              -- Check player by projecting onto the walked centerline polyline
               if hasPlayer and math.abs(pz - vz) < C.IDM_DECK_DZ_M then
                 local rx, ry = px - vx, py - vy
-                if (rx * rx + ry * ry) < (78.0 * 78.0) then
+                if (rx * rx + ry * ry) < idmCheckRangeSq then
                   local pLongD, pLatD, segDirX, segDirY = projectOntoWalkedPolyline(px, py, ptsX, ptsY, ptsD, pCount)
                   if pLongD and pLongD > 1.5 and pLongD < C.IDM_MAX_RANGE_M then
                     if math.abs(pLatD - slot.curLatM) < C.IDM_SAME_LANE_LAT_M then
                       hasLead = true
                       leadDist = pLongD
                       leadSpeed = math.max(0.0, pvx * segDirX + pvy * segDirY)
+                      leadVehId = -1
+                      leadIsPlayer = true
                     end
                   end
                 end
               end
 
-              -- Check other AI cars: Frenet coords for slotted pairs, polyline projection for non-slotted
               for j = 1, #aiList do
                 local o = aiList[j]
                 if o.id ~= vehId and math.abs((o.z or 0.0) - vz) < C.IDM_DECK_DZ_M then
@@ -2206,7 +2684,7 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
                   local oy = o.y or 0.0
                   local rx = ox - vx
                   local ry = oy - vy
-                  if (rx * rx + ry * ry) < (78.0 * 78.0) then
+                  if (rx * rx + ry * ry) < idmCheckRangeSq then
                     local oSlot = st.slots[o.id]
                     if oSlot then
                       if math.abs(oSlot.curLatM - slot.curLatM) < C.IDM_SAME_LANE_LAT_M then
@@ -2221,6 +2699,8 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
                               hasLead = true
                               leadDist = longD
                               leadSpeed = math.max(0.0, oVx * oEdge.dir2dX + oVy * oEdge.dir2dY)
+                              leadVehId = o.id
+                              leadIsPlayer = false
                             end
                             break
                           end
@@ -2236,6 +2716,8 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
                           hasLead = true
                           leadDist = oLongD
                           leadSpeed = math.max(0.0, oVx * segDirX + oVy * segDirY)
+                          leadVehId = o.id
+                          leadIsPlayer = false
                         end
                       end
                     end
@@ -2243,18 +2725,20 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
                 end
               end
 
-              -- 5. Early, Rule-Following Blinker-Telegraphed Lane Changes (Never on Curves/Forks)
-              local playerThreat = isPlayerThreateningLaneChange(
-                hasPlayer, px, py, pz, pvx, pvy, vx, vy, vz, aiVx, aiVy, e
-              )
-
+              -- 5. Overtake-Only State Machine:
+              --    idle -> signaling -> shifting_out -> passing -> signaling_return -> shifting_back (or aborting)
               if not signalsOn and slot.blinkerDir ~= 0 then
                 sendBlinkerCmd(vehObj, 0)
                 slot.blinkerDir = 0
               end
 
+              local shiftDuration = clamp(
+                math.max(C.LC_SHIFT_MIN_SEC, C.LC_SHIFT_DIST_M / math.max(spd, 15.0)),
+                C.LC_SHIFT_MIN_SEC,
+                C.LC_SHIFT_MAX_SEC
+              )
+
               if slot.lcState == "idle" then
-                -- Smoothly slew physical curLatM toward targetLatM (<= 0.85 m/s, zero 1-tick jumps)
                 local latErr = slot.targetLatM - slot.curLatM
                 if math.abs(latErr) > 0.005 then
                   local maxStep = C.LAT_SLEW_MAX_MPS * dt
@@ -2264,46 +2748,45 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
                 slot.lcCooldown = math.max(0.0, slot.lcCooldown - dt)
                 if slot.lcCooldown <= 0.0
                   and slot.lanes >= 2
-                  and aiStyle ~= "chill"
                   and dmg <= 80.0
                   and spd >= 14.0
-                  and minR >= C.LC_MIN_CURVE_RADIUS_M
+                  and minRClose >= C.LC_MIN_CURVE_RADIUS_M
                   and not upcomingForkOrNarrow
-                  and not playerThreat
                 then
-                  local stuckBehind = hasLead
-                    and (leadDist < C.LC_TRIGGER_GAP_M)
-                    and (leadSpeed < slot.cruiseMps * C.LC_TRIGGER_SPEED_RATIO)
-                  local wantShuffle = (not stuckBehind) and (math.random() < (C.LC_SHUFFLE_PROB_PER_SEC * dt))
+                  -- Strictly overtake-only (ZERO random shuffles: LC_SHUFFLE_PROB_PER_SEC = 0.0)
+                  local triggerGap = math.max(C.LC_TRIGGER_GAP_MIN_M, spd * C.LC_TRIGGER_GAP_TIME_S)
+                  local needOvertake = hasLead
+                    and (leadDist < triggerGap)
+                    and (leadSpeed < (slot.desiredCruiseMps - C.LC_TRIGGER_SPEED_DIFF_MPS))
 
-                  if stuckBehind or wantShuffle then
+                  if needOvertake then
                     local dirs = scratch.laneDirs
-                    if stuckBehind then
-                      dirs[1] = passingDir
-                      dirs[2] = outerDir
-                    elseif math.random() < 0.5 then
-                      dirs[1] = passingDir
-                      dirs[2] = outerDir
-                    else
-                      dirs[1] = outerDir
-                      dirs[2] = passingDir
-                    end
+                    dirs[1] = passingDir
+                    dirs[2] = outerDir
 
                     local started = false
                     for dIdx = 1, 2 do
                       local candLane = slot.laneIdx + dirs[dIdx]
                       if candLane >= 1 and candLane <= slot.lanes then
-                        if isTargetLaneClear(
+                        local candLatM = laneIdxToLatMeters(candLane, widthAtS, slot.lanes)
+                        local pThreat = isPlayerThreateningLaneChange(
+                          hasPlayer, px, py, pz, pvx, pvy, vx, vy, vz, aiVx, aiVy,
+                          e, projX, projY, slot.curLatM, candLatM
+                        )
+                        if (not pThreat) and isTargetLaneClear(
                           vehId, candLane, slot, e, projX, projY, widthAtS,
-                          vx, vy, vz, aiList, hasPlayer, px, py, pz
+                          vx, vy, vz, spd, rearClearM, C.LC_FRONT_CLEAR_M,
+                          aiList, hasPlayer, px, py, pz, pvx, pvy
                         ) then
                           slot.lcState = "signaling"
                           slot.lcTimer = 0.0
                           slot.lcFromLaneIdx = slot.laneIdx
                           slot.lcFromLatM = slot.curLatM
                           slot.lcTargetLaneIdx = candLane
-                          slot.targetLatM = laneIdxToLatMeters(candLane, widthAtS, slot.lanes)
+                          slot.targetLatM = candLatM
                           slot.lcDir = dirs[dIdx]
+                          slot.overtakeLeadId = leadVehId
+                          slot.overtakeHomeLane = slot.laneIdx
                           if signalsOn then
                             sendBlinkerCmd(vehObj, slot.lcDir)
                             slot.blinkerDir = slot.lcDir
@@ -2315,20 +2798,26 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
                     end
 
                     if not started then
-                      slot.lcCooldown = stuckBehind and 1.5 or 3.0
+                      slot.lcCooldown = 1.4
                     end
                   end
                 end
               elseif slot.lcState == "signaling" then
                 slot.lcTimer = slot.lcTimer + dt
-                local stillClear = (not playerThreat)
+                local candLatM = laneIdxToLatMeters(slot.lcTargetLaneIdx, widthAtS, slot.lanes)
+                local pThreat = isPlayerThreateningLaneChange(
+                  hasPlayer, px, py, pz, pvx, pvy, vx, vy, vz, aiVx, aiVy,
+                  e, projX, projY, slot.curLatM, candLatM
+                )
+                local stillClear = (not pThreat)
                   and (slot.lanes >= 2)
                   and (dmg <= 80.0)
-                  and (minR >= C.LC_MIN_CURVE_RADIUS_M)
+                  and (minRClose >= C.LC_MIN_CURVE_RADIUS_M)
                   and (not upcomingForkOrNarrow)
                   and isTargetLaneClear(
                     vehId, slot.lcTargetLaneIdx, slot, e, projX, projY, widthAtS,
-                    vx, vy, vz, aiList, hasPlayer, px, py, pz
+                    vx, vy, vz, spd, rearClearM, C.LC_FRONT_CLEAR_M,
+                    aiList, hasPlayer, px, py, pz, pvx, pvy
                   )
 
                 if not stillClear then
@@ -2337,20 +2826,27 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
                     slot.blinkerDir = 0
                   end
                   slot.lcState = "idle"
+                  slot.overtakeLeadId = nil
                   slot.targetLatM = laneIdxToLatMeters(slot.lcFromLaneIdx, widthAtS, slot.lanes)
-                  slot.lcCooldown = 5.0 + math.random() * 5.0
+                  slot.lcCooldown = 3.5 + math.random() * 3.0
                 elseif slot.lcTimer >= C.LC_SIGNAL_SEC then
-                  slot.lcState = "shifting"
+                  slot.lcState = "shifting_out"
                   slot.lcTimer = 0.0
+                  slot.lcDuration = shiftDuration
                   slot.lcFromLatM = slot.curLatM
-                  slot.targetLatM = laneIdxToLatMeters(slot.lcTargetLaneIdx, widthAtS, slot.lanes)
+                  slot.targetLatM = candLatM
                 end
-              elseif slot.lcState == "shifting" then
+              elseif slot.lcState == "shifting_out" then
                 slot.lcTimer = slot.lcTimer + dt
-                local progress = clamp(slot.lcTimer / C.LC_SHIFT_SEC, 0.0, 1.0)
+                local progress = clamp(slot.lcTimer / math.max(1.0, slot.lcDuration), 0.0, 1.0)
+                slot.targetLatM = laneIdxToLatMeters(slot.lcTargetLaneIdx, widthAtS, slot.lanes)
+                local pThreat = isPlayerThreateningLaneChange(
+                  hasPlayer, px, py, pz, pvx, pvy, vx, vy, vz, aiVx, aiVy,
+                  e, projX, projY, slot.curLatM, slot.targetLatM
+                )
 
-                -- Abort cleanly back to original lane if player closes at high speed before 40% through
-                if progress < C.LC_ABORT_MAX_PROGRESS and playerThreat then
+                -- Only abort if < 25% shifted; if >= 25%, complete smoothly instead of whipping back!
+                if progress < C.LC_ABORT_MAX_PROGRESS and pThreat then
                   if slot.blinkerDir ~= 0 then
                     sendBlinkerCmd(vehObj, 0)
                     slot.blinkerDir = 0
@@ -2360,31 +2856,169 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
                   slot.lcAbortFromLatM = slot.curLatM
                   slot.targetLatM = laneIdxToLatMeters(slot.lcFromLaneIdx, widthAtS, slot.lanes)
                   slot.laneIdx = slot.lcFromLaneIdx
+                  slot.overtakeLeadId = nil
                 else
-                  local ease = 0.5 * (1.0 - math.cos(math.pi * progress))
+                  local ease = quinticEase(progress)
                   slot.curLatM = slot.lcFromLatM + (slot.targetLatM - slot.lcFromLatM) * ease
 
                   if progress >= 1.0 then
                     slot.curLatM = slot.targetLatM
                     slot.laneIdx = slot.lcTargetLaneIdx
-                    slot.cruiseMps = computeLaneCruiseMps(slot.laneIdx, slot.lanes, isRHD, cfg, slot.jitter)
+                    if slot.blinkerDir ~= 0 then
+                      sendBlinkerCmd(vehObj, 0)
+                      slot.blinkerDir = 0
+                    end
+                    slot.lcState = "passing"
+                    slot.passingTimer = 0.0
+                    slot.passingClearedTimer = 0.0
+                  end
+                end
+              elseif slot.lcState == "passing" then
+                -- Keep lane centered smoothly while passing the slower car
+                local latErr = slot.targetLatM - slot.curLatM
+                if math.abs(latErr) > 0.005 then
+                  local maxStep = C.LAT_SLEW_MAX_MPS * dt
+                  slot.curLatM = slot.curLatM + clamp(latErr, -maxStep, maxStep)
+                end
+
+                slot.passingTimer = slot.passingTimer + dt
+                local leadRelLong = findRelativeLongOfVehicle(slot.overtakeLeadId, vx, vy, vz, e, aiList, hasPlayer, px, py, pz)
+                local passedLead = (leadRelLong == nil) or (leadRelLong <= -C.LC_PASS_CLEAR_AHEAD_M)
+
+                if passedLead then
+                  slot.passingClearedTimer = slot.passingClearedTimer + dt
+                else
+                  slot.passingClearedTimer = 0.0
+                end
+
+                local homeValid = (slot.overtakeHomeLane ~= nil)
+                  and (slot.overtakeHomeLane >= 1)
+                  and (slot.overtakeHomeLane <= slot.lanes)
+                  and (slot.overtakeHomeLane ~= slot.laneIdx)
+
+                if slot.passingClearedTimer >= C.LC_PASS_MIN_HOLD_SEC and homeValid then
+                  local canTryReturn = (dmg <= 80.0)
+                    and (spd >= 14.0)
+                    and (minRClose >= C.LC_MIN_CURVE_RADIUS_M)
+                    and (not upcomingForkOrNarrow)
+
+                  local retStarted = false
+                  if canTryReturn then
+                    local homeLatM = laneIdxToLatMeters(slot.overtakeHomeLane, widthAtS, slot.lanes)
+                    local pThreat = isPlayerThreateningLaneChange(
+                      hasPlayer, px, py, pz, pvx, pvy, vx, vy, vz, aiVx, aiVy,
+                      e, projX, projY, slot.curLatM, homeLatM
+                    )
+                    if (not pThreat) and isTargetLaneClear(
+                      vehId, slot.overtakeHomeLane, slot, e, projX, projY, widthAtS,
+                      vx, vy, vz, spd, rearClearM, C.LC_RETURN_FRONT_CLEAR_M,
+                      aiList, hasPlayer, px, py, pz, pvx, pvy
+                    ) then
+                      slot.lcState = "signaling_return"
+                      slot.lcTimer = 0.0
+                      slot.lcFromLaneIdx = slot.laneIdx
+                      slot.lcFromLatM = slot.curLatM
+                      slot.lcTargetLaneIdx = slot.overtakeHomeLane
+                      slot.targetLatM = homeLatM
+                      slot.lcDir = (slot.overtakeHomeLane > slot.laneIdx) and 1 or -1
+                      if signalsOn then
+                        sendBlinkerCmd(vehObj, slot.lcDir)
+                        slot.blinkerDir = slot.lcDir
+                      end
+                      retStarted = true
+                    end
+                  end
+
+                  if (not retStarted) and (slot.passingTimer >= C.LC_PASS_MAX_SEC or slot.passingClearedTimer >= 3.5) then
+                    -- Home lane busy or curve ahead: calmly stay in current lane as cruise lane
+                    slot.lcState = "idle"
+                    slot.overtakeLeadId = nil
+                    slot.lcCooldown = (tune.cooldownMin + math.random() * (tune.cooldownMax - tune.cooldownMin)) * cooldownScale
+                  end
+                elseif (not homeValid) or (slot.passingTimer >= C.LC_PASS_MAX_SEC) then
+                  slot.lcState = "idle"
+                  slot.overtakeLeadId = nil
+                  slot.lcCooldown = (tune.cooldownMin + math.random() * (tune.cooldownMax - tune.cooldownMin)) * cooldownScale
+                end
+              elseif slot.lcState == "signaling_return" then
+                slot.lcTimer = slot.lcTimer + dt
+                local homeLatM = laneIdxToLatMeters(slot.lcTargetLaneIdx, widthAtS, slot.lanes)
+                local pThreat = isPlayerThreateningLaneChange(
+                  hasPlayer, px, py, pz, pvx, pvy, vx, vy, vz, aiVx, aiVy,
+                  e, projX, projY, slot.curLatM, homeLatM
+                )
+                local stillClear = (not pThreat)
+                  and (slot.lanes >= 2)
+                  and (dmg <= 80.0)
+                  and (minRClose >= C.LC_MIN_CURVE_RADIUS_M)
+                  and (not upcomingForkOrNarrow)
+                  and isTargetLaneClear(
+                    vehId, slot.lcTargetLaneIdx, slot, e, projX, projY, widthAtS,
+                    vx, vy, vz, spd, rearClearM, C.LC_RETURN_FRONT_CLEAR_M,
+                    aiList, hasPlayer, px, py, pz, pvx, pvy
+                  )
+
+                if not stillClear then
+                  if slot.blinkerDir ~= 0 then
+                    sendBlinkerCmd(vehObj, 0)
+                    slot.blinkerDir = 0
+                  end
+                  slot.lcState = "idle"
+                  slot.overtakeLeadId = nil
+                  slot.targetLatM = laneIdxToLatMeters(slot.laneIdx, widthAtS, slot.lanes)
+                  slot.lcCooldown = (tune.cooldownMin + math.random() * (tune.cooldownMax - tune.cooldownMin)) * cooldownScale
+                elseif slot.lcTimer >= C.LC_RETURN_SIGNAL_SEC then
+                  slot.lcState = "shifting_back"
+                  slot.lcTimer = 0.0
+                  slot.lcDuration = shiftDuration
+                  slot.lcFromLatM = slot.curLatM
+                  slot.targetLatM = homeLatM
+                end
+              elseif slot.lcState == "shifting_back" then
+                slot.lcTimer = slot.lcTimer + dt
+                local progress = clamp(slot.lcTimer / math.max(1.0, slot.lcDuration), 0.0, 1.0)
+                slot.targetLatM = laneIdxToLatMeters(slot.lcTargetLaneIdx, widthAtS, slot.lanes)
+                local pThreat = isPlayerThreateningLaneChange(
+                  hasPlayer, px, py, pz, pvx, pvy, vx, vy, vz, aiVx, aiVy,
+                  e, projX, projY, slot.curLatM, slot.targetLatM
+                )
+
+                if progress < C.LC_ABORT_MAX_PROGRESS and pThreat then
+                  if slot.blinkerDir ~= 0 then
+                    sendBlinkerCmd(vehObj, 0)
+                    slot.blinkerDir = 0
+                  end
+                  slot.lcState = "aborting"
+                  slot.lcTimer = 0.0
+                  slot.lcAbortFromLatM = slot.curLatM
+                  slot.targetLatM = laneIdxToLatMeters(slot.lcFromLaneIdx, widthAtS, slot.lanes)
+                  slot.laneIdx = slot.lcFromLaneIdx
+                  slot.overtakeLeadId = nil
+                else
+                  local ease = quinticEase(progress)
+                  slot.curLatM = slot.lcFromLatM + (slot.targetLatM - slot.lcFromLatM) * ease
+
+                  if progress >= 1.0 then
+                    slot.curLatM = slot.targetLatM
+                    slot.laneIdx = slot.lcTargetLaneIdx
                     if slot.blinkerDir ~= 0 then
                       sendBlinkerCmd(vehObj, 0)
                       slot.blinkerDir = 0
                     end
                     slot.lcState = "idle"
-                    slot.lcCooldown = C.LC_COOLDOWN_MIN_SEC
-                      + math.random() * (C.LC_COOLDOWN_MAX_SEC - C.LC_COOLDOWN_MIN_SEC)
+                    slot.overtakeLeadId = nil
+                    slot.lcCooldown = (tune.cooldownMin + math.random() * (tune.cooldownMax - tune.cooldownMin)) * cooldownScale
                   end
                 end
               elseif slot.lcState == "aborting" then
                 slot.lcTimer = slot.lcTimer + dt
                 local progress = clamp(slot.lcTimer / C.LC_ABORT_RETURN_SEC, 0.0, 1.0)
-                local ease = 0.5 * (1.0 - math.cos(math.pi * progress))
+                local ease = quinticEase(progress)
                 slot.curLatM = slot.lcAbortFromLatM + (slot.targetLatM - slot.lcAbortFromLatM) * ease
                 if progress >= 1.0 then
                   slot.curLatM = slot.targetLatM
                   slot.lcState = "idle"
+                  slot.overtakeLeadId = nil
                   slot.lcCooldown = 6.0 + math.random() * 6.0
                 end
               end
@@ -2393,20 +3027,33 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
                 activeLcCount = activeLcCount + 1
               end
 
-              -- Project final pure-pursuit target with physical curLatM clamped to safe guardrail margin
-              local safeMaxLat = computeSafeMaxLat(tWidth, tLanes)
-              local latM = clamp(slot.curLatM, -safeMaxLat, safeMaxLat)
+              -- Continuous slew-rate limit on safeMaxLat (<= 0.90 m/s, NEVER 1-tick lateral clamp!)
+              local rawSafeMaxLat = computeSafeMaxLat(tWidth, tLanes)
+              local prevSafeLat = slot.smoothedSafeMaxLat
+              if prevSafeLat == nil then
+                prevSafeLat = rawSafeMaxLat
+              else
+                local maxLatDelta = C.SAFE_LAT_SLEW_MPS * dt
+                prevSafeLat = prevSafeLat + clamp(rawSafeMaxLat - prevSafeLat, -maxLatDelta, maxLatDelta)
+              end
+              slot.smoothedSafeMaxLat = prevSafeLat
+
+              local latM = clamp(slot.curLatM, -prevSafeLat, prevSafeLat)
               local tx = tx0 + tRightX * latM
               local ty = ty0 + tRightY * latM
 
-              -- 6. Combine Cruise Speed, Slew-Limited Curvature Cap & Frenet IDM Speed
-              local desiredSpeed = math.min(slot.cruiseMps, slot.smoothedCurveCap)
+              -- 6. Combine Organic Cruise Speed, Slew-Limited Curvature Cap & Frenet IDM
+              local freeSpeed = slot.curCruiseMps
+              local curveLimited = (slot.smoothedCurveCap < (freeSpeed - 0.5))
+              local desiredSpeed = math.min(freeSpeed, slot.smoothedCurveCap)
+              local idmLimited = false
               local emergencyBrake = false
+
               if hasLead then
                 local netGap = math.max(0.5, leadDist - C.IDM_VEHICLE_LEN_M)
                 local relVel = spd - leadSpeed
                 local denom = 2.0 * math.sqrt(C.IDM_MAX_ACC * C.IDM_COMFORT_DEC)
-                local dynTerm = math.max(0.0, spd * C.IDM_TIME_HEADWAY_S + (spd * relVel) / denom)
+                local dynTerm = math.max(0.0, spd * idmHeadwayS + (spd * relVel) / denom)
                 local sStar = C.IDM_MIN_GAP_M + dynTerm
 
                 local vRatio = spd / math.max(1.0, desiredSpeed)
@@ -2422,40 +3069,54 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
                 if netGap < C.EMERGENCY_BRAKE_GAP_M and relVel > 2.5 then
                   emergencyBrake = true
                 end
-                desiredSpeed = math.min(desiredSpeed, idmSpeed)
+                if idmSpeed < (desiredSpeed - 0.4) then
+                  idmLimited = true
+                  desiredSpeed = idmSpeed
+                end
               end
               desiredSpeed = math.max(0.0, desiredSpeed)
 
-              -- 7. Coasting Deadband & Gentle Proportional Braking Ramp (ai.lua:5053 targetFollowControl)
-              local cmdSpeed
-              if desiredSpeed < spd then
-                if (spd - desiredSpeed) < C.COAST_DEADBAND_MPS and not emergencyBrake then
-                  cmdSpeed = spd
-                elseif emergencyBrake then
-                  local step = clamp((spd - desiredSpeed) * 0.20, C.EMERGENCY_BRAKE_MIN_STEP, C.EMERGENCY_BRAKE_MAX_STEP)
-                  cmdSpeed = math.max(desiredSpeed, spd - step)
-                else
-                  local step = clamp((spd - desiredSpeed) * C.BRAKE_GAIN, C.BRAKE_MIN_STEP, C.BRAKE_MAX_STEP)
-                  cmdSpeed = math.max(desiredSpeed, spd - step)
-                end
-              elseif desiredSpeed > spd then
-                cmdSpeed = math.min(desiredSpeed, spd + C.ACCEL_MAX_STEP)
-              else
-                cmdSpeed = desiredSpeed
+              -- 7. Explicit brakeHint ONLY for curves / IDM / emergency (0.0 for organic drift -> zero phantom brake lights!)
+              local brakeHint = 0.0
+              if emergencyBrake then
+                brakeHint = clamp(0.65 + math.max(0.0, spd - desiredSpeed) * 0.06, 0.65, 1.0)
+              elseif (curveLimited or idmLimited) and desiredSpeed < (spd - 1.1) then
+                brakeHint = clamp((spd - desiredSpeed - 0.9) * 0.085, 0.06, 0.55)
               end
 
-              -- 8. Queue ONE tiny command at 20 Hz (on adoption, setSlotTrafficTarget runs BEFORE fast physics!)
-              if isFinite(tx) and isFinite(ty) and isFinite(tz) and isFinite(cmdSpeed) then
-                if not slot.fastPhysApplied then
-                  slot.fastPhysApplied = true
+              -- Fallback cmdSpeed for ai.setSlotTrafficTarget if VLua controller hasn't loaded yet
+              local fallbackSpeed
+              if desiredSpeed < spd then
+                if (spd - desiredSpeed) < C.COAST_DEADBAND_MPS and not emergencyBrake then
+                  fallbackSpeed = spd
+                elseif emergencyBrake then
+                  local step = clamp((spd - desiredSpeed) * 0.20, C.EMERGENCY_BRAKE_MIN_STEP, C.EMERGENCY_BRAKE_MAX_STEP)
+                  fallbackSpeed = math.max(desiredSpeed, spd - step)
+                else
+                  local step = clamp((spd - desiredSpeed) * C.BRAKE_GAIN, C.BRAKE_MIN_STEP, C.BRAKE_MAX_STEP)
+                  fallbackSpeed = math.max(desiredSpeed, spd - step)
+                end
+              elseif desiredSpeed > spd then
+                fallbackSpeed = math.min(desiredSpeed, spd + C.ACCEL_MAX_STEP)
+              else
+                fallbackSpeed = desiredSpeed
+              end
+
+              -- 8. Dispatch ONE compact target packet at 20 Hz to VLua nohesiTrafficCtrl
+              if isFinite(tx) and isFinite(ty) and isFinite(tz) and isFinite(desiredSpeed) then
+                slot.cmdSeq = (slot.cmdSeq or 0) + 1
+                if not slot.ctrlLoaded then
+                  slot.ctrlLoaded = true
                   queueVehLua(vehObj, string.format(
-                    "if ai and ai.setSlotTrafficTarget then ai.setSlotTrafficTarget(%.2f,%.2f,%.2f,%.2f); ai.setTractionModel(2); ai.setAggression(0.75) end; if obj then obj:setSelfCollisionMode(2); obj:setAerodynamicsMode(2) end",
-                    tx, ty, tz, cmdSpeed
+                    "if not nohesiTrafficCtrl then extensions.load('nohesiTrafficCtrl') end; if nohesiTrafficCtrl and nohesiTrafficCtrl.setTarget then nohesiTrafficCtrl.setTarget(%.2f,%.2f,%.2f,%.4f,%.4f,%.2f,%.3f,%.2f,%d) elseif ai and ai.setSlotTrafficTarget then ai.setSlotTrafficTarget(%.2f,%.2f,%.2f,%.2f) end; if obj then obj:setSelfCollisionMode(2); obj:setAerodynamicsMode(2) end",
+                    tx, ty, tz, tDirX, tDirY, desiredSpeed, brakeHint, C.CURVE_LAT_G, slot.cmdSeq,
+                    tx, ty, tz, fallbackSpeed
                   ))
                 else
                   queueVehLua(vehObj, string.format(
-                    "if ai and ai.setSlotTrafficTarget then ai.setSlotTrafficTarget(%.2f,%.2f,%.2f,%.2f) end",
-                    tx, ty, tz, cmdSpeed
+                    "if nohesiTrafficCtrl and nohesiTrafficCtrl.setTarget then nohesiTrafficCtrl.setTarget(%.2f,%.2f,%.2f,%.4f,%.4f,%.2f,%.3f,%.2f,%d) elseif ai and ai.setSlotTrafficTarget then ai.setSlotTrafficTarget(%.2f,%.2f,%.2f,%.2f) end",
+                    tx, ty, tz, tDirX, tDirY, desiredSpeed, brakeHint, C.CURVE_LAT_G, slot.cmdSeq,
+                    tx, ty, tz, fallbackSpeed
                   ))
                 end
               end
@@ -2499,27 +3160,32 @@ end
 
 function M.onExtensionLoaded()
   M.reset()
-  logInfo("NoHesi v5.9.0 Highway Slot Traffic Director loaded.")
+  logInfo("NoHesi v6.4.0 Highway Slot Traffic Director loaded.")
 end
 
 function M.onExtensionUnloaded()
+  M.clearSlots()
   M.reset()
 end
 
 function M.onNavgraphReloaded()
+  M.clearSlots()
   M.reset()
 end
 
 function M.onClientStartMission()
+  M.clearSlots()
   M.reset()
 end
 
 function M.onClientEndMission()
+  M.clearSlots()
   M.reset()
 end
 
 function M.onWorldReadyState(readyState)
   if readyState == 0 then
+    M.clearSlots()
     M.reset()
   end
 end
