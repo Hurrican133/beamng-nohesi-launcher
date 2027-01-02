@@ -46,13 +46,13 @@ local C = {
   WAVE_REMOTE_PLAYER_DZ_M = 12.0,
   WAVE_RECENT_TTL_SEC = 0.85,
 
-  -- C1 Loop containment & blocked points
-  C1_LOOP_MIN_Y = 3220.0,
-  C1_LOOP_PLAYER_REF_Y = 3020.0,
+  -- Shutoko Loop containment & blocked points
   BLOCKED_Z_TOL_M = 5.5,
   BLOCKED_DEFAULT_RADIUS_M = 28.0,
-  BLOCKED_OBB_HALF_LONG_M = 16.0,
-  BLOCKED_OBB_LAT_MARGIN_M = 0.65,
+  BLOCKED_OBB_AABB_M = 35.0,
+  BLOCKED_OBB_FWD_MIN_M = -5.0,
+  BLOCKED_OBB_FWD_MAX_M = 25.0,
+  BLOCKED_OBB_LAT_MARGIN_M = 0.25,
   BLOCKED_HEADING_DOT = 0.25,
   BLOCKED_LOOKAHEAD_HOPS = 10,
   BLOCKED_LOOKAHEAD_DIST_M = 450.0,
@@ -139,7 +139,6 @@ local st = {
   barriersRef = nil,
   barriersCount = 0,
   barriersLoopActive = false,
-  barriersSouthGuard = false,
 
   slots = {},
   recentSpawns = {},
@@ -485,7 +484,6 @@ function M.reset()
   st.barriersRef = nil
   st.barriersCount = 0
   st.barriersLoopActive = false
-  st.barriersSouthGuard = false
 
   st.slots = {}
   st.recentSpawns = {}
@@ -681,7 +679,6 @@ function M.ensureGraph()
   st.barriersRef = nil
   st.barriersCount = 0
   st.barriersLoopActive = false
-  st.barriersSouthGuard = false
 
   -- Invalidate stale slot edge indices if map reloaded
   st.slots = {}
@@ -699,42 +696,43 @@ function M.ensureGraph()
 end
 
 -- ============================================================================
--- Blocked Points, C1 Loop Guard & Precomputed Static Edge Flags
+-- Blocked Points, Shutoko Loop Guard & Precomputed Static Edge Flags
 -- ============================================================================
 
-local function isPointBlocked(x, y, z, dir2dX, dir2dY, blockedPoints, southGuardActive)
-  if southGuardActive and y < C.C1_LOOP_MIN_Y then
-    return true
-  end
+local function isPointBlocked(x, y, z, dir2dX, dir2dY, blockedPoints)
   if type(blockedPoints) ~= "table" or #blockedPoints == 0 then
     return false
   end
 
   local hasDir = (dir2dX ~= nil and dir2dY ~= nil)
+  local aabbLim = C.BLOCKED_OBB_AABB_M
   for i = 1, #blockedPoints do
     local bp = blockedPoints[i]
     if type(bp) == "table" and type(bp.x) == "number" and type(bp.y) == "number" then
-      local dz = (type(bp.z) == "number") and math.abs(z - bp.z) or 0.0
-      if dz <= C.BLOCKED_Z_TOL_M then
-        local dx = x - bp.x
-        local dy = y - bp.y
-        local inBox = false
-        if type(bp.hx) == "number" and type(bp.hy) == "number" and type(bp.width) == "number" and bp.width > 0 then
-          local fwd = dx * bp.hx + dy * bp.hy
-          local lat = dx * bp.hy - dy * bp.hx
-          local halfW = (bp.width * 0.5) + C.BLOCKED_OBB_LAT_MARGIN_M
-          inBox = (math.abs(fwd) <= C.BLOCKED_OBB_HALF_LONG_M) and (math.abs(lat) <= halfW)
-        else
-          local r = tonumber(bp.radius) or C.BLOCKED_DEFAULT_RADIUS_M
-          inBox = (dx * dx + dy * dy) <= (r * r)
-        end
-        if inBox then
-          local sameDir = true
-          if hasDir and type(bp.hx) == "number" and type(bp.hy) == "number" then
-            sameDir = (dir2dX * bp.hx + dir2dY * bp.hy) > C.BLOCKED_HEADING_DOT
+      local dx = x - bp.x
+      local dy = y - bp.y
+      if math.abs(dx) <= aabbLim and math.abs(dy) <= aabbLim then
+        local dz = (type(bp.z) == "number") and math.abs(z - bp.z) or 0.0
+        if dz <= C.BLOCKED_Z_TOL_M then
+          local inBox = false
+          if type(bp.hx) == "number" and type(bp.hy) == "number" and type(bp.width) == "number" and bp.width > 0 then
+            local fwd = dx * bp.hx + dy * bp.hy
+            local lat = dx * bp.hy - dy * bp.hx
+            local halfW = (bp.width * 0.5) + C.BLOCKED_OBB_LAT_MARGIN_M
+            inBox = (fwd >= C.BLOCKED_OBB_FWD_MIN_M and fwd <= C.BLOCKED_OBB_FWD_MAX_M)
+              and (math.abs(lat) <= halfW)
+          else
+            local r = tonumber(bp.radius) or C.BLOCKED_DEFAULT_RADIUS_M
+            inBox = (dx * dx + dy * dy) <= (r * r)
           end
-          if sameDir then
-            return true
+          if inBox then
+            local sameDir = true
+            if hasDir and type(bp.hx) == "number" and type(bp.hy) == "number" then
+              sameDir = (dir2dX * bp.hx + dir2dY * bp.hy) > C.BLOCKED_HEADING_DOT
+            end
+            if sameDir then
+              return true
+            end
           end
         end
       end
@@ -743,36 +741,35 @@ local function isPointBlocked(x, y, z, dir2dX, dir2dY, blockedPoints, southGuard
   return false
 end
 
-local function isEdgeBlockedRaw(edge, blockedPoints, southGuardActive)
+local function isEdgeBlockedRaw(edge, blockedPoints)
   if not edge then
     return true
   end
-  if not southGuardActive and (type(blockedPoints) ~= "table" or #blockedPoints == 0) then
+  if type(blockedPoints) ~= "table" or #blockedPoints == 0 then
     return false
   end
-  if isPointBlocked(edge.x1, edge.y1, edge.z1, edge.dir2dX, edge.dir2dY, blockedPoints, southGuardActive) then
+  if isPointBlocked(edge.x1, edge.y1, edge.z1, edge.dir2dX, edge.dir2dY, blockedPoints) then
     return true
   end
   local mx = (edge.x1 + edge.x2) * 0.5
   local my = (edge.y1 + edge.y2) * 0.5
   local mz = (edge.z1 + edge.z2) * 0.5
-  if isPointBlocked(mx, my, mz, edge.dir2dX, edge.dir2dY, blockedPoints, southGuardActive) then
+  if isPointBlocked(mx, my, mz, edge.dir2dX, edge.dir2dY, blockedPoints) then
     return true
   end
-  if isPointBlocked(edge.x2, edge.y2, edge.z2, edge.dir2dX, edge.dir2dY, blockedPoints, southGuardActive) then
+  if isPointBlocked(edge.x2, edge.y2, edge.z2, edge.dir2dX, edge.dir2dY, blockedPoints) then
     return true
   end
   return false
 end
 
-local function computeBarriersFingerprint(blockedPoints, loopFlag, southGuard)
+local function computeBarriersFingerprint(blockedPoints, loopFlag)
   local bpCount = (type(blockedPoints) == "table") and #blockedPoints or 0
   if not loopFlag and bpCount == 0 then
     return "none"
   end
   local parts = {
     loopFlag and "1" or "0",
-    southGuard and "1" or "0",
     tostring(bpCount),
   }
   for i = 1, bpCount do
@@ -795,13 +792,12 @@ end
 
 -- Precomputes edge.blocked and edge.leadsToBlock ONCE per graph/barrier change.
 -- Steady-state frames take the O(1) zero-allocation reference fast-path.
-local function ensureBarrierFlags(blockedPoints, loopActive, playerRefY)
+local function ensureBarrierFlags(blockedPoints, loopActive)
   if not st.graphBuilt or st.graphEdges == 0 then
     return
   end
 
   local loopFlag = (loopActive == true)
-  local southGuard = loopFlag and (playerRefY == nil or playerRefY >= C.C1_LOOP_PLAYER_REF_Y)
   local bpTable = (type(blockedPoints) == "table") and blockedPoints or nil
   local bpCount = bpTable and #bpTable or 0
 
@@ -809,24 +805,22 @@ local function ensureBarrierFlags(blockedPoints, loopActive, playerRefY)
     and st.barriersRef == bpTable
     and st.barriersCount == bpCount
     and st.barriersLoopActive == loopFlag
-    and st.barriersSouthGuard == southGuard
   then
     return
   end
 
-  local fp = computeBarriersFingerprint(bpTable, loopFlag, southGuard)
+  local fp = computeBarriersFingerprint(bpTable, loopFlag)
   if st.barriersValid and st.barriersFingerprint == fp then
     st.barriersRef = bpTable
     st.barriersCount = bpCount
     st.barriersLoopActive = loopFlag
-    st.barriersSouthGuard = southGuard
     return
   end
 
   local edges = st.edges
   local outEdges = st.outEdges
   local edgeCount = st.graphEdges
-  local hasGuard = southGuard or (bpCount > 0)
+  local hasGuard = (bpCount > 0)
 
   if not hasGuard then
     for i = 1, edgeCount do
@@ -835,10 +829,10 @@ local function ensureBarrierFlags(blockedPoints, loopActive, playerRefY)
       e.leadsToBlock = false
     end
   else
-    -- Pass 1: static OBB / loop containment per edge
+    -- Pass 1: static OBB barrier check per edge
     for i = 1, edgeCount do
       local e = edges[i]
-      e.blocked = isEdgeBlockedRaw(e, bpTable, southGuard)
+      e.blocked = isEdgeBlockedRaw(e, bpTable)
     end
 
     -- Pass 2: multi-hop lookahead along straightest continuation (computed ONCE, O(1) at runtime!)
@@ -890,7 +884,6 @@ local function ensureBarrierFlags(blockedPoints, loopActive, playerRefY)
   st.barriersRef = bpTable
   st.barriersCount = bpCount
   st.barriersLoopActive = loopFlag
-  st.barriersSouthGuard = southGuard
 end
 
 local function pickNextEdge(curEdge)
@@ -1140,7 +1133,7 @@ function M.findForwardWaveSpawn(playerSnap, aiSnapshots, cfg, blockedPoints, loo
     return nil
   end
 
-  ensureBarrierFlags(blockedPoints, loopActive, py)
+  ensureBarrierFlags(blockedPoints, loopActive)
 
   -- Walk forward along legal one-way continuation edges from 0..460m+
   local pathSegs = {}
@@ -1642,7 +1635,7 @@ end
 -- Slot Registration, Release & Queries
 -- ============================================================================
 
-function M.registerSpawnedSlot(vehId, spawnInfo, cfg, blockedPoints, loopActive, playerRefY)
+function M.registerSpawnedSlot(vehId, spawnInfo, cfg, blockedPoints, loopActive)
   if type(vehId) ~= "number" or type(spawnInfo) ~= "table" then
     return false
   end
@@ -1650,9 +1643,9 @@ function M.registerSpawnedSlot(vehId, spawnInfo, cfg, blockedPoints, loopActive,
     return false
   end
 
-  -- Ensure C1 barriers & loop containment flags are up-to-date BEFORE frame-1 target selection
+  -- Ensure Shutoko barriers & loop containment flags are up-to-date BEFORE frame-1 target selection
   if blockedPoints ~= nil or loopActive ~= nil then
-    ensureBarrierFlags(blockedPoints, loopActive, playerRefY)
+    ensureBarrierFlags(blockedPoints, loopActive)
   elseif not st.barriersValid and type(extensions) == "table" and type(extensions.nohesi_barriers) == "table" then
     local bExt = extensions.nohesi_barriers
     local loopAct = false
@@ -1667,7 +1660,7 @@ function M.registerSpawnedSlot(vehId, spawnInfo, cfg, blockedPoints, loopActive,
         bPts = pts
       end
     end
-    ensureBarrierFlags(bPts, loopAct, playerRefY)
+    ensureBarrierFlags(bPts, loopAct)
   end
 
   local edge = nil
@@ -2027,8 +2020,7 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
       pvy = pfy * pSpeed
     end
   end
-  local playerRefY = hasPlayer and py or nil
-  ensureBarrierFlags(blockedPoints, loopActive, playerRefY)
+  ensureBarrierFlags(blockedPoints, loopActive)
 
   local seenIds = scratch.seenIds
   for k in pairs(seenIds) do

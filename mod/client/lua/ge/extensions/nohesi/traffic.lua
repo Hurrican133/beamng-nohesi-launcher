@@ -71,7 +71,10 @@ local C = {
   FOG_LIGHT_THRESHOLD = 0.0055,
   LANE_HYSTERESIS = 0.05,
 
-  C1_LOOP_MIN_Y = 3220.0,
+  C1_LOOP_BARRIER_AABB_M = 35.0,
+  C1_LOOP_BARRIER_FWD_MIN_M = -5.0,
+  C1_LOOP_BARRIER_FWD_MAX_M = 25.0,
+  C1_LOOP_BARRIER_LAT_MARGIN_M = 0.25,
   C1_LOOP_BARRIER_RADIUS_M = 28.0,
   C1_LOOP_BARRIER_Z_TOL_M = 5.0,
   C1_LOOP_BARRIER_HEADING_DOT = 0.35,
@@ -1962,38 +1965,37 @@ end
 -- Zero-Pop Rolling Forward-Path Same-Deck Wave Recycling
 -- ============================================================================
 
-local function isPosBlockedByLoop(pos, dir, loopSouthGuard, blockedPts)
-  if not pos then
+local function isPosBlockedByLoop(pos, dir, blockedPts)
+  if not pos or type(blockedPts) ~= "table" or #blockedPts == 0 then
     return false
   end
   local x, y, z = extractVecXYZ(pos)
-  if loopSouthGuard and y < C.C1_LOOP_MIN_Y then
-    return true
-  end
-  if type(blockedPts) == "table" then
-    local hasDir = false
-    local vx, vy = 0, 0
-    if dir then
-      local dx0 = tonumber(dir.x) or 0
-      local dy0 = tonumber(dir.y) or 0
-      local dLen = math.sqrt(dx0 * dx0 + dy0 * dy0)
-      if dLen > 0.0001 then
-        vx, vy = dx0 / dLen, dy0 / dLen
-        hasDir = true
-      end
+  local hasDir = false
+  local vx, vy = 0, 0
+  if dir then
+    local dx0 = tonumber(dir.x) or 0
+    local dy0 = tonumber(dir.y) or 0
+    local dLen = math.sqrt(dx0 * dx0 + dy0 * dy0)
+    if dLen > 0.0001 then
+      vx, vy = dx0 / dLen, dy0 / dLen
+      hasDir = true
     end
-    for bIdx = 1, #blockedPts do
-      local bp = blockedPts[bIdx]
-      if type(bp) == "table" and type(bp.x) == "number" and type(bp.y) == "number" then
+  end
+  local aabbLim = C.C1_LOOP_BARRIER_AABB_M
+  for bIdx = 1, #blockedPts do
+    local bp = blockedPts[bIdx]
+    if type(bp) == "table" and type(bp.x) == "number" and type(bp.y) == "number" then
+      local dx = x - bp.x
+      local dy = y - bp.y
+      if math.abs(dx) <= aabbLim and math.abs(dy) <= aabbLim then
         local dz = (type(bp.z) == "number") and math.abs(z - bp.z) or 0
         if dz < C.C1_LOOP_BARRIER_Z_TOL_M then
-          local dx = x - bp.x
-          local dy = y - bp.y
           local inBox = false
           if type(bp.hx) == "number" and type(bp.hy) == "number" and type(bp.width) == "number" and bp.width > 0 then
             local fwd = dx * bp.hx + dy * bp.hy
             local lat = dx * bp.hy - dy * bp.hx
-            inBox = (math.abs(fwd) <= 20.0) and (math.abs(lat) <= (bp.width * 0.5) + 0.65)
+            inBox = (fwd >= C.C1_LOOP_BARRIER_FWD_MIN_M and fwd <= C.C1_LOOP_BARRIER_FWD_MAX_M)
+              and (math.abs(lat) <= (bp.width * 0.5) + C.C1_LOOP_BARRIER_LAT_MARGIN_M)
           else
             local r = tonumber(bp.radius) or C.C1_LOOP_BARRIER_RADIUS_M
             inBox = (dx * dx + dy * dy) <= (r * r)
@@ -2030,7 +2032,7 @@ local function toVec3OrNil(v, defX, defY, defZ)
   return vec3(tonumber(v.x) or defX or 0, tonumber(v.y) or defY or 0, tonumber(v.z) or defZ or 0)
 end
 
-local function recycleVehicleAhead(vehId, tv, isPolice, baseMps, playerPos, playerVelDir, playerSpeed, maxRecycleDist, loopSouthGuard, blockedPts, cfg, dir, wavePlayerSnap, waveAiSnapshots, signalsOn, style, remotePlayers)
+local function recycleVehicleAhead(vehId, tv, isPolice, baseMps, playerPos, playerVelDir, playerSpeed, maxRecycleDist, blockedPts, cfg, dir, wavePlayerSnap, waveAiSnapshots, signalsOn, style, remotePlayers)
   local cooldownSec = rt.highwayMode and C.HIGHWAY_RECYCLE_COOLDOWN_SEC or C.RECYCLE_COOLDOWN_SEC
   local lastRec = rt.recycleCooldowns[vehId]
   if lastRec and (rt.simClock - lastRec) < cooldownSec then
@@ -2161,15 +2163,13 @@ local function recycleVehicleAhead(vehId, tv, isPolice, baseMps, playerPos, play
           -- BEFORE fast-physics (setSelfCollisionMode(2) / setAerodynamicsMode(2)) & rolling velocity!
           local registeredSlot = false
           if not isPolice and type(dir.registerSpawnedSlot) == "function" then
-            local playerRefY = wavePlayerSnap and wavePlayerSnap.y or nil
             local okReg, regRes = pcall(
               dir.registerSpawnedSlot,
               vehId,
               spawnInfo,
               activeCfg,
               blockedPts,
-              rt.loopGuardActive == true,
-              playerRefY
+              rt.loopGuardActive == true
             )
             registeredSlot = (okReg and regRes == true)
           elseif isPolice then
@@ -2281,7 +2281,7 @@ local function recycleVehicleAhead(vehId, tv, isPolice, baseMps, playerPos, play
 
   local utils = gameplay_traffic_trafficUtils
   local hasRemotePlayers = (type(remotePlayers) == "table" and #remotePlayers > 0)
-  local hasLoopFilter = (loopSouthGuard == true) or (type(blockedPts) == "table" and #blockedPts > 0)
+  local hasLoopFilter = (type(blockedPts) == "table" and #blockedPts > 0)
   local rejectedByFilter = false
 
   if startPosVec and searchDirVec
@@ -2336,7 +2336,7 @@ local function recycleVehicleAhead(vehId, tv, isPolice, baseMps, playerPos, play
         )
 
         if okFin and isVecFinite(newPos) and isVecFinite(newDir) then
-          if (hasLoopFilter and isPosBlockedByLoop(newPos, newDir, loopSouthGuard, blockedPts))
+          if (hasLoopFilter and isPosBlockedByLoop(newPos, newDir, blockedPts))
             or isPosTooCloseToRemotePlayers(newPos, remotePlayers)
           then
             rejectedByFilter = true
@@ -2375,7 +2375,7 @@ local function recycleVehicleAhead(vehId, tv, isPolice, baseMps, playerPos, play
   end
 
   -- Never blind-teleport when remote friends are online or loop filter rejected all candidates
-  if (rejectedByFilter and loopSouthGuard) or hasRemotePlayers then
+  if (rejectedByFilter and hasLoopFilter) or hasRemotePlayers then
     return false, nil
   end
 
@@ -3283,7 +3283,6 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
   end
   local loopGuardActive = loopGuardCheckNow
   local loopBlockedPts = rt.loopBlockedPts
-  local loopSouthGuardActive = rt.loopGuardActive and (py ~= nil and py >= (C.C1_LOOP_MIN_Y - 200.0))
 
   -- Track top-K recycle candidates (up to 2 staggered per tick on highway, 1 on city)
   local recycleCandidates = rt.recycleCandidates
@@ -3505,28 +3504,30 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
 
     -- 5. Loop Guard + Fast Crash / Stall / Wrong-Deck / Highway Behind-Wave Recycling (0.25s)
     local queuedForRecycle = false
-    if loopGuardActive then
-      local outOfLoop = loopSouthGuardActive and (snap.py < C.C1_LOOP_MIN_Y) or false
-      if not outOfLoop and loopBlockedPts then
-        local hvX, hvY = snap.dirX, snap.dirY
-        local hSpdSq = snap.vx * snap.vx + snap.vy * snap.vy
-        if hSpdSq > 2.25 then
-          local invHSpd = 1.0 / math.sqrt(hSpdSq)
-          hvX = snap.vx * invHSpd
-          hvY = snap.vy * invHSpd
-        end
-        for bIdx = 1, #loopBlockedPts do
-          local bp = loopBlockedPts[bIdx]
-          if type(bp) == "table" and type(bp.x) == "number" and type(bp.y) == "number" then
+    if loopGuardActive and type(loopBlockedPts) == "table" and #loopBlockedPts > 0 then
+      local outOfLoop = false
+      local hvX, hvY = snap.dirX, snap.dirY
+      local hSpdSq = snap.vx * snap.vx + snap.vy * snap.vy
+      if hSpdSq > 2.25 then
+        local invHSpd = 1.0 / math.sqrt(hSpdSq)
+        hvX = snap.vx * invHSpd
+        hvY = snap.vy * invHSpd
+      end
+      local aabbLim = C.C1_LOOP_BARRIER_AABB_M
+      for bIdx = 1, #loopBlockedPts do
+        local bp = loopBlockedPts[bIdx]
+        if type(bp) == "table" and type(bp.x) == "number" and type(bp.y) == "number" then
+          local dx = snap.px - bp.x
+          local dy = snap.py - bp.y
+          if math.abs(dx) <= aabbLim and math.abs(dy) <= aabbLim then
             local dz = (type(bp.z) == "number") and math.abs(snap.pz - bp.z) or 0
             if dz < C.C1_LOOP_BARRIER_Z_TOL_M then
-              local dx = snap.px - bp.x
-              local dy = snap.py - bp.y
               local inBox = false
               if type(bp.hx) == "number" and type(bp.hy) == "number" and type(bp.width) == "number" and bp.width > 0 then
                 local fwd = dx * bp.hx + dy * bp.hy
                 local lat = dx * bp.hy - dy * bp.hx
-                inBox = (math.abs(fwd) <= 20.0) and (math.abs(lat) <= (bp.width * 0.5) + 0.65)
+                inBox = (fwd >= C.C1_LOOP_BARRIER_FWD_MIN_M and fwd <= C.C1_LOOP_BARRIER_FWD_MAX_M)
+                  and (math.abs(lat) <= (bp.width * 0.5) + C.C1_LOOP_BARRIER_LAT_MARGIN_M)
               else
                 local r = tonumber(bp.radius) or C.C1_LOOP_BARRIER_RADIUS_M
                 inBox = (dx * dx + dy * dy) <= (r * r)
@@ -3765,7 +3766,6 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
           playerVelDir,
           playerSpeed,
           maxDist,
-          loopSouthGuardActive,
           rt.loopBlockedPts,
           activeCfg,
           dir,

@@ -354,7 +354,7 @@
           </div>
         </div>
 
-        <!-- Collapsible Advanced: Barreiras Loop Infinito C1 -->
+        <!-- Collapsible Advanced: Barreiras Loop Infinito Shutoko -->
         <div v-if="barriers.isC1" class="nh-adv-card" :class="{ 'is-room-locked': isRoomLocked }">
           <button
             type="button"
@@ -363,8 +363,8 @@
             @click="advBarriersOpen = !advBarriersOpen"
           >
             <div class="nh-adv-copy">
-              <strong>Barreiras Loop C1</strong>
-              <span>{{ barriers.loopEnabled ? `Ativo · ${barriers.officialCount || 3} saídas bloqueadas` : "Desativado" }}</span>
+              <strong>Barreiras Loop Shutoko</strong>
+              <span>{{ barriers.loopEnabled ? `Ativo · ${barriers.officialCount} saídas bloqueadas` : "Desativado" }}</span>
             </div>
             <span class="nh-adv-pill">
               {{ advBarriersOpen ? "Ocultar" : "Avançado" }}
@@ -383,7 +383,7 @@
                 :class="{ 'is-on': barriers.loopEnabled }"
                 @click="toggleLoopBarriers"
               >
-                <span>Loop Infinito C1 + Tatsumi</span>
+                <span>Loop Infinito Shutoko (209 km)</span>
                 <span class="nh-sw" :class="{ 'is-on': barriers.loopEnabled }"><span class="nh-sw-thumb" /></span>
               </button>
 
@@ -894,14 +894,14 @@ async function toggleLoopBarriers() {
     const res = await nohesiBarriers.setLoopEnabled(next)
     if (res == null || res?.ok === false) {
       await refreshBarriersState()
-      emit("toast", { text: res?.error || "Não foi possível alterar o Loop C1.", kind: "error" })
+      emit("toast", { text: res?.error || "Não foi possível alterar o Loop Shutoko.", kind: "error" })
       return
     }
     barriers.value.loopEnabled = Boolean(res?.enabled ?? next)
     await refreshBarriersState()
-    emit("toast", { text: barriers.value.loopEnabled ? "Loop C1 ativado." : "Loop C1 desativado.", kind: "success" })
+    emit("toast", { text: barriers.value.loopEnabled ? "Loop Shutoko ativado." : "Loop Shutoko desativado.", kind: "success" })
   } catch (err) {
-    emit("toast", { text: "Não foi possível alterar o Loop C1.", kind: "error" })
+    emit("toast", { text: "Não foi possível alterar o Loop Shutoko.", kind: "error" })
   } finally {
     barrierBusy.value = false
   }

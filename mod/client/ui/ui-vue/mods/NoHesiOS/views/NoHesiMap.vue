@@ -39,7 +39,7 @@
           <span class="nh-level-badge">{{ levelTitle }}</span>
           <span v-if="isC1 && loopEnabled" class="nh-loop-pill">
             <span class="nh-pulse-dot nh-dot-emerald" aria-hidden="true" />
-            <span>LOOP C1</span>
+            <span>LOOP SHUTOKO</span>
           </span>
         </div>
       </div>
@@ -126,7 +126,7 @@
       <div class="nh-embedded-left">
         <span v-if="isC1 && loopEnabled" class="nh-loop-pill">
           <span class="nh-pulse-dot nh-dot-emerald" aria-hidden="true" />
-          <span>LOOP C1</span>
+          <span>LOOP SHUTOKO</span>
         </span>
 
         <nav class="nh-layer-pills" aria-label="Camadas do mapa">
@@ -372,7 +372,7 @@
               <div class="nh-item-copy">
                 <strong class="nh-item-name">{{ bar.label || bar.id }}</strong>
                 <span class="nh-item-sub nh-num">
-                  {{ bar.isCustom ? "Extra" : "Loop C1" }} · {{ formatDistFromPlayer(bar.x, bar.y) }}
+                  {{ bar.isCustom ? "Extra" : "Loop Shutoko" }} · {{ formatDistFromPlayer(bar.x, bar.y) }}
                 </span>
               </div>
             </button>
@@ -698,8 +698,6 @@ const toast = ref({ visible: false, kind: "info", text: "" })
 // ============================================================================
 // High-Frequency 240 FPS Canvas State (Plain JS — ZERO Vue Reactivity Overhead)
 // ============================================================================
-const C1_LOOP_MIN_Y = 3240
-
 let ctx = null
 let resizeObserver = null
 let rafId = 0
@@ -770,7 +768,6 @@ const baked = {
   unpaved: null,
   secondary: null,
   highway: null,
-  c1Loop: null,
   polylineCount: 0,
 }
 
@@ -1031,7 +1028,7 @@ const selectedDetails = computed(() => {
       x,
       y,
       z,
-      kicker: live.isCustom ? "BARREIRA PERSONALIZADA" : "BARREIRA LOOP INFINITO C1",
+      kicker: live.isCustom ? "BARREIRA PERSONALIZADA" : "BARREIRA LOOP SHUTOKO",
       badge: live.isCustom ? "EXTRA" : "BLOQUEADA",
       badgeClass: "badge-crimson",
       title: live.label || String(live.id),
@@ -1141,30 +1138,6 @@ function appendPolylineToPath(path, pts) {
   }
 }
 
-function appendC1LoopSegments(path, pts) {
-  // Add contiguous runs where segment lies in Northern C1 + Rainbow Bridge + Tatsumi loop (y >= 3240)
-  let inRun = false
-  for (let i = 0; i + 3 < pts.length; i += 2) {
-    const x0 = pts[i]
-    const y0 = pts[i + 1]
-    const x1 = pts[i + 2]
-    const y1 = pts[i + 3]
-    if (!Number.isFinite(x0) || !Number.isFinite(y0) || !Number.isFinite(x1) || !Number.isFinite(y1)) {
-      inRun = false
-      continue
-    }
-    if (y0 >= C1_LOOP_MIN_Y || y1 >= C1_LOOP_MIN_Y) {
-      if (!inRun) {
-        path.moveTo(x0, -y0)
-        inRun = true
-      }
-      path.lineTo(x1, -y1)
-    } else {
-      inRun = false
-    }
-  }
-}
-
 function bakeGeometry(geo) {
   if (!geo || typeof geo !== "object") return
 
@@ -1207,7 +1180,6 @@ function bakeGeometry(geo) {
   const pUnpaved = new Path2D()
   const pSecondary = new Path2D()
   const pHighway = new Path2D()
-  const pC1Loop = c1Flag ? new Path2D() : null
 
   for (let i = 0; i < parsed.length; i++) {
     const item = parsed[i]
@@ -1215,9 +1187,6 @@ function bakeGeometry(geo) {
       appendPolylineToPath(pUnpaved, item.pts)
     } else if (item.oneWay || item.widthM >= promoteThreshold) {
       appendPolylineToPath(pHighway, item.pts)
-      if (pC1Loop) {
-        appendC1LoopSegments(pC1Loop, item.pts)
-      }
     } else {
       appendPolylineToPath(pSecondary, item.pts)
     }
@@ -1226,7 +1195,6 @@ function bakeGeometry(geo) {
   baked.unpaved = pUnpaved
   baked.secondary = pSecondary
   baked.highway = pHighway
-  baked.c1Loop = pC1Loop
   baked.polylineCount = parsed.length
   baked.hasAny = parsed.length > 0
   baked.ready = true
@@ -1283,14 +1251,14 @@ function recomputeZoomLimits() {
   const fitX = (viewW * 0.78) / spanX
   const fitY = (viewH * 0.78) / spanY
   const fitAll = Math.min(fitX, fitY)
-  minZoom = clamp(fitAll * 0.62, 0.012, 0.25)
+  minZoom = clamp(fitAll * 0.62, 0.008, 0.25)
   maxZoom = 2.8
   targetZoom = clamp(targetZoom, minZoom, maxZoom)
   camZoom = clamp(camZoom, minZoom, maxZoom)
 }
 
 function getComfortablePlayerZoom() {
-  const base = liveIsC1 ? 0.28 : 0.34
+  const base = liveIsC1 ? 0.22 : 0.34
   return clamp(base, Math.max(minZoom * 1.35, 0.08), 0.55)
 }
 
@@ -1834,15 +1802,18 @@ function hitTestMarkers(sx, sy) {
     if (best) return best
   }
 
-  // 4. Barriers
+  // 4. Barriers (adaptive hit radius so ~100 overview micro-ticks don't hijack empty highway clicks)
   if (layers.barriers && liveBarriers.length > 0) {
-    const rSq = 17 * 17
+    const baseR = camZoom >= 0.22 ? 17 : camZoom >= 0.09 ? 13 : 9
+    const baseRSq = baseR * baseR
+    const hiRSq = 17 * 17
     for (let i = 0; i < liveBarriers.length; i++) {
       const b = liveBarriers[i]
       const dx = worldToScreenX(b.x) - sx
       const dy = worldToScreenY(b.y) - sy
       const dSq = dx * dx + dy * dy
-      if (dSq <= rSq && dSq < bestDistSq) {
+      const limSq = b.isCustom || selectedKey === makeItemKey("barrier", b.id) ? hiRSq : baseRSq
+      if (dSq <= limSq && dSq < bestDistSq) {
         bestDistSq = dSq
         best = { type: "barrier", id: b.id, x: b.x, y: b.y, z: b.z, snapshot: b }
       }
@@ -2259,16 +2230,16 @@ function strokeRoadPaths(c, zoom) {
     c.stroke(baked.highway)
   }
 
-  // Northern C1 + Rainbow Bridge + Tatsumi Infinite Loop Highlight (y >= 3240)
-  if (liveIsC1 && liveLoopEnabled && baked.c1Loop) {
+  // Full 209.72 km Shutoko Infinite Loop Highlight (C1, Wangan, Yokohane, Daikoku, Bay Bridge, Minato Mirai)
+  if (liveIsC1 && liveLoopEnabled && baked.highway) {
     const loopW = clamp(11.5, 2.8 / zoom, 13.5 / zoom)
     c.strokeStyle = "rgba(255, 255, 255, 0.14)"
     c.lineWidth = loopW + 4.5 / zoom
-    c.stroke(baked.c1Loop)
+    c.stroke(baked.highway)
 
     c.strokeStyle = "rgba(255, 255, 255, 0.94)"
     c.lineWidth = loopW
-    c.stroke(baked.c1Loop)
+    c.stroke(baked.highway)
   }
 }
 
@@ -2633,6 +2604,8 @@ function drawBarriersLayer(c, timeSec) {
 
   const pulse = 0.5 + 0.5 * Math.sin(timeSec * 4.2)
   const haloAlpha = 0.16 + pulse * 0.22
+  const closeDetail = camZoom >= 0.22
+  const mediumDetail = camZoom >= 0.09
 
   for (let i = 0; i < liveBarriers.length; i++) {
     const b = liveBarriers[i]
@@ -2643,9 +2616,45 @@ function drawBarriersLayer(c, timeSec) {
     const key = makeItemKey("barrier", b.id)
     const isSel = selectedKey === key
     const isHov = hoveredKey === key
+    const prominent = isSel || isHov || b.isCustom
 
-    // Oriented physical barrier bar across ramp at medium/close zoom
-    if (camZoom >= 0.22) {
+    // Tier 1 (Overview < 0.09): ultra-clean crimson micro-ticks so ~103 barriers never clutter full Shutoko
+    if (!mediumDetail && !prominent) {
+      c.beginPath()
+      c.arc(sx, sy, 2.3, 0, Math.PI * 2)
+      c.fillStyle = "rgba(225, 29, 72, 0.82)"
+      c.fill()
+      continue
+    }
+
+    // Tier 2 (Medium 0.09..0.22): compact oriented ramp tick + crisp center cap (zero oversized blobs)
+    if (!closeDetail && !prominent) {
+      const hx = b.hx || 0
+      const hy = b.hy || 1
+      const len = Math.hypot(hx, hy) || 1
+      const px = -hy / len
+      const py = hx / len
+      const halfPx = clamp(b.width * 0.5 * camZoom, 3.6, 8.5)
+      c.beginPath()
+      c.moveTo(sx - px * halfPx, sy + py * halfPx)
+      c.lineTo(sx + px * halfPx, sy - py * halfPx)
+      c.strokeStyle = "rgba(225, 29, 72, 0.92)"
+      c.lineWidth = 2.4
+      c.lineCap = "round"
+      c.stroke()
+
+      c.beginPath()
+      c.arc(sx, sy, 2.6, 0, Math.PI * 2)
+      c.fillStyle = "#16080D"
+      c.fill()
+      c.strokeStyle = "#FDA4AF"
+      c.lineWidth = 1.1
+      c.stroke()
+      continue
+    }
+
+    // Tier 3 (Close >= 0.22, or Selected / Hovered / Custom): full oriented barrier bar + warning disc
+    if (closeDetail || prominent) {
       const hx = b.hx || 0
       const hy = b.hy || 1
       const len = Math.hypot(hx, hy) || 1
@@ -2669,7 +2678,7 @@ function drawBarriersLayer(c, timeSec) {
     c.fill()
 
     // Crisp dark warning disc + X icon
-    const r = isSel || isHov ? 8.5 : 7
+    const r = isSel || isHov ? 8.5 : 6.8
     c.beginPath()
     c.arc(sx, sy, r, 0, Math.PI * 2)
     c.fillStyle = "#16080D"
@@ -2794,8 +2803,9 @@ function drawSpawnsLayer(c, timeSec) {
     c.fillStyle = active ? "#FDA4AF" : "#FFFFFF"
     c.fill()
 
-    // Spawn / PA readable label
-    if (isSel || isHov || active || camZoom >= 0.11) {
+    // Spawn / PA readable label (canPlaceLabel prevents overlap even across full 209 km Shutoko overview)
+    const spawnLabelZoom = liveIsC1 ? 0.018 : 0.11
+    if (isSel || isHov || active || camZoom >= spawnLabelZoom) {
       drawPillTag(
         c,
         sx,
