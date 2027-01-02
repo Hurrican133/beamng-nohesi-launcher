@@ -26,6 +26,7 @@ import {
   applyBeamngDisplayMonitor,
   applyPreLaunchPerfProfile,
   getPerfBackupStatus,
+  resolveGfxBackend,
   restoreBeamngGraphicsBackup,
 } from './services/beamngPerfConfig';
 import { CarPackHubWindowController } from './services/carPackHubWindow';
@@ -41,6 +42,7 @@ import { autoDetectPaths, checkPaths, getSystemRoot, isPublicHttpsUrl } from './
 import {
   cleanupGameLauncher,
   getLanIp,
+  isProcessRunningAsync,
   launchBeamMP,
   launchSolo,
   openExternalUrl,
@@ -539,14 +541,40 @@ function registerIpcHandlers(): void {
     const updated = store.saveLocalPerformance(perf);
     if (updated.paths.beamngUserDir) {
       writeLocalPerfFile(updated.paths.beamngUserDir, updated.localPerformance);
-      const hwInfo = updated.localPerformance.displayMonitor
-        ? await detectHardware().catch(() => null)
-        : null;
-      applyBeamngDisplayMonitor(
-        updated.paths.beamngUserDir,
-        updated.localPerformance.displayMonitor ?? '',
-        hwInfo
-      );
+      const beamngRunning = await isProcessRunningAsync('BeamNG.drive.x64.exe');
+      if (!beamngRunning) {
+        const hwInfo = await detectHardware().catch(() => null);
+        if (hwInfo && updated.localPerformance.preOptimizeBeforeLaunch !== false) {
+          const resolvedBackend = resolveGfxBackend(
+            updated.localPerformance.gfxBackend,
+            hwInfo,
+            updated.localPerformance.perfProfile
+          );
+          const perfRes = applyPreLaunchPerfProfile(
+            updated.paths.beamngUserDir,
+            updated.localPerformance,
+            hwInfo,
+            resolvedBackend
+          );
+          if (!perfRes.ok) {
+            console.warn(
+              '[main] config:saveLocalPerformance applyPreLaunchPerfProfile failed:',
+              perfRes.error || 'unknown error'
+            );
+          }
+        }
+        const monitorRes = applyBeamngDisplayMonitor(
+          updated.paths.beamngUserDir,
+          updated.localPerformance.displayMonitor ?? '',
+          hwInfo
+        );
+        if (!monitorRes.ok) {
+          console.warn(
+            '[main] config:saveLocalPerformance applyBeamngDisplayMonitor failed:',
+            monitorRes.error || 'unknown error'
+          );
+        }
+      }
     }
     return updated;
   });
@@ -564,7 +592,17 @@ function registerIpcHandlers(): void {
     if (cfg.paths.beamngUserDir) {
       writeLocalPerfFile(cfg.paths.beamngUserDir, cfg.localPerformance);
     }
-    return applyPreLaunchPerfProfile(cfg.paths.beamngUserDir, cfg.localPerformance, hwInfo);
+    const resolvedBackend = resolveGfxBackend(
+      cfg.localPerformance.gfxBackend,
+      hwInfo,
+      cfg.localPerformance.perfProfile
+    );
+    return applyPreLaunchPerfProfile(
+      cfg.paths.beamngUserDir,
+      cfg.localPerformance,
+      hwInfo,
+      resolvedBackend
+    );
   });
 
   handleIpc('perf:restoreGraphicsBackup', () => {

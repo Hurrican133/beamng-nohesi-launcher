@@ -9,9 +9,19 @@
     "title": "NoHesi OS: Abrir/Fechar Hub",
     "desc": "Abre ou fecha o menu fullscreen NoHesi OS dentro do jogo"
   },
-  "nohesi_cycle_mirrors": {
+  "nohesi_toggle_map": {
     "cat": "gameplay",
     "order": 201,
+    "ctx": "tlua",
+    "actionMap": "First",
+    "isBasic": true,
+    "onDown": "if extensions.nohesi_os and extensions.nohesi_os.toggleMap then extensions.nohesi_os.toggleMap() end",
+    "title": "NoHesi OS: Abrir/Fechar Mapa",
+    "desc": "Abre ou fecha o mapa interativo NoHesi OS durante a condução"
+  },
+  "nohesi_cycle_mirrors": {
+    "cat": "gameplay",
+    "order": 202,
     "ctx": "tlua",
     "actionMap": "First",
     "isBasic": true,

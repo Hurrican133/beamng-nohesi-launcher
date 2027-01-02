@@ -7,10 +7,15 @@ import type {
   HardwareInfo,
   LaunchBeamMPResult,
   LocalPerformanceSettings,
+  PerfProfileId,
   PersistedAppConfig,
 } from '../../src/types/ipc';
 import { normalizeLocalPerformance } from '../store';
-import { applyBeamngDisplayMonitor, applyPreLaunchPerfProfile } from './beamngPerfConfig';
+import {
+  applyBeamngDisplayMonitor,
+  applyPreLaunchPerfProfile,
+  resolveGfxBackend,
+} from './beamngPerfConfig';
 import {
   getSystemRoot,
   isWindowsProcessRunningAsync,
@@ -102,12 +107,10 @@ export function writeLocalPerfFile(
 
 export function resolveGfxLaunchArgs(
   backend: GfxBackend | undefined,
-  hwInfo: HardwareInfo
+  hwInfo: HardwareInfo,
+  perfProfile?: PerfProfileId
 ): string[] {
-  const resolved: Exclude<GfxBackend, 'auto'> =
-    backend === 'd3d12' || backend === 'vulkan' || backend === 'dx11'
-      ? backend
-      : hwInfo.recommendedBackend;
+  const resolved = resolveGfxBackend(backend, hwInfo, perfProfile);
 
   if (resolved === 'vulkan') {
     return ['-gfx', 'vk'];
@@ -328,13 +331,44 @@ export async function launchBeamMP(
     const localPerf = isConfig ? normalizeLocalPerformance(configOrExe.localPerformance) : null;
 
     const hwInfo = isConfig ? await detectHardware() : null;
+    const resolvedBackend =
+      localPerf && hwInfo
+        ? resolveGfxBackend(localPerf.gfxBackend, hwInfo, localPerf.perfProfile)
+        : undefined;
+
+    if (localPerf?.gfxBackend === 'vulkan' && resolvedBackend === 'd3d12') {
+      console.warn(
+        '[gameLauncher] 4 GB VRAM GPU in ultra_fps mode: overriding Vulkan -> Direct3D 12 to prevent VRAM exhaustion.'
+      );
+    }
 
     if (beamngUserDir && localPerf) {
       writeLocalPerfFile(beamngUserDir, localPerf);
       if (localPerf.preOptimizeBeforeLaunch !== false && hwInfo) {
-        applyPreLaunchPerfProfile(beamngUserDir, localPerf, hwInfo);
+        const perfRes = applyPreLaunchPerfProfile(
+          beamngUserDir,
+          localPerf,
+          hwInfo,
+          resolvedBackend
+        );
+        if (!perfRes.ok) {
+          console.warn(
+            '[gameLauncher] applyPreLaunchPerfProfile failed before BeamMP launch:',
+            perfRes.error || 'unknown error'
+          );
+        }
       }
-      applyBeamngDisplayMonitor(beamngUserDir, localPerf.displayMonitor ?? '', hwInfo);
+      const monitorRes = applyBeamngDisplayMonitor(
+        beamngUserDir,
+        localPerf.displayMonitor ?? '',
+        hwInfo
+      );
+      if (!monitorRes.ok) {
+        console.warn(
+          '[gameLauncher] applyBeamngDisplayMonitor failed before BeamMP launch:',
+          monitorRes.error || 'unknown error'
+        );
+      }
     }
 
     if (!exe || !fs.existsSync(exe)) {
@@ -358,7 +392,9 @@ export async function launchBeamMP(
       ? path.join(beamngInstallDir, 'Bin64', 'BeamNG.drive.x64.exe')
       : '';
     const gfxArgs =
-      localPerf && hwInfo ? resolveGfxLaunchArgs(localPerf.gfxBackend, hwInfo) : [];
+      localPerf && hwInfo
+        ? resolveGfxLaunchArgs(localPerf.gfxBackend, hwInfo, localPerf.perfProfile)
+        : [];
     const shouldLaunchDirectGfx = Boolean(
       gfxArgs.length > 0 && directGameExe && fs.existsSync(directGameExe)
     );
@@ -529,13 +565,41 @@ export async function launchSolo(config: PersistedAppConfig): Promise<ActionResu
 
     const localPerf = normalizeLocalPerformance(config.localPerformance);
     const hwInfo = await detectHardware();
+    const resolvedBackend = resolveGfxBackend(localPerf.gfxBackend, hwInfo, localPerf.perfProfile);
+
+    if (localPerf.gfxBackend === 'vulkan' && resolvedBackend === 'd3d12') {
+      console.warn(
+        '[gameLauncher] 4 GB VRAM GPU in ultra_fps mode: overriding Vulkan -> Direct3D 12 to prevent VRAM exhaustion.'
+      );
+    }
 
     if (config.paths.beamngUserDir) {
       writeLocalPerfFile(config.paths.beamngUserDir, localPerf);
       if (localPerf.preOptimizeBeforeLaunch !== false) {
-        applyPreLaunchPerfProfile(config.paths.beamngUserDir, localPerf, hwInfo);
+        const perfRes = applyPreLaunchPerfProfile(
+          config.paths.beamngUserDir,
+          localPerf,
+          hwInfo,
+          resolvedBackend
+        );
+        if (!perfRes.ok) {
+          console.warn(
+            '[gameLauncher] applyPreLaunchPerfProfile failed before Solo launch:',
+            perfRes.error || 'unknown error'
+          );
+        }
       }
-      applyBeamngDisplayMonitor(config.paths.beamngUserDir, localPerf.displayMonitor ?? '', hwInfo);
+      const monitorRes = applyBeamngDisplayMonitor(
+        config.paths.beamngUserDir,
+        localPerf.displayMonitor ?? '',
+        hwInfo
+      );
+      if (!monitorRes.ok) {
+        console.warn(
+          '[gameLauncher] applyBeamngDisplayMonitor failed before Solo launch:',
+          monitorRes.error || 'unknown error'
+        );
+      }
     }
 
     const exeCandidates = [
@@ -565,7 +629,7 @@ export async function launchSolo(config: PersistedAppConfig): Promise<ActionResu
       ensureAllNoHesiModsActiveInBeamngDb(config.paths.beamngUserDir);
     }
 
-    const launchArgs = resolveGfxLaunchArgs(localPerf.gfxBackend, hwInfo);
+    const launchArgs = resolveGfxLaunchArgs(localPerf.gfxBackend, hwInfo, localPerf.perfProfile);
     const child = spawn(gameExe, launchArgs, {
       cwd: installDir,
       detached: true,

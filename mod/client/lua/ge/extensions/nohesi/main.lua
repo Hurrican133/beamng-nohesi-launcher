@@ -13,7 +13,7 @@ local C = {
   HUD_INTERVAL_NORMAL = 0.033,   -- ~30 Hz
   HUD_INTERVAL_LIGHT = 0.10,     -- ~10 Hz when lightHudMode / Boost N2
   HUD_INTERVAL_PAUSED = 0.5,     -- ~2 Hz when game paused or Hub open
-  HUD_SLOW_INTERVAL = 0.6,       -- ~1.67 Hz for slow arrays & hardware metadata
+  HUD_SLOW_INTERVAL = 2.0,       -- 0.5 Hz for slow arrays & hardware metadata
   MP_CHECK_INTERVAL = 1.0,       -- ~1 Hz BeamMP session status poll
   MP_SCORE_INTERVAL = 1.0,       -- ~1 Hz server score sync
   MP_PING_INTERVAL = 2.0,        -- ~0.5 Hz server RTT heartbeat
@@ -58,7 +58,7 @@ local C = {
   CONVOY_COMPASS_MAX_DIST_M = 5000.0,
   RUN_SUMMARY_MIN_SCORE = 3000,
 
-  ONLINE_PLAYERS_REFRESH_INTERVAL = 1.0,
+  ONLINE_PLAYERS_REFRESH_INTERVAL = 2.0,
 }
 
 -- Calibrated Speed Traps per map (v4.0)
@@ -325,6 +325,7 @@ local rt = {
   scratchNextSpeedTrap = { id = "", name = "", distM = 0, recordKmh = 0, recordHolder = "" },
   scratchNearestFriend = { name = "", distM = 0, relAngleDeg = 0, dirLabel = "" },
   scratchTrafficSet = {},
+  unicycleCache = {},
 }
 
 -- ============================================================================
@@ -366,6 +367,73 @@ local function isUnicycleVehicle(veh)
   end
   local ok, jbeam = pcall(veh.getJBeamFilename, veh)
   return ok and type(jbeam) == "string" and jbeam:lower() == "unicycle"
+end
+
+local function isUnicycleById(vehId)
+  local cached = rt.unicycleCache[vehId]
+  if cached ~= nil then
+    return cached
+  end
+  local res = false
+  if be and type(be.getObjectByID) == "function" then
+    local okObj, vehObj = pcall(be.getObjectByID, be, vehId)
+    if okObj and vehObj then
+      res = isUnicycleVehicle(vehObj)
+    end
+  end
+  rt.unicycleCache[vehId] = res
+  return res
+end
+
+local function isHubUiOpen()
+  if type(extensions) == "table" and extensions.ui_router and type(extensions.ui_router.getCurrent) == "function" then
+    local ok, cur = pcall(extensions.ui_router.getCurrent)
+    if ok and type(cur) == "table" then
+      local name = (type(cur.resolved) == "table" and cur.resolved.name) or cur.name
+      if name == "nohesiOS" or name == "nohesiBigMap" then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+local function countActiveRemoteMpVehicles()
+  if not state.isMultiplayer then
+    return 0
+  end
+  local localPid = (be and type(be.getPlayerVehicleID) == "function") and be:getPlayerVehicleID(0) or -1
+  local count = 0
+  if type(MPVehicleGE) == "table" and type(MPVehicleGE.getVehicles) == "function" then
+    local ok, mpVehs = pcall(MPVehicleGE.getVehicles)
+    if ok and type(mpVehs) == "table" then
+      local seen = {}
+      for _, vData in pairs(mpVehs) do
+        if type(vData) == "table" then
+          local gId = tonumber(vData.gameVehicleID)
+          if gId and gId >= 0 and gId ~= localPid and not seen[gId] then
+            seen[gId] = true
+            local isOwn = false
+            if type(MPVehicleGE.isOwn) == "function" then
+              local okOwn, own = pcall(MPVehicleGE.isOwn, gId)
+              if okOwn and own == true then
+                isOwn = true
+              end
+            end
+            if not isOwn and not isUnicycleById(gId) then
+              count = count + 1
+            end
+          end
+        end
+      end
+      return count
+    end
+  end
+  return 0
+end
+
+function M.getRemoteMpVehicleCount()
+  return countActiveRemoteMpVehicles()
 end
 
 local function round1(val)
@@ -1620,8 +1688,16 @@ local function buildHudPayload(forceFull)
       }
     end
   end
-  if type(perfState) == "table" and perfState.profile == nil then
-    perfState.profile = perfState.perfProfile or "auto"
+  if type(perfState) == "table" then
+    if perfState.profile == nil then
+      perfState.profile = perfState.perfProfile or "auto"
+    end
+    if includeSlow and perf and type(perf.getEffectiveTrafficCap) == "function" then
+      local okCap, effCap = pcall(perf.getEffectiveTrafficCap, nil, countActiveRemoteMpVehicles())
+      if okCap and tonumber(effCap) then
+        perfState.effectiveTrafficCap = math.floor(tonumber(effCap))
+      end
+    end
   end
 
   state.rivalDelta = computeRivalDelta()
@@ -1702,6 +1778,9 @@ local function buildHudPayload(forceFull)
   }
 
   if includeSlow then
+    if forceFull == true and state.isMultiplayer and type(M.getOnlinePlayers) == "function" then
+      M.getOnlinePlayers()
+    end
     payload.spawnZones = rt.cachedCompactSpawnZones
     payload.leaderboard = state.leaderboard
     payload.speedTraps = state.speedTraps
@@ -1805,7 +1884,6 @@ local function onServerLeaderboardSync(dataStr)
     state.leaderboard = parsed
   end
   rt.slowHudDirty = true
-  pushHudUpdate(true)
 end
 
 local function onServerSpawnAssign(dataStr)
@@ -2634,17 +2712,20 @@ local function checkNearMisses(playerId, playerObj, speedKmh, dirX, dirY, dirZ, 
   end
 
   -- Also include remote MP player vehicles in blind-spot lateral proximity checks
+  -- Skip local AI trafficSet BEFORE isRemoteMpVehicle & use cached isUnicycleById to avoid per-frame C++ pcalls
   if state.isMultiplayer and type(map) == "table" and type(map.objects) == "table" then
+    local trafficSet = rt.scratchTrafficSet
+    for k in pairs(trafficSet) do
+      trafficSet[k] = nil
+    end
+    if isActiveTraffic then
+      for i = 1, #candidates do
+        trafficSet[candidates[i]] = true
+      end
+    end
     for vehId, other in pairs(map.objects) do
-      if vehId ~= playerId and other and other.pos and isRemoteMpVehicle(vehId) then
-        local skipRemote = false
-        if be and type(be.getObjectByID) == "function" then
-          local okObj, remoteVeh = pcall(be.getObjectByID, be, vehId)
-          if okObj and remoteVeh and isUnicycleVehicle(remoteVeh) then
-            skipRemote = true
-          end
-        end
-        if not skipRemote then
+      if vehId ~= playerId and not trafficSet[vehId] and other and other.pos and isRemoteMpVehicle(vehId) then
+        if not isUnicycleById(vehId) then
           local dx = other.pos.x - pPos.x
           local dy = other.pos.y - pPos.y
           local dz = other.pos.z - pPos.z
@@ -2891,14 +2972,7 @@ local function updateTandemConvoy(dtCheck, playerId, playerObj, speedKmh, dirX, 
     if vehId ~= playerId and not trafficSet[vehId] and other and other.pos then
       local okOwn, own = pcall(MPVehicleGE.isOwn, vehId)
       if okOwn and own == false then
-        local isOtherUnicycle = false
-        if be and type(be.getObjectByID) == "function" then
-          local okObj, otherVeh = pcall(be.getObjectByID, be, vehId)
-          if okObj and otherVeh and isUnicycleVehicle(otherVeh) then
-            isOtherUnicycle = true
-          end
-        end
-        if not isOtherUnicycle then
+        if not isUnicycleById(vehId) then
           local dx = other.pos.x - pPos.x
           local dy = other.pos.y - pPos.y
           local dz = other.pos.z - pPos.z
@@ -2999,13 +3073,18 @@ local function resolveEffectiveTrafficCount(requestedCount)
     return 0
   end
 
+  local remoteMpCount = countActiveRemoteMpVehicles()
   local perf = getPerfExt()
   if perf then
     if type(perf.getEffectiveTrafficCount) == "function" then
-      return perf.getEffectiveTrafficCount(base)
+      return math.max(0, math.floor(tonumber(perf.getEffectiveTrafficCount(base, remoteMpCount)) or 0))
     end
     if type(perf.getEffectiveTrafficCap) == "function" then
-      local cap = math.floor(tonumber(perf.getEffectiveTrafficCap()) or 0)
+      local pSt = type(perf.getState) == "function" and perf.getState(false) or nil
+      if type(pSt) == "table" and tonumber(pSt.localMaxTraffic) == -1 then
+        return 0
+      end
+      local cap = math.floor(tonumber(perf.getEffectiveTrafficCap(base, remoteMpCount)) or 0)
       if cap > 0 then
         base = math.min(base, cap)
       end
@@ -3020,44 +3099,49 @@ function M.spawnTraffic()
   rt.autoSpawnTimer = 0
   rt.autoSpawnDone = true
 
+  local remoteMpCount = countActiveRemoteMpVehicles()
   local trafficExt = getTrafficExt()
   local ok, spawnedCount = false, 0
 
   if trafficExt and type(trafficExt.spawnTraffic) == "function" then
-    ok, spawnedCount = trafficExt.spawnTraffic(cfg)
+    ok, spawnedCount = trafficExt.spawnTraffic(cfg, remoteMpCount)
   else
     if not gameplay_traffic and type(extensions) == "table" and type(extensions.load) == "function" then
       pcall(extensions.load, "gameplay_traffic")
     end
-    if gameplay_traffic and type(gameplay_traffic.setupTraffic) == "function" then
-      local count = resolveEffectiveTrafficCount(cfg.trafficCount or 12)
-      if count > 0 then
-        local perf = getPerfExt()
-        local cfgSimpleExplicitFalse = (type(cfg) == "table" and cfg.simpleTrafficVehicles == false)
-        local cfgWantsSimple = not cfgSimpleExplicitFalse
-        local existingSimple = false
-        if type(settings) == "table" and type(settings.getValue) == "function" then
-          local okSimple, curSimple = pcall(settings.getValue, "trafficSimpleVehicles")
-          if okSimple and curSimple == true then
-            existingSimple = true
-          end
+    local count = resolveEffectiveTrafficCount(cfg.trafficCount or 12)
+    if count <= 0 then
+      if gameplay_traffic and type(gameplay_traffic.deleteVehicles) == "function" then
+        pcall(gameplay_traffic.deleteVehicles)
+      end
+      ok = true
+      spawnedCount = 0
+    elseif gameplay_traffic and type(gameplay_traffic.setupTraffic) == "function" then
+      local perf = getPerfExt()
+      local cfgSimpleExplicitFalse = (type(cfg) == "table" and cfg.simpleTrafficVehicles == false)
+      local cfgWantsSimple = not cfgSimpleExplicitFalse
+      local existingSimple = false
+      if type(settings) == "table" and type(settings.getValue) == "function" then
+        local okSimple, curSimple = pcall(settings.getValue, "trafficSimpleVehicles")
+        if okSimple and curSimple == true then
+          existingSimple = true
         end
-        local useSimple = cfgWantsSimple or existingSimple
-        if perf and type(perf.shouldUseSimpleTraffic) == "function" then
-          if perf.shouldUseSimpleTraffic(cfgWantsSimple) then
-            useSimple = true
-          end
-        elseif perf and type(perf.shouldForceSimpleTraffic) == "function" and perf.shouldForceSimpleTraffic() then
+      end
+      local useSimple = cfgWantsSimple or existingSimple
+      if perf and type(perf.shouldUseSimpleTraffic) == "function" then
+        if perf.shouldUseSimpleTraffic(cfgWantsSimple) then
           useSimple = true
         end
-        local opts = {
-          simpleVehs = useSimple,
-        }
-        local callOk, callRes = pcall(gameplay_traffic.setupTraffic, count, opts)
-        if callOk and callRes ~= false then
-          ok = true
-          spawnedCount = count
-        end
+      elseif perf and type(perf.shouldForceSimpleTraffic) == "function" and perf.shouldForceSimpleTraffic() then
+        useSimple = true
+      end
+      local opts = {
+        simpleVehs = useSimple,
+      }
+      local callOk, callRes = pcall(gameplay_traffic.setupTraffic, count, opts)
+      if callOk and callRes ~= false then
+        ok = true
+        spawnedCount = count
       end
     end
   end
@@ -3072,6 +3156,15 @@ function M.spawnTraffic()
   rt.trafficCandidateAccum = C.TRAFFIC_CANDIDATE_INTERVAL
   rt.cachedTrafficCandidates = {}
   rt.cachedTrafficIsActive = false
+
+  if spawnedCount <= 0 then
+    state.trafficActive = false
+    state.trafficCountActive = 0
+    state.statusMessage = "Tráfego desativado (Off)"
+    pushHudUpdate()
+    return true
+  end
+
   state.trafficActive = true
   state.trafficCountActive = spawnedCount
   state.statusMessage = "Tráfego ativo (" .. tostring(spawnedCount) .. ")"
@@ -3781,16 +3874,36 @@ end
 function M.setPerfProfile(profileId)
   local perf = getPerfExt()
   if not perf or type(perf.setPerfProfile) ~= "function" then
-    return { ok = false, perfProfile = "auto", resolvedProfile = "balanced_70" }
+    return {
+      ok = false,
+      perfProfile = "auto",
+      profile = "auto",
+      resolvedProfile = "balanced_70",
+      restartRequired = false,
+      pendingVulkanKeys = false,
+    }
   end
 
+  local remoteMpCount = countActiveRemoteMpVehicles()
   local prevSimple = (type(perf.shouldForceSimpleTraffic) == "function") and perf.shouldForceSimpleTraffic() or false
-  local prevCap = (type(perf.getEffectiveTrafficCap) == "function") and perf.getEffectiveTrafficCap() or 0
+  local prevCap = (type(perf.getEffectiveTrafficCap) == "function") and perf.getEffectiveTrafficCap(cfg.trafficCount or 12, remoteMpCount) or 0
 
-  local profile, resolved = perf.setPerfProfile(profileId)
+  local res1, res2 = perf.setPerfProfile(profileId)
+  local profile, resolved, restartRequired, pendingVulkanKeys
+  if type(res1) == "table" then
+    profile = tostring(res1.profile or res1.perfProfile or profileId or "auto")
+    resolved = tostring(res1.resolvedProfile or "balanced_70")
+    restartRequired = (res1.restartRequired == true)
+    pendingVulkanKeys = (res1.pendingVulkanKeys == true)
+  else
+    profile = tostring(res1 or profileId or "auto")
+    resolved = tostring(res2 or "balanced_70")
+    restartRequired = false
+    pendingVulkanKeys = false
+  end
 
   local newSimple = (type(perf.shouldForceSimpleTraffic) == "function") and perf.shouldForceSimpleTraffic() or false
-  local newCap = (type(perf.getEffectiveTrafficCap) == "function") and perf.getEffectiveTrafficCap() or 0
+  local newCap = (type(perf.getEffectiveTrafficCap) == "function") and perf.getEffectiveTrafficCap(cfg.trafficCount or 12, remoteMpCount) or 0
 
   local labels = {
     auto = "Auto",
@@ -3803,7 +3916,16 @@ function M.setPerfProfile(profileId)
   setEvent("info", "PERFIL: " .. string.upper(lbl), 0)
 
   if state.trafficActive and (prevSimple ~= newSimple or prevCap ~= newCap) then
-    M.spawnTraffic()
+    if newCap <= 0 then
+      local pSt = type(perf.getState) == "function" and perf.getState(false) or nil
+      if type(pSt) == "table" and tonumber(pSt.localMaxTraffic) == -1 then
+        M.clearTraffic()
+      else
+        M.spawnTraffic()
+      end
+    else
+      M.spawnTraffic()
+    end
   else
     pushHudUpdate()
   end
@@ -3811,7 +3933,10 @@ function M.setPerfProfile(profileId)
   return {
     ok = true,
     perfProfile = profile,
+    profile = profile,
     resolvedProfile = resolved,
+    restartRequired = restartRequired,
+    pendingVulkanKeys = pendingVulkanKeys,
   }
 end
 
@@ -3830,7 +3955,7 @@ end
 function M.toggleAdaptiveFps()
   local perf = getPerfExt()
   if not perf then
-    return false
+    return { ok = false, enabled = false }
   end
   local cur = perf.getState()
   local nextVal = not (cur and cur.adaptiveFpsEnabled)
@@ -3838,7 +3963,7 @@ function M.toggleAdaptiveFps()
   state.statusMessage = nextVal and "Auto-FPS ligado" or "Auto-FPS desligado"
   setEvent("info", nextVal and "AUTO-FPS ON" or "AUTO-FPS OFF", 0)
   pushHudUpdate()
-  return nextVal
+  return { ok = true, enabled = nextVal }
 end
 
 function M.setLocalTrafficCap(n)
@@ -3846,7 +3971,18 @@ function M.setLocalTrafficCap(n)
   if not perf then
     return 0
   end
-  local cap = perf.setLocalMaxTraffic(n)
+  local cap = tonumber(perf.setLocalMaxTraffic(n)) or 0
+  if cap < 0 then
+    state.statusMessage = "Limite local: Desligado (Off)"
+    setEvent("info", "TRÁFEGO: OFF", 0)
+    if state.trafficActive or rt.autoSpawnPending then
+      M.clearTraffic()
+    else
+      pushHudUpdate()
+    end
+    return -1
+  end
+
   state.statusMessage = cap > 0 and ("Limite local: " .. tostring(cap) .. " carros") or "Limite local: Auto (Sala)"
   setEvent("info", cap > 0 and ("CAP LOCAL: " .. tostring(cap)) or "CAP LOCAL: AUTO", 0)
 
@@ -3856,6 +3992,40 @@ function M.setLocalTrafficCap(n)
     pushHudUpdate()
   end
   return cap
+end
+
+function M.setLocalMaxTraffic(n)
+  return M.setLocalTrafficCap(n)
+end
+
+function M.setMinimapMode(mode)
+  local clean = tostring(mode or "on"):lower()
+  local targetVal
+  if clean == "off" or clean == "false" or clean == "0" or clean == "hidden" then
+    targetVal = "off"
+  elseif clean == "on" or clean == "true" or clean == "1" then
+    targetVal = "circle"
+  elseif clean == "circle" or clean == "rect" or clean == "square"
+    or clean == "north" or clean == "rotated" or clean == "dynamic" or clean == "static"
+  then
+    targetVal = clean
+  else
+    targetVal = "circle"
+  end
+
+  if type(settings) == "table" and type(settings.setValue) == "function" then
+    pcall(settings.setValue, "minimapMode", targetVal)
+    if type(settings.save) == "function" then
+      pcall(settings.save)
+    end
+  end
+  local isOff = (targetVal == "off")
+  if type(guihooks) == "table" and type(guihooks.trigger) == "function" then
+    pcall(guihooks.trigger, "NoHesiMinimapVisibility", { hidden = isOff, mode = targetVal })
+  end
+  state.statusMessage = isOff and "Minimapa oculto (+FPS)" or "Minimapa ligado"
+  pushHudUpdate()
+  return { ok = true, mode = targetVal, hidden = isOff }
 end
 
 function M.restoreOriginalGraphics()
@@ -4033,6 +4203,7 @@ local function resetSessionState(clearPendingStarter)
   rt.tandemBonusAccum = 0
   rt.onlinePlayersAccum = C.ONLINE_PLAYERS_REFRESH_INTERVAL
   rt.onlinePlayersCache = {}
+  rt.unicycleCache = {}
   rt.lastDuelWinnerKey = ""
   rt.autoSpawnPending = false
   rt.autoSpawnTimer = 0
@@ -4143,6 +4314,7 @@ function M.onWorldReadyState(readyState)
     rt.trafficCandidateAccum = C.TRAFFIC_CANDIDATE_INTERVAL
     rt.cachedTrafficCandidates = {}
     rt.cachedTrafficIsActive = false
+    rt.unicycleCache = {}
     rt.vehicleCooldowns = {}
     rt.recentPasses = {}
     rt.wrongWayTimer = 0
@@ -4203,7 +4375,22 @@ function M.onWorldReadyState(readyState)
   end
 end
 
+function M.onVehicleSpawned(vehId)
+  if vehId ~= nil then
+    rt.unicycleCache[vehId] = nil
+  end
+end
+
+function M.onVehicleDestroyed(vehId)
+  if vehId ~= nil then
+    rt.unicycleCache[vehId] = nil
+  end
+end
+
 function M.onVehicleResetted(vehId)
+  if vehId ~= nil then
+    rt.unicycleCache[vehId] = nil
+  end
   if vehId == rt.lastPlayerId then
     rt.prevDamage = 0
     rt.lastCrashTime = rt.simTime
@@ -4265,7 +4452,9 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
     end
     if rt.onlinePlayersAccum >= C.ONLINE_PLAYERS_REFRESH_INTERVAL then
       rt.onlinePlayersAccum = 0
-      M.getOnlinePlayers()
+      if isHubUiOpen() then
+        M.getOnlinePlayers()
+      end
     end
   elseif rt.emaPingMs >= 0 or #rt.onlinePlayersCache > 0 or state.nearestFriend ~= nil then
     rt.emaPingMs = -1
@@ -4278,7 +4467,7 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
   -- Adaptive FPS optimizer (per-player local; ONLY active inside a mission with running simulation)
   local perf = getPerfExt()
   if perf and type(perf.update) == "function" and simDt > 0 then
-    perf.update(realDt)
+    perf.update(realDt, simDt)
   end
 
   -- Auto-activate NoHesi HUD layout once ~1.8s after world ready (after freeroam GameStateUpdate)
@@ -4486,9 +4675,9 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
       if rt.autoSpawnTimer <= 0 then
         rt.autoSpawnPending = false
         rt.autoSpawnDone = true
-        if not state.trafficActive and (cfg.trafficCount or 0) > 0 then
+        if not state.trafficActive and resolveEffectiveTrafficCount(cfg.trafficCount or 12) > 0 then
           showUiMessage(
-            "NoHesi v4.6.0 ativo! Tráfego inteligente a arrancar... Acelera >" .. tostring(math.floor(cfg.minScoreSpeedKmh)) .. " km/h!",
+            "NoHesi v5.9.0 ativo! Tráfego inteligente a arrancar... Acelera >" .. tostring(math.floor(cfg.minScoreSpeedKmh)) .. " km/h!",
             6,
             "nohesi",
             "info"

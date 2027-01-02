@@ -196,7 +196,7 @@ import ControlsPanel from "../components/ControlsPanel.vue"
 const { events } = useBridge()
 
 const NOHESI_UPDATE_THROTTLE_MS = 400
-const STATIC_TABS = new Set(["map", "garage", "video", "controls"])
+const STATIC_TABS = new Set(["map", "garage", "controls"])
 
 const TABS = [
   { id: "map", label: "Mapa" },
@@ -341,6 +341,8 @@ const fieldLocks = {
   trafficPoliceEnabled: false,
   perfProfile: false,
   targetFps: false,
+  adaptiveFpsEnabled: false,
+  localMaxTraffic: false,
 }
 
 let toastTimer = null
@@ -379,8 +381,17 @@ function patchNoHesi(patch) {
   for (const [k, v] of Object.entries(patch)) {
     if (k === "perf" && v && typeof v === "object") {
       Object.assign(state.perf, v)
+      if (latestRawPayload && typeof latestRawPayload === "object") {
+        if (!latestRawPayload.perf || typeof latestRawPayload.perf !== "object") {
+          latestRawPayload.perf = {}
+        }
+        Object.assign(latestRawPayload.perf, v)
+      }
     } else if (k in state) {
       state[k] = v
+      if (latestRawPayload && typeof latestRawPayload === "object") {
+        latestRawPayload[k] = v
+      }
     }
   }
 }
@@ -460,14 +471,18 @@ function applyNoHesiPayload(data, options = {}) {
     if (!fieldLocks.perfProfile && typeof data.perf.perfProfile === "string" && data.perf.perfProfile) {
       state.perf.perfProfile = data.perf.perfProfile
     }
-    if (typeof data.perf.resolvedProfile === "string" && data.perf.resolvedProfile) {
+    if (!fieldLocks.perfProfile && typeof data.perf.resolvedProfile === "string" && data.perf.resolvedProfile) {
       state.perf.resolvedProfile = data.perf.resolvedProfile
     }
-    state.perf.adaptiveFpsEnabled = data.perf.adaptiveFpsEnabled !== false
+    if (!fieldLocks.adaptiveFpsEnabled) {
+      state.perf.adaptiveFpsEnabled = data.perf.adaptiveFpsEnabled !== false
+    }
     if (!fieldLocks.targetFps && Number.isFinite(Number(data.perf.targetFps)) && Number(data.perf.targetFps) > 0) {
       state.perf.targetFps = Math.floor(Number(data.perf.targetFps))
     }
-    state.perf.localMaxTraffic = Math.floor(Number(data.perf.localMaxTraffic) || 0)
+    if (!fieldLocks.localMaxTraffic && data.perf.localMaxTraffic !== undefined) {
+      state.perf.localMaxTraffic = Math.floor(Number(data.perf.localMaxTraffic) || 0)
+    }
     state.perf.effectiveTrafficCap = Math.floor(Number(data.perf.effectiveTrafficCap) || 0)
     state.perf.hasBackup = !!data.perf.hasBackup
     if (data.perf.hardware && typeof data.perf.hardware === "object") {

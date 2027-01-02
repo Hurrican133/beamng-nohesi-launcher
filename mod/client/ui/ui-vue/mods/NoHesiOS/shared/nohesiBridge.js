@@ -237,6 +237,8 @@ export const nohesiMain = {
   respawnStarterCar: () => callLuaExtension("nohesi_main", "respawnStarterCar", [], HEAVY_TIMEOUT_MS),
   toggleAdaptiveFps: () => callNoHesiMain("toggleAdaptiveFps"),
   setLocalTrafficCap: n => callNoHesiMain("setLocalTrafficCap", n),
+  setLocalMaxTraffic: n =>
+    callLuaExtension("nohesi_main", "setLocalTrafficCap", [Math.floor(Number(n) || 0)], HEAVY_TIMEOUT_MS),
   restoreOriginalGraphics: () => callNoHesiMain("restoreOriginalGraphics"),
   setPerfProfile: profileId =>
     callLuaExtension("nohesi_main", "setPerfProfile", [String(profileId || "auto")], HEAVY_TIMEOUT_MS),

@@ -177,7 +177,6 @@ const hasTurbo = ref(false)
 const speedUnitLabel = ref("KM/H")
 
 let cachedAppHost = null
-let lastAppliedSig = ""
 
 function findAppHost(root) {
   if (!root) return null
@@ -200,6 +199,9 @@ function findAppHost(root) {
       fallbackAbs = el
     }
     el = p
+  }
+  if (fallbackAbs) {
+    cachedAppHost = fallbackAbs
   }
   return fallbackAbs
 }
@@ -235,7 +237,14 @@ function applyOuterLayout(layout) {
   host.style.zIndex = "25"
   host.style.transformOrigin = "center center"
   host.style.transform = `translate3d(-50%, -50%, 0) scale(${l.scale})`
-  lastAppliedSig = `${l.x}|${l.y}|${l.scale}`
+}
+
+function onUiAppsChanged() {
+  cachedAppHost = null
+  hudLayout.value = readHudLayout()
+  applyOuterLayout(hudLayout.value)
+  clearLayoutRetryTimers()
+  layoutRetryTimers = [150, 600, 1500].map(ms => setTimeout(() => applyOuterLayout(hudLayout.value), ms))
 }
 
 function onHudLayoutEvent(ev) {
@@ -382,8 +391,11 @@ let lastEsc = false
 let lastHb = false
 let lastLightMode = 0
 
+const RAF_INTERVAL_NORMAL_MS = 16 // ~60 Hz
+const RAF_INTERVAL_LIGHT_MS = 50  // ~20 Hz when lightHudMode active
 let rafId = 0
 let lastFrameTs = 0
+let isLightHudMode = false
 
 function safeNum(val, fallback) {
   return typeof val === "number" && Number.isFinite(val) ? val : fallback
@@ -430,6 +442,11 @@ function applyUnitLength(rawUnit) {
 
 function onNoHesiUpdate(data) {
   if (!data || typeof data !== "object") return
+  if (data.perf && typeof data.perf === "object" && data.perf.lightHudMode !== undefined) {
+    isLightHudMode = Boolean(data.perf.lightHudMode)
+  } else if (data.lightHudMode !== undefined) {
+    isLightHudMode = Boolean(data.lightHudMode)
+  }
   const unit = data.unitLength || data.uiUnitLength
   if (typeof unit === "string" && unit) {
     applyUnitLength(unit)
@@ -501,8 +518,14 @@ function syncLedZones(redIdx, warnIdx) {
 
 function renderFrame(now) {
   const ts = typeof now === "number" && Number.isFinite(now) ? now : performance.now()
-  if (!lastFrameTs) lastFrameTs = ts
-  const dt = Math.min(0.05, Math.max(0, (ts - lastFrameTs) / 1000))
+  if (lastFrameTs > 0) {
+    const minInterval = isLightHudMode ? RAF_INTERVAL_LIGHT_MS : RAF_INTERVAL_NORMAL_MS
+    if (ts - lastFrameTs < minInterval - 0.5) {
+      rafId = requestAnimationFrame(renderFrame)
+      return
+    }
+  }
+  const dt = lastFrameTs > 0 ? Math.min(0.1, Math.max(0, (ts - lastFrameTs) / 1000)) : 0.016
   lastFrameTs = ts
 
   // Framerate-independent exponential smoothing (silky at 144Hz / 180Hz / 240Hz+)
@@ -648,7 +671,7 @@ function renderFrame(now) {
   }
 
   if (gearAnimating && gearBoxRef.value) {
-    const steps = dt > 0.016 ? 2 : 1
+    const steps = Math.min(6, Math.max(1, Math.ceil(dt / 0.016)))
     const h = dt / steps
     for (let s = 0; s < steps; s++) {
       const accel = -380.0 * (gearScale - 1.0) - 24.0 * gearScaleVel
@@ -826,10 +849,6 @@ function renderFrame(now) {
 }
 
 useStreams(["electrics", "engineInfo", "forcedInductionInfo"], streams => {
-  if (!cachedAppHost || lastAppliedSig !== `${hudLayout.value.x}|${hudLayout.value.y}|${hudLayout.value.scale}`) {
-    hudLayout.value = readHudLayout()
-    applyOuterLayout(hudLayout.value)
-  }
   if (!streams || typeof streams !== "object") return
 
   const e = streams.electrics && typeof streams.electrics === "object" ? streams.electrics : null
@@ -1002,6 +1021,8 @@ onMounted(() => {
 
   events.on("NoHesiUpdate", onNoHesiUpdate)
   events.on("SettingsChanged", onSettingsChanged)
+  events.on("UiAppsChanged", onUiAppsChanged)
+  events.on("UiAppLayoutsChanged", onUiAppsChanged)
 
   if (typeof api?.engineLua === "function") {
     try {
@@ -1024,6 +1045,9 @@ onUnmounted(() => {
   window.removeEventListener("storage", onHudScaleStorage)
   events.off("NoHesiUpdate", onNoHesiUpdate)
   events.off("SettingsChanged", onSettingsChanged)
+  events.off("UiAppsChanged", onUiAppsChanged)
+  events.off("UiAppLayoutsChanged", onUiAppsChanged)
+  cachedAppHost = null
   if (rafId) {
     cancelAnimationFrame(rafId)
     rafId = 0
@@ -1193,10 +1217,9 @@ onUnmounted(() => {
   width: 100%;
   border-radius: 1px;
   box-sizing: border-box;
-  transform: skewX(-14deg) translateZ(0);
+  transform: skewX(-14deg);
   background: rgba(7, 9, 13, 0.56);
   border-bottom: 1px solid rgba(255, 255, 255, 0.14);
-  will-change: opacity;
 }
 
 .nhc-led.zone-amber {

@@ -16,8 +16,12 @@ local C = {
   FAST_INTERVAL_SEC = 0.25,
   SLOW_INTERVAL_SEC = 1.50,
 
+  DIRECTOR_STEP_NORMAL_SEC = 0.05, -- 20 Hz normal
+  DIRECTOR_STEP_LOW_SEC = 0.10,    -- 10 Hz under ultra_fps / Tier >= 3 / < 45 FPS
+  DIRECTOR_LOW_FPS_THRESH = 45.0,
+
   RECYCLE_COOLDOWN_SEC = 5.0,
-  HIGHWAY_RECYCLE_COOLDOWN_SEC = 1.8,
+  HIGHWAY_RECYCLE_COOLDOWN_SEC = 3.5,
   HIGHWAY_MAX_RECYCLES_PER_TICK = 2,
   STUCK_SPEED_MPS = 1.5,
   STUCK_CLEAR_SEC = 4.2,
@@ -33,7 +37,9 @@ local C = {
   HAZARD_HOLD_SEC = 2.5,
 
   BASE_BEHIND_DIST_M = 120.0,
-  HIGHWAY_BEHIND_DIST_M = 48.0,
+  HIGHWAY_BEHIND_DIST_M = 75.0,
+  HIGHWAY_BEHIND_MIN_M = 65.0,
+  HIGHWAY_BEHIND_MAX_M = 85.0,
   BASE_MAX_DIST_M = 380.0,
   HIGHWAY_MAX_DIST_2D_M = 560.0,
   HIGHWAY_WRONG_DECK_DZ_M = 10.0,
@@ -41,6 +47,11 @@ local C = {
   HIGHWAY_WRONG_DECK_NEAR_2D_M = 180.0,
   FAST_BEHIND_STUCK_M = -45.0,
   OFF_HIGHWAY_DEBOUNCE_SEC = 2.5,
+
+  HEADLIGHT_CULL_DIST_M = 220.0,
+  HEADLIGHT_BEHIND_MARGIN_M = -8.0,
+  LOW_VRAM_MB_THRESH = 4600,
+  LOW_VRAM_MAX_SHARED_CHASSIS = 3,
 
   LANE_CHANGE_BLINK_SEC = 1.3,
   LANE_CHANGE_FINISH_SEC = 2.2,
@@ -203,6 +214,8 @@ local rt = {
   simClock = 0,
   fastAccum = 0,
   slowAccum = 0,
+  dirStepAccum = 0,
+  dirStepInterval = 0.05,
   loopGuardTick = 0,
   loopGuardInitialized = false,
   loopGuardActive = false,
@@ -348,6 +361,8 @@ end
 local function resetTracking()
   rt.fastAccum = 0
   rt.slowAccum = 0
+  rt.dirStepAccum = 0
+  rt.dirStepInterval = C.DIRECTOR_STEP_NORMAL_SEC
   rt.loopGuardTick = 0
   rt.loopGuardInitialized = false
   rt.loopGuardActive = false
@@ -898,7 +913,27 @@ local function collectFullModernBuckets()
   return buckets, total
 end
 
-local function pickRoundRobinFromBuckets(buckets, count)
+local function isLowVramOrUltraPerf(perf)
+  if not perf or type(perf.getState) ~= "function" then
+    return false
+  end
+  local okSt, ps = pcall(perf.getState, true)
+  if not okSt or type(ps) ~= "table" then
+    return false
+  end
+  if ps.resolvedProfile == "ultra_fps" or (tonumber(ps.boostTier) or 0) >= 3 then
+    return true
+  end
+  if type(ps.hardware) == "table" then
+    local vramMB = tonumber(ps.hardware.gpuMemoryMB) or 0
+    if vramMB > 0 and vramMB <= C.LOW_VRAM_MB_THRESH then
+      return true
+    end
+  end
+  return false
+end
+
+local function pickRoundRobinFromBuckets(buckets, count, maxSharedConfigs)
   local result = {}
   if count <= 0 then
     return result
@@ -916,6 +951,28 @@ local function pickRoundRobinFromBuckets(buckets, count)
   end
 
   shuffleList(keys)
+
+  -- On <= 4600 MB VRAM or ultra_fps: reuse 2-3 shared simple_traffic chassis configs
+  -- so BeamNG keeps only 2-3 mesh/texture sets resident in VRAM instead of 6+ unique chassis.
+  if type(maxSharedConfigs) == "number" and maxSharedConfigs > 0 then
+    local sharedPool = {}
+    local limit = math.min(math.floor(maxSharedConfigs), #keys)
+    for i = 1, limit do
+      local list = buckets[keys[i]]
+      if type(list) == "table" and #list > 0 then
+        sharedPool[#sharedPool + 1] = { model = list[1].model, config = list[1].config }
+      end
+    end
+    if #sharedPool == 0 then
+      return result
+    end
+    for i = 1, count do
+      local pick = sharedPool[((i - 1) % #sharedPool) + 1]
+      result[#result + 1] = { model = pick.model, config = pick.config }
+    end
+    return result
+  end
+
   local cursors = {}
   for i = 1, #keys do
     cursors[keys[i]] = 1
@@ -946,7 +1003,7 @@ local function pickRoundRobinFromBuckets(buckets, count)
   return result
 end
 
-local function buildCuratedVehGroup(effectiveCount, useSimple, policeEnabled)
+local function buildCuratedVehGroup(effectiveCount, useSimple, policeEnabled, lowVramMode)
   local buckets, totalUnique
   if useSimple then
     buckets, totalUnique = collectSimpleModernBuckets()
@@ -978,7 +1035,11 @@ local function buildCuratedVehGroup(effectiveCount, useSimple, policeEnabled)
 
   local activeCivCount = math.max(0, effectiveCount - policeCount)
   local totalCivNeeded = activeCivCount + extraPool
-  local allCivs = pickRoundRobinFromBuckets(buckets, totalCivNeeded)
+  local maxSharedConfigs = nil
+  if useSimple and lowVramMode then
+    maxSharedConfigs = math.min(C.LOW_VRAM_MAX_SHARED_CHASSIS, math.max(2, totalCivNeeded))
+  end
+  local allCivs = pickRoundRobinFromBuckets(buckets, totalCivNeeded, maxSharedConfigs)
 
   -- Place active civilians + police in the first `effectiveCount` slots so police spawn active immediately,
   -- followed by extra pooled civilians for active-pooling crossCycle rotation.
@@ -1330,7 +1391,7 @@ local function neutralizeRoadRage(tv, veh, style, isPolice, slotDirected)
         pcall(tv.setAiMode, tv, "traffic")
       end
       if veh then
-        queueVehLua(veh, 'ai.driveInLane("on"); ai.setAvoidCars("on"); ai.setTractionModel(2); ' .. buildFallbackParamsCmd(style))
+        queueVehLua(veh, 'ai.driveInLane("on"); ai.setAvoidCars("on"); ai.setTractionModel(2); ' .. buildFallbackParamsCmd(style) .. '; if obj then obj:setSelfCollisionMode(2); obj:setAerodynamicsMode(2) end')
       end
     end
   end
@@ -1373,19 +1434,19 @@ local function initTrackedVehicle(vehId, tv, veh, style, isPolice, curSpeed, lan
   neutralizeRoadRage(tv, veh, style, isPolice, slotDirected)
 
   if slotDirected then
-    queueVehLua(veh, 'electrics.set_warn_signal(false)')
+    queueVehLua(veh, 'electrics.set_warn_signal(false); if obj then obj:setSelfCollisionMode(2); obj:setAerodynamicsMode(2) end')
     return tr
   end
 
   local policePursuit = isPoliceActivePursuit(tv, isPolice)
   if policePursuit then
-    queueVehLua(veh, 'electrics.stop_turn_signal(); electrics.set_warn_signal(false)')
+    queueVehLua(veh, 'electrics.stop_turn_signal(); electrics.set_warn_signal(false); if obj then obj:setSelfCollisionMode(2); obj:setAerodynamicsMode(2) end')
     return tr
   end
 
   local targetMps, tierAgg = computeFallbackSpeedAndAgg(tr, style, laneInfo, baseMps or 30.0, varianceOn ~= false)
   local initCmd = string.format(
-    'electrics.stop_turn_signal(); electrics.set_warn_signal(false); ai.driveInLane("on"); ai.setAvoidCars("on"); ai.setTractionModel(2); ai.setSpeedMode("limit"); ai.setSpeed(%.2f); ai.setAggression(%.2f); %s',
+    'electrics.stop_turn_signal(); electrics.set_warn_signal(false); ai.driveInLane("on"); ai.setAvoidCars("on"); ai.setTractionModel(2); ai.setSpeedMode("limit"); ai.setSpeed(%.2f); ai.setAggression(%.2f); %s; if obj then obj:setSelfCollisionMode(2); obj:setAerodynamicsMode(2) end',
     targetMps,
     tierAgg,
     buildFallbackParamsCmd(style)
@@ -1620,7 +1681,16 @@ local function recycleVehicleAhead(vehId, tv, isPolice, baseMps, playerPos, play
           if signalsOn and not rt.envLightsValid then
             evaluateWorldLightNeeds()
           end
-          local wantLightsOn = signalsOn and (rt.envIsNight or rt.envIsDuskOrDawn or rt.envIsRainOrFog)
+          local withinCullDist = true
+          if playerPos and spawnInfo.pos then
+            local spx, spy = extractVecXYZ(spawnInfo.pos)
+            local ppx, ppy = extractVecXYZ(playerPos)
+            if spx and ppx then
+              local ddx, ddy = spx - ppx, spy - ppy
+              withinCullDist = ((ddx * ddx + ddy * ddy) <= (C.HEADLIGHT_CULL_DIST_M * C.HEADLIGHT_CULL_DIST_M))
+            end
+          end
+          local wantLightsOn = signalsOn and withinCullDist and (rt.envIsNight or rt.envIsDuskOrDawn or rt.envIsRainOrFog)
           local lightsArg = wantLightsOn and 1 or 0
           if wantLightsOn then
             tv.headlights = (rt.envIsNight == true)
@@ -1643,7 +1713,7 @@ local function recycleVehicleAhead(vehId, tv, isPolice, baseMps, playerPos, play
 
           -- Same-tick rolling velocity + fast physics + headlights/night state
           local sameTickCmd = string.format(
-            'electrics.stop_turn_signal(); electrics.set_warn_signal(false); electrics.setLightsState(%d); obj:setSelfCollisionMode(2); obj:setAerodynamicsMode(2); if thrusters and thrusters.applyVelocity then thrusters.applyVelocity(obj:getDirectionVector() * %.2f, 0.25) end',
+            'electrics.stop_turn_signal(); electrics.set_warn_signal(false); electrics.setLightsState(%d); if obj then obj:setSelfCollisionMode(2); obj:setAerodynamicsMode(2) end; if thrusters and thrusters.applyVelocity then thrusters.applyVelocity(obj:getDirectionVector() * %.2f, 0.25) end',
             lightsArg,
             cruiseMps
           )
@@ -1652,7 +1722,7 @@ local function recycleVehicleAhead(vehId, tv, isPolice, baseMps, playerPos, play
           if isPolice or not registeredSlot then
             local pStyle = style or getStyleProfile(activeCfg)
             queueVehLua(veh, string.format(
-              'ai.driveInLane("on"); ai.setAvoidCars("on"); ai.setTractionModel(2); ai.setSpeedMode("limit"); ai.setSpeed(%.2f); ai.setAggression(%.2f); %s',
+              'ai.driveInLane("on"); ai.setAvoidCars("on"); ai.setTractionModel(2); ai.setSpeedMode("limit"); ai.setSpeed(%.2f); ai.setAggression(%.2f); %s; if obj then obj:setSelfCollisionMode(2); obj:setAerodynamicsMode(2) end',
               cruiseMps,
               pStyle.baseAgg,
               buildFallbackParamsCmd(pStyle)
@@ -1671,7 +1741,7 @@ local function recycleVehicleAhead(vehId, tv, isPolice, baseMps, playerPos, play
             tr.needsReapplyAfterUnlock = false
             tr.wasSlotDirected = registeredSlot
             if signalsOn then
-              if rt.envIsNight then
+              if wantLightsOn and rt.envIsNight then
                 tr.lightsMode = "night"
                 tr.lightsForced = true
               elseif wantLightsOn then
@@ -1971,7 +2041,7 @@ function M.setSignalsAndLightsEnabled(enabled)
   return true
 end
 
-function M.spawnTraffic(cfg)
+function M.spawnTraffic(cfg, remoteMpCount)
   rt.lastCfg = cfg or rt.lastCfg
   if not ensureTrafficExtension() then
     logWarn("gameplay_traffic extension unavailable.")
@@ -1981,15 +2051,53 @@ function M.spawnTraffic(cfg)
   local requestedCount = math.floor(tonumber(cfg and cfg.trafficCount) or 12)
   local perf = getPerfExt()
 
-  local effectiveCount = requestedCount
-  if perf and type(perf.getEffectiveTrafficCount) == "function" then
-    effectiveCount = perf.getEffectiveTrafficCount(requestedCount)
+  local remoteCount = tonumber(remoteMpCount)
+  if remoteCount == nil then
+    remoteCount = 0
+    if type(extensions) == "table" and type(extensions.nohesi_main) == "table"
+      and type(extensions.nohesi_main.getRemoteMpVehicleCount) == "function"
+    then
+      local okRm, rm = pcall(extensions.nohesi_main.getRemoteMpVehicleCount)
+      if okRm and tonumber(rm) then
+        remoteCount = math.max(0, math.floor(tonumber(rm)))
+      end
+    end
+  else
+    remoteCount = math.max(0, math.floor(remoteCount))
   end
 
+  local effectiveCount = requestedCount
+  if perf then
+    if type(perf.getEffectiveTrafficCount) == "function" then
+      effectiveCount = tonumber(perf.getEffectiveTrafficCount(requestedCount, remoteCount)) or requestedCount
+    elseif type(perf.getEffectiveTrafficCap) == "function" then
+      local cap = math.floor(tonumber(perf.getEffectiveTrafficCap(requestedCount, remoteCount)) or 0)
+      local pSt = type(perf.getState) == "function" and perf.getState(false) or nil
+      if type(pSt) == "table" and tonumber(pSt.localMaxTraffic) == -1 then
+        effectiveCount = 0
+      elseif cap > 0 then
+        effectiveCount = math.min(requestedCount, cap)
+      end
+    end
+  end
+  effectiveCount = math.max(0, math.floor(effectiveCount))
+
+  -- Cleanly support Off (localMaxTraffic == -1 / effectiveTrafficCap == 0) without spawning AI
   if effectiveCount <= 0 then
+    if rt.isActive or (gameplay_traffic and type(gameplay_traffic.getTrafficList) == "function") then
+      local hasAny = rt.isActive
+      if not hasAny and gameplay_traffic and type(gameplay_traffic.getTrafficList) == "function" then
+        local okL, tList = pcall(gameplay_traffic.getTrafficList)
+        hasAny = (okL and type(tList) == "table" and #tList > 0)
+      end
+      if hasAny then
+        M.clearTraffic()
+      end
+    end
     rt.isActive = false
     rt.activeCount = 0
-    return false, 0
+    logInfo(string.format("AI traffic disabled (effective=0, req=%d, remoteMP=%d).", requestedCount, remoteCount))
+    return true, 0
   end
 
   local cfgSimpleExplicitFalse = (type(cfg) == "table" and cfg.simpleTrafficVehicles == false)
@@ -2043,8 +2151,9 @@ function M.spawnTraffic(cfg)
 
   local group = nil
   local poolCount = effectiveCount
+  local lowVramMode = isLowVramOrUltraPerf(perf)
   if useModern then
-    group, poolCount = buildCuratedVehGroup(effectiveCount, useSimple, policeEnabled)
+    group, poolCount = buildCuratedVehGroup(effectiveCount, useSimple, policeEnabled, lowVramMode)
   end
 
   local opts = {
@@ -2092,10 +2201,12 @@ function M.spawnTraffic(cfg)
 
   local style = getStyleProfile(cfg)
   logInfo(string.format(
-    "Spawned NoHesi v4.8.0 traffic: active=%d, pool=%d (req=%d), style=%s, modern=%s, police=%s, simple=%s, director=%s",
+    "Spawned NoHesi v5.9.0 traffic: active=%d, pool=%d (req=%d, remoteMP=%d, lowVram=%s), style=%s, modern=%s, police=%s, simple=%s, director=%s",
     effectiveCount,
     poolCount,
     requestedCount,
+    remoteCount,
+    tostring(lowVramMode),
     style.id,
     tostring(group ~= nil),
     tostring(policeEnabled),
@@ -2126,11 +2237,38 @@ function M.clearTraffic()
   return true
 end
 
--- 20 Hz Highway Slot Traffic Director driver (runs every GE frame with zero allocations)
+-- 20 Hz normal / 10 Hz low-FPS Highway Slot Traffic Director driver
+-- stepAccum gate runs FIRST so non-tick frames exit in O(1) without iterating vehicles.
 function M.onUpdate(dtReal, dtSim)
   if type(dtSim) ~= "number" or dtSim <= 0 then
     return
   end
+
+  rt.dirStepAccum = rt.dirStepAccum + dtSim
+  if rt.dirStepAccum < rt.dirStepInterval then
+    return
+  end
+  local stepDt = rt.dirStepAccum
+  rt.dirStepAccum = 0
+
+  -- Dynamically drop director cadence from 20 Hz (0.05s) to 10 Hz (0.10s) on ultra_fps / < 45 FPS
+  local nextInterval = C.DIRECTOR_STEP_NORMAL_SEC
+  local perf = getPerfExt()
+  if perf and type(perf.getState) == "function" then
+    local okPs, ps = pcall(perf.getState, false)
+    if okPs and type(ps) == "table" then
+      local fps = tonumber(ps.fps) or 0
+      if ps.resolvedProfile == "ultra_fps"
+        or (tonumber(ps.boostTier) or 0) >= 3
+        or (fps > 0 and fps < C.DIRECTOR_LOW_FPS_THRESH)
+      then
+        nextInterval = C.DIRECTOR_STEP_LOW_SEC
+      end
+    end
+  elseif type(dtReal) == "number" and dtReal > (1.0 / C.DIRECTOR_LOW_FPS_THRESH) then
+    nextInterval = C.DIRECTOR_STEP_LOW_SEC
+  end
+  rt.dirStepInterval = nextInterval
 
   local dir = getDirectorExt()
   if not dir or type(dir.stepDirector) ~= "function" then
@@ -2309,7 +2447,7 @@ function M.onUpdate(dtReal, dtSim)
   local okStep, stats = pcall(
     dir.stepDirector,
     dtReal,
-    dtSim,
+    stepDt,
     activeCfg,
     playerSnap,
     aiList,
@@ -2393,16 +2531,35 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
 
   local perf = getPerfExt()
   local recycleFactor = 1.0
-  if perf and type(perf.getRecycleFactor) == "function" then
-    recycleFactor = tonumber(perf.getRecycleFactor()) or 1.0
+  local boostTier = 0
+  local isUltraPerf = false
+  if perf then
+    if type(perf.getRecycleFactor) == "function" then
+      recycleFactor = tonumber(perf.getRecycleFactor()) or 1.0
+    end
+    if type(perf.getState) == "function" then
+      local okPs, ps = pcall(perf.getState, false)
+      if okPs and type(ps) == "table" then
+        boostTier = tonumber(ps.boostTier) or 0
+        isUltraPerf = (ps.resolvedProfile == "ultra_fps")
+      end
+    end
   end
-  local maxDist = math.max(320.0, C.BASE_MAX_DIST_M * recycleFactor)
+  local maxDist = math.max(320.0, C.BASE_MAX_DIST_M * clamp(recycleFactor, 0.85, 1.0))
   local maxDistSq = maxDist * maxDist
+  -- Fix Ultra FPS Recycle Paradox: keep highway behindThresh strictly in -65m..-85m (never -26.4m!)
+  local highwayBehindM = clamp(
+    C.HIGHWAY_BEHIND_DIST_M * clamp(recycleFactor, 0.85, 1.15),
+    C.HIGHWAY_BEHIND_MIN_M,
+    C.HIGHWAY_BEHIND_MAX_M
+  )
   local behindThresh = highwayMode
-    and (-C.HIGHWAY_BEHIND_DIST_M * math.min(1.0, recycleFactor))
-    or (-C.BASE_BEHIND_DIST_M * recycleFactor)
+    and (-highwayBehindM)
+    or (-math.max(80.0, C.BASE_BEHIND_DIST_M * clamp(recycleFactor, 0.75, 1.0)))
   local recycleCooldownSec = highwayMode and C.HIGHWAY_RECYCLE_COOLDOWN_SEC or C.RECYCLE_COOLDOWN_SEC
-  local maxRecycles = highwayMode and C.HIGHWAY_MAX_RECYCLES_PER_TICK or 1
+  local maxRecycles = (highwayMode and boostTier < 2 and not isUltraPerf)
+    and C.HIGHWAY_MAX_RECYCLES_PER_TICK
+    or 1
 
   -- Snapshot active AI traffic once for O(N) clearance, wave spacing, and lane checks
   local aiSnap = {}
@@ -2706,6 +2863,42 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
       end
     end
 
+    -- 4b. Distance- & Direction-Culled AI Headlights (state-change gated on 0.25s pass)
+    -- Keep headlights ON within 220m ahead at night/dusk/rain/fog; cull > 220m away or behind player!
+    if signalsOn then
+      local inHeadlightWindow = (px == nil) or (longDist >= C.HEADLIGHT_BEHIND_MARGIN_M and dist2d <= C.HEADLIGHT_CULL_DIST_M)
+      local needDayForced = (not envIsNight) and (envIsDuskOrDawn or envIsRainOrFog)
+
+      if envIsNight and inHeadlightWindow then
+        if tr.lightsMode ~= "night" or not tv.headlights then
+          queueVehLua(veh, 'electrics.setLightsState(1)')
+          tv.headlights = true
+          tr.lightsForced = true
+          tr.lightsMode = "night"
+        end
+      elseif needDayForced and inHeadlightWindow then
+        if tr.lightsMode ~= "day_forced" then
+          if type(tv.queuedFuncs) == "table" then
+            tv.queuedFuncs.headlights = nil
+          end
+          queueVehLua(veh, 'electrics.setLightsState(1)')
+          tv.headlights = false
+          tr.lightsForced = true
+          tr.lightsMode = "day_forced"
+        end
+      else
+        if type(tv.queuedFuncs) == "table" and tv.queuedFuncs.headlights ~= nil then
+          tv.queuedFuncs.headlights = nil
+        end
+        if tr.lightsMode ~= "day_off" or tr.lightsForced or tv.headlights then
+          queueVehLua(veh, 'electrics.setLightsState(0)')
+          tv.headlights = false
+          tr.lightsForced = false
+          tr.lightsMode = "day_off"
+        end
+      end
+    end
+
     -- 5. Loop Guard + Fast Crash / Stall / Wrong-Deck / Highway Behind-Wave Recycling (0.25s)
     local queuedForRecycle = false
     if loopGuardActive then
@@ -2850,40 +3043,6 @@ function M.update(dtSim, cfg, playerPos, playerDir, playerVel)
           tr.lastTargetMps = targetMps
           tr.lastTargetAgg = tierAgg
           tr.lastStyleId = style.id
-        end
-      end
-
-      -- Automatic Headlights + Taillights (Night / Dusk-Dawn / Real Rain / Heavy Weather Fog)
-      if signalsOn then
-        local needDayForced = (not envIsNight) and (envIsDuskOrDawn or envIsRainOrFog)
-
-        if envIsNight then
-          if tr.lightsMode ~= "night" or not tv.headlights then
-            queueVehLua(veh, 'electrics.setLightsState(1)')
-            tv.headlights = true
-            tr.lightsForced = true
-            tr.lightsMode = "night"
-          end
-        elseif needDayForced then
-          if tr.lightsMode ~= "day_forced" then
-            if type(tv.queuedFuncs) == "table" then
-              tv.queuedFuncs.headlights = nil
-            end
-            queueVehLua(veh, 'electrics.setLightsState(1)')
-            tv.headlights = false
-            tr.lightsForced = true
-            tr.lightsMode = "day_forced"
-          end
-        else
-          if type(tv.queuedFuncs) == "table" and tv.queuedFuncs.headlights ~= nil then
-            tv.queuedFuncs.headlights = nil
-          end
-          if tr.lightsMode ~= "day_off" or tr.lightsForced then
-            queueVehLua(veh, 'electrics.setLightsState(0)')
-            tv.headlights = false
-            tr.lightsForced = false
-            tr.lightsMode = "day_off"
-          end
         end
       end
 
@@ -3065,11 +3224,19 @@ function M.onVehicleGroupSpawned(vehIds, groupId, groupName)
   end
 end
 
+function M.onNavgraphReloaded()
+  rt.dirGraphEnsured = false
+  local dir = getDirectorExt()
+  if dir and type(dir.onNavgraphReloaded) == "function" then
+    pcall(dir.onNavgraphReloaded)
+  end
+end
+
 function M.onExtensionLoaded()
   resetTracking()
   resetDirector()
   installBeamMPTrafficFilter()
-  logInfo("NoHesi v4.8.0 realistic highway traffic AI & Slot Director extension loaded.")
+  logInfo("NoHesi v5.9.0 realistic highway traffic AI & Slot Director extension loaded.")
 end
 
 function M.onExtensionUnloaded()

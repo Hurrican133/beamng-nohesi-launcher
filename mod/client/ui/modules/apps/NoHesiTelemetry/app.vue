@@ -79,7 +79,6 @@ function readHudLayout() {
 const hudLayout = ref(readHudLayout())
 
 let cachedAppHost = null
-let lastAppliedSig = ""
 
 function findAppHost(root) {
   if (!root) return null
@@ -102,6 +101,9 @@ function findAppHost(root) {
       fallbackAbs = el
     }
     el = p
+  }
+  if (fallbackAbs) {
+    cachedAppHost = fallbackAbs
   }
   return fallbackAbs
 }
@@ -137,7 +139,14 @@ function applyOuterLayout(layout) {
   host.style.zIndex = "30"
   host.style.transformOrigin = "center center"
   host.style.transform = `translate3d(-50%, -50%, 0) scale(${l.scale})`
-  lastAppliedSig = `${l.x}|${l.y}|${l.scale}`
+}
+
+function onUiAppsChanged() {
+  cachedAppHost = null
+  hudLayout.value = readHudLayout()
+  applyOuterLayout(hudLayout.value)
+  clearLayoutRetryTimers()
+  layoutRetryTimers = [150, 600, 1500].map(ms => setTimeout(() => applyOuterLayout(hudLayout.value), ms))
 }
 
 function onHudLayoutEvent(ev) {
@@ -161,16 +170,9 @@ function onHudScaleStorage(ev) {
 
 const TIER_CLASSES = ["tier-good", "tier-warn", "tier-crit", "tier-solo"]
 const ACCENT_CLASSES = ["accent-warn", "accent-crit"]
+const SMOOTH_ALPHA = 0.35
 
-// Non-reactive animation state (zero Vue virtual DOM churn at 144-240Hz)
-let rafId = 0
-let mounted = false
-let lastFrameTs = 0
-
-let hasLuaFps = false
-let uiFpsEma = 0
-let targetFps = 0
-let targetFrameTimeMs = 0
+// Event-driven direct DOM state (zero rAF spin between NoHesiUpdate ticks)
 let displayFps = 0
 let displayFrameTimeMs = 0
 
@@ -241,98 +243,7 @@ function updatePillAccent(fpsTier, pingTier) {
   }
 }
 
-function onNoHesiUpdate(data) {
-  if (!cachedAppHost || lastAppliedSig !== `${hudLayout.value.x}|${hudLayout.value.y}|${hudLayout.value.scale}`) {
-    hudLayout.value = readHudLayout()
-    applyOuterLayout(hudLayout.value)
-  }
-  if (!data || typeof data !== "object") return
-
-  const perf = data.perf && typeof data.perf === "object" ? data.perf : null
-
-  let incomingFps = readFiniteNumber(data.fps)
-  if (!Number.isFinite(incomingFps) || incomingFps <= 0) {
-    incomingFps = perf ? readFiniteNumber(perf.fps) : NaN
-  }
-
-  if (Number.isFinite(incomingFps) && incomingFps > 0) {
-    targetFps = clamp(incomingFps, 1, 999)
-    if (!hasLuaFps) {
-      hasLuaFps = true
-      if (displayFps <= 0) displayFps = targetFps
-    }
-  }
-
-  let incomingFt = readFiniteNumber(data.frameTimeMs)
-  if (!Number.isFinite(incomingFt) || incomingFt <= 0) {
-    incomingFt = perf ? readFiniteNumber(perf.frameTimeMs) : NaN
-  }
-  if (Number.isFinite(incomingFt) && incomingFt > 0) {
-    targetFrameTimeMs = clamp(incomingFt, 0.5, 500)
-  } else if (hasLuaFps && targetFps > 0) {
-    targetFrameTimeMs = 1000 / targetFps
-  }
-
-  const nextMp = Boolean(data.isMultiplayer)
-  let incomingPing = readFiniteNumber(data.pingMs)
-  if (!Number.isFinite(incomingPing) && perf) {
-    incomingPing = readFiniteNumber(perf.pingMs)
-  }
-
-  mpActive = nextMp
-  targetPingMs = Number.isFinite(incomingPing) ? incomingPing : -1
-
-  const nextOnline = mpActive && targetPingMs >= 0
-  if (nextOnline !== isOnline.value) {
-    isOnline.value = nextOnline
-    if (nextOnline) {
-      displayPingMs = targetPingMs
-    }
-  }
-}
-
-function tick(now) {
-  if (!mounted) return
-
-  const ts = typeof now === "number" && Number.isFinite(now) ? now : performance.now()
-  const rawDtMs = lastFrameTs > 0 ? ts - lastFrameTs : 16.667
-  lastFrameTs = ts
-
-  const dt = clamp(rawDtMs / 1000, 0.0005, 0.05)
-  const alpha = 1 - Math.exp(-14 * dt)
-
-  // Fallback local UI FPS EMA until first Lua render FPS arrives
-  if (!hasLuaFps && rawDtMs >= 1.5 && rawDtMs <= 250) {
-    const instFps = clamp(1000 / rawDtMs, 5, 480)
-    uiFpsEma = uiFpsEma > 0 ? uiFpsEma + (instFps - uiFpsEma) * (1 - Math.exp(-6 * dt)) : instFps
-    targetFps = uiFpsEma
-    targetFrameTimeMs = 1000 / uiFpsEma
-  }
-
-  // Smooth FPS & frametime interpolation
-  if (targetFps > 0) {
-    if (displayFps <= 0) {
-      displayFps = targetFps
-    } else {
-      displayFps += (targetFps - displayFps) * alpha
-    }
-  }
-
-  if (targetFrameTimeMs > 0) {
-    if (displayFrameTimeMs <= 0) {
-      displayFrameTimeMs = targetFrameTimeMs
-    } else {
-      displayFrameTimeMs += (targetFrameTimeMs - displayFrameTimeMs) * alpha
-    }
-  }
-
-  // Smooth Ping interpolation
-  const onlineNow = mpActive && targetPingMs >= 0
-  if (onlineNow) {
-    displayPingMs += (targetPingMs - displayPingMs) * alpha
-  }
-
-  // Direct DOM updates (no Vue re-renders)
+function renderTelemetryDom() {
   const roundedFps = displayFps > 0 ? Math.round(displayFps) : 0
   const nextFpsText = roundedFps > 0 ? String(roundedFps) : "--"
   if (nextFpsText !== lastFpsText && fpsValEl.value) {
@@ -348,6 +259,7 @@ function tick(now) {
     fpsFtEl.value.textContent = nextFtText
   }
 
+  const onlineNow = mpActive && targetPingMs >= 0
   if (onlineNow) {
     const roundedPing = Math.max(0, Math.round(displayPingMs))
     const nextPingText = String(roundedPing)
@@ -370,12 +282,67 @@ function tick(now) {
   }
 
   updatePillAccent(lastFpsTier, lastPingTier)
+}
 
-  rafId = requestAnimationFrame(tick)
+function onNoHesiUpdate(data) {
+  if (!data || typeof data !== "object") return
+
+  const perf = data.perf && typeof data.perf === "object" ? data.perf : null
+
+  let incomingFps = readFiniteNumber(data.fps)
+  if (!Number.isFinite(incomingFps) || incomingFps <= 0) {
+    incomingFps = perf ? readFiniteNumber(perf.fps) : NaN
+  }
+
+  let clampedFps = 0
+  if (Number.isFinite(incomingFps) && incomingFps > 0) {
+    clampedFps = clamp(incomingFps, 1, 999)
+    displayFps = displayFps <= 0
+      ? clampedFps
+      : displayFps + (clampedFps - displayFps) * SMOOTH_ALPHA
+  }
+
+  let incomingFt = readFiniteNumber(data.frameTimeMs)
+  if (!Number.isFinite(incomingFt) || incomingFt <= 0) {
+    incomingFt = perf ? readFiniteNumber(perf.frameTimeMs) : NaN
+  }
+  if (Number.isFinite(incomingFt) && incomingFt > 0) {
+    const clampedFt = clamp(incomingFt, 0.5, 500)
+    displayFrameTimeMs = displayFrameTimeMs <= 0
+      ? clampedFt
+      : displayFrameTimeMs + (clampedFt - displayFrameTimeMs) * SMOOTH_ALPHA
+  } else if (clampedFps > 0) {
+    const derivedFt = clamp(1000 / clampedFps, 0.5, 500)
+    displayFrameTimeMs = displayFrameTimeMs <= 0
+      ? derivedFt
+      : displayFrameTimeMs + (derivedFt - displayFrameTimeMs) * SMOOTH_ALPHA
+  }
+
+  const nextMp = Boolean(data.isMultiplayer)
+  let incomingPing = readFiniteNumber(data.pingMs)
+  if (!Number.isFinite(incomingPing) && perf) {
+    incomingPing = readFiniteNumber(perf.pingMs)
+  }
+
+  mpActive = nextMp
+  targetPingMs = Number.isFinite(incomingPing) ? incomingPing : -1
+
+  const nextOnline = mpActive && targetPingMs >= 0
+  if (nextOnline !== isOnline.value) {
+    isOnline.value = nextOnline
+    if (nextOnline) {
+      displayPingMs = targetPingMs
+    }
+  } else if (nextOnline) {
+    displayPingMs = displayPingMs <= 0
+      ? targetPingMs
+      : displayPingMs + (targetPingMs - displayPingMs) * SMOOTH_ALPHA
+  }
+
+  renderTelemetryDom()
 }
 
 onMounted(() => {
-  mounted = true
   hudLayout.value = readHudLayout()
   applyOuterLayout(hudLayout.value)
   clearLayoutRetryTimers()
@@ -384,20 +351,19 @@ onMounted(() => {
   window.addEventListener("nohesi-hud-scale", onHudScaleEvent)
   window.addEventListener("storage", onHudScaleStorage)
   events.on("NoHesiUpdate", onNoHesiUpdate)
-  rafId = requestAnimationFrame(tick)
+  events.on("UiAppsChanged", onUiAppsChanged)
+  events.on("UiAppLayoutsChanged", onUiAppsChanged)
 })
 
 onUnmounted(() => {
-  mounted = false
   clearLayoutRetryTimers()
   window.removeEventListener("nohesi-hud-layout", onHudLayoutEvent)
   window.removeEventListener("nohesi-hud-scale", onHudScaleEvent)
   window.removeEventListener("storage", onHudScaleStorage)
-  if (rafId) {
-    cancelAnimationFrame(rafId)
-    rafId = 0
-  }
   events.off("NoHesiUpdate", onNoHesiUpdate)
+  events.off("UiAppsChanged", onUiAppsChanged)
+  events.off("UiAppLayoutsChanged", onUiAppsChanged)
+  cachedAppHost = null
 })
 </script>
 

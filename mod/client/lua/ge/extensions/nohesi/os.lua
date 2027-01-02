@@ -469,6 +469,8 @@ local S = {
   pendingHudReapply = false,
   hudReapplyDelay = 0,
   userOverrodeHudLayout = false,
+  lastGameStateAppLayout = nil,
+  appliedLayoutMode = nil,
   pauseRouteActive = false,
   optionsReturnRoute = "",
   allowVanillaOptions = false,
@@ -2699,11 +2701,198 @@ end
 -- 7. Auto-Activate NoHesi HUD Layout & Combined Hub Snapshot
 -- ============================================================================
 
-function M.applyNoHesiLayout()
+local function isBeamMPSession()
+  if S.lastGameStateAppLayout == "beammp" then
+    return true
+  end
+  local mpNet = getBeamMPNet()
+  if mpNet and type(mpNet.isMPSession) == "function" then
+    local ok, inMp = pcall(mpNet.isMPSession)
+    if ok then
+      return inMp == true
+    end
+  end
+  if type(TriggerServerEvent) == "function" and type(AddEventHandler) == "function" then
+    if type(MPGameNetwork) == "table" and type(MPGameNetwork.launcherConnected) == "function" then
+      local okC, conn = pcall(MPGameNetwork.launcherConnected)
+      if okC and conn == false then
+        return false
+      end
+    end
+    return true
+  end
+  return false
+end
+
+local function copyLayoutTable(src)
+  if type(src) ~= "table" then
+    return src
+  end
+  local out = {}
+  for k, v in pairs(src) do
+    if type(v) == "table" then
+      out[k] = copyLayoutTable(v)
+    else
+      out[k] = v
+    end
+  end
+  return out
+end
+
+local DEFAULT_NOHESI_LAYOUT_APPS = {
+  {
+    appName = "noHesiHud",
+    appVersion = 8,
+    placement = { top = "108px", left = "0", right = "0", margin = "auto", position = "absolute", width = "440px", height = "280px" },
+  },
+  {
+    appName = "noHesiSpeedo",
+    appVersion = 7,
+    placement = { bottom = "20px", right = "22px", position = "absolute", width = "412px", height = "158px" },
+  },
+  {
+    appName = "noHesiTelemetry",
+    appVersion = 2,
+    placement = { top = "14px", right = "20px", position = "absolute", width = "216px", height = "28px" },
+  },
+  {
+    appName = "navigation",
+    appVersion = 6,
+    placement = { bottom = "20px", left = "22px", position = "absolute", width = "248px", height = "248px" },
+  },
+  {
+    appName = "topCenterApps",
+    appVersion = 1,
+    placement = { top = "396px", left = "0", right = "0", margin = "auto", position = "absolute", width = "700px", height = "140px" },
+  },
+}
+
+local DEFAULT_BEAMMP_PRESERVED_APPS = {
+  beammpchat = {
+    appName = "beammpchat",
+    placement = { left = "286px", bottom = "14px", width = "480px", height = "160px", position = "absolute" },
+  },
+  beammpsession = {
+    appName = "beammpsession",
+    placement = { top = "0px", left = 0, right = 0, margin = "auto", position = "absolute", width = "700px", height = "40px" },
+  },
+}
+
+local function buildBeamMPNoHesiLayout()
+  local baseApps = nil
+  local preservedByKey = {}
+  local layoutsExt = (type(extensions) == "table") and extensions.ui_appLayouts or nil
+
+  if layoutsExt and type(layoutsExt.getAvailableLayouts) == "function" then
+    local okList, list = pcall(layoutsExt.getAvailableLayouts)
+    if okList and type(list) == "table" then
+      for i = 1, #list do
+        local lay = list[i]
+        if type(lay) == "table" and type(lay.apps) == "table" then
+          local layType = tostring(lay.type or ""):lower()
+          local layFn = tostring(lay.filename or ""):lower()
+          if not baseApps and (layType == "nohesi" or layFn:find("nohesi", 1, true)) then
+            baseApps = lay.apps
+          elseif layType == "beammp" or layFn:find("beammp", 1, true) then
+            -- Respect user-customized placements for BeamMP Chat / Session if saved in user file
+            local isUserCustomized = (lay.userFileExists == true)
+            for j = 1, #lay.apps do
+              local app = lay.apps[j]
+              if type(app) == "table" and type(app.appName) == "string" then
+                local k = app.appName:lower()
+                if (k == "beammpchat" or k == "beammpsession") and (isUserCustomized or k == "beammpsession") then
+                  preservedByKey[k] = copyLayoutTable(app)
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  if not baseApps and type(jsonReadFile) == "function" then
+    local okOrig, orig = pcall(jsonReadFile, "/settings/ui_apps/originalLayouts/default/nohesi.uilayout.json")
+    if okOrig and type(orig) == "table" and type(orig.apps) == "table" then
+      baseApps = orig.apps
+    end
+  end
+
+  if type(baseApps) ~= "table" or #baseApps == 0 then
+    baseApps = DEFAULT_NOHESI_LAYOUT_APPS
+  end
+
+  local apps = {}
+  local hasKey = {}
+  for i = 1, #baseApps do
+    local entry = baseApps[i]
+    if type(entry) == "table" and type(entry.appName) == "string" and entry.appName ~= "" then
+      apps[#apps + 1] = copyLayoutTable(entry)
+      hasKey[entry.appName:lower()] = true
+    end
+  end
+
+  -- Preserve BeamMP-Chat & BeamMP-Session in DOM during BeamMP sessions so their Angular scopes
+  -- never throw null-DOM TypeErrors on onBeamMPSetPlayerCount / SettingsChanged broadcasts.
+  local mpKeys = { "beammpchat", "beammpsession" }
+  for i = 1, #mpKeys do
+    local k = mpKeys[i]
+    if not hasKey[k] then
+      apps[#apps + 1] = copyLayoutTable(preservedByKey[k] or DEFAULT_BEAMMP_PRESERVED_APPS[k])
+      hasKey[k] = true
+    end
+  end
+
+  return {
+    version = 0.75,
+    title = "NoHesi MP",
+    type = "nohesi_mp",
+    apps = apps,
+  }
+end
+
+function M.applyNoHesiLayout(force)
   S.userOverrodeHudLayout = false
+  local inBeamMP = isBeamMPSession()
+  local targetMode = inBeamMP and "beammp" or "solo"
+
+  -- Avoid redundant teardown/remount if the exact target NoHesi layout is already active
+  if not force and S.appliedLayoutMode == targetMode then
+    local layoutsExt = (type(extensions) == "table") and extensions.ui_appLayouts or nil
+    if layoutsExt and type(layoutsExt.getCurrentLayout) == "function" then
+      local okCur, curLay = pcall(layoutsExt.getCurrentLayout)
+      if okCur and type(curLay) == "table" then
+        local curType = tostring(curLay.type or ""):lower()
+        if (inBeamMP and curType == "nohesi_mp") or ((not inBeamMP) and curType == "nohesi") then
+          return true
+        end
+      end
+    end
+  end
+
   local applied = false
 
-  -- ALWAYS trigger appContainer:loadLayoutByType first so Vue appLayoutsStore keeps usedLayoutKey synced
+  if inBeamMP then
+    local mpLayout = buildBeamMPNoHesiLayout()
+    local layoutsExt = (type(extensions) == "table") and extensions.ui_appLayouts or nil
+    if layoutsExt and type(layoutsExt.setCurrentLayout) == "function" then
+      pcall(layoutsExt.setCurrentLayout, mpLayout)
+    end
+    if type(guihooks) == "table" and type(guihooks.trigger) == "function" then
+      local ok = pcall(guihooks.trigger, "appContainer:loadLayoutByObject", mpLayout)
+      if ok then
+        applied = true
+      end
+    elseif layoutsExt and type(layoutsExt.setCurrentLayout) == "function" then
+      applied = true
+    end
+    if applied then
+      S.appliedLayoutMode = "beammp"
+    end
+    return applied
+  end
+
+  -- Solo: ALWAYS trigger appContainer:loadLayoutByType first so Vue appLayoutsStore keeps usedLayoutKey synced
   if type(guihooks) == "table" and type(guihooks.trigger) == "function" then
     local ok = pcall(guihooks.trigger, "appContainer:loadLayoutByType", "nohesi")
     if ok then
@@ -2739,6 +2928,10 @@ function M.applyNoHesiLayout()
         end
       end
     end
+  end
+
+  if applied then
+    S.appliedLayoutMode = "solo"
   end
 
   return applied
@@ -2819,7 +3012,7 @@ local OPTION_SCHEMAS = {
   enableDragRaceInFreeroam = { kind = "boolean" },
   enableDriftInFreeroam = { kind = "boolean" },
   enableGasStationsInFreeroam = { kind = "boolean" },
-  minimapMode = { kind = "enum", values = { circle = true, rect = true, square = true, off = true, north = true, rotated = true, dynamic = true, static = true } },
+  minimapMode = { kind = "enum", values = { on = true, circle = true, rect = true, square = true, off = true, north = true, rotated = true, dynamic = true, static = true } },
 }
 
 local VULKAN_BLOCKED_OPTION_KEYS = {
@@ -3543,12 +3736,18 @@ function M.setOptionValue(key, value)
   if type(settings) ~= "table" or type(settings.setValue) ~= "function" then
     return { ok = false, error = "API settings indisponível." }
   end
+  if k == "minimapMode" and normalizedVal == "on" then
+    normalizedVal = "circle"
+  end
   local ok, err = pcall(settings.setValue, k, normalizedVal)
   if not ok then
     return { ok = false, error = tostring(err) }
   end
   if type(settings.save) == "function" then
     pcall(settings.save)
+  end
+  if k == "minimapMode" and type(guihooks) == "table" and type(guihooks.trigger) == "function" then
+    pcall(guihooks.trigger, "NoHesiMinimapVisibility", { hidden = (normalizedVal == "off"), mode = normalizedVal })
   end
   return { ok = true, key = k, value = normalizedVal }
 end
@@ -5088,8 +5287,10 @@ function M.onAfterRouteChange(entry)
     return
   end
 
-  if toName == "nohesiOS" or toName == "play" or toName == "pause" or toName == C.MAP_ROUTE then
-    S.allowVanillaOptions = false
+  if toName == "nohesiOS" or toName == "nohesiOptions" or toName == "play" or toName == "pause" or toName == C.MAP_ROUTE then
+    if toName ~= "nohesiOptions" then
+      S.allowVanillaOptions = false
+    end
     if toName == C.MAP_ROUTE then
       S.allowVanillaBigMap = false
       S.mapEntitiesAccum = 0
@@ -5100,13 +5301,19 @@ function M.onAfterRouteChange(entry)
     if type(extensions) == "table" then
       local gp = rawget(extensions, "nohesi_gamepad_nav")
       if type(gp) == "table" and type(gp.setUiState) == "function" then
-        local uiOpen = (toName == "nohesiOS" or toName == C.MAP_ROUTE)
+        local uiOpen = (toName == "nohesiOS" or toName == "nohesiOptions" or toName == C.MAP_ROUTE)
         pcall(gp.setUiState, uiOpen, false)
       end
     end
   end
 
   if toName == "menu" then
+    if type(extensions) == "table" then
+      local gp = rawget(extensions, "nohesi_gamepad_nav")
+      if type(gp) == "table" and type(gp.setUiState) == "function" then
+        pcall(gp.setUiState, false, false)
+      end
+    end
     if fromName == "nohesiMain" then
       -- Infinite-loop guard: stay on vanilla menu when leaving nohesiMain intentionally
       S.useVanillaMenu = true
@@ -5126,13 +5333,18 @@ function M.onAfterRouteChange(entry)
 end
 
 function M.onGameStateUpdate(gs)
+  if type(gs) == "table" and type(gs.appLayout) == "string" then
+    S.lastGameStateAppLayout = gs.appLayout
+  end
   if isInMission()
     and type(gs) == "table"
     and (gs.appLayout == "freeroam" or gs.appLayout == "beammp")
     and not S.userOverrodeHudLayout
   then
+    S.appliedLayoutMode = nil
     S.pendingHudReapply = true
-    S.hudReapplyDelay = 0.15
+    -- Give BeamMP-Chat Angular $scope.init time to finish before swapping to NoHesi MP layout
+    S.hudReapplyDelay = (gs.appLayout == "beammp") and 0.45 or 0.15
   end
 end
 
@@ -5143,6 +5355,8 @@ function M.onClientStartMission()
   S.redirectRetries = 0
   S.redirectDelay = 0
   S.userOverrodeHudLayout = false
+  S.appliedLayoutMode = nil
+  S.lastGameStateAppLayout = nil
   S.mapEntitiesAccum = 0
   MapSys.invalidateCache()
   MapSys.wrapBigMapMode()
@@ -5182,6 +5396,8 @@ function M.onClientEndMission()
   S.mapEntitiesAccum = 0
   S.pendingHudReapply = false
   S.hudReapplyDelay = 0
+  S.appliedLayoutMode = nil
+  S.lastGameStateAppLayout = nil
 end
 
 function M.onLoadingScreenFadeout()
@@ -5216,6 +5432,8 @@ function M.onWorldReadyState(readyState)
     S.mapEntitiesAccum = 0
     S.pendingHudReapply = false
     S.hudReapplyDelay = 0
+    S.appliedLayoutMode = nil
+    S.lastGameStateAppLayout = nil
   end
 end
 
@@ -5318,7 +5536,7 @@ function M.onUpdate(dtReal)
     else
       S.pendingHudReapply = false
       if isInMission() and not S.userOverrodeHudLayout then
-        M.applyNoHesiLayout()
+        M.applyNoHesiLayout(true)
       end
     end
   end
@@ -5402,7 +5620,9 @@ function M.onExtensionUnloaded()
   S.pendingRadialRegister = false
   clearPendingPlayNav()
   S.pendingHudReapply = false
-  logInfo("NoHesi OS v4.3.0 GE Lua backend unloaded.")
+  S.appliedLayoutMode = nil
+  S.lastGameStateAppLayout = nil
+  logInfo("NoHesi OS v5.9.0 GE Lua backend unloaded.")
 end
 
 return M

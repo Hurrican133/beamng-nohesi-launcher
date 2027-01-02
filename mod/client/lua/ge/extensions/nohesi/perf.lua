@@ -1,13 +1,14 @@
--- NoHesi v4.8.0 - Hardware-Aware 70+ FPS Performance Engine (BeamNG.drive v0.41 Client GE Lua)
+-- NoHesi v5.9.0 - Hardware-Aware Adaptive Performance Engine (BeamNG.drive v0.41 Client GE Lua)
 -- Per-player ONLY: never pushes graphics settings to other players or the server.
 -- Features:
---   * Automatic hardware & live VRAM detection (core_hardwareinfo + Engine.Render.getMemoryInfo)
---   * 4 performance profiles: auto | quality | balanced_70 | ultra_fps
---   * 100% BeamNG v0.41 verified instant-safe settings (zero runtime texture/lighting/upscaler stalls)
+--   * Automatic hardware & live VRAM detection (core_hardwareinfo + Engine.Render.getMemoryInfo + vramQueryValid)
+--   * 4 performance profiles: auto | quality | balanced_70 | ultra_fps (<=4.6 GB VRAM -> ultra_fps; <=12 GB RAM -> balanced_70)
+--   * Vulkan-safe runtime settings + immediate Main Menu apply + settings/settings.json staging for next launch
 --   * All-map ClusterShading local light shadow suppression (+ 5s guard against C1 mainlevel.lua)
 --   * Shutoko C1 scene pass: hides Forest_1/hide_forest godrays (+ night flip guard)
 --   * Profile-locked upscaling (auto DLSS on RTX GPUs, FSR 3 on GTX/AMD/Intel) — never bounced mid-drive
---   * 3-tier adaptive escalation & smooth de-escalation targeting 30..144 FPS (default 70), paused in menus
+--   * 4-tier adaptive escalation (incl. Tier 4 extreme FPS/VRAM emergency) & smooth de-escalation, paused in menus
+--   * Non-destructive virtual mirror perf cap integration & MP-aware dynamic traffic budgeting
 --   * Full backup before first modification & lossless 1-click restoration
 
 local M = {}
@@ -15,6 +16,7 @@ local M = {}
 local LOG_TAG = "nohesi_perf"
 local LOCAL_PERF_PATH = "settings/nohesi_local_perf.json"
 local BACKUP_PATH = "settings/nohesi_perf_backup.json"
+local SETTINGS_JSON_PATH = "settings/settings.json"
 
 local EMA_ALPHA = 0.08
 local WARMUP_SEC = 5.0
@@ -32,6 +34,9 @@ local PAUSE_ROUTE_KEYWORDS = {
   "nohesios",
   "nohesioptions",
   "nohesimain",
+  "nohesibigmap",
+  "bigmap",
+  "photomode",
   "pause",
   "menu",
   "options",
@@ -43,7 +48,9 @@ local TARGET_FPS_MAX = 144
 local TARGET_FPS_DEFAULT = 70
 
 local VRAM_EMERGENCY_MB = 420
+local VRAM_EMERGENCY_LOW_GPU_MB = 650
 local VRAM_HEALTHY_MB = 700
+local VRAM_HEALTHY_LOW_GPU_MB = 900
 
 local VALID_PROFILES = {
   auto = true,
@@ -52,22 +59,29 @@ local VALID_PROFILES = {
   ultra_fps = true,
 }
 
--- Vulkan anti-crash shield: mutating these at runtime destroys/recreates FSR3/DLSS Vulkan contexts
+-- Vulkan anti-crash shield: mutating these IN-MISSION destroys/recreates FSR3/DLSS Vulkan contexts
 -- or triggers synchronous pipeline rebuilds that cause `vulkan: Failed to wait for fences` -> nvoglv64.dll crashes.
+-- Allowed immediately in Main Menu (not isInMission()); staged to settings/settings.json when in-mission on Vulkan.
 local VULKAN_BLOCKED_KEYS = {
   GraphicAntialiasType = true,
   GraphicUpscalingQuality = true,
   GraphicShadowsQuality = true,
   GraphicMeshQuality = true,
+  GraphicTextureQuality = true,
+  GraphicTerrainQuality = true,
+  GraphicLightingQuality = true,
 }
 
--- Verified BeamNG.drive v0.41 instant-safe keys ONLY (zero stalling texture/lighting keys).
+-- Verified BeamNG.drive v0.41 keys managed & backed up before first modification.
 local MANAGED_KEYS = {
   "GraphicDynReflectionQuality",
   "GraphicDynMirrorsQuality",
   "GraphicCloudsQuality",
   "GraphicShadowsQuality",
   "GraphicMeshQuality",
+  "GraphicTextureQuality",
+  "GraphicTerrainQuality",
+  "GraphicLightingQuality",
   "GraphicClusteredQuality",
   "GraphicGrassDensity",
   "GraphicAnisotropic",
@@ -87,6 +101,8 @@ local MANAGED_KEYS = {
   "vehicleShadowEnabled",
   "SkipGenerateLicencePlate",
   "vsync",
+  "fpsLimitEnabled",
+  "uiUpscaling",
   "trafficSimpleVehicles",
   "trafficEnableSwitching",
   "enableSeatOccupants",
@@ -115,6 +131,7 @@ local hw = {
   cpuThreads = 0,
   ramGB = 0,
   adapterType = "Unknown",
+  vramQueryValid = false,
   vramAvailableMB = 0,
   vramBudgetMB = 0,
   vramDedicatedMB = 0,
@@ -131,6 +148,9 @@ local sceneBackup = {
   hideForestHidden = nil,
   hideForestChildren = {},
   clusterShading = nil,
+  meshDetailAdjust = nil,
+  tsDetailAdjust = nil,
+  mainViewOverrideApplied = false,
 }
 
 local rt = {
@@ -141,6 +161,7 @@ local rt = {
   emaFps = 0,
   lowFpsTimer = 0,
   heavyFpsTimer = 0,
+  extremeFpsTimer = 0,
   vramEmergencyTimer = 0,
   highFpsTimer = 0,
   tierCooldown = 0,
@@ -149,6 +170,8 @@ local rt = {
   c1ForestTimer = 0,
   clusterGuardTimer = 0,
   c1NightShadowSuppressed = false,
+  pendingVulkanKeys = false,
+  pendingVulkanPatch = nil,
 }
 
 -- ============================================================================
@@ -252,7 +275,7 @@ local function safeGetSetting(key)
   return nil
 end
 
-local function isVulkanAdapter()
+local function getAdapterLower()
   local adapter = hw.adapterType
   if not adapter or adapter == "" or adapter == "Unknown" then
     if Engine and Engine.Render and type(Engine.Render.getAdapterType) == "function" then
@@ -269,8 +292,41 @@ local function isVulkanAdapter()
       adapter = cfgAdapter
     end
   end
-  local low = tostring(adapter or ""):lower()
+  return tostring(adapter or ""):lower()
+end
+
+local function isVulkanAdapter()
+  local low = getAdapterLower()
   return (low:find("vulkan", 1, true) ~= nil) or (low == "vk")
+end
+
+local function isD3D12Adapter()
+  local low = getAdapterLower()
+  return (low:find("direct3d12", 1, true) ~= nil) or (low:find("d3d12", 1, true) ~= nil)
+end
+
+local function isLowVramGpu()
+  return (hw.gpuMemoryMB or 0) > 0 and (hw.gpuMemoryMB or 0) <= 4600
+end
+
+local function sanitizeLocalMaxTraffic(n)
+  local val = math.floor(tonumber(n) or 0)
+  if val < 0 then
+    return -1
+  elseif val == 0 then
+    return 0
+  end
+  return math.floor(clamp(val, 1, 24))
+end
+
+local function valuesEqual(a, b)
+  if a == b then
+    return true
+  end
+  if type(a) == "number" and type(b) == "number" and math.abs(a - b) < 1e-4 then
+    return true
+  end
+  return false
 end
 
 local function isNightTime()
@@ -294,18 +350,17 @@ local function isNightTime()
   return false
 end
 
-local function safeSetSetting(key, val)
+local function safeSetSetting(key, val, allowMenuVulkan)
   if isVulkanAdapter() and VULKAN_BLOCKED_KEYS[key] then
-    return false
+    if isInMission() or allowMenuVulkan ~= true then
+      return false
+    end
   end
   if type(settings) ~= "table" or type(settings.setValue) ~= "function" then
     return false
   end
   local cur = safeGetSetting(key)
-  if cur == val then
-    return true
-  end
-  if type(cur) == "number" and type(val) == "number" and math.abs(cur - val) < 1e-4 then
+  if valuesEqual(cur, val) then
     return true
   end
   local ok, err = pcall(settings.setValue, key, val)
@@ -316,23 +371,11 @@ local function safeSetSetting(key, val)
   return true
 end
 
--- Safe on BOTH DX12 and Vulkan (CEF UI layer only): switch blurry 720p upscaling to crisp native resolution.
-local function ensureNativeUiResolution()
-  if type(settings) ~= "table" or type(settings.getValue) ~= "function" or type(settings.setValue) ~= "function" then
-    return
-  end
-  local okGet, rawVal = pcall(settings.getValue, "uiUpscaling")
-  if not okGet then
-    return
-  end
-  local cur = tonumber(rawVal)
-  if cur ~= 0 then
-    local okSet, err = pcall(settings.setValue, "uiUpscaling", 0)
-    if okSet then
-      logInfo("Switched uiUpscaling " .. tostring(rawVal) .. " -> 0 (native CEF UI resolution).")
-    else
-      logWarn("settings.setValue(uiUpscaling, 0) failed: " .. tostring(err))
-    end
+local function applyMirrorPerfCap(maxMode, maxQuality, farClipM)
+  local mirrorExt = (type(extensions) == "table" and type(extensions.nohesi_mirror) == "table")
+    and extensions.nohesi_mirror or nil
+  if mirrorExt and type(mirrorExt.applyPerfCap) == "function" then
+    pcall(mirrorExt.applyPerfCap, maxMode, maxQuality, farClipM)
   end
 end
 
@@ -388,13 +431,16 @@ end
 
 local function sampleLiveVram()
   if not Engine or not Engine.Render or type(Engine.Render.getMemoryInfo) ~= "function" then
+    hw.vramQueryValid = false
     return
   end
   local ok, info = pcall(Engine.Render.getMemoryInfo)
   if not ok or type(info) ~= "table" then
+    hw.vramQueryValid = false
     return
   end
   if info.valid == false then
+    hw.vramQueryValid = false
     hw.vramAvailableMB = 0
     return
   end
@@ -403,8 +449,11 @@ local function sampleLiveVram()
   local budget = tonumber(info.budgetBytes)
   local dedicated = tonumber(info.dedicatedBytes)
 
-  if avail and avail >= 0 then
+  if avail ~= nil and avail >= 0 then
+    hw.vramQueryValid = true
     hw.vramAvailableMB = math.floor((avail / (1024 * 1024)) + 0.5)
+  else
+    hw.vramQueryValid = false
   end
   if budget and budget > 0 then
     hw.vramBudgetMB = math.floor((budget / (1024 * 1024)) + 0.5)
@@ -499,12 +548,12 @@ local function detectHardware(forceRefresh)
   local ramGB = hw.ramGB or 0
   local cores = hw.cpuCores or 0
 
-  if (gpuMem > 0 and gpuMem <= 4600) or (ramGB > 0 and ramGB <= 12) then
+  if gpuMem > 0 and gpuMem <= 4600 then
+    hw.recommendedProfile = "ultra_fps"
+    hw.recommendedTrafficCap = (cores > 0 and cores <= 6) and 4 or 5
+  elseif (gpuMem > 0 and gpuMem <= 6500) or (ramGB > 0 and ramGB <= 12) then
     hw.recommendedProfile = "balanced_70"
-    hw.recommendedTrafficCap = (cores > 0 and cores <= 6) and 6 or 7
-  elseif (gpuMem > 0 and gpuMem <= 6500) or (ramGB > 0 and ramGB <= 17) then
-    hw.recommendedProfile = "balanced_70"
-    hw.recommendedTrafficCap = (cores > 0 and cores <= 6) and 7 or 8
+    hw.recommendedTrafficCap = (cores > 0 and cores <= 6) and 6 or 8
   else
     hw.recommendedProfile = "quality"
     hw.recommendedTrafficCap = 0
@@ -548,12 +597,11 @@ local function isNvidiaRtxGpu()
   return name:find("%f[%w]rtx%f[%W]") ~= nil
 end
 
-local function canUseTemporalUpscaling()
-  local low = tostring(hw.adapterType or ""):lower()
-  if not (low:find("vulkan", 1, true) ~= nil or low == "vk" or low:find("direct3d12", 1, true) ~= nil or low:find("d3d12", 1, true) ~= nil) then
+local function canUseTemporalUpscaling(lightingOverride)
+  if not (isVulkanAdapter() or isD3D12Adapter()) then
     return false
   end
-  local lighting = safeGetSetting("GraphicLightingQuality")
+  local lighting = lightingOverride or safeGetSetting("GraphicLightingQuality")
   return lighting ~= "Lowest"
 end
 
@@ -565,8 +613,8 @@ local function isRenderViewUpscaleQueryReady()
   return ok and fxaaAvail == true
 end
 
-local function canUseDlss()
-  if not canUseTemporalUpscaling() then
+local function canUseDlss(lightingOverride)
+  if not canUseTemporalUpscaling(lightingOverride) then
     return false
   end
   if isRenderViewUpscaleQueryReady() then
@@ -578,8 +626,8 @@ local function canUseDlss()
   return isNvidiaRtxGpu()
 end
 
-local function canUseFsr3()
-  if not canUseTemporalUpscaling() then
+local function canUseFsr3(lightingOverride)
+  if not canUseTemporalUpscaling(lightingOverride) then
     return false
   end
   if isRenderViewUpscaleQueryReady() then
@@ -591,11 +639,11 @@ local function canUseFsr3()
   return true
 end
 
-local function selectPreferredUpscaler()
-  if canUseDlss() then
+local function selectPreferredUpscaler(lightingOverride)
+  if canUseDlss(lightingOverride) then
     return "dlss"
   end
-  if canUseFsr3() then
+  if canUseFsr3(lightingOverride) then
     return "fsr3"
   end
   return "fxaa"
@@ -656,9 +704,9 @@ local function ensureBackup()
     return false
   end
 
-  if changed or not hasValidBackup() or (backupData and backupData.version ~= 2) then
+  if changed or not hasValidBackup() or (backupData and backupData.version ~= 3) then
     backupData = {
-      version = 2,
+      version = 3,
       keys = captured,
     }
     if type(jsonWriteFile) == "function" then
@@ -730,8 +778,7 @@ local function loadLocalPerf()
         perfCfg.targetFps = math.floor(clamp(rawTarget, TARGET_FPS_MIN, TARGET_FPS_MAX))
       end
       if tonumber(loaded.localMaxTraffic) then
-        local cap = math.floor(tonumber(loaded.localMaxTraffic))
-        perfCfg.localMaxTraffic = cap <= 0 and 0 or math.floor(clamp(cap, 4, 24))
+        perfCfg.localMaxTraffic = sanitizeLocalMaxTraffic(loaded.localMaxTraffic)
       end
       if type(loaded.forceSimpleTraffic) == "boolean" then
         perfCfg.forceSimpleTraffic = loaded.forceSimpleTraffic
@@ -780,6 +827,9 @@ local function resetSceneBackup()
     hideForestHidden = nil,
     hideForestChildren = {},
     clusterShading = nil,
+    meshDetailAdjust = nil,
+    tsDetailAdjust = nil,
+    mainViewOverrideApplied = false,
   }
 end
 
@@ -846,6 +896,22 @@ local function backupSceneState()
     if ok4 and v4 ~= nil then cs.shadowBubble = v4 end
     if next(cs) ~= nil then
       sceneBackup.clusterShading = cs
+    end
+  end
+
+  if RenderSettings and type(RenderSettings.getGlobals) == "function" then
+    local okR, rs = pcall(RenderSettings.getGlobals)
+    if okR and rs and tonumber(rs.meshDetailAdjust) then
+      sceneBackup.meshDetailAdjust = tonumber(rs.meshDetailAdjust)
+    end
+  elseif RenderSettings and tonumber(RenderSettings.meshDetailAdjust) then
+    sceneBackup.meshDetailAdjust = tonumber(RenderSettings.meshDetailAdjust)
+  end
+
+  if TorqueScriptLua and type(TorqueScriptLua.getVar) == "function" then
+    local okTs, tsVal = pcall(TorqueScriptLua.getVar, "$pref::TS::detailAdjust")
+    if okTs and tsVal ~= nil and tostring(tsVal) ~= "" then
+      sceneBackup.tsDetailAdjust = tostring(tsVal)
     end
   end
 
@@ -934,11 +1000,88 @@ local function restoreClusterShadingFromBackup()
   end
 end
 
+local function restoreMeshDetailAdjustFromBackup()
+  if TorqueScriptLua and type(TorqueScriptLua.setVar) == "function" and sceneBackup.tsDetailAdjust ~= nil then
+    pcall(TorqueScriptLua.setVar, "$pref::TS::detailAdjust", tostring(sceneBackup.tsDetailAdjust))
+  end
+  if sceneBackup.mainViewOverrideApplied
+    and RenderViewManagerInstance
+    and type(RenderViewManagerInstance.getView) == "function"
+  then
+    local okV, mainView = pcall(RenderViewManagerInstance.getView, RenderViewManagerInstance, "main")
+    if okV and mainView then
+      pcall(function()
+        mainView.settingsOverrideEnabled = false
+      end)
+    end
+    sceneBackup.mainViewOverrideApplied = false
+  end
+  if sceneBackup.meshDetailAdjust ~= nil and RenderSettings ~= nil then
+    if type(RenderSettings.getGlobals) == "function" and type(RenderSettings.setGlobals) == "function" then
+      pcall(function()
+        local s = RenderSettings.getGlobals()
+        if s then
+          s.meshDetailAdjust = sceneBackup.meshDetailAdjust
+          RenderSettings.setGlobals(s)
+        end
+      end)
+    elseif RenderSettings.meshDetailAdjust ~= nil then
+      pcall(function()
+        RenderSettings.meshDetailAdjust = sceneBackup.meshDetailAdjust
+      end)
+    end
+  end
+end
+
+local function applyMeshDetailAdjust(targetVal)
+  if targetVal == nil then
+    restoreMeshDetailAdjustFromBackup()
+    return
+  end
+
+  local origDetail = tonumber(sceneBackup.meshDetailAdjust) or tonumber(sceneBackup.tsDetailAdjust) or 1.0
+  local clamped = math.min(origDetail, targetVal)
+
+  if TorqueScriptLua and type(TorqueScriptLua.setVar) == "function" then
+    pcall(TorqueScriptLua.setVar, "$pref::TS::detailAdjust", tostring(clamped))
+  end
+
+  if RenderSettings ~= nil then
+    if type(RenderSettings.getGlobals) == "function" then
+      local okS, s = pcall(RenderSettings.getGlobals)
+      if okS and s then
+        pcall(function()
+          s.meshDetailAdjust = clamped
+          if type(RenderSettings.setGlobals) == "function" then
+            RenderSettings.setGlobals(s)
+          elseif RenderViewManagerInstance and type(RenderViewManagerInstance.getView) == "function" then
+            local mainView = RenderViewManagerInstance:getView("main")
+            if mainView and (mainView.settingsOverrideEnabled ~= true or sceneBackup.mainViewOverrideApplied) then
+              mainView.settingsOverride = s
+              mainView.settingsOverrideEnabled = true
+              sceneBackup.mainViewOverrideApplied = true
+            end
+          end
+        end)
+      end
+    elseif RenderSettings.meshDetailAdjust ~= nil then
+      pcall(function()
+        RenderSettings.meshDetailAdjust = clamped
+      end)
+    end
+  end
+end
+
 local function applyClusterShadingOptimizations(levelTier)
   if ClusterShading == nil then
     return
   end
-  local minScreen = (levelTier >= 2) and 0.10 or 0.07
+  local minScreen = 0.07
+  if levelTier >= 4 then
+    minScreen = 0.14
+  elseif levelTier >= 2 then
+    minScreen = 0.10
+  end
   pcall(function()
     ClusterShading.shadowMaxCasters = 0
     ClusterShading.shadowBubble = 0.0
@@ -974,6 +1117,7 @@ local function applySceneOptimizations(levelTier)
     if levelTier <= 0 then
       rt.c1NightShadowSuppressed = false
       restoreClusterShadingFromBackup()
+      restoreMeshDetailAdjustFromBackup()
     end
     return
   end
@@ -1001,6 +1145,7 @@ local function applySceneOptimizations(levelTier)
         setShutokoGodraysHidden(false)
       end
       restoreClusterShadingFromBackup()
+      restoreMeshDetailAdjustFromBackup()
     end
     rt.c1NightShadowSuppressed = false
     applyC1NightShadowSuppression()
@@ -1015,9 +1160,12 @@ local function applySceneOptimizations(levelTier)
   if levelTier == 2 then
     visCap = 950
     fogMin = 0.0014
-  elseif levelTier >= 3 then
+  elseif levelTier == 3 then
     visCap = 700
     -- Strictly capped <= 0.0016 (well below traffic.lua's 0.0055 fog headlight threshold)
+    fogMin = 0.0016
+  elseif levelTier >= 4 then
+    visCap = 480
     fogMin = 0.0016
   end
 
@@ -1039,6 +1187,13 @@ local function applySceneOptimizations(levelTier)
     pcall(env.setFogDensity, math.max(curFog, fogMin))
   end
 
+  -- Tier 4 emergency mesh LOD adjustment (restored cleanly on Tier <= 3)
+  if levelTier >= 4 then
+    applyMeshDetailAdjust(0.55)
+  else
+    applyMeshDetailAdjust(nil)
+  end
+
   -- Shutoko C1 specific godray suppression (Forest_1 / hide_forest)
   if isShutokoC1() then
     setShutokoGodraysHidden(true)
@@ -1049,16 +1204,185 @@ local function applySceneOptimizations(levelTier)
 end
 
 -- ============================================================================
--- Tier Graphics Applicators (Zero Runtime Stalling Keys)
+-- Vulkan Staging & Tier Graphics Applicators
 -- ============================================================================
 
-local function applyBaseBalancedSettings()
+local function stageVulkanKeysToSettingsJson(patch)
+  if type(patch) ~= "table" or next(patch) == nil then
+    return false
+  end
+  if type(jsonReadFile) ~= "function" or type(jsonWriteFile) ~= "function" then
+    return false
+  end
+
+  local disk = nil
+  local fileExists = false
+  if FS and type(FS.fileExists) == "function" then
+    local okEx, ex = pcall(FS.fileExists, FS, SETTINGS_JSON_PATH)
+    fileExists = okEx and ex == true
+  end
+
+  local okRead, parsed = pcall(jsonReadFile, SETTINGS_JSON_PATH)
+  if okRead and type(parsed) == "table" then
+    disk = parsed
+  elseif not fileExists then
+    disk = {}
+  else
+    logWarn("Refusing to overwrite unreadable " .. SETTINGS_JSON_PATH .. " while staging Vulkan keys.")
+    return false
+  end
+
+  -- Merge ONLY the staged keys, preserving every unrelated BeamNG setting.
+  local count = 0
+  for k, v in pairs(patch) do
+    disk[k] = v
+    count = count + 1
+  end
+
+  local okWrite, errWrite = pcall(jsonWriteFile, SETTINGS_JSON_PATH, disk, true)
+  if not okWrite then
+    logWarn("Failed to stage Vulkan keys into " .. SETTINGS_JSON_PATH .. ": " .. tostring(errWrite))
+    return false
+  end
+  logInfo("Staged " .. tostring(count) .. " Vulkan-protected graphics keys into " .. SETTINGS_JSON_PATH .. " for next launch.")
+  return true
+end
+
+local function buildProfileVulkanKeys(resolved)
+  local patch = {}
+  if resolved == "ultra_fps" then
+    local lighting = (isVulkanAdapter() or isD3D12Adapter()) and "Low" or "Lowest"
+    local aaMode = selectPreferredUpscaler(lighting)
+    patch.GraphicLightingQuality = lighting
+    patch.GraphicTextureQuality = "Lowest"
+    patch.GraphicTerrainQuality = "Lowest"
+    patch.GraphicMeshQuality = "Lowest"
+    patch.GraphicShadowsQuality = "Disabled"
+    patch.GraphicAntialiasType = aaMode
+    if aaMode == "dlss" or aaMode == "fsr3" then
+      patch.GraphicUpscalingQuality = 0.588
+      patch.GraphicUpscalingSharpness = 0.35
+    end
+  elseif resolved == "balanced_70" then
+    local lighting = "Low"
+    local aaMode = selectPreferredUpscaler(lighting)
+    patch.GraphicLightingQuality = lighting
+    patch.GraphicTextureQuality = "Low"
+    patch.GraphicTerrainQuality = "Low"
+    patch.GraphicMeshQuality = "Low"
+    patch.GraphicShadowsQuality = "Lowest"
+    patch.GraphicAntialiasType = aaMode
+    if aaMode == "dlss" or aaMode == "fsr3" then
+      patch.GraphicUpscalingQuality = 0.75
+      patch.GraphicUpscalingSharpness = 0.35
+    end
+  elseif resolved == "quality" then
+    if not hasValidBackup() then
+      loadBackupFromDisk()
+    end
+    if hasValidBackup() then
+      for key, _ in pairs(VULKAN_BLOCKED_KEYS) do
+        if backupData.keys[key] ~= nil then
+          patch[key] = backupData.keys[key]
+        end
+      end
+      if backupData.keys.GraphicUpscalingSharpness ~= nil then
+        patch.GraphicUpscalingSharpness = backupData.keys.GraphicUpscalingSharpness
+      end
+    end
+  end
+  return patch
+end
+
+local function doesPatchDifferFromLive(patch)
+  if type(patch) ~= "table" then
+    return false
+  end
+  for k, desired in pairs(patch) do
+    local cur = safeGetSetting(k)
+    if not valuesEqual(cur, desired) then
+      return true
+    end
+  end
+  return false
+end
+
+local function applyProfileHeavyKeys(resolved, allowMenuVulkan)
+  ensureBackup()
+  local patch = buildProfileVulkanKeys(resolved)
+  if next(patch) == nil then
+    rt.pendingVulkanKeys = false
+    rt.pendingVulkanPatch = nil
+    return false
+  end
+
+  if isVulkanAdapter() and isInMission() then
+    if doesPatchDifferFromLive(patch) then
+      if stageVulkanKeysToSettingsJson(patch) then
+        rt.pendingVulkanKeys = true
+        rt.pendingVulkanPatch = patch
+        return true
+      end
+    else
+      rt.pendingVulkanKeys = false
+      rt.pendingVulkanPatch = nil
+    end
+    return false
+  end
+
+  -- Safe immediate apply: either Main Menu (not isInMission()) or non-Vulkan (DX12/DX11).
+  local allowMenu = (allowMenuVulkan == true) and (not isInMission())
+  local orderedKeys = {
+    "GraphicLightingQuality",
+    "GraphicTextureQuality",
+    "GraphicTerrainQuality",
+    "GraphicMeshQuality",
+    "GraphicShadowsQuality",
+    "GraphicAntialiasType",
+    "GraphicUpscalingQuality",
+    "GraphicUpscalingSharpness",
+  }
+  for i = 1, #orderedKeys do
+    local k = orderedKeys[i]
+    if patch[k] ~= nil then
+      safeSetSetting(k, patch[k], allowMenu)
+    end
+  end
+  rt.pendingVulkanKeys = false
+  rt.pendingVulkanPatch = nil
+  return false
+end
+
+local function applyUiUpscalingForContext(levelTier, resolved)
+  local lowVram = isLowVramGpu()
+  if resolved == "ultra_fps" or (levelTier and levelTier >= 3) or (lowVram and resolved ~= "quality") then
+    ensureBackup()
+    safeSetSetting("uiUpscaling", 720)
+  elseif resolved == "balanced_70" and not lowVram then
+    ensureBackup()
+    safeSetSetting("uiUpscaling", 0)
+  end
+end
+
+local function applyMirrorCapForTier(levelTier, resolved)
+  if levelTier >= 4 then
+    applyMirrorPerfCap("off", "low", 220)
+  elseif levelTier >= 3 or resolved == "ultra_fps" or (isLowVramGpu() and resolved ~= "quality") then
+    applyMirrorPerfCap("center", "low", 280)
+  else
+    applyMirrorPerfCap(nil, nil, nil)
+  end
+end
+
+local function applyBaseBalancedSettings(allowMenuVulkan, shadowsVal, meshVal)
   ensureBackup()
   if isInMission() then
     -- Capture original ClusterShading before GraphicClusteredQuality="Lowest" modifies it
     backupSceneState()
   end
   rt.hasModifiedGraphics = true
+
+  local allowMenu = (allowMenuVulkan == true) and (not isInMission())
 
   safeSetSetting("GraphicDynReflectionQuality", "Disabled")
   safeSetSetting("GraphicDynMirrorsQuality", "Disabled")
@@ -1077,22 +1401,28 @@ local function applyBaseBalancedSettings()
   safeSetSetting("GraphicAnisotropic", 4)
   safeSetSetting("GraphicMaxDecalCount", 1500)
   safeSetSetting("GraphicClusteredQuality", "Lowest")
-  if not isVulkanAdapter() then
-    safeSetSetting("GraphicShadowsQuality", "Lowest")
-    safeSetSetting("GraphicMeshQuality", "Low")
+  if (not isVulkanAdapter()) or allowMenu then
+    if shadowsVal ~= nil then
+      safeSetSetting("GraphicShadowsQuality", shadowsVal, allowMenu)
+    end
+    if meshVal ~= nil then
+      safeSetSetting("GraphicMeshQuality", meshVal, allowMenu)
+    end
   end
   safeSetSetting("SkipGenerateLicencePlate", true)
   safeSetSetting("trafficSimpleVehicles", true)
   safeSetSetting("trafficEnableSwitching", false)
   safeSetSetting("enableSeatOccupants", false)
   safeSetSetting("vsync", false)
+  safeSetSetting("fpsLimitEnabled", false)
 end
 
 -- Applied ONLY once when a profile is explicitly initialized/switched — NEVER bounced between
 -- adaptive tiers during gameplay (avoids Vulkan GPU drain / FSR 3 recreation VRAM leak).
-local function applyUpscalingForProfile(resolvedProfile)
-  if isVulkanAdapter() then
-    logInfo("Vulkan adapter detected: skipping runtime upscaler/AA mutation (anti-fence-crash shield).")
+local function applyUpscalingForProfile(resolvedProfile, allowMenuVulkan)
+  local allowMenu = (allowMenuVulkan == true) and (not isInMission())
+  if isVulkanAdapter() and not allowMenu then
+    logInfo("Vulkan adapter detected in-mission: skipping runtime upscaler/AA mutation (anti-fence-crash shield).")
     return
   end
   ensureBackup()
@@ -1100,49 +1430,53 @@ local function applyUpscalingForProfile(resolvedProfile)
 
   local aaMode = selectPreferredUpscaler()
   local scale = (resolvedProfile == "ultra_fps") and 0.588 or 0.75
-  safeSetSetting("GraphicAntialiasType", aaMode)
+  safeSetSetting("GraphicAntialiasType", aaMode, allowMenu)
   if aaMode == "dlss" or aaMode == "fsr3" then
-    safeSetSetting("GraphicUpscalingQuality", scale)
-    safeSetSetting("GraphicUpscalingSharpness", 0.35)
+    safeSetSetting("GraphicUpscalingQuality", scale, allowMenu)
+    safeSetSetting("GraphicUpscalingSharpness", 0.35, allowMenu)
   end
-  logInfo(string.format("Locked profile upscaling (profile=%s, AA=%s, scale=%.3f)",
-    tostring(resolvedProfile), tostring(aaMode), scale))
+  logInfo(string.format("Locked profile upscaling (profile=%s, AA=%s, scale=%.3f, menu=%s)",
+    tostring(resolvedProfile), tostring(aaMode), scale, tostring(allowMenu)))
 end
 
 local function applyTier1(showToast)
-  applyBaseBalancedSettings()
+  local resolved = resolveProfile()
+  applyBaseBalancedSettings(false, "Lowest", "Low")
+  applyUiUpscalingForContext(1, resolved)
   -- Scene pass runs AFTER GraphicClusteredQuality="Lowest" so ClusterShading.shadowMaxCasters=0 sticks on all maps
   applySceneOptimizations(1)
+  applyMirrorCapForTier(1, resolved)
 
   rt.boostTier = 1
   rt.tierCooldown = TIER_COOLDOWN_SEC
   rt.lowFpsTimer = 0
   rt.heavyFpsTimer = 0
+  rt.extremeFpsTimer = 0
   rt.vramEmergencyTimer = 0
   rt.highFpsTimer = 0
   rt.clusterGuardTimer = 0
 
   logInfo(string.format("Applied Boost Tier 1 (profile=%s, vis=1300, minLight=0.07, EMA=%.1f, target=%d, C1=%s)",
-    resolveProfile(), rt.emaFps, perfCfg.targetFps, tostring(isShutokoC1())))
+    resolved, rt.emaFps, perfCfg.targetFps, tostring(isShutokoC1())))
   if showToast then
     showUiMessage("[NoHesi 70+ FPS] Otimização equilibrada ativa", 4, "nohesi_perf", "info")
   end
 end
 
 local function applyTier2(showToast)
-  applyBaseBalancedSettings()
-
+  local resolved = resolveProfile()
   -- Zero-stall adaptive step: disable shadows & tighten visibleDistance/ClusterShading without touching upscaling
-  if not isVulkanAdapter() then
-    safeSetSetting("GraphicShadowsQuality", "Disabled")
-  end
+  applyBaseBalancedSettings(false, "Disabled", "Low")
 
+  applyUiUpscalingForContext(2, resolved)
   applySceneOptimizations(2)
+  applyMirrorCapForTier(2, resolved)
 
   rt.boostTier = 2
   rt.tierCooldown = TIER_COOLDOWN_SEC
   rt.lowFpsTimer = 0
   rt.heavyFpsTimer = 0
+  rt.extremeFpsTimer = 0
   rt.vramEmergencyTimer = 0
   rt.highFpsTimer = 0
   rt.clusterGuardTimer = 0
@@ -1155,24 +1489,28 @@ local function applyTier2(showToast)
 end
 
 local function applyTier3(isUltraBaseline, showToast)
-  applyBaseBalancedSettings()
+  local resolved = resolveProfile()
+  applyBaseBalancedSettings(false, "Disabled", "Lowest")
 
-  if not isVulkanAdapter() then
-    safeSetSetting("GraphicMeshQuality", "Lowest")
-    safeSetSetting("GraphicShadowsQuality", "Disabled")
+  if isUltraBaseline or isLowVramGpu() then
+    safeSetSetting("GraphicAnisotropic", 0)
+    safeSetSetting("GraphicMaxDecalCount", 150)
   end
 
+  applyUiUpscalingForContext(3, resolved)
   applySceneOptimizations(3)
+  applyMirrorCapForTier(3, resolved)
 
   rt.boostTier = 3
   rt.tierCooldown = TIER_COOLDOWN_SEC
   rt.lowFpsTimer = 0
   rt.heavyFpsTimer = 0
+  rt.extremeFpsTimer = 0
   rt.vramEmergencyTimer = 0
   rt.highFpsTimer = 0
   rt.clusterGuardTimer = 0
 
-  logInfo(string.format("Applied Boost Tier 3 (ultraBaseline=%s, mesh=Lowest, shadows=Disabled, vis=700, fog<=0.0016, minLight=0.10, EMA=%.1f, VRAM=%d MB)",
+  logInfo(string.format("Applied Boost Tier 3 (ultraBaseline=%s, mesh=Lowest, shadows=Disabled, vis=700, ui=720, mirror=center/low/280, EMA=%.1f, VRAM=%d MB)",
     tostring(isUltraBaseline), rt.emaFps, hw.vramAvailableMB))
   if showToast then
     local msg = isUltraBaseline
@@ -1182,19 +1520,47 @@ local function applyTier3(isUltraBaseline, showToast)
   end
 end
 
-local function restoreGraphicsKeysInternal()
+local function applyTier4(showToast)
+  local resolved = resolveProfile()
+  applyBaseBalancedSettings(false, "Disabled", "Lowest")
+
+  safeSetSetting("GraphicAnisotropic", 0)
+  safeSetSetting("GraphicMaxDecalCount", 0)
+
+  applyUiUpscalingForContext(4, resolved)
+  applySceneOptimizations(4)
+  applyMirrorCapForTier(4, resolved)
+
+  rt.boostTier = 4
+  rt.tierCooldown = TIER_COOLDOWN_SEC
+  rt.lowFpsTimer = 0
+  rt.heavyFpsTimer = 0
+  rt.extremeFpsTimer = 0
+  rt.vramEmergencyTimer = 0
+  rt.highFpsTimer = 0
+  rt.clusterGuardTimer = 0
+
+  logInfo(string.format("Applied Boost Tier 4 (EMERGENCY: vis=480, meshDetail=0.55, aniso=0, decals=0, mirror=off/low/220, trafficCap=3, EMA=%.1f, VRAM=%d MB)",
+    rt.emaFps, hw.vramAvailableMB))
+  if showToast then
+    showUiMessage("[NoHesi Boost N4] Modo emergência extrema FPS/VRAM ativo", 5, "nohesi_perf", "warning")
+  end
+end
+
+local function restoreGraphicsKeysInternal(allowMenuVulkan)
   if not hasValidBackup() then
     loadBackupFromDisk()
   end
 
+  local allowMenu = (allowMenuVulkan == true) and (not isInMission())
   local restoredCount = 0
   if hasValidBackup() then
     local vulkan = isVulkanAdapter()
     for i = 1, #MANAGED_KEYS do
       local key = MANAGED_KEYS[i]
       local origVal = backupData.keys[key]
-      if origVal ~= nil and not (vulkan and VULKAN_BLOCKED_KEYS[key]) then
-        if safeSetSetting(key, origVal) then
+      if origVal ~= nil and (not (vulkan and VULKAN_BLOCKED_KEYS[key]) or allowMenu) then
+        if safeSetSetting(key, origVal, allowMenu) then
           restoredCount = restoredCount + 1
         end
       end
@@ -1202,36 +1568,86 @@ local function restoreGraphicsKeysInternal()
   end
 
   applySceneOptimizations(0)
+  applyMirrorPerfCap(nil, nil, nil)
   rt.boostTier = 0
   rt.hasModifiedGraphics = false
   rt.lowFpsTimer = 0
   rt.heavyFpsTimer = 0
+  rt.extremeFpsTimer = 0
   rt.vramEmergencyTimer = 0
   rt.highFpsTimer = 0
   return restoredCount
 end
 
-local function applyResolvedProfile(showToast)
-  ensureNativeUiResolution()
+local function applyResolvedProfile(showToast, explicitSwitch)
   local resolved = resolveProfile()
+  local inMissionNow = isInMission()
+  local restartRequired = false
 
   if resolved == "quality" then
-    if rt.boostTier > 0 or rt.hasModifiedGraphics then
-      restoreGraphicsKeysInternal()
+    if rt.boostTier > 0 or rt.hasModifiedGraphics or (explicitSwitch == true) then
+      restoreGraphicsKeysInternal(not inMissionNow)
     else
       applySceneOptimizations(0)
+      applyMirrorPerfCap(nil, nil, nil)
       rt.boostTier = 0
+    end
+    if explicitSwitch == true then
+      restartRequired = applyProfileHeavyKeys("quality", not inMissionNow)
+    end
+    if not inMissionNow and type(settings) == "table" and type(settings.save) == "function" then
+      pcall(settings.save)
     end
     if showToast then
       showUiMessage("[NoHesi] Perfil Qualidade ativo (gráficos originais)", 4, "nohesi_perf", "info")
     end
-  elseif resolved == "balanced_70" then
-    applyUpscalingForProfile("balanced_70")
+    return restartRequired
+  end
+
+  if not inMissionNow then
+    -- Main Menu immediate application (safe for Vulkan-blocked keys too!)
+    ensureBackup()
+    applyBaseBalancedSettings(true)
+    restartRequired = applyProfileHeavyKeys(resolved, true)
+    if resolved == "ultra_fps" then
+      safeSetSetting("GraphicAnisotropic", 0)
+      safeSetSetting("GraphicMaxDecalCount", 150)
+      applyUiUpscalingForContext(3, resolved)
+      applyMirrorCapForTier(3, resolved)
+    else
+      applyUiUpscalingForContext(1, resolved)
+      applyMirrorCapForTier(1, resolved)
+    end
+    if type(settings) == "table" and type(settings.save) == "function" then
+      pcall(settings.save)
+    end
+    -- Persisted intentionally from Main Menu; do not revert on exit unless mission-scoped.
+    rt.hasModifiedGraphics = false
+    if showToast then
+      local msg = (resolved == "ultra_fps")
+        and "[NoHesi Ultra FPS] Perfil aplicado no menu principal"
+        or "[NoHesi 70+ FPS] Perfil aplicado no menu principal"
+      showUiMessage(msg, 4, "nohesi_perf", "info")
+    end
+    return restartRequired
+  end
+
+  if explicitSwitch == true then
+    restartRequired = applyProfileHeavyKeys(resolved, false)
+  end
+
+  if resolved == "balanced_70" then
+    applyUpscalingForProfile("balanced_70", false)
     applyTier1(showToast)
   elseif resolved == "ultra_fps" then
-    applyUpscalingForProfile("ultra_fps")
+    applyUpscalingForProfile("ultra_fps", false)
     applyTier3(true, showToast)
   end
+
+  if restartRequired and showToast then
+    showUiMessage("[NoHesi Vulkan] FSR 3 e texturas/malhas Lowest gravados — reinicia 1x para ativar.", 6, "nohesi_perf", "warning")
+  end
+  return restartRequired
 end
 
 -- ============================================================================
@@ -1247,6 +1663,7 @@ function M.onMissionLoaded()
   rt.warmupTimer = WARMUP_SEC
   rt.lowFpsTimer = 0
   rt.heavyFpsTimer = 0
+  rt.extremeFpsTimer = 0
   rt.vramEmergencyTimer = 0
   rt.highFpsTimer = 0
   rt.vramPollTimer = 0
@@ -1258,22 +1675,28 @@ function M.onMissionLoaded()
   loadLocalPerf()
   loadBackupFromDisk()
   detectHardware(true)
-  ensureNativeUiResolution()
-  applyResolvedProfile(false)
+  applyResolvedProfile(false, false)
 end
 
 function M.onMissionUnloaded()
-  -- Restore engine-global ClusterShading BEFORE clearing sceneBackup so values never leak across maps
+  -- Restore engine-global ClusterShading & meshDetailAdjust BEFORE clearing sceneBackup so values never leak across maps
   rt.c1NightShadowSuppressed = false
   restoreClusterShadingFromBackup()
+  restoreMeshDetailAdjustFromBackup()
+  applyMirrorPerfCap(nil, nil, nil)
   if rt.hasModifiedGraphics or rt.boostTier > 0 then
-    restoreGraphicsKeysInternal()
+    restoreGraphicsKeysInternal(false)
+  end
+  -- Preserve any Vulkan keys staged during mission for next launch after restore touches live settings
+  if type(rt.pendingVulkanPatch) == "table" and next(rt.pendingVulkanPatch) ~= nil then
+    stageVulkanKeysToSettingsJson(rt.pendingVulkanPatch)
   end
 
   rt.inMission = false
   rt.missionApplied = false
   rt.lowFpsTimer = 0
   rt.heavyFpsTimer = 0
+  rt.extremeFpsTimer = 0
   rt.vramEmergencyTimer = 0
   rt.highFpsTimer = 0
   rt.vramPollTimer = 0
@@ -1348,6 +1771,7 @@ function M.update(dtReal, dtSim)
   if not perfCfg.adaptiveFpsEnabled or resolved == "quality" then
     rt.lowFpsTimer = 0
     rt.heavyFpsTimer = 0
+    rt.extremeFpsTimer = 0
     rt.vramEmergencyTimer = 0
     rt.highFpsTimer = 0
     return
@@ -1356,12 +1780,35 @@ function M.update(dtReal, dtSim)
   local baseTier = (resolved == "ultra_fps") and 3 or 1
   local target = clamp(tonumber(perfCfg.targetFps) or TARGET_FPS_DEFAULT, TARGET_FPS_MIN, TARGET_FPS_MAX)
   local tier2Thresh = math.max(20, target - 12)
-  local tier3Thresh = math.max(15, target - 24)
-  local vramEmergency = (hw.vramAvailableMB > 0 and hw.vramAvailableMB < VRAM_EMERGENCY_MB)
-  local vramHealthy = (hw.vramAvailableMB <= 0 or hw.vramAvailableMB > VRAM_HEALTHY_MB)
+  local tier3Thresh = math.max(15, math.min(target - 24, 52))
+  local tier4Thresh = math.max(15, math.min(target - 28, 40))
 
-  -- Escalation: Tier 1 -> Tier 2 -> Tier 3 (and emergency VRAM -> Tier 3)
-  if rt.boostTier < 3 then
+  local lowVram = isLowVramGpu()
+  local vramEmergThresh = lowVram and VRAM_EMERGENCY_LOW_GPU_MB or VRAM_EMERGENCY_MB
+  local vramHealthyThresh = lowVram and VRAM_HEALTHY_LOW_GPU_MB or VRAM_HEALTHY_MB
+  local vramEmergency = (hw.vramQueryValid == true and hw.vramAvailableMB < vramEmergThresh)
+  local vramHealthy = (hw.vramQueryValid ~= true) or (hw.vramAvailableMB > vramHealthyThresh)
+
+  -- Escalation: Tier 1 -> Tier 2 -> Tier 3 -> Tier 4 (including above ultra_fps baseTier = 3!)
+  if rt.boostTier == 3 then
+    if vramEmergency then
+      rt.vramEmergencyTimer = rt.vramEmergencyTimer + dtReal
+    else
+      rt.vramEmergencyTimer = math.max(0, rt.vramEmergencyTimer - dtReal * 2.0)
+    end
+
+    if rt.emaFps < tier4Thresh then
+      rt.extremeFpsTimer = rt.extremeFpsTimer + dtReal
+    else
+      rt.extremeFpsTimer = math.max(0, rt.extremeFpsTimer - dtReal * 2.0)
+    end
+
+    if rt.tierCooldown <= 0 and (rt.extremeFpsTimer >= ESCALATE_TRIGGER_SEC or rt.vramEmergencyTimer >= VRAM_EMERGENCY_TRIGGER_SEC) then
+      applyTier4(true)
+      return
+    end
+  elseif rt.boostTier < 3 then
+    rt.extremeFpsTimer = 0
     if vramEmergency then
       rt.vramEmergencyTimer = rt.vramEmergencyTimer + dtReal
     else
@@ -1395,11 +1842,20 @@ function M.update(dtReal, dtSim)
 
   -- Smooth De-Escalation back down to profile baseline (1 for balanced_70, 3 for ultra_fps)
   if rt.boostTier > baseTier then
-    if rt.emaFps > (target + 15) and vramHealthy then
+    local deescFps = target + 10
+    if rt.boostTier >= 4 then
+      deescFps = math.max(tier4Thresh + 12, math.min(target, 55))
+    elseif rt.boostTier == 3 then
+      deescFps = math.min(target + 10, 68)
+    end
+
+    if rt.emaFps > deescFps and vramHealthy then
       rt.highFpsTimer = rt.highFpsTimer + dtReal
       if rt.tierCooldown <= 0 and rt.highFpsTimer >= DEESCALATE_TRIGGER_SEC then
         local nextTier = math.max(baseTier, rt.boostTier - 1)
-        if nextTier == 2 then
+        if nextTier >= 3 then
+          applyTier3(resolved == "ultra_fps", false)
+        elseif nextTier == 2 then
           applyTier2(false)
         else
           applyTier1(false)
@@ -1420,7 +1876,21 @@ function M.ensureBackup()
 end
 
 function M.restoreOriginalSettings()
-  local restoredCount = restoreGraphicsKeysInternal()
+  local inMissionNow = isInMission()
+  local restoredCount = restoreGraphicsKeysInternal(not inMissionNow)
+  rt.pendingVulkanKeys = false
+  rt.pendingVulkanPatch = nil
+  if isVulkanAdapter() and inMissionNow then
+    local patch = buildProfileVulkanKeys("quality")
+    if doesPatchDifferFromLive(patch) then
+      stageVulkanKeysToSettingsJson(patch)
+      rt.pendingVulkanKeys = true
+      rt.pendingVulkanPatch = patch
+    end
+  elseif not inMissionNow and type(settings) == "table" and type(settings.save) == "function" then
+    pcall(settings.save)
+  end
+
   perfCfg.perfProfile = "quality"
   perfCfg.adaptiveFpsEnabled = false
   persistLocalPerf()
@@ -1442,20 +1912,31 @@ function M.setPerfProfile(id)
   end
 
   perfCfg.perfProfile = clean
+  -- Re-enable Auto-FPS Adaptativo whenever switching to auto / balanced_70 / ultra_fps
+  if clean == "auto" or clean == "balanced_70" or clean == "ultra_fps" then
+    perfCfg.adaptiveFpsEnabled = true
+  end
   persistLocalPerf()
 
   rt.lowFpsTimer = 0
   rt.heavyFpsTimer = 0
+  rt.extremeFpsTimer = 0
   rt.vramEmergencyTimer = 0
   rt.highFpsTimer = 0
 
-  if isInMission() then
-    applyResolvedProfile(true)
-  end
-
+  local restartRequired = applyResolvedProfile(true, true)
   local resolved = resolveProfile()
-  logInfo("Performance profile set to '" .. clean .. "' (resolved='" .. resolved .. "').")
-  return clean, resolved
+  logInfo(string.format(
+    "Performance profile set to '%s' (resolved='%s', adaptive=%s, restartRequired=%s).",
+    clean, resolved, tostring(perfCfg.adaptiveFpsEnabled), tostring(restartRequired)
+  ))
+  return {
+    ok = true,
+    profile = clean,
+    resolvedProfile = resolved,
+    restartRequired = restartRequired == true,
+    pendingVulkanKeys = (rt.pendingVulkanKeys == true),
+  }
 end
 
 function M.setTargetFps(fps)
@@ -1463,6 +1944,7 @@ function M.setTargetFps(fps)
     perfCfg.targetFps = math.floor(clamp(tonumber(fps), TARGET_FPS_MIN, TARGET_FPS_MAX))
     rt.lowFpsTimer = 0
     rt.heavyFpsTimer = 0
+    rt.extremeFpsTimer = 0
     rt.highFpsTimer = 0
     persistLocalPerf()
     logInfo("Target FPS set to " .. tostring(perfCfg.targetFps))
@@ -1474,6 +1956,7 @@ function M.setAdaptive(enabled)
   perfCfg.adaptiveFpsEnabled = (enabled == true)
   rt.lowFpsTimer = 0
   rt.heavyFpsTimer = 0
+  rt.extremeFpsTimer = 0
   rt.vramEmergencyTimer = 0
   rt.highFpsTimer = 0
   persistLocalPerf()
@@ -1482,12 +1965,7 @@ function M.setAdaptive(enabled)
 end
 
 function M.setLocalMaxTraffic(n)
-  local val = math.floor(tonumber(n) or 0)
-  if val <= 0 then
-    perfCfg.localMaxTraffic = 0
-  else
-    perfCfg.localMaxTraffic = math.floor(clamp(val, 4, 24))
-  end
+  perfCfg.localMaxTraffic = sanitizeLocalMaxTraffic(n)
   persistLocalPerf()
   logInfo("Local max traffic cap set to " .. tostring(perfCfg.localMaxTraffic))
   return perfCfg.localMaxTraffic
@@ -1505,44 +1983,66 @@ function M.setLightHudMode(enabled)
   return perfCfg.lightHudMode
 end
 
-function M.getEffectiveTrafficCap()
+function M.getEffectiveTrafficCap(requestedCount, remoteMpCount)
   local userCap = math.floor(tonumber(perfCfg.localMaxTraffic) or 0)
+  local hasReq = (requestedCount ~= nil and tonumber(requestedCount) ~= nil)
+  local req = hasReq and math.floor(tonumber(requestedCount)) or nil
+  local remote = math.max(0, math.floor(tonumber(remoteMpCount) or 0))
+
+  -- -1 = explicitly Off (0 AI cars)
+  if userCap < 0 then
+    return 0
+  end
+  if hasReq and req <= 0 then
+    return 0
+  end
   if userCap > 0 then
-    return userCap
+    return hasReq and math.min(req, userCap) or userCap
   end
 
   local resolved = resolveProfile()
-  if resolved == "ultra_fps" or rt.boostTier >= 3 then
-    return 5
-  end
+  local lowVram = isLowVramGpu()
+  local lowCores = (hw.cpuCores > 0 and hw.cpuCores <= 6)
+  local cap = 0
 
-  if resolved == "balanced_70" then
-    local lowCores = (hw.cpuCores > 0 and hw.cpuCores <= 6)
-    local lowVram = (hw.gpuMemoryMB > 0 and hw.gpuMemoryMB <= 4600)
+  if rt.boostTier >= 4 then
+    cap = 3
+  elseif resolved == "ultra_fps" or rt.boostTier >= 3 then
+    cap = 5
+  elseif resolved == "balanced_70" then
     if rt.boostTier >= 2 then
-      return lowCores and 6 or 7
+      cap = (lowCores or lowVram) and 6 or 7
+    elseif lowCores or lowVram then
+      cap = 6
+    else
+      cap = 8
     end
-    if lowCores or lowVram then
-      return 6
-    end
-    return 8
   end
 
-  return 0
+  -- On <=4600 MB VRAM or ultra_fps (or Tier >= 3) in Auto mode, subtract remote MP cars down to floor 2
+  if remote > 0 and (lowVram or resolved == "ultra_fps" or rt.boostTier >= 3) then
+    if cap > 0 then
+      cap = math.max(2, cap - remote)
+    elseif hasReq then
+      return math.min(req, math.max(2, req - remote))
+    end
+  end
+
+  if hasReq then
+    if cap > 0 then
+      return math.min(req, cap)
+    end
+    return req
+  end
+  return cap
 end
 
-function M.getEffectiveTrafficCount(serverCount)
+function M.getEffectiveTrafficCount(serverCount, remoteMpCount)
   local base = math.floor(tonumber(serverCount) or 12)
   if base <= 0 then
     return 0
   end
-
-  local cap = M.getEffectiveTrafficCap()
-  if cap > 0 then
-    base = math.min(base, cap)
-  end
-
-  return math.max(1, base)
+  return M.getEffectiveTrafficCap(base, remoteMpCount)
 end
 
 function M.shouldForceSimpleTraffic()
@@ -1564,12 +2064,14 @@ function M.shouldUseSimpleTraffic(cfgSimple)
 end
 
 function M.getRecycleFactor()
-  if rt.boostTier >= 3 then
-    return 0.55
+  if rt.boostTier >= 4 then
+    return 0.85
+  elseif rt.boostTier == 3 then
+    return 0.88
   elseif rt.boostTier == 2 then
-    return 0.65
+    return 0.92
   elseif rt.boostTier == 1 then
-    return 0.78
+    return 0.96
   end
   return 1.0
 end
@@ -1604,6 +2106,8 @@ function M.getState(includeHardware)
     forceSimpleTraffic = M.shouldForceSimpleTraffic(),
     lightHudMode = M.isLightHudMode(),
     hasBackup = hasValidBackup(),
+    pendingVulkanKeys = rt.pendingVulkanKeys == true,
+    restartRequired = rt.pendingVulkanKeys == true,
   }
   if includeHardware ~= false then
     out.hardware = {
@@ -1614,6 +2118,7 @@ function M.getState(includeHardware)
       cpuThreads = hw.cpuThreads or 0,
       ramGB = hw.ramGB or 0,
       adapterType = hw.adapterType or "Unknown",
+      vramQueryValid = hw.vramQueryValid == true,
       vramAvailableMB = hw.vramAvailableMB or 0,
       vramBudgetMB = hw.vramBudgetMB or 0,
       recommendedProfile = hw.recommendedProfile or "balanced_70",
@@ -1631,10 +2136,9 @@ function M.onExtensionLoaded()
   loadLocalPerf()
   loadBackupFromDisk()
   detectHardware(true)
-  ensureNativeUiResolution()
   rt.warmupTimer = WARMUP_SEC
   logInfo(string.format(
-    "NoHesi v4.8.0 perf engine loaded (profile=%s -> %s, adaptive=%s, target=%d FPS).",
+    "NoHesi v5.9.0 perf engine loaded (profile=%s -> %s, adaptive=%s, target=%d FPS).",
     tostring(perfCfg.perfProfile),
     tostring(resolveProfile()),
     tostring(perfCfg.adaptiveFpsEnabled),
@@ -1648,13 +2152,18 @@ end
 function M.onExtensionUnloaded()
   rt.c1NightShadowSuppressed = false
   restoreClusterShadingFromBackup()
+  restoreMeshDetailAdjustFromBackup()
+  applyMirrorPerfCap(nil, nil, nil)
   if rt.hasModifiedGraphics or rt.boostTier > 0 then
-    restoreGraphicsKeysInternal()
+    restoreGraphicsKeysInternal(false)
+  end
+  if type(rt.pendingVulkanPatch) == "table" and next(rt.pendingVulkanPatch) ~= nil then
+    stageVulkanKeysToSettingsJson(rt.pendingVulkanPatch)
   end
   resetSceneBackup()
   rt.inMission = false
   rt.missionApplied = false
-  logInfo("NoHesi v4.8.0 perf engine unloaded (scene & graphics restored).")
+  logInfo("NoHesi v5.9.0 perf engine unloaded (scene & graphics restored).")
 end
 
 function M.onWorldReadyState(readyState)

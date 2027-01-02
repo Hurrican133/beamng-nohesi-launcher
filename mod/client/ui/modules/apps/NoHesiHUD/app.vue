@@ -393,6 +393,8 @@ const radarRightRef = ref(null)
 const SFX_STORAGE_KEY = "nohesi_hud_sfx"
 const HUD_SCALE_STORAGE_KEY = "nohesi_hud_scale"
 const HUD_LAYOUT_STORAGE_KEY = "nohesi_hud_layout_v2"
+const MINIMAP_HIDDEN_STORAGE_KEY = "nohesi_minimap_hidden"
+const MINIMAP_SELECTOR = '[data-app-name="navigation"], bng-app[app-name="navigation"], [app-name="navigation"], [bng-app="navigation"], .bng-app-navigation, #navigation'
 const HUD_SCALE_MIN = 0.50
 const HUD_SCALE_MAX = 2.00
 const HUD_DEF_SCORE = { x: 50, y: 14, scale: 1.0 }
@@ -449,12 +451,15 @@ function readMinimapLayout() {
 const hudLayout = ref(readHudLayout())
 
 let cachedScoreHost = null
-let lastAppliedScoreSig = ""
+let cachedMinimapHost = null
 
-function findAppHost(root, useCache = false) {
+function findAppHost(root, cacheSlot = null) {
   if (!root) return null
-  if (useCache && cachedScoreHost && cachedScoreHost.isConnected && cachedScoreHost.contains(root)) {
+  if (cacheSlot === "score" && cachedScoreHost && cachedScoreHost.isConnected && cachedScoreHost.contains(root)) {
     return cachedScoreHost
+  }
+  if (cacheSlot === "minimap" && cachedMinimapHost && cachedMinimapHost.isConnected && cachedMinimapHost.contains(root)) {
+    return cachedMinimapHost
   }
   const vw = window.innerWidth || 1920
   const vh = window.innerHeight || 1080
@@ -464,7 +469,8 @@ function findAppHost(root, useCache = false) {
     const p = el.parentElement
     const pRect = p.getBoundingClientRect?.()
     if (pRect && pRect.width >= vw * 0.85 && pRect.height >= vh * 0.85) {
-      if (useCache) cachedScoreHost = el
+      if (cacheSlot === "score") cachedScoreHost = el
+      else if (cacheSlot === "minimap") cachedMinimapHost = el
       return el
     }
     const cs = window.getComputedStyle?.(el)
@@ -472,6 +478,10 @@ function findAppHost(root, useCache = false) {
       fallbackAbs = el
     }
     el = p
+  }
+  if (fallbackAbs) {
+    if (cacheSlot === "score") cachedScoreHost = fallbackAbs
+    else if (cacheSlot === "minimap") cachedMinimapHost = fallbackAbs
   }
   return fallbackAbs
 }
@@ -506,7 +516,7 @@ function applyScoreOuterLayout(layout) {
   const root = hudRootRef.value
   if (!root) return
   const l = layout || hudLayout.value
-  const host = findAppHost(root, true)
+  const host = findAppHost(root, "score")
   if (!host || !host.style) {
     root.style.transformOrigin = "top center"
     root.style.transform = `scale(${l.scale})`
@@ -518,7 +528,14 @@ function applyScoreOuterLayout(layout) {
     node = node.parentElement
   }
   applyContainerPercentLayout(host, l, true)
-  lastAppliedScoreSig = `${l.x}|${l.y}|${l.scale}`
+}
+
+function isMinimapHidden() {
+  try {
+    return window.localStorage?.getItem(MINIMAP_HIDDEN_STORAGE_KEY) === "1"
+  } catch (_) {
+    return false
+  }
 }
 
 function clearMinimapRetry() {
@@ -530,15 +547,16 @@ function clearMinimapRetry() {
 
 function applyMinimapLayout(overrideLayout = null) {
   if (typeof document === "undefined") return false
-  const el = document.querySelector('bng-app[app-name="navigation"], [app-name="navigation"], [bng-app="navigation"], .bng-app-navigation, #navigation')
+  const el = document.querySelector(MINIMAP_SELECTOR)
   if (!el) return false
-  const host = findAppHost(el, false) || el
+  const host = findAppHost(el, "minimap") || el
   let node = el
   while (node && node !== host) {
     if (node.style) node.style.overflow = "visible"
     node = node.parentElement
   }
   applyContainerPercentLayout(host, overrideLayout || readMinimapLayout())
+  host.style.display = isMinimapHidden() ? "none" : ""
   return true
 }
 
@@ -557,6 +575,34 @@ function scheduleMinimapApply(overrideLayout = null) {
   minimapRetryTimer = setTimeout(retry, 1000)
 }
 
+function onMinimapVisibilityEvent(ev) {
+  const detail = ev?.detail
+  let hidden
+  if (typeof detail === "boolean") {
+    hidden = detail
+  } else if (detail && typeof detail === "object" && typeof detail.hidden === "boolean") {
+    hidden = detail.hidden
+  } else {
+    hidden = isMinimapHidden()
+  }
+  try {
+    window.localStorage?.setItem(MINIMAP_HIDDEN_STORAGE_KEY, hidden ? "1" : "0")
+  } catch (_) {}
+  if (!applyMinimapLayout()) {
+    scheduleMinimapApply()
+  }
+}
+
+function onUiAppsChanged() {
+  cachedScoreHost = null
+  cachedMinimapHost = null
+  hudLayout.value = readHudLayout()
+  applyScoreOuterLayout(hudLayout.value)
+  clearScoreRetryTimers()
+  scoreRetryTimers = [150, 600, 1500].map(ms => setTimeout(() => applyScoreOuterLayout(hudLayout.value), ms))
+  scheduleMinimapApply()
+}
+
 function onHudLayoutEvent(ev) {
   const m = ev?.detail?.minimap
   scheduleMinimapApply(m && typeof m === "object" ? normalizePercentLayout(m, HUD_DEF_MINIMAP) : null)
@@ -571,7 +617,19 @@ function onHudScaleEvent(ev) {
 }
 
 function onHudScaleStorage(ev) {
-  if (ev && ev.key && ev.key !== HUD_SCALE_STORAGE_KEY && ev.key !== HUD_LAYOUT_STORAGE_KEY) return
+  if (
+    ev
+    && ev.key
+    && ev.key !== HUD_SCALE_STORAGE_KEY
+    && ev.key !== HUD_LAYOUT_STORAGE_KEY
+    && ev.key !== MINIMAP_HIDDEN_STORAGE_KEY
+  ) {
+    return
+  }
+  if (ev && ev.key === MINIMAP_HIDDEN_STORAGE_KEY) {
+    scheduleMinimapApply()
+    return
+  }
   hudLayout.value = readHudLayout()
   applyScoreOuterLayout(hudLayout.value)
   clearScoreRetryTimers()
@@ -672,20 +730,45 @@ function playSfx(kind) {
   } catch (_) {}
 }
 
+const radarStyleCache = new WeakMap()
+
 function updateRadarBar(el, dist) {
   if (!el) return
+  let cached = radarStyleCache.get(el)
+  if (!cached) {
+    cached = { bg: "", op: "", tf: "" }
+    radarStyleCache.set(el, cached)
+  }
   const d = Number(dist)
   if (!Number.isFinite(d) || d < 0 || d > 12) {
-    el.style.opacity = "0"
-    el.style.transform = "skewX(-12deg) scaleY(0.15)"
+    if (cached.op !== "0") {
+      el.style.opacity = "0"
+      cached.op = "0"
+    }
+    const idleTf = "skewX(-12deg) scaleY(0.15)"
+    if (cached.tf !== idleTf) {
+      el.style.transform = idleTf
+      cached.tf = idleTf
+    }
     return
   }
   const proximity = clamp(1 - d / 12, 0.2, 1)
   const isDanger = d <= 4.5
-  const op = isDanger ? clamp(0.78 + proximity * 0.22, 0.78, 1) : clamp(0.42 + proximity * 0.43, 0.42, 0.85)
-  el.style.backgroundColor = isDanger ? "#E11D48" : "#F59E0B"
-  el.style.opacity = op.toFixed(3)
-  el.style.transform = `skewX(-12deg) scaleY(${proximity.toFixed(3)})`
+  const bg = isDanger ? "#E11D48" : "#F59E0B"
+  const op = (isDanger ? clamp(0.78 + proximity * 0.22, 0.78, 1) : clamp(0.42 + proximity * 0.43, 0.42, 0.85)).toFixed(3)
+  const tf = `skewX(-12deg) scaleY(${proximity.toFixed(3)})`
+  if (cached.bg !== bg) {
+    el.style.backgroundColor = bg
+    cached.bg = bg
+  }
+  if (cached.op !== op) {
+    el.style.opacity = op
+    cached.op = op
+  }
+  if (cached.tf !== tf) {
+    el.style.transform = tf
+    cached.tf = tf
+  }
 }
 
 const CALLOUT_MAX_ITEMS = 3
@@ -701,9 +784,12 @@ let initTimer = null
 let lastEventKey = null
 let lastServerZoneId = ""
 
-// Plain non-reactive 144fps+ animation state (zero per-frame Vue overhead)
+// Plain non-reactive animation state (60 Hz normal / 20 Hz lightHudMode, zero per-frame Vue overhead)
+const RAF_INTERVAL_NORMAL_MS = 16
+const RAF_INTERVAL_LIGHT_MS = 50
 let rafId = 0
 let lastFrameTs = 0
+let isLightHudMode = false
 
 let targetScore = 0
 let displayedScore = 0
@@ -1130,11 +1216,17 @@ function restoreOriginalGraphics() {
   callMainMethod("restoreOriginalGraphics")
 }
 
-// Native 144–240+ FPS animation loop (zero Vue reactivity cost per frame)
+// Throttled rAF loop (60 Hz normal / 20 Hz in lightHudMode, zero Vue reactivity cost per frame)
 function renderHudFrame(now) {
   const ts = typeof now === "number" && Number.isFinite(now) ? now : performance.now()
-  if (!lastFrameTs) lastFrameTs = ts
-  const dt = Math.min(0.05, Math.max(0, (ts - lastFrameTs) / 1000))
+  if (lastFrameTs > 0) {
+    const minInterval = isLightHudMode ? RAF_INTERVAL_LIGHT_MS : RAF_INTERVAL_NORMAL_MS
+    if (ts - lastFrameTs < minInterval - 0.5) {
+      rafId = requestAnimationFrame(renderHudFrame)
+      return
+    }
+  }
+  const dt = lastFrameTs > 0 ? Math.min(0.1, Math.max(0, (ts - lastFrameTs) / 1000)) : 0.016
   lastFrameTs = ts
 
   // 1. Silky Rolling Score Counter (exponential ease k=16)
@@ -1183,7 +1275,7 @@ function renderHudFrame(now) {
 
   // 3. GPU Impact Spring Micro-Punch on Score (scale3d, zero layout shift)
   if (scoreSpringActive && scoreNumRef.value) {
-    const steps = dt > 0.016 ? 2 : 1
+    const steps = Math.min(6, Math.max(1, Math.ceil(dt / 0.016)))
     const h = dt / steps
     for (let s = 0; s < steps; s++) {
       const accel = -420.0 * (scoreScale - 1.0) - 24.0 * scoreScaleVel
@@ -1204,7 +1296,7 @@ function renderHudFrame(now) {
 
   // 4. GPU Impact Spring Micro-Punch on Multiplier Badge (preserves skewX(-12deg))
   if (multSpringActive && multTagRef.value) {
-    const steps = dt > 0.016 ? 2 : 1
+    const steps = Math.min(6, Math.max(1, Math.ceil(dt / 0.016)))
     const h = dt / steps
     for (let s = 0; s < steps; s++) {
       const accel = -380.0 * (multScale - 1.0) - 20.0 * multScaleVel
@@ -1254,11 +1346,6 @@ function renderHudFrame(now) {
 }
 
 function onNoHesiUpdate(data) {
-  if (!cachedScoreHost || lastAppliedScoreSig !== `${hudLayout.value.x}|${hudLayout.value.y}|${hudLayout.value.scale}`) {
-    hudLayout.value = readHudLayout()
-    applyScoreOuterLayout(hudLayout.value)
-    applyMinimapLayout()
-  }
   if (!data || typeof data !== "object") return
 
   const isActive = data.active !== false
@@ -1452,7 +1539,7 @@ function onNoHesiUpdate(data) {
     state.nextSpeedTrap = null
   }
 
-  // Convoy Compass (nearest multiplayer friend with shortest-arc smooth angle)
+  // Convoy Compass (nearest multiplayer friend with shortest-arc smooth angle & dirty-checked mutations)
   if (data.nearestFriend && typeof data.nearestFriend === "object" && data.nearestFriend.name) {
     const rawAng = Number.isFinite(Number(data.nearestFriend.relAngleDeg))
       ? Number(data.nearestFriend.relAngleDeg)
@@ -1463,17 +1550,30 @@ function onNoHesiUpdate(data) {
       compassDisplayDeg.value = rawAng
     } else {
       const delta = ((((rawAng - lastRawCompassDeg) % 360) + 540) % 360) - 180
-      lastRawCompassDeg = rawAng
-      compassDisplayDeg.value += delta
+      if (Math.abs(delta) > 0.25) {
+        lastRawCompassDeg = rawAng
+        compassDisplayDeg.value += delta
+      }
     }
-    state.nearestFriend = {
-      name: String(data.nearestFriend.name),
-      distM: Math.max(0, Math.round(Number(data.nearestFriend.distM) || 0)),
-      relAngleDeg: rawAng,
-      dirLabel: String(data.nearestFriend.dirLabel || ""),
+    const nextName = String(data.nearestFriend.name)
+    const nextDistM = Math.max(0, Math.round(Number(data.nearestFriend.distM) || 0))
+    const nextDirLabel = String(data.nearestFriend.dirLabel || "")
+    const cur = state.nearestFriend
+    if (!cur) {
+      state.nearestFriend = {
+        name: nextName,
+        distM: nextDistM,
+        relAngleDeg: rawAng,
+        dirLabel: nextDirLabel,
+      }
+    } else {
+      if (cur.name !== nextName) cur.name = nextName
+      if (cur.distM !== nextDistM) cur.distM = nextDistM
+      if (Math.abs(cur.relAngleDeg - rawAng) > 0.25) cur.relAngleDeg = rawAng
+      if (cur.dirLabel !== nextDirLabel) cur.dirLabel = nextDirLabel
     }
   } else {
-    state.nearestFriend = null
+    if (state.nearestFriend !== null) state.nearestFriend = null
     hasCompassAngle = false
   }
 
@@ -1498,8 +1598,12 @@ function onNoHesiUpdate(data) {
     state.perf.targetFps = Math.floor(Number(data.perf.targetFps) || 70)
     state.perf.localMaxTraffic = Math.floor(Number(data.perf.localMaxTraffic) || 0)
     state.perf.forceSimpleTraffic = !!data.perf.forceSimpleTraffic
-    state.perf.lightHudMode = !!data.perf.lightHudMode
+    const nextLightHud = !!data.perf.lightHudMode
+    state.perf.lightHudMode = nextLightHud
+    isLightHudMode = nextLightHud
     state.perf.hasBackup = !!data.perf.hasBackup
+  } else if (data.lightHudMode !== undefined) {
+    isLightHudMode = !!data.lightHudMode
   }
 
   if (data.lastEvent && typeof data.lastEvent === "object") {
@@ -1540,9 +1644,12 @@ onMounted(() => {
   scoreRetryTimers = [150, 600, 1500].map(ms => setTimeout(() => applyScoreOuterLayout(hudLayout.value), ms))
   scheduleMinimapApply()
   events.on("NoHesiUpdate", onNoHesiUpdate)
+  events.on("UiAppsChanged", onUiAppsChanged)
+  events.on("UiAppLayoutsChanged", onUiAppsChanged)
   window.addEventListener("click", onOutsideClick)
   window.addEventListener("nohesi-hud-layout", onHudLayoutEvent)
   window.addEventListener("nohesi-hud-scale", onHudScaleEvent)
+  window.addEventListener("nohesi-minimap-visibility", onMinimapVisibilityEvent)
   window.addEventListener("storage", onHudScaleStorage)
   lastFrameTs = 0
   rafId = requestAnimationFrame(renderHudFrame)
@@ -1553,11 +1660,16 @@ onMounted(() => {
 
 onUnmounted(() => {
   events.off("NoHesiUpdate", onNoHesiUpdate)
+  events.off("UiAppsChanged", onUiAppsChanged)
+  events.off("UiAppLayoutsChanged", onUiAppsChanged)
   window.removeEventListener("click", onOutsideClick)
   clearScoreRetryTimers()
   window.removeEventListener("nohesi-hud-layout", onHudLayoutEvent)
   window.removeEventListener("nohesi-hud-scale", onHudScaleEvent)
+  window.removeEventListener("nohesi-minimap-visibility", onMinimapVisibilityEvent)
   window.removeEventListener("storage", onHudScaleStorage)
+  cachedScoreHost = null
+  cachedMinimapHost = null
   hasInitializedMult = false
   hasReceivedFirstUpdate = false
   if (rafId) {

@@ -132,7 +132,7 @@ const luaFiles = {
   nohesi_barriers: 'mod/client/lua/ge/extensions/nohesi/barriers.lua',
   nohesi_perf: 'mod/client/lua/ge/extensions/nohesi/perf.lua',
   nohesi_traffic: 'mod/client/lua/ge/extensions/nohesi/traffic.lua',
-  nohesi_gamepad_nav: 'mod/client/lua/ge/extensions/nohesi/gamepad_nav.lua',
+  nohesi_gamepad_nav: 'mod/client/lua/ge/extensions/nohesi/gamepad/nav.lua',
 };
 const luaExports = {};
 for (const [ext, p] of Object.entries(luaFiles)) {

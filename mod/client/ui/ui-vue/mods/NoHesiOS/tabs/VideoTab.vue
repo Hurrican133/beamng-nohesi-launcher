@@ -154,6 +154,20 @@
             </div>
           </div>
 
+          <div v-if="isVulkanLowVram" class="nh-vulkan-banner" role="note">
+            <span class="nh-vulkan-dot" aria-hidden="true" />
+            <span>
+              GPU de 4 GB em Vulkan detetada — recomenda-se <strong>Direct3D 12</strong> nas Definições do Launcher para <strong>60–75+ FPS</strong> com FSR 3.
+            </span>
+          </div>
+
+          <div v-if="pendingRestartBanner" class="nh-restart-banner" role="status">
+            <span class="nh-restart-dot" aria-hidden="true" />
+            <span>
+              <strong>Reinício necessário (Vulkan):</strong> reinicia o BeamNG uma vez para ativar <strong>FSR 3</strong> e <strong>Malhas/Texturas no Mínimo</strong>.
+            </span>
+          </div>
+
           <div class="nh-field">
             <span class="nh-label">PERFIL PERFORMANCE</span>
             <div class="nh-seg nh-seg-4" role="radiogroup" aria-label="Perfil de Performance">
@@ -178,9 +192,15 @@
           </div>
 
           <div class="nh-field">
-            <span class="nh-label">ALVO DE FPS</span>
+            <div class="nh-field-head">
+              <span class="nh-label">ALVO DE FPS</span>
+              <span class="nh-hint" :class="{ 'is-warn-hint': isLowVramGpu && Number(perf.targetFps) > 70 }">
+                4 GB VRAM: recomenda-se 60 ou 70 FPS
+              </span>
+            </div>
             <div class="nh-seg nh-seg-4" role="radiogroup" aria-label="Alvo de FPS">
               <span
+                v-if="targetFpsIndex >= 0"
                 class="nh-seg-pill nh-pill-4"
                 :style="{ transform: `translate3d(${targetFpsIndex * 100}%, 0, 0)` }"
                 aria-hidden="true"
@@ -214,6 +234,67 @@
             </div>
             <span class="nh-sw" :class="{ 'is-on': adaptiveFpsEnabled }"><span class="nh-sw-thumb" /></span>
           </button>
+
+          <div class="nh-field">
+            <div class="nh-field-head">
+              <span class="nh-label">LIMITE LOCAL DE TRÁFEGO</span>
+              <span class="nh-hint">Menos IA = +FPS (4 GB VRAM: 2–4 ou Off)</span>
+            </div>
+            <div class="nh-seg nh-seg-6" role="radiogroup" aria-label="Limite Local de Tráfego">
+              <span
+                v-if="trafficCapIndex >= 0"
+                class="nh-seg-pill nh-pill-6"
+                :style="{ transform: `translate3d(${trafficCapIndex * 100}%, 0, 0)` }"
+                aria-hidden="true"
+              />
+              <button
+                v-for="cap in TRAFFIC_CAP_OPTIONS"
+                :key="cap.val"
+                type="button"
+                role="radio"
+                :aria-checked="Number(perf.localMaxTraffic) === cap.val"
+                class="nh-seg-btn nh-num"
+                :class="{ 'is-active': Number(perf.localMaxTraffic) === cap.val }"
+                @click="setLocalTrafficCap(cap)"
+              >
+                {{ cap.label }}
+              </button>
+            </div>
+          </div>
+
+          <div class="nh-field">
+            <div class="nh-field-head">
+              <span class="nh-label">MINIMAPA EM CONDUÇÃO</span>
+              <span class="nh-hint">Alternância instantânea na HUD</span>
+            </div>
+            <div class="nh-seg nh-seg-2" role="radiogroup" aria-label="Minimapa em Condução">
+              <span
+                class="nh-seg-pill nh-pill-2"
+                :style="{ transform: `translate3d(${minimapHidden ? 100 : 0}%, 0, 0)` }"
+                aria-hidden="true"
+              />
+              <button
+                type="button"
+                role="radio"
+                :aria-checked="!minimapHidden"
+                class="nh-seg-btn"
+                :class="{ 'is-active': !minimapHidden }"
+                @click="setMinimapHidden(false)"
+              >
+                Ligado
+              </button>
+              <button
+                type="button"
+                role="radio"
+                :aria-checked="minimapHidden"
+                class="nh-seg-btn"
+                :class="{ 'is-active': minimapHidden }"
+                @click="setMinimapHidden(true)"
+              >
+                Oculto (+FPS)
+              </button>
+            </div>
+          </div>
 
           <div class="nh-field">
             <span class="nh-label">UPSCALING / ANTI-ALIASING</span>
@@ -474,14 +555,16 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from "vue"
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue"
 import { nohesiMain, nohesiOs, toLuaArray } from "../shared/nohesiBridge.js"
 
 const props = defineProps({
   nohesi: { type: Object, default: () => ({}) },
 })
 
-const emit = defineEmits(["toast", "patch-nohesi"])
+const emit = defineEmits(["toast", "patch-nohesi", "lock-field"])
+
+const MINIMAP_HIDDEN_STORAGE_KEY = "nohesi_minimap_hidden"
 
 const DISPLAY_MODES = [
   { key: "Fullscreen", label: "Ecrã Inteiro" },
@@ -497,6 +580,15 @@ const PERF_PROFILES = [
 ]
 
 const TARGET_FPS_OPTIONS = [60, 70, 90, 120]
+
+const TRAFFIC_CAP_OPTIONS = [
+  { val: 0, label: "Auto" },
+  { val: -1, label: "Off" },
+  { val: 2, label: "2" },
+  { val: 4, label: "4" },
+  { val: 6, label: "6" },
+  { val: 8, label: "8" },
+]
 
 const FSR_QUALITIES = [
   { key: 0.588, label: "Desempenho" },
@@ -534,7 +626,19 @@ const displayList = ref([])
 const resolutionList = ref([])
 const refreshRateList = ref([])
 const hardwareGpuName = ref("")
+const hardwareGpuMemoryMB = ref(0)
 const adapterType = ref("")
+const pendingRestartBanner = ref(false)
+
+function readMinimapHiddenPref() {
+  try {
+    return window.localStorage?.getItem(MINIMAP_HIDDEN_STORAGE_KEY) === "1"
+  } catch (_) {
+    return false
+  }
+}
+
+const minimapHidden = ref(readMinimapHiddenPref())
 
 const form = reactive({
   GraphicDisplayDriver: "",
@@ -557,6 +661,7 @@ const form = reactive({
 const perf = reactive({
   profile: "auto",
   targetFps: 70,
+  localMaxTraffic: Number(props.nohesi?.perf?.localMaxTraffic) || 0,
 })
 
 const adaptiveFpsEnabled = ref(Boolean(props.nohesi?.perf?.adaptiveFpsEnabled))
@@ -566,6 +671,33 @@ watch(
   next => {
     if (typeof next === "boolean") {
       adaptiveFpsEnabled.value = next
+    }
+  },
+)
+
+watch(
+  () => props.nohesi?.perf?.localMaxTraffic,
+  next => {
+    if (Number.isFinite(Number(next))) {
+      perf.localMaxTraffic = Math.floor(Number(next))
+    }
+  },
+)
+
+watch(
+  () => props.nohesi?.perf?.perfProfile,
+  next => {
+    if (typeof next === "string" && next) {
+      perf.profile = next
+    }
+  },
+)
+
+watch(
+  () => props.nohesi?.perf?.targetFps,
+  next => {
+    if (Number.isFinite(Number(next)) && Number(next) > 0) {
+      perf.targetFps = Math.floor(Number(next))
     }
   },
 )
@@ -581,11 +713,24 @@ const fpsColorClass = computed(() => {
   return "is-low"
 })
 
-const isVulkanInMission = computed(() => {
-  if (!inMission.value) return false
-  const low = String(adapterType.value || "").trim().toLowerCase()
+const gpuMemoryMB = computed(() => {
+  const localMem = Number(hardwareGpuMemoryMB.value) || 0
+  if (localMem > 0) return localMem
+  return Number(props.nohesi?.perf?.hardware?.gpuMemoryMB) || 0
+})
+
+const resolvedAdapterType = computed(() =>
+  String(adapterType.value || props.nohesi?.perf?.hardware?.adapterType || "").trim(),
+)
+
+const isVulkan = computed(() => {
+  const low = resolvedAdapterType.value.toLowerCase()
   return low.includes("vulkan") || low === "vk"
 })
+
+const isLowVramGpu = computed(() => gpuMemoryMB.value > 0 && gpuMemoryMB.value <= 4600)
+const isVulkanLowVram = computed(() => isVulkan.value && isLowVramGpu.value)
+const isVulkanInMission = computed(() => inMission.value && isVulkan.value)
 
 const isDlssAvailable = computed(() => {
   if (String(form.GraphicAntialiasType || "").toLowerCase() === "dlss") return true
@@ -619,7 +764,10 @@ const perfProfileIndex = computed(() =>
   Math.max(0, PERF_PROFILES.findIndex(p => p.id === perf.profile)),
 )
 const targetFpsIndex = computed(() =>
-  Math.max(0, TARGET_FPS_OPTIONS.indexOf(Number(perf.targetFps))),
+  TARGET_FPS_OPTIONS.indexOf(Number(perf.targetFps)),
+)
+const trafficCapIndex = computed(() =>
+  TRAFFIC_CAP_OPTIONS.findIndex(c => c.val === Number(perf.localMaxTraffic)),
 )
 const aaOptionIndex = computed(() =>
   Math.max(0, aaOptions.value.findIndex(a => a.key === form.GraphicAntialiasType)),
@@ -682,8 +830,8 @@ function selectResolution(key) {
   resMenuOpen.value = false
 }
 
-async function loadOptions() {
-  loading.value = true
+async function loadOptions(silent = false) {
+  if (!silent) loading.value = true
   try {
     const snap = await nohesiOs.getOptionsSnapshot()
     if (snap && typeof snap === "object") {
@@ -712,21 +860,42 @@ async function loadOptions() {
       }
       if (snap.perf && typeof snap.perf === "object") {
         const activeProfile = snap.perf.perfProfile || snap.perf.profile
-        if (activeProfile) perf.profile = String(activeProfile)
-        if (snap.perf.targetFps) perf.targetFps = Number(snap.perf.targetFps) || 70
+        const perfPatch = {}
+        if (activeProfile) {
+          perf.profile = String(activeProfile)
+          perfPatch.perfProfile = perf.profile
+        }
+        if (typeof snap.perf.resolvedProfile === "string" && snap.perf.resolvedProfile) {
+          perfPatch.resolvedProfile = snap.perf.resolvedProfile
+        }
+        if (snap.perf.targetFps) {
+          perf.targetFps = Number(snap.perf.targetFps) || 70
+          perfPatch.targetFps = perf.targetFps
+        }
+        if (snap.perf.localMaxTraffic !== undefined && Number.isFinite(Number(snap.perf.localMaxTraffic))) {
+          perf.localMaxTraffic = Math.floor(Number(snap.perf.localMaxTraffic))
+          perfPatch.localMaxTraffic = perf.localMaxTraffic
+        }
         if (typeof snap.perf.adaptiveFpsEnabled === "boolean") {
           adaptiveFpsEnabled.value = snap.perf.adaptiveFpsEnabled
+          perfPatch.adaptiveFpsEnabled = snap.perf.adaptiveFpsEnabled
         }
         if (snap.perf.hardware && typeof snap.perf.hardware === "object") {
           hardwareGpuName.value = String(snap.perf.hardware.gpuName || "")
+          hardwareGpuMemoryMB.value = Math.floor(Number(snap.perf.hardware.gpuMemoryMB) || 0)
           adapterType.value = String(snap.perf.hardware.adapterType || "")
+        }
+        if (Object.keys(perfPatch).length > 0) {
+          emit("patch-nohesi", { perf: perfPatch })
         }
       }
     }
   } catch (err) {
-    emit("toast", { text: "Erro ao ler definições de vídeo.", kind: "error" })
+    if (!silent) {
+      emit("toast", { text: "Erro ao ler definições de vídeo.", kind: "error" })
+    }
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
 
@@ -793,24 +962,50 @@ async function applyDisplay() {
 async function setPerfProfile(id) {
   const prev = perf.profile
   perf.profile = id
+  emit("lock-field", { field: "perfProfile", locked: true })
+  emit("patch-nohesi", { perf: { perfProfile: id } })
   try {
     const res = await nohesiMain.setPerfProfile(id)
     if (res === false || res?.ok === false) {
       perf.profile = prev
+      emit("patch-nohesi", { perf: { perfProfile: prev } })
       emit("toast", { text: res?.error || "Não foi possível alterar o perfil.", kind: "error" })
       return
     }
-    const label = PERF_PROFILES.find(p => p.id === id)?.label || id
-    emit("toast", { text: `Perfil NoHesi: ${label}`, kind: "info" })
+    const nextProfile = String(res?.perfProfile || res?.profile || id)
+    const nextResolved = typeof res?.resolvedProfile === "string" && res.resolvedProfile
+      ? res.resolvedProfile
+      : undefined
+    perf.profile = nextProfile
+    const perfPatch = { perfProfile: nextProfile }
+    if (nextResolved) perfPatch.resolvedProfile = nextResolved
+    emit("patch-nohesi", { perf: perfPatch })
+
+    const needsRestart = Boolean(res?.restartRequired || res?.pendingVulkanKeys)
+    pendingRestartBanner.value = needsRestart
+    if (needsRestart) {
+      emit("toast", {
+        text: "Perfil guardado (Vulkan): reinicia o BeamNG uma vez para ativar FSR 3 e Malhas/Texturas no Mínimo.",
+        kind: "warn",
+      })
+    } else {
+      const label = PERF_PROFILES.find(p => p.id === nextProfile)?.label || nextProfile
+      emit("toast", { text: `Perfil NoHesi: ${label}`, kind: "info" })
+    }
+    await loadOptions(true)
   } catch (err) {
     perf.profile = prev
-    emit("toast", { text: "Não foi possível alterar o perfil.", kind: "error" })
+    emit("patch-nohesi", { perf: { perfProfile: prev } })
+    emit("toast", { text: err?.message || "Não foi possível alterar o perfil.", kind: "error" })
+  } finally {
+    emit("lock-field", { field: "perfProfile", locked: false })
   }
 }
 
 async function setTargetFps(fps) {
   const prev = perf.targetFps
   perf.targetFps = fps
+  emit("lock-field", { field: "targetFps", locked: true })
   emit("patch-nohesi", { perf: { targetFps: fps } })
   try {
     const res = await nohesiMain.setTargetFps(fps)
@@ -824,30 +1019,122 @@ async function setTargetFps(fps) {
   } catch (err) {
     perf.targetFps = prev
     emit("patch-nohesi", { perf: { targetFps: prev } })
-    emit("toast", { text: "Não foi possível definir o alvo de FPS.", kind: "error" })
+    emit("toast", { text: err?.message || "Não foi possível definir o alvo de FPS.", kind: "error" })
+  } finally {
+    emit("lock-field", { field: "targetFps", locked: false })
   }
 }
 
 async function toggleAdaptiveFps() {
   const prev = adaptiveFpsEnabled.value
-  const next = !prev
-  adaptiveFpsEnabled.value = next
-  emit("patch-nohesi", { perf: { adaptiveFpsEnabled: next } })
+  const optimisticNext = !prev
+  adaptiveFpsEnabled.value = optimisticNext
+  emit("lock-field", { field: "adaptiveFpsEnabled", locked: true })
+  emit("patch-nohesi", { perf: { adaptiveFpsEnabled: optimisticNext } })
   try {
     const res = await nohesiMain.toggleAdaptiveFps()
-    if (res === false || res?.ok === false) {
-      adaptiveFpsEnabled.value = prev
-      emit("patch-nohesi", { perf: { adaptiveFpsEnabled: prev } })
-      emit("toast", { text: "Não foi possível alterar Auto-FPS Adaptativo.", kind: "error" })
+    if (res && typeof res === "object") {
+      if (res.ok === false) {
+        adaptiveFpsEnabled.value = prev
+        emit("patch-nohesi", { perf: { adaptiveFpsEnabled: prev } })
+        emit("toast", { text: res.error || "Não foi possível alterar Auto-FPS Adaptativo.", kind: "error" })
+        return
+      }
+      const resolved = typeof res.enabled === "boolean" ? res.enabled : optimisticNext
+      adaptiveFpsEnabled.value = resolved
+      emit("patch-nohesi", { perf: { adaptiveFpsEnabled: resolved } })
+      emit("toast", {
+        text: resolved ? "Auto-FPS Adaptativo ativado." : "Auto-FPS Adaptativo desligado.",
+        kind: "info",
+      })
       return
     }
-    emit("toast", {
-      text: next ? "Auto-FPS Adaptativo ativado." : "Auto-FPS Adaptativo desligado.",
-      kind: "info",
-    })
+    if (typeof res === "boolean") {
+      adaptiveFpsEnabled.value = res
+      emit("patch-nohesi", { perf: { adaptiveFpsEnabled: res } })
+      emit("toast", {
+        text: res ? "Auto-FPS Adaptativo ativado." : "Auto-FPS Adaptativo desligado.",
+        kind: "info",
+      })
+      return
+    }
+    adaptiveFpsEnabled.value = prev
+    emit("patch-nohesi", { perf: { adaptiveFpsEnabled: prev } })
+    emit("toast", { text: "Não foi possível alterar Auto-FPS Adaptativo.", kind: "error" })
   } catch (err) {
     adaptiveFpsEnabled.value = prev
     emit("patch-nohesi", { perf: { adaptiveFpsEnabled: prev } })
+    emit("toast", {
+      text: err?.message || "Falha ao alterar Auto-FPS Adaptativo.",
+      kind: "error",
+    })
+  } finally {
+    emit("lock-field", { field: "adaptiveFpsEnabled", locked: false })
+  }
+}
+
+async function setLocalTrafficCap(opt) {
+  const val = Math.floor(Number(opt?.val) || 0)
+  const prev = perf.localMaxTraffic
+  perf.localMaxTraffic = val
+  emit("lock-field", { field: "localMaxTraffic", locked: true })
+  emit("patch-nohesi", { perf: { localMaxTraffic: val } })
+  try {
+    const res = await nohesiMain.setLocalMaxTraffic(val)
+    if (res === false || res?.ok === false) {
+      perf.localMaxTraffic = prev
+      emit("patch-nohesi", { perf: { localMaxTraffic: prev } })
+      emit("toast", { text: res?.error || "Não foi possível definir o limite local de tráfego.", kind: "error" })
+      return
+    }
+    const appliedVal = typeof res === "number" && Number.isFinite(res)
+      ? Math.floor(res)
+      : (typeof res?.cap === "number" && Number.isFinite(res.cap) ? Math.floor(res.cap) : val)
+    perf.localMaxTraffic = appliedVal
+    emit("patch-nohesi", { perf: { localMaxTraffic: appliedVal } })
+    const msg = appliedVal < 0
+      ? "Tráfego IA local desligado (+FPS)."
+      : appliedVal === 0
+        ? "Limite local de tráfego: Automático."
+        : `Limite local de tráfego: máx. ${appliedVal} carros.`
+    emit("toast", { text: msg, kind: "info" })
+  } catch (err) {
+    perf.localMaxTraffic = prev
+    emit("patch-nohesi", { perf: { localMaxTraffic: prev } })
+    emit("toast", { text: err?.message || "Falha ao definir limite local de tráfego.", kind: "error" })
+  } finally {
+    emit("lock-field", { field: "localMaxTraffic", locked: false })
+  }
+}
+
+function setMinimapHidden(hidden) {
+  const nextHidden = Boolean(hidden)
+  minimapHidden.value = nextHidden
+  try {
+    window.localStorage?.setItem(MINIMAP_HIDDEN_STORAGE_KEY, nextHidden ? "1" : "0")
+  } catch (_) {}
+  try {
+    window.dispatchEvent(new CustomEvent("nohesi-minimap-visibility", { detail: { hidden: nextHidden } }))
+  } catch (_) {}
+  emit("toast", {
+    text: nextHidden ? "Minimapa oculto em condução (+FPS)." : "Minimapa em condução ligado.",
+    kind: "info",
+  })
+}
+
+function onMinimapStorageSync(ev) {
+  if (ev && ev.key && ev.key !== MINIMAP_HIDDEN_STORAGE_KEY) return
+  minimapHidden.value = readMinimapHiddenPref()
+}
+
+function onMinimapVisibilitySync(ev) {
+  const detail = ev?.detail
+  if (typeof detail === "boolean") {
+    minimapHidden.value = detail
+  } else if (detail && typeof detail === "object" && typeof detail.hidden === "boolean") {
+    minimapHidden.value = detail.hidden
+  } else {
+    minimapHidden.value = readMinimapHiddenPref()
   }
 }
 
@@ -858,15 +1145,24 @@ async function restoreGraphics() {
       emit("toast", { text: res?.error || "Sem backup gráfico para restaurar.", kind: "error" })
       return
     }
+    pendingRestartBanner.value = false
     emit("toast", { text: "Gráficos originais restaurados!", kind: "success" })
-    await loadOptions()
+    await loadOptions(true)
   } catch (err) {
     emit("toast", { text: "Não foi possível restaurar os gráficos originais.", kind: "error" })
   }
 }
 
 onMounted(() => {
-  loadOptions()
+  minimapHidden.value = readMinimapHiddenPref()
+  window.addEventListener("storage", onMinimapStorageSync)
+  window.addEventListener("nohesi-minimap-visibility", onMinimapVisibilitySync)
+  loadOptions(false)
+})
+
+onUnmounted(() => {
+  window.removeEventListener("storage", onMinimapStorageSync)
+  window.removeEventListener("nohesi-minimap-visibility", onMinimapVisibilitySync)
 })
 </script>
 
@@ -1035,7 +1331,7 @@ onMounted(() => {
 
 .nh-mini-btn:active { transform: scale(0.97); }
 
-.nh-fps { font-size: 13.5px; font-weight: 700; color: #f4f6f8; }
+.nh-fps { font-size: 13.5px; font-weight: 700; color: currentColor; }
 .nh-fps.is-good { color: #34d399; }
 .nh-fps.is-warn { color: #fbbf24; }
 .nh-fps.is-low { color: #fb7185; }
@@ -1066,6 +1362,11 @@ onMounted(() => {
   color: #64748b;
 }
 
+.nh-hint.is-warn-hint {
+  color: #fbbf24;
+  font-weight: 600;
+}
+
 .nh-inline-split {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.85fr);
@@ -1082,8 +1383,10 @@ onMounted(() => {
   padding: 3px;
 }
 
+.nh-seg-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .nh-seg-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .nh-seg-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.nh-seg-6 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 
 .nh-seg-pill {
   position: absolute;
@@ -1096,8 +1399,10 @@ onMounted(() => {
   transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.nh-pill-2 { width: calc((100% - 6px) / 2); }
 .nh-pill-3 { width: calc((100% - 6px) / 3); }
 .nh-pill-4 { width: calc((100% - 6px) / 4); }
+.nh-pill-6 { width: calc((100% - 6px) / 6); }
 
 .nh-seg-btn {
   position: relative;
@@ -1394,11 +1699,43 @@ onMounted(() => {
   font-weight: 700;
 }
 
+.nh-restart-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: rgba(225, 29, 72, 0.12);
+  border: 1px solid rgba(225, 29, 72, 0.38);
+  color: #fecdd3;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.nh-restart-banner strong {
+  color: #fff1f2;
+  font-weight: 700;
+}
+
+.nh-restart-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #e11d48;
+  margin-top: 5px;
+  flex-shrink: 0;
+}
+
 .nh-fps-badge {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  color: #f4f6f8;
 }
+
+.nh-fps-badge.is-good { color: #34d399; }
+.nh-fps-badge.is-warn { color: #fbbf24; }
+.nh-fps-badge.is-low { color: #fb7185; }
 
 .nh-gpu-bars {
   display: inline-flex;

@@ -63,25 +63,30 @@ export function classifyHardware(
 } {
   const isNvidiaRtx6GbPlus = /\brtx\b/i.test(gpuName) && gpuVramMB >= 6000;
 
-  if ((gpuVramMB > 0 && gpuVramMB <= 4600) || (ramGB > 0 && ramGB <= 12)) {
+  // <= 4 GB VRAM (e.g. GTX 1650 4 GB): recommend ultra_fps + Direct3D 12 (avoids Vulkan 4 GB OOM/stutter)
+  if (gpuVramMB > 0 && gpuVramMB <= 4600) {
     return {
-      recommendedProfile: 'balanced_70',
+      recommendedProfile: 'ultra_fps',
       recommendedBackend: 'd3d12',
-      recommendedTrafficCap: cpuCores <= 6 ? 6 : 7,
+      recommendedTrafficCap: cpuCores <= 6 ? 4 : 6,
     };
   }
 
-  if ((gpuVramMB > 0 && gpuVramMB <= 6500) || (ramGB > 0 && ramGB <= 17)) {
+  // <= 6 GB VRAM or <= 12 GB system RAM: balanced_70 (16 GB RAM PCs with >= 8 GB VRAM stay on quality)
+  if ((gpuVramMB > 0 && gpuVramMB <= 6500) || (ramGB > 0 && ramGB <= 12)) {
+    const useD3d12 = isNvidiaRtx6GbPlus || gpuVramMB === 0 || (ramGB > 0 && ramGB <= 12);
     return {
       recommendedProfile: 'balanced_70',
-      recommendedBackend: isNvidiaRtx6GbPlus ? 'd3d12' : 'vulkan',
-      recommendedTrafficCap: cpuCores <= 6 ? 7 : 8,
+      recommendedBackend: useD3d12 ? 'd3d12' : 'vulkan',
+      recommendedTrafficCap: cpuCores <= 6 ? 6 : 8,
     };
   }
 
+  // High-tier (>= 8 GB VRAM & > 12 GB RAM, e.g. RTX 3070 8 GB + 16 GB RAM).
+  // If WMI GPU detection failed (gpuVramMB === 0), fall back to 'd3d12' instead of risky 'vulkan'.
   return {
     recommendedProfile: 'quality',
-    recommendedBackend: isNvidiaRtx6GbPlus ? 'd3d12' : 'vulkan',
+    recommendedBackend: gpuVramMB === 0 || isNvidiaRtx6GbPlus ? 'd3d12' : 'vulkan',
     recommendedTrafficCap: 0,
   };
 }

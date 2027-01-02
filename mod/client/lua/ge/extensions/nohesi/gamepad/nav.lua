@@ -373,9 +373,12 @@ function M.setUiState(isOpen, isRebinding)
   if rebindFlag or not openFlag then
     clearHeldRepeats()
   end
+  if not openFlag and not rebindFlag then
+    clearAllInputState()
+  end
 
   if S.loaded then
-    setRawInputForwarding(true)
+    setRawInputForwarding(S.isOpen == true or S.isRebinding == true)
   end
 
   return {
@@ -393,7 +396,7 @@ function M.getUiState()
 end
 
 function M.shouldKeepRawInputForwarding()
-  return S.loaded == true
+  return S.isOpen == true or S.isRebinding == true
 end
 
 -- ============================================================================
@@ -401,6 +404,11 @@ end
 -- ============================================================================
 
 function M.onRawInputChanged(devName, action, value, ...)
+  -- Fast early-exit: zero processing when driving or rebinding (RawInput forwarding is disabled while driving)
+  if not S.isOpen or S.isRebinding then
+    return
+  end
+
   local dev, ctrl, val
   if type(devName) == "table" then
     dev = tostring(devName.devName or devName.devname or "")
@@ -493,16 +501,39 @@ function M.onUpdate(dtReal)
   end
 end
 
+function M.onClientStartMission()
+  if not S.isRebinding then
+    S.isOpen = false
+    clearAllInputState()
+    if S.loaded then
+      setRawInputForwarding(false)
+    end
+  end
+end
+
+function M.onClientEndMission()
+  clearHeldRepeats()
+end
+
+function M.onWorldReadyState(readyState)
+  if readyState == 2 and not S.isRebinding then
+    S.isOpen = false
+    clearAllInputState()
+    if S.loaded then
+      setRawInputForwarding(false)
+    end
+  end
+end
+
 function M.onExtensionLoaded()
   S.loaded = true
   S.deviceCache = {}
   clearAllInputState()
   local inMission = (type(getMissionFilename) == "function") and (tostring(getMissionFilename() or "") ~= "")
-  if not inMission then
-    S.isOpen = true
-  end
-  setRawInputForwarding(true)
-  logInfo("NoHesi OS v5.6.0 gamepad/wheel navigation backend loaded (DualSense + Logitech G29, isOpen=" .. tostring(S.isOpen) .. ").")
+  S.isOpen = not inMission
+  S.isRebinding = false
+  setRawInputForwarding(S.isOpen == true or S.isRebinding == true)
+  logInfo("NoHesi OS v5.9.0 gamepad/wheel navigation backend loaded (DualSense + Logitech G29, isOpen=" .. tostring(S.isOpen) .. ", rawForward=" .. tostring(S.isOpen or S.isRebinding) .. ").")
 end
 
 function M.onExtensionUnloaded()
@@ -511,7 +542,7 @@ function M.onExtensionUnloaded()
   S.isRebinding = false
   clearAllInputState()
   setRawInputForwarding(false)
-  logInfo("NoHesi OS v5.3.0 gamepad/wheel navigation backend unloaded.")
+  logInfo("NoHesi OS v5.9.0 gamepad/wheel navigation backend unloaded.")
 end
 
 return M

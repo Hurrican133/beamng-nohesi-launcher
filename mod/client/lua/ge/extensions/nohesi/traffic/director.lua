@@ -60,9 +60,9 @@ local C = {
   MAX_CRUISE_KMH = 175.0,
   VARIANCE_JITTER = 0.05,
 
-  -- 20 Hz director loop
+  -- 20 Hz normal / 10 Hz low-FPS director loop
   STEP_INTERVAL_SEC = 0.05,
-  STEP_MAX_DT_SEC = 0.15,
+  STEP_MAX_DT_SEC = 0.20,
   OFF_HIGHWAY_RELEASE_SEC = 2.50,
   RELOCK_MAX_DIST = 26.0,
   RELOCK_MAX_DZ = 6.0,
@@ -105,7 +105,7 @@ local C = {
   LC_TRIGGER_SPEED_RATIO = 0.90,
   LC_MIN_CURVE_RADIUS_M = 220.0,
   LC_FORK_NARROW_LOOKAHEAD_M = 160.0,
-  LC_SHUFFLE_PROB_PER_TICK = 0.008,
+  LC_SHUFFLE_PROB_PER_SEC = 0.16,
 
   -- Coasting deadband & gentle proportional braking for ai.lua:5053 targetFollowControl
   COAST_DEADBAND_MPS = 1.2,
@@ -131,6 +131,13 @@ local st = {
   grid = {},
   visitMark = {},
   visitId = 0,
+
+  barriersValid = false,
+  barriersFingerprint = nil,
+  barriersRef = nil,
+  barriersCount = 0,
+  barriersLoopActive = false,
+  barriersSouthGuard = false,
 
   slots = {},
   recentSpawns = {},
@@ -456,6 +463,13 @@ function M.reset()
   st.visitMark = {}
   st.visitId = 0
 
+  st.barriersValid = false
+  st.barriersFingerprint = nil
+  st.barriersRef = nil
+  st.barriersCount = 0
+  st.barriersLoopActive = false
+  st.barriersSouthGuard = false
+
   st.slots = {}
   st.recentSpawns = {}
   st.simClock = 0.0
@@ -471,6 +485,9 @@ function M.reset()
 end
 
 function M.ensureGraph()
+  if st.graphBuilt then
+    return true
+  end
   if type(map) ~= "table" or type(map.getMap) ~= "function" then
     return false
   end
@@ -484,9 +501,6 @@ function M.ensureGraph()
   end
 
   local curLevelKey = getCurrentLevelKey()
-  if st.graphBuilt and st.graphMapRef == nodes and st.graphLevelKey == curLevelKey then
-    return true
-  end
 
   -- Rebuild one-way highway edge graph and 100m 2D spatial grid
   local edges = {}
@@ -561,6 +575,8 @@ function M.ensureGraph()
                   r2 = r2,
                   width = avgWidth,
                   lanes = computeLaneCount(avgWidth),
+                  blocked = false,
+                  leadsToBlock = false,
                 }
                 edges[edgeCount] = edge
 
@@ -617,6 +633,14 @@ function M.ensureGraph()
   st.isRightHandDrive = detectRightHandDrive(curLevelKey)
   st.graphBuilt = true
 
+  -- Force one-shot barrier flag precomputation on next query
+  st.barriersValid = false
+  st.barriersFingerprint = nil
+  st.barriersRef = nil
+  st.barriersCount = 0
+  st.barriersLoopActive = false
+  st.barriersSouthGuard = false
+
   -- Invalidate stale slot edge indices if map reloaded
   st.slots = {}
   st.recentSpawns = {}
@@ -633,11 +657,11 @@ function M.ensureGraph()
 end
 
 -- ============================================================================
--- Blocked Points, C1 Loop Guard & Edge Continuation
+-- Blocked Points, C1 Loop Guard & Precomputed Static Edge Flags
 -- ============================================================================
 
-local function isPointBlocked(x, y, z, dir2dX, dir2dY, blockedPoints, loopActive, playerRefY)
-  if loopActive and (playerRefY == nil or playerRefY >= C.C1_LOOP_PLAYER_REF_Y) and y < C.C1_LOOP_MIN_Y then
+local function isPointBlocked(x, y, z, dir2dX, dir2dY, blockedPoints, southGuardActive)
+  if southGuardActive and y < C.C1_LOOP_MIN_Y then
     return true
   end
   if type(blockedPoints) ~= "table" or #blockedPoints == 0 then
@@ -677,71 +701,157 @@ local function isPointBlocked(x, y, z, dir2dX, dir2dY, blockedPoints, loopActive
   return false
 end
 
-local function isEdgeBlocked(edge, blockedPoints, loopActive, playerRefY)
+local function isEdgeBlockedRaw(edge, blockedPoints, southGuardActive)
   if not edge then
     return true
   end
-  if not loopActive and (type(blockedPoints) ~= "table" or #blockedPoints == 0) then
+  if not southGuardActive and (type(blockedPoints) ~= "table" or #blockedPoints == 0) then
     return false
   end
-  if isPointBlocked(edge.x1, edge.y1, edge.z1, edge.dir2dX, edge.dir2dY, blockedPoints, loopActive, playerRefY) then
+  if isPointBlocked(edge.x1, edge.y1, edge.z1, edge.dir2dX, edge.dir2dY, blockedPoints, southGuardActive) then
     return true
   end
   local mx = (edge.x1 + edge.x2) * 0.5
   local my = (edge.y1 + edge.y2) * 0.5
   local mz = (edge.z1 + edge.z2) * 0.5
-  if isPointBlocked(mx, my, mz, edge.dir2dX, edge.dir2dY, blockedPoints, loopActive, playerRefY) then
+  if isPointBlocked(mx, my, mz, edge.dir2dX, edge.dir2dY, blockedPoints, southGuardActive) then
     return true
   end
-  if isPointBlocked(edge.x2, edge.y2, edge.z2, edge.dir2dX, edge.dir2dY, blockedPoints, loopActive, playerRefY) then
+  if isPointBlocked(edge.x2, edge.y2, edge.z2, edge.dir2dX, edge.dir2dY, blockedPoints, southGuardActive) then
     return true
   end
   return false
 end
 
-local function branchLeadsToBlock(startEdge, blockedPoints, loopActive, playerRefY)
-  if isEdgeBlocked(startEdge, blockedPoints, loopActive, playerRefY) then
-    return true
+local function computeBarriersFingerprint(blockedPoints, loopFlag, southGuard)
+  local bpCount = (type(blockedPoints) == "table") and #blockedPoints or 0
+  if not loopFlag and bpCount == 0 then
+    return "none"
   end
-  if not loopActive and (type(blockedPoints) ~= "table" or #blockedPoints == 0) then
-    return false
+  local parts = {
+    loopFlag and "1" or "0",
+    southGuard and "1" or "0",
+    tostring(bpCount),
+  }
+  for i = 1, bpCount do
+    local bp = blockedPoints[i]
+    if type(bp) == "table" then
+      parts[#parts + 1] = string.format(
+        "%.1f,%.1f,%.1f,%.2f,%.2f,%.1f,%.1f",
+        tonumber(bp.x) or 0.0,
+        tonumber(bp.y) or 0.0,
+        tonumber(bp.z) or 0.0,
+        tonumber(bp.hx) or 0.0,
+        tonumber(bp.hy) or 0.0,
+        tonumber(bp.width) or 0.0,
+        tonumber(bp.radius) or 0.0
+      )
+    end
+  end
+  return table.concat(parts, "|")
+end
+
+-- Precomputes edge.blocked and edge.leadsToBlock ONCE per graph/barrier change.
+-- Steady-state frames take the O(1) zero-allocation reference fast-path.
+local function ensureBarrierFlags(blockedPoints, loopActive, playerRefY)
+  if not st.graphBuilt or st.graphEdges == 0 then
+    return
   end
 
-  local cur = startEdge
-  local walked = cur.len
-  for _ = 1, C.BLOCKED_LOOKAHEAD_HOPS do
-    if walked >= C.BLOCKED_LOOKAHEAD_DIST_M then
-      return false
+  local loopFlag = (loopActive == true)
+  local southGuard = loopFlag and (playerRefY == nil or playerRefY >= C.C1_LOOP_PLAYER_REF_Y)
+  local bpTable = (type(blockedPoints) == "table") and blockedPoints or nil
+  local bpCount = bpTable and #bpTable or 0
+
+  if st.barriersValid
+    and st.barriersRef == bpTable
+    and st.barriersCount == bpCount
+    and st.barriersLoopActive == loopFlag
+    and st.barriersSouthGuard == southGuard
+  then
+    return
+  end
+
+  local fp = computeBarriersFingerprint(bpTable, loopFlag, southGuard)
+  if st.barriersValid and st.barriersFingerprint == fp then
+    st.barriersRef = bpTable
+    st.barriersCount = bpCount
+    st.barriersLoopActive = loopFlag
+    st.barriersSouthGuard = southGuard
+    return
+  end
+
+  local edges = st.edges
+  local outEdges = st.outEdges
+  local edgeCount = st.graphEdges
+  local hasGuard = southGuard or (bpCount > 0)
+
+  if not hasGuard then
+    for i = 1, edgeCount do
+      local e = edges[i]
+      e.blocked = false
+      e.leadsToBlock = false
     end
-    local outs = st.outEdges[cur.n2]
-    if not outs or #outs == 0 then
-      return false
+  else
+    -- Pass 1: static OBB / loop containment per edge
+    for i = 1, edgeCount do
+      local e = edges[i]
+      e.blocked = isEdgeBlockedRaw(e, bpTable, southGuard)
     end
-    local bestNext = nil
-    local bestDot = -2.0
-    for i = 1, #outs do
-      local cand = st.edges[outs[i]]
-      if cand and cand.n2 ~= cur.n1 then
-        local dot = cur.dir2dX * cand.dir2dX + cur.dir2dY * cand.dir2dY
-        if dot > bestDot then
-          bestDot = dot
-          bestNext = cand
+
+    -- Pass 2: multi-hop lookahead along straightest continuation (computed ONCE, O(1) at runtime!)
+    for i = 1, edgeCount do
+      local startEdge = edges[i]
+      if startEdge.blocked then
+        startEdge.leadsToBlock = true
+      else
+        local leads = false
+        local cur = startEdge
+        local walked = cur.len
+        for _ = 1, C.BLOCKED_LOOKAHEAD_HOPS do
+          if walked >= C.BLOCKED_LOOKAHEAD_DIST_M then
+            break
+          end
+          local outs = outEdges[cur.n2]
+          if not outs or #outs == 0 then
+            break
+          end
+          local bestNext = nil
+          local bestDot = -2.0
+          for k = 1, #outs do
+            local cand = edges[outs[k]]
+            if cand and cand.n2 ~= cur.n1 then
+              local dot = cur.dir2dX * cand.dir2dX + cur.dir2dY * cand.dir2dY
+              if dot > bestDot then
+                bestDot = dot
+                bestNext = cand
+              end
+            end
+          end
+          if not bestNext or bestDot < -0.15 then
+            break
+          end
+          if bestNext.blocked then
+            leads = true
+            break
+          end
+          cur = bestNext
+          walked = walked + cur.len
         end
+        startEdge.leadsToBlock = leads
       end
     end
-    if not bestNext or bestDot < -0.15 then
-      return false
-    end
-    if isEdgeBlocked(bestNext, blockedPoints, loopActive, playerRefY) then
-      return true
-    end
-    cur = bestNext
-    walked = walked + cur.len
   end
-  return false
+
+  st.barriersValid = true
+  st.barriersFingerprint = fp
+  st.barriersRef = bpTable
+  st.barriersCount = bpCount
+  st.barriersLoopActive = loopFlag
+  st.barriersSouthGuard = southGuard
 end
 
-local function pickNextEdge(curEdge, blockedPoints, loopActive, playerRefY)
+local function pickNextEdge(curEdge)
   if not curEdge then
     return nil
   end
@@ -752,24 +862,20 @@ local function pickNextEdge(curEdge, blockedPoints, loopActive, playerRefY)
 
   local bestEdge = nil
   local bestScore = -1e9
-  local hasGuard = (loopActive == true) or (type(blockedPoints) == "table" and #blockedPoints > 0)
 
   for i = 1, #outs do
     local cand = st.edges[outs[i]]
-    if cand and cand.n2 ~= curEdge.n1 then
+    if cand and cand.n2 ~= curEdge.n1 and not cand.leadsToBlock then
       local dot = curEdge.dir2dX * cand.dir2dX + curEdge.dir2dY * cand.dir2dY
       if dot >= -0.15 then
-        local blocked = hasGuard and branchLeadsToBlock(cand, blockedPoints, loopActive, playerRefY)
-        if not blocked then
-          local score = dot
-          -- Mild tie-break favoring main multi-lane expressway decks over tiny 3-4m off-ramps
-          if dot > 0.72 and cand.width >= 5.5 then
-            score = score + 0.04
-          end
-          if score > bestScore then
-            bestScore = score
-            bestEdge = cand
-          end
+        local score = dot
+        -- Mild tie-break favoring main multi-lane expressway decks over tiny 3-4m off-ramps
+        if dot > 0.72 and cand.width >= 5.5 then
+          score = score + 0.04
+        end
+        if score > bestScore then
+          bestScore = score
+          bestEdge = cand
         end
       end
     end
@@ -992,6 +1098,8 @@ function M.findForwardWaveSpawn(playerSnap, aiSnapshots, cfg, blockedPoints, loo
     return nil
   end
 
+  ensureBarrierFlags(blockedPoints, loopActive, py)
+
   -- Walk forward along legal one-way continuation edges from 0..460m+
   local pathSegs = {}
   local visited = {}
@@ -1009,7 +1117,7 @@ function M.findForwardWaveSpawn(playerSnap, aiSnapshots, cfg, blockedPoints, loo
     if walked >= C.WAVE_WALK_MAX_M then
       break
     end
-    local nextEdge = pickNextEdge(curEdge, blockedPoints, loopActive, py)
+    local nextEdge = pickNextEdge(curEdge)
     if not nextEdge or visited[nextEdge.idx] then
       break
     end
@@ -1088,7 +1196,7 @@ function M.findForwardWaveSpawn(playerSnap, aiSnapshots, cfg, blockedPoints, loo
 
   while d <= maxCandDist do
     local edge, s, cx0, cy0, cz0, width, lanes = samplePathAtDist(pathSegs, d)
-    if edge and not isPointBlocked(cx0, cy0, cz0, edge.dir2dX, edge.dir2dY, blockedPoints, loopActive, py) then
+    if edge and not edge.blocked then
       local laneW = width / lanes
       local sameLaneLatTol = math.max(1.65, laneW * 0.55)
       local adjLaneLatTol = math.max(5.20, laneW * 1.65)
@@ -1254,7 +1362,7 @@ local function countForwardOutEdges(curEdge)
   return valid
 end
 
-local function sampleLookaheadAndCurvature(startEdge, startS, spd, slotLanes, blockedPoints, loopActive, playerRefY)
+local function sampleLookaheadAndCurvature(startEdge, startS, spd, slotLanes)
   local ptsX = scratch.curvePtsX
   local ptsY = scratch.curvePtsY
   local ptsD = scratch.curvePtsD
@@ -1317,7 +1425,7 @@ local function sampleLookaheadAndCurvature(startEdge, startS, spd, slotLanes, bl
       break
     end
 
-    local nextEdge = pickNextEdge(cur, blockedPoints, loopActive, playerRefY)
+    local nextEdge = pickNextEdge(cur)
     if hops == 0 then
       committedNextEdgeIdx = nextEdge and nextEdge.idx or nil
     end
@@ -1540,7 +1648,7 @@ function M.registerSpawnedSlot(vehId, spawnInfo, cfg)
   local vehObj = getVehicleObj(vehId)
   if vehObj then
     local tx0, ty0, tz0, tRightX, tRightY, tWidth, tLanes, _, _, _, commNext = sampleLookaheadAndCurvature(
-      edge, s, cruiseMps, lanes, nil, false, nil
+      edge, s, cruiseMps, lanes
     )
     slot.committedNextEdgeIdx = commNext
     local safeMaxLat = computeSafeMaxLat(tWidth, tLanes)
@@ -1581,7 +1689,7 @@ end
 -- Slot Edge Tracking & Lane-Change Safety Checks
 -- ============================================================================
 
-local function advanceSlotOnGraph(slot, vx, vy, vz, vfx, vfy, dt, blockedPoints, loopActive, playerRefY)
+local function advanceSlotOnGraph(slot, vx, vy, vz, vfx, vfy, dt)
   local e = st.edges[slot.edgeIdx]
   if not e then
     return nil, 0.0, 0.0, 0.0
@@ -1605,33 +1713,29 @@ local function advanceSlotOnGraph(slot, vx, vy, vz, vfx, vfy, dt, blockedPoints,
       local bestScore = 1e18
       local bestT = 0.0
 
-      local hasGuard = (loopActive == true) or (type(blockedPoints) == "table" and #blockedPoints > 0)
       for i = 1, #outs do
         local cand = st.edges[outs[i]]
-        if cand and cand.n2 ~= e.n1 then
-          local blocked = hasGuard and branchLeadsToBlock(cand, blockedPoints, loopActive, playerRefY)
-          if not blocked then
-            local dot = cand.dir2dX * vfx + cand.dir2dY * vfy
-            local ct = clamp(((vx - cand.x1) * cand.dx + (vy - cand.y1) * cand.dy) / cand.len2dSq, 0.0, 1.0)
-            local cx = cand.x1 + cand.dx * ct
-            local cy = cand.y1 + cand.dy * ct
-            local cz = cand.z1 + cand.dz * ct
-            local dz = math.abs(vz - cz)
-            local d2 = math.sqrt((vx - cx) * (vx - cx) + (vy - cy) * (vy - cy))
+        if cand and cand.n2 ~= e.n1 and not cand.leadsToBlock then
+          local dot = cand.dir2dX * vfx + cand.dir2dY * vfy
+          local ct = clamp(((vx - cand.x1) * cand.dx + (vy - cand.y1) * cand.dy) / cand.len2dSq, 0.0, 1.0)
+          local cx = cand.x1 + cand.dx * ct
+          local cy = cand.y1 + cand.dy * ct
+          local cz = cand.z1 + cand.dz * ct
+          local dz = math.abs(vz - cz)
+          local d2 = math.sqrt((vx - cx) * (vx - cx) + (vy - cy) * (vy - cy))
 
-            if slot.committedNextEdgeIdx and cand.idx == slot.committedNextEdgeIdx and dz <= C.RELOCK_MAX_DZ then
-              committedCand = cand
-              committedDist = d2
-              committedT = ct
-            end
+          if slot.committedNextEdgeIdx and cand.idx == slot.committedNextEdgeIdx and dz <= C.RELOCK_MAX_DZ then
+            committedCand = cand
+            committedDist = d2
+            committedT = ct
+          end
 
-            if dot >= 0.15 and dz <= 4.5 then
-              local score = d2 + dz * 2.5 + (1.0 - dot) * 4.0
-              if score < bestScore then
-                bestScore = score
-                bestNext = cand
-                bestT = ct
-              end
+          if dot >= 0.15 and dz <= 4.5 then
+            local score = d2 + dz * 2.5 + (1.0 - dot) * 4.0
+            if score < bestScore then
+              bestScore = score
+              bestNext = cand
+              bestT = ct
             end
           end
         end
@@ -1643,7 +1747,7 @@ local function advanceSlotOnGraph(slot, vx, vy, vz, vfx, vfy, dt, blockedPoints,
       end
 
       if not bestNext then
-        bestNext = pickNextEdge(e, blockedPoints, loopActive, playerRefY)
+        bestNext = pickNextEdge(e)
         if not bestNext then
           break
         end
@@ -1831,6 +1935,7 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
     end
   end
   local playerRefY = hasPlayer and py or nil
+  ensureBarrierFlags(blockedPoints, loopActive, playerRefY)
 
   local seenIds = scratch.seenIds
   for k in pairs(seenIds) do
@@ -1919,7 +2024,7 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
           -- 2. Direct active slot vehicle
           if slot then
             local e, projX, projY, widthAtS = advanceSlotOnGraph(
-              slot, vx, vy, vz, vfx, vfy, dt, blockedPoints, loopActive, playerRefY
+              slot, vx, vy, vz, vfx, vfy, dt
             )
 
             if not e then
@@ -1962,7 +2067,7 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
 
               -- 3. Forward Walk (170m), Adaptive Lookahead, 40m Macro-Chord Curvature & Fork Consensus
               local tx0, ty0, tz, tRightX, tRightY, tWidth, tLanes, rawCurveCap, minR, upcomingForkOrNarrow, commNext =
-                sampleLookaheadAndCurvature(e, slot.s, spd, slot.lanes, blockedPoints, loopActive, playerRefY)
+                sampleLookaheadAndCurvature(e, slot.s, spd, slot.lanes)
               slot.committedNextEdgeIdx = commNext
 
               -- Slew-rate limit curve speed cap (max drop 6.0 m/s^2) to eliminate 1-tick kink spikes
@@ -2084,7 +2189,7 @@ function M.stepDirector(dtReal, dtSim, cfg, playerSnap, aiList, blockedPoints, l
                   local stuckBehind = hasLead
                     and (leadDist < C.LC_TRIGGER_GAP_M)
                     and (leadSpeed < slot.cruiseMps * C.LC_TRIGGER_SPEED_RATIO)
-                  local wantShuffle = (not stuckBehind) and (math.random() < C.LC_SHUFFLE_PROB_PER_TICK)
+                  local wantShuffle = (not stuckBehind) and (math.random() < (C.LC_SHUFFLE_PROB_PER_SEC * dt))
 
                   if stuckBehind or wantShuffle then
                     local dirs = scratch.laneDirs
@@ -2307,10 +2412,18 @@ end
 
 function M.onExtensionLoaded()
   M.reset()
-  logInfo("NoHesi v4.8.0 Highway Slot Traffic Director loaded.")
+  logInfo("NoHesi v5.9.0 Highway Slot Traffic Director loaded.")
 end
 
 function M.onExtensionUnloaded()
+  M.reset()
+end
+
+function M.onNavgraphReloaded()
+  M.reset()
+end
+
+function M.onClientStartMission()
   M.reset()
 end
 

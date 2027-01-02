@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import type {
   ApplyPreLaunchPerfResult,
+  GfxBackend,
   HardwareInfo,
   LocalPerformanceSettings,
   PerfBackupStatus,
@@ -11,7 +12,7 @@ import type {
 import { isBeamNGRunning } from './detector';
 import { parseRelaxedInfoJson } from './mapManager';
 
-interface NoHesiGraphicsBackup {
+interface NoHesiGraphicsBackupV1 {
   version: 1;
   savedAt: number;
   activeProfile: string | null;
@@ -21,12 +22,27 @@ interface NoHesiGraphicsBackup {
   cloudSettingsRaw: string | null;
 }
 
+interface NoHesiGraphicsBackupV2 {
+  version: 2;
+  savedAt: number;
+  activeProfile: string | null;
+  localSettingsExisted: boolean;
+  cloudSettingsExisted: boolean;
+  managedLocalKeys: string[];
+  localOriginalKeys: Record<string, unknown>;
+  managedCloudKeys: string[];
+  cloudOriginalKeys: Record<string, unknown>;
+}
+
+type NoHesiGraphicsBackup = NoHesiGraphicsBackupV1 | NoHesiGraphicsBackupV2;
+
 // Verified BeamNG.drive v0.41 local graphics keys (settings/settings.json).
-// ZERO obsolete v0.3x keys.
+// Verified against live BeamNG v0.41 settings/defaults.json & settings/deprecated.json (ZERO obsolete/unrecognized keys).
 const BALANCED_70_GRAPHICS_PATCH: Record<string, string | number | boolean> = {
   GraphicOverallQuality: 'Custom',
   GraphicTextureQuality: 'Low',
-  GraphicLightingQuality: 'Low', // Keeps Advanced Lighting enabled so FSR 3 remains available
+  GraphicLightingQuality: 'Low', // Keeps Advanced Lighting enabled so FSR 3 / DLSS remains available
+  GraphicAntialias: 4, // Ensures temporal upscaling stays active even if user previously set AA=0
   GraphicAntialiasType: 'fsr3',
   GraphicUpscalingQuality: 0.75,
   GraphicUpscalingSharpness: 0.35,
@@ -62,8 +78,19 @@ const ULTRA_FPS_GRAPHICS_PATCH: Record<string, string | number | boolean> = {
   GraphicTextureQuality: 'Lowest',
   GraphicMeshQuality: 'Lowest',
   GraphicTerrainQuality: 'Lowest',
-  GraphicShadowsQuality: 'Disabled',
+  GraphicLightingQuality: 'Low',
+  GraphicAntialiasType: 'fsr3',
   GraphicUpscalingQuality: 0.588,
+  GraphicShadowsQuality: 'Disabled',
+  GraphicDynMirrorsQuality: 'Disabled',
+  GraphicDynReflectionQuality: 'Disabled',
+  PostFXSSAOGeneralQuality: 'Off',
+  PostFXSSAOGeneralEnabled: false,
+  PostFXMotionBlurEnabled: false,
+  GraphicGrassDensity: 0,
+  GraphicAnisotropic: 0,
+  GraphicMaxDecalCount: 150,
+  uiUpscaling: 720,
 };
 
 // Verified BeamNG.drive v0.41 cloud traffic keys (settings/cloud/settings.json).
@@ -74,6 +101,16 @@ const CLOUD_TRAFFIC_PATCH: Record<string, string | number | boolean> = {
   enableSeatOccupants: false,
 };
 
+// Managed key lists for safe key-level backup/restore (never overwrites audio/FFB/controls/monitor).
+const MANAGED_LOCAL_KEYS: ReadonlyArray<string> = Array.from(
+  new Set([
+    ...Object.keys(BALANCED_70_GRAPHICS_PATCH),
+    ...Object.keys(ULTRA_FPS_GRAPHICS_PATCH),
+  ])
+);
+
+const MANAGED_CLOUD_KEYS: ReadonlyArray<string> = Object.keys(CLOUD_TRAFFIC_PATCH);
+
 // Obsolete BeamNG v0.3x local settings keys that emit "Unrecognized setting name" warnings in v0.41.
 const OBSOLETE_LOCAL_SETTINGS_KEYS = [
   'GraphicDynReflection',
@@ -83,6 +120,52 @@ const OBSOLETE_LOCAL_SETTINGS_KEYS = [
 function selectPreferredAntialiasType(hwInfo: HardwareInfo | null | undefined): 'dlss' | 'fsr3' {
   const gpuName = String(hwInfo?.gpuName || '');
   return /\brtx\b/i.test(gpuName) ? 'dlss' : 'fsr3';
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function pickManagedKeys(
+  source: Record<string, unknown>,
+  managedKeys: ReadonlyArray<string>
+): Record<string, unknown> {
+  const picked: Record<string, unknown> = {};
+  for (const key of managedKeys) {
+    if (Object.prototype.hasOwnProperty.call(source, key)) {
+      picked[key] = source[key];
+    }
+  }
+  return picked;
+}
+
+export function resolveGfxBackend(
+  backend: GfxBackend | undefined,
+  hwInfo: HardwareInfo,
+  perfProfile?: PerfProfileId
+): Exclude<GfxBackend, 'auto'> {
+  const is4GbGpu = hwInfo.gpuVramMB > 0 && hwInfo.gpuVramMB <= 4600;
+  const resolvedProfile = resolvePerfProfile(perfProfile, hwInfo);
+
+  if (backend === 'dx11') {
+    return 'dx11';
+  }
+  if (backend === 'd3d12') {
+    return 'd3d12';
+  }
+  if (backend === 'vulkan') {
+    // Guard 4 GB VRAM GPUs in ultra_fps: Vulkan exhausts 4 GB VRAM and blocks runtime FSR3/shadow toggles
+    if (is4GbGpu && resolvedProfile === 'ultra_fps') {
+      return 'd3d12';
+    }
+    return 'vulkan';
+  }
+
+  // backend === 'auto' (or undefined): guard <= 4 GB GPUs and WMI-unknown GPUs onto D3D12
+  if (is4GbGpu || hwInfo.gpuVramMB === 0) {
+    return 'd3d12';
+  }
+  return hwInfo.recommendedBackend || 'd3d12';
 }
 
 function getSettingsPaths(beamngUserDir: string): {
@@ -157,14 +240,53 @@ function readBackupFile(backupPath: string): NoHesiGraphicsBackup | null {
   }
   try {
     const raw = fs.readFileSync(backupPath, 'utf-8');
-    const parsed = JSON.parse(raw) as Partial<NoHesiGraphicsBackup>;
-    if (!parsed || typeof parsed !== 'object') {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!isPlainRecord(parsed)) {
       return null;
     }
+
+    const savedAt = typeof parsed.savedAt === 'number' ? parsed.savedAt : Date.now();
+    const activeProfile = typeof parsed.activeProfile === 'string' ? parsed.activeProfile : null;
+
+    if (
+      parsed.version === 2 &&
+      isPlainRecord(parsed.localOriginalKeys) &&
+      isPlainRecord(parsed.cloudOriginalKeys)
+    ) {
+      const managedLocalKeys = Array.isArray(parsed.managedLocalKeys)
+        ? parsed.managedLocalKeys.filter((k): k is string => typeof k === 'string' && k.length > 0)
+        : [...MANAGED_LOCAL_KEYS];
+      const managedCloudKeys = Array.isArray(parsed.managedCloudKeys)
+        ? parsed.managedCloudKeys.filter((k): k is string => typeof k === 'string' && k.length > 0)
+        : [...MANAGED_CLOUD_KEYS];
+
+      return {
+        version: 2,
+        savedAt,
+        activeProfile,
+        localSettingsExisted: Boolean(parsed.localSettingsExisted),
+        cloudSettingsExisted: Boolean(parsed.cloudSettingsExisted),
+        managedLocalKeys: managedLocalKeys.length > 0 ? managedLocalKeys : [...MANAGED_LOCAL_KEYS],
+        localOriginalKeys: { ...parsed.localOriginalKeys },
+        managedCloudKeys: managedCloudKeys.length > 0 ? managedCloudKeys : [...MANAGED_CLOUD_KEYS],
+        cloudOriginalKeys: { ...parsed.cloudOriginalKeys },
+      };
+    }
+
+    const looksLikeV1 =
+      parsed.version === 1 ||
+      'localSettingsExisted' in parsed ||
+      'localSettingsRaw' in parsed ||
+      'cloudSettingsExisted' in parsed ||
+      'cloudSettingsRaw' in parsed;
+    if (!looksLikeV1) {
+      return null;
+    }
+
     return {
       version: 1,
-      savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : Date.now(),
-      activeProfile: typeof parsed.activeProfile === 'string' ? parsed.activeProfile : null,
+      savedAt,
+      activeProfile,
       localSettingsExisted: Boolean(parsed.localSettingsExisted),
       localSettingsRaw:
         typeof parsed.localSettingsRaw === 'string' ? parsed.localSettingsRaw : null,
@@ -220,7 +342,8 @@ export function getPerfBackupStatus(beamngUserDir: string): PerfBackupStatus {
 export function applyPreLaunchPerfProfile(
   beamngUserDir: string,
   perf: LocalPerformanceSettings,
-  hwInfo: HardwareInfo
+  hwInfo: HardwareInfo,
+  resolvedBackend?: Exclude<GfxBackend, 'auto'>
 ): ApplyPreLaunchPerfResult {
   const userDir = (beamngUserDir || '').trim();
   const resolvedProfile = resolvePerfProfile(perf.perfProfile, hwInfo);
@@ -268,7 +391,7 @@ export function applyPreLaunchPerfProfile(
   }
 
   try {
-    // Save lossless raw backup BEFORE first modification; preserve original raw text on subsequent applies.
+    // Validate existing backup BEFORE modifying anything.
     // If a backup file already exists on disk but is corrupt JSON, NEVER overwrite it with downgraded settings.
     const backupExistsOnDisk = fs.existsSync(backupPath);
     const existingBackup = backupExistsOnDisk ? readBackupFile(backupPath) : null;
@@ -284,39 +407,8 @@ export function applyPreLaunchPerfProfile(
       };
     }
 
-    if (!existingBackup) {
-      const localSettingsExisted = fs.existsSync(localSettingsPath);
-      const localSettingsRaw = localSettingsExisted
-        ? fs.readFileSync(localSettingsPath, 'utf-8')
-        : null;
-      const cloudSettingsExisted = fs.existsSync(cloudSettingsPath);
-      const cloudSettingsRaw = cloudSettingsExisted
-        ? fs.readFileSync(cloudSettingsPath, 'utf-8')
-        : null;
-
-      const backupPayload: NoHesiGraphicsBackup = {
-        version: 1,
-        savedAt: Date.now(),
-        activeProfile: resolvedProfile,
-        localSettingsExisted,
-        localSettingsRaw,
-        cloudSettingsExisted,
-        cloudSettingsRaw,
-      };
-      writeTextAtomic(backupPath, JSON.stringify(backupPayload, null, 2) + '\n');
-    } else if (existingBackup.activeProfile !== resolvedProfile) {
-      const updatedBackup: NoHesiGraphicsBackup = {
-        ...existingBackup,
-        activeProfile: resolvedProfile,
-      };
-      writeTextAtomic(backupPath, JSON.stringify(updatedBackup, null, 2) + '\n');
-    }
-
-    // Merge verified v0.41 local graphics keys into settings/settings.json
-    // Use NVIDIA DLSS on RTX GPUs (Tensor Cores, lower shader/VRAM pressure) and FSR 3 on GTX/AMD/Intel.
-    const graphicsPatch =
-      resolvedProfile === 'ultra_fps' ? ULTRA_FPS_GRAPHICS_PATCH : BALANCED_70_GRAPHICS_PATCH;
-    const preferredAaType = selectPreferredAntialiasType(hwInfo);
+    // Parse current local & cloud settings strictly BEFORE creating a backup or writing patches.
+    const localSettingsExisted = fs.existsSync(localSettingsPath);
     const localRead = readJsonObjectStrict(localSettingsPath);
     if (!localRead.ok) {
       return {
@@ -326,6 +418,7 @@ export function applyPreLaunchPerfProfile(
         error: localRead.error,
       };
     }
+    const cloudSettingsExisted = fs.existsSync(cloudSettingsPath);
     const cloudRead = readJsonObjectStrict(cloudSettingsPath);
     if (!cloudRead.ok) {
       return {
@@ -336,10 +429,58 @@ export function applyPreLaunchPerfProfile(
       };
     }
 
+    // Save key-level backup BEFORE first modification; preserve original snapshot on subsequent applies.
+    if (!existingBackup) {
+      const backupPayload: NoHesiGraphicsBackupV2 = {
+        version: 2,
+        savedAt: Date.now(),
+        activeProfile: resolvedProfile,
+        localSettingsExisted,
+        cloudSettingsExisted,
+        managedLocalKeys: [...MANAGED_LOCAL_KEYS],
+        localOriginalKeys: pickManagedKeys(localRead.data, MANAGED_LOCAL_KEYS),
+        managedCloudKeys: [...MANAGED_CLOUD_KEYS],
+        cloudOriginalKeys: pickManagedKeys(cloudRead.data, MANAGED_CLOUD_KEYS),
+      };
+      writeTextAtomic(backupPath, JSON.stringify(backupPayload, null, 2) + '\n');
+    } else if (existingBackup.activeProfile !== resolvedProfile) {
+      const updatedBackup: NoHesiGraphicsBackup = {
+        ...existingBackup,
+        activeProfile: resolvedProfile,
+      };
+      writeTextAtomic(backupPath, JSON.stringify(updatedBackup, null, 2) + '\n');
+    }
+
+    // Merge verified v0.41 local graphics keys into settings/settings.json with backend-aware upscaling.
+    const effectiveBackend =
+      resolvedBackend ?? resolveGfxBackend(perf.gfxBackend, hwInfo, perf.perfProfile);
+    const isLowVramGpu = hwInfo.gpuVramMB > 0 && hwInfo.gpuVramMB <= 4600;
+    const basePatch =
+      resolvedProfile === 'ultra_fps' ? ULTRA_FPS_GRAPHICS_PATCH : BALANCED_70_GRAPHICS_PATCH;
+
+    const backendOverrides: Record<string, string | number | boolean> = {};
+    if (effectiveBackend === 'dx11') {
+      // Direct3D 11 does not support temporal upscalers (FSR 3 / DLSS); avoid bilinear blur and drop lighting in ultra_fps.
+      backendOverrides.GraphicAntialiasType = 'fxaa';
+      backendOverrides.GraphicUpscalingQuality = 1;
+      if (resolvedProfile === 'ultra_fps') {
+        backendOverrides.GraphicLightingQuality = 'Lowest';
+      }
+    } else {
+      // Direct3D 12 / Vulkan: keep Advanced Lighting ('Low') so FSR 3 / DLSS remains active.
+      backendOverrides.GraphicLightingQuality = 'Low';
+      backendOverrides.GraphicAntialiasType = selectPreferredAntialiasType(hwInfo);
+      backendOverrides.GraphicUpscalingQuality = resolvedProfile === 'ultra_fps' ? 0.588 : 0.75;
+    }
+
+    if (resolvedProfile === 'ultra_fps' || isLowVramGpu) {
+      backendOverrides.uiUpscaling = 720;
+    }
+
     const mergedLocal: Record<string, unknown> = {
       ...localRead.data,
-      ...graphicsPatch,
-      GraphicAntialiasType: preferredAaType,
+      ...basePatch,
+      ...backendOverrides,
     };
     for (const obsoleteKey of OBSOLETE_LOCAL_SETTINGS_KEYS) {
       delete mergedLocal[obsoleteKey];
@@ -371,6 +512,7 @@ export function applyPreLaunchPerfProfile(
 /**
  * Applies the selected target monitor (`GraphicDisplayDriver`) directly to
  * `<BeamNGUserDir>/settings/settings.json` before launch so BeamNG opens on the right display.
+ * When `displayMonitor` is empty (`""` = Auto), preserves BeamNG's existing `GraphicDisplayDriver`.
  */
 export function applyBeamngDisplayMonitor(
   beamngUserDir: string,
@@ -379,7 +521,8 @@ export function applyBeamngDisplayMonitor(
 ): { ok: boolean; applied: boolean; displayId?: string; error?: string } {
   const userDir = (beamngUserDir || '').trim();
   const rawChoice = typeof displayMonitor === 'string' ? displayMonitor.trim() : '';
-  if (!userDir) {
+  if (!userDir || !rawChoice) {
+    // Empty choice (`''` = Auto): preserve BeamNG's existing GraphicDisplayDriver without touching settings.json
     return { ok: true, applied: false };
   }
 
@@ -392,32 +535,6 @@ export function applyBeamngDisplayMonitor(
   }
 
   const localSettingsPath = path.join(userDir, 'settings', 'settings.json');
-
-  // Empty choice (`''` = Automatic): clear any previously forced GraphicDisplayDriver key
-  if (!rawChoice) {
-    if (!fs.existsSync(localSettingsPath)) {
-      return { ok: true, applied: false };
-    }
-    try {
-      const localRead = readJsonObjectStrict(localSettingsPath);
-      if (!localRead.ok) {
-        return { ok: false, applied: false, error: localRead.error };
-      }
-      if (!('GraphicDisplayDriver' in localRead.data)) {
-        return { ok: true, applied: false };
-      }
-      const merged: Record<string, unknown> = { ...localRead.data };
-      delete merged.GraphicDisplayDriver;
-      writeTextAtomic(localSettingsPath, JSON.stringify(merged, null, 2) + '\n');
-      return { ok: true, applied: true, displayId: '' };
-    } catch (err) {
-      return {
-        ok: false,
-        applied: false,
-        error: err instanceof Error ? err.message : String(err),
-      };
-    }
-  }
 
   let resolvedDisplay = '';
   if (rawChoice === 'primary') {
@@ -452,6 +569,59 @@ export function applyBeamngDisplayMonitor(
       error: err instanceof Error ? err.message : String(err),
     };
   }
+}
+
+function parseRawBackupSnapshot(
+  raw: string | null,
+  fileLabel: string
+): { ok: true; data: Record<string, unknown> } | { ok: false; error: string } {
+  if (typeof raw !== 'string') {
+    return { ok: true, data: {} };
+  }
+  const cleaned = raw.replace(/^\uFEFF/, '').trim();
+  if (!cleaned) {
+    return { ok: true, data: {} };
+  }
+  const parsed = parseRelaxedInfoJson(cleaned);
+  if (!parsed) {
+    return {
+      ok: false,
+      error: `Não foi possível interpretar o snapshot de ${fileLabel} no backup de gráficos.`,
+    };
+  }
+  return { ok: true, data: { ...parsed } };
+}
+
+function restoreManagedKeysInFile(
+  filePath: string,
+  fileExistedBeforeBackup: boolean,
+  managedKeys: ReadonlyArray<string>,
+  originalKeys: Record<string, unknown>,
+  currentData: Record<string, unknown>,
+  fileCurrentlyExists: boolean
+): void {
+  if (!fileCurrentlyExists) {
+    if (fileExistedBeforeBackup && Object.keys(originalKeys).length > 0) {
+      writeTextAtomic(filePath, JSON.stringify(originalKeys, null, 2) + '\n');
+    }
+    return;
+  }
+
+  const merged: Record<string, unknown> = { ...currentData };
+  for (const key of managedKeys) {
+    if (Object.prototype.hasOwnProperty.call(originalKeys, key)) {
+      merged[key] = originalKeys[key];
+    } else {
+      delete merged[key];
+    }
+  }
+
+  if (!fileExistedBeforeBackup && Object.keys(merged).length === 0) {
+    fs.unlinkSync(filePath);
+    return;
+  }
+
+  writeTextAtomic(filePath, JSON.stringify(merged, null, 2) + '\n');
 }
 
 export function restoreBeamngGraphicsBackup(beamngUserDir: string): RestoreGraphicsBackupResult {
@@ -490,17 +660,83 @@ export function restoreBeamngGraphicsBackup(beamngUserDir: string): RestoreGraph
       };
     }
 
-    if (backup.localSettingsExisted && typeof backup.localSettingsRaw === 'string') {
-      writeTextAtomic(localSettingsPath, backup.localSettingsRaw);
-    } else if (!backup.localSettingsExisted && fs.existsSync(localSettingsPath)) {
-      fs.unlinkSync(localSettingsPath);
+    // Read & validate current files BEFORE modifying anything so we never wipe audio/FFB/controls/monitor.
+    const localCurrentlyExists = fs.existsSync(localSettingsPath);
+    const localCurrentRead = readJsonObjectStrict(localSettingsPath);
+    if (!localCurrentRead.ok) {
+      return {
+        ok: false,
+        restored: false,
+        error: localCurrentRead.error,
+      };
     }
 
-    if (backup.cloudSettingsExisted && typeof backup.cloudSettingsRaw === 'string') {
-      writeTextAtomic(cloudSettingsPath, backup.cloudSettingsRaw);
-    } else if (!backup.cloudSettingsExisted && fs.existsSync(cloudSettingsPath)) {
-      fs.unlinkSync(cloudSettingsPath);
+    const cloudCurrentlyExists = fs.existsSync(cloudSettingsPath);
+    const cloudCurrentRead = readJsonObjectStrict(cloudSettingsPath);
+    if (!cloudCurrentRead.ok) {
+      return {
+        ok: false,
+        restored: false,
+        error: cloudCurrentRead.error,
+      };
     }
+
+    let managedLocalKeys: ReadonlyArray<string>;
+    let localOriginalKeys: Record<string, unknown>;
+    let managedCloudKeys: ReadonlyArray<string>;
+    let cloudOriginalKeys: Record<string, unknown>;
+
+    if (backup.version === 2) {
+      managedLocalKeys = Array.from(new Set([...backup.managedLocalKeys, ...MANAGED_LOCAL_KEYS]));
+      localOriginalKeys = backup.localOriginalKeys;
+      managedCloudKeys = Array.from(new Set([...backup.managedCloudKeys, ...MANAGED_CLOUD_KEYS]));
+      cloudOriginalKeys = backup.cloudOriginalKeys;
+    } else {
+      // Safe key-level restore for legacy v1 full-file backups: extract ONLY managed graphics/perf keys.
+      managedLocalKeys = MANAGED_LOCAL_KEYS;
+      managedCloudKeys = MANAGED_CLOUD_KEYS;
+
+      if (backup.localSettingsExisted) {
+        const parsedOrigLocal = parseRawBackupSnapshot(backup.localSettingsRaw, 'settings.json');
+        if (!parsedOrigLocal.ok) {
+          return { ok: false, restored: false, error: parsedOrigLocal.error };
+        }
+        localOriginalKeys = pickManagedKeys(parsedOrigLocal.data, MANAGED_LOCAL_KEYS);
+      } else {
+        localOriginalKeys = {};
+      }
+
+      if (backup.cloudSettingsExisted) {
+        const parsedOrigCloud = parseRawBackupSnapshot(
+          backup.cloudSettingsRaw,
+          'cloud/settings.json'
+        );
+        if (!parsedOrigCloud.ok) {
+          return { ok: false, restored: false, error: parsedOrigCloud.error };
+        }
+        cloudOriginalKeys = pickManagedKeys(parsedOrigCloud.data, MANAGED_CLOUD_KEYS);
+      } else {
+        cloudOriginalKeys = {};
+      }
+    }
+
+    restoreManagedKeysInFile(
+      localSettingsPath,
+      backup.localSettingsExisted,
+      managedLocalKeys,
+      localOriginalKeys,
+      localCurrentRead.data,
+      localCurrentlyExists
+    );
+
+    restoreManagedKeysInFile(
+      cloudSettingsPath,
+      backup.cloudSettingsExisted,
+      managedCloudKeys,
+      cloudOriginalKeys,
+      cloudCurrentRead.data,
+      cloudCurrentlyExists
+    );
 
     fs.unlinkSync(backupPath);
     return {
