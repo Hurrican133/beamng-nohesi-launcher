@@ -26,6 +26,7 @@ import type {
   NoHesiAPI,
   NoHesiPerfAPI,
   NoHesiSettings,
+  OfficialCarPackState,
   PerfBackupStatus,
   PersistedAppConfig,
   RecentServer,
@@ -110,6 +111,24 @@ const api: NoHesiAPI = {
       ipcRenderer.on('carPacks:installStateChanged', listener);
       return () => {
         ipcRenderer.removeListener('carPacks:installStateChanged', listener);
+      };
+    },
+  },
+  officialCars: {
+    getState: (): Promise<OfficialCarPackState> => ipcRenderer.invoke('officialCars:getState'),
+    sync: (options?: { silent?: boolean }): Promise<ActionResult> =>
+      ipcRenderer.invoke('officialCars:sync', options),
+    pause: (): Promise<ActionResult> => ipcRenderer.invoke('officialCars:pause'),
+    cancel: (): Promise<ActionResult> => ipcRenderer.invoke('officialCars:cancel'),
+    setAutoSync: (enabled: boolean): Promise<OfficialCarPackState> =>
+      ipcRenderer.invoke('officialCars:setAutoSync', enabled),
+    removeAll: (): Promise<ActionResult> => ipcRenderer.invoke('officialCars:removeAll'),
+    onStateChanged: (cb: (state: OfficialCarPackState) => void): (() => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, state: OfficialCarPackState) =>
+        cb(state);
+      ipcRenderer.on('officialCars:stateChanged', listener);
+      return () => {
+        ipcRenderer.removeListener('officialCars:stateChanged', listener);
       };
     },
   },

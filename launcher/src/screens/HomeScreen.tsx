@@ -20,6 +20,7 @@ import {
   KeyRound,
   Loader2,
   Package,
+  Pause,
   Play,
   Radio,
   RefreshCw,
@@ -185,6 +186,9 @@ export const HomeScreen: React.FC = () => {
   const mapInstallState = useAppStore((s) => s.mapInstallState);
   const installedCarPacks = useAppStore((s) => s.installedCarPacks);
   const carPackInstallState = useAppStore((s) => s.carPackInstallState);
+  const officialCarPackState = useAppStore((s) => s.officialCarPackState);
+  const syncOfficialCarPack = useAppStore((s) => s.syncOfficialCarPack);
+  const pauseOfficialCarPack = useAppStore((s) => s.pauseOfficialCarPack);
   const upnpBusy = useAppStore((s) => s.upnpBusy);
   const firewallBusy = useAppStore((s) => s.firewallBusy);
   const isBusy = useAppStore((s) => s.isBusy);
@@ -1030,6 +1034,99 @@ export const HomeScreen: React.FC = () => {
             </div>
           </div>
         )}
+
+        {/* Official Car Pack Live Auto-Sync Banner (only shown while syncing/paused/pending) */}
+        {officialCarPackState.totalCount > 0 &&
+          officialCarPackState.status !== 'up-to-date' &&
+          (officialCarPackState.status === 'downloading' ||
+            officialCarPackState.status === 'installing' ||
+            officialCarPackState.status === 'checking' ||
+            officialCarPackState.status === 'paused' ||
+            officialCarPackState.status === 'error' ||
+            officialCarPackState.autoSyncEnabled) && (
+            <div className="rounded-xl border border-white/[0.1] bg-[#0D1117] px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex min-w-0 flex-1 items-center gap-2.5 text-xs">
+                  {officialCarPackState.status === 'downloading' ||
+                  officialCarPackState.status === 'installing' ||
+                  officialCarPackState.status === 'checking' ? (
+                    <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#E11D48]" />
+                  ) : (
+                    <Package className="h-4 w-4 shrink-0 text-[#E11D48]" />
+                  )}
+                  <div className="min-w-0">
+                    <div className="truncate font-bold text-white">
+                      Pack Oficial NoHesi ({officialCarPackState.installedCount}/
+                      {officialCarPackState.totalCount} carros)
+                      {officialCarPackState.currentCarTitle &&
+                      (officialCarPackState.status === 'downloading' ||
+                        officialCarPackState.status === 'installing')
+                        ? ` · ${officialCarPackState.currentCarTitle}`
+                        : ''}
+                    </div>
+                    <div className="telemetry-num truncate text-[11px] text-slate-400">
+                      {officialCarPackState.status === 'error'
+                        ? officialCarPackState.error || officialCarPackState.message
+                        : officialCarPackState.message}
+                      {officialCarPackState.speedBytesPerSec > 0
+                        ? ` · ${(officialCarPackState.speedBytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`
+                        : ''}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2">
+                  <span className="telemetry-num text-xs font-bold text-white">
+                    {Math.round(officialCarPackState.percent)}%
+                  </span>
+                  {officialCarPackState.status === 'downloading' ||
+                  officialCarPackState.status === 'installing' ||
+                  officialCarPackState.status === 'checking' ? (
+                    <button
+                      type="button"
+                      onClick={() => void pauseOfficialCarPack()}
+                      className="inline-flex items-center gap-1 rounded-lg border border-white/[0.12] bg-[#131923] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:border-white/25"
+                    >
+                      <Pause className="h-3 w-3" />
+                      <span>Pausar</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void syncOfficialCarPack(false)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1.5 text-[11px] font-bold text-[#07090D] hover:bg-slate-200"
+                    >
+                      <Download className="h-3 w-3" />
+                      <span>
+                        {officialCarPackState.status === 'paused' ? 'Retomar' : 'Sincronizar'}
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('content')}
+                    className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-[#07090D] px-2.5 py-1.5 text-[11px] font-semibold text-slate-300 hover:border-white/25 hover:text-white"
+                  >
+                    <span>Detalhes</span>
+                    <ChevronRight className="h-3 w-3" />
+                  </button>
+                </div>
+              </div>
+
+              {(officialCarPackState.status === 'downloading' ||
+                officialCarPackState.status === 'installing' ||
+                officialCarPackState.status === 'paused') && (
+                <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[#131923]">
+                  <div
+                    className="h-full rounded-full bg-[#E11D48] transition-all duration-200"
+                    style={{
+                      width: `${Math.max(2, Math.min(100, officialCarPackState.percent))}%`,
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
 
         {/* ===================================================================
             ROW 1 — Mapas (4 Wide 16:9 Panoramic Visual Tiles)

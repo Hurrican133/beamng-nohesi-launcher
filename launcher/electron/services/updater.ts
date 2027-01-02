@@ -1330,6 +1330,15 @@ export class AppUpdater extends EventEmitter {
       try {
         const release = await fetchJson<GitHubReleaseResponse>(apiUrl);
         const rawTag = String(release.tag_name ?? '').trim();
+        if (!/^v?\d+\.\d+\.\d+/i.test(rawTag)) {
+          return this.updateState({
+            status: 'up-to-date',
+            repo: normalized,
+            latestVersion: this.state.currentVersion,
+            error: undefined,
+            checkedAt: Date.now(),
+          });
+        }
         const latestVersion = rawTag.replace(/^v/i, '') || this.state.currentVersion;
         const assets: ReleaseAsset[] = Array.isArray(release.assets)
           ? release.assets

@@ -21,6 +21,7 @@ import type {
   NetworkDiagnosticResult,
   NetworkStatus,
   NoHesiSettings,
+  OfficialCarPackState,
   PersistedAppConfig,
   RecentServer,
   RemoveCarPackResult,
@@ -139,6 +140,8 @@ function normalizeConfig(raw: PersistedAppConfig): PersistedAppConfig {
     nohesiSettings: mergedNoHesi,
     localPerformance: mergedPerf,
     shutokoDownloadUrl: typeof raw.shutokoDownloadUrl === 'string' ? raw.shutokoDownloadUrl : '',
+    autoSyncOfficialCarPack:
+      typeof raw.autoSyncOfficialCarPack === 'boolean' ? raw.autoSyncOfficialCarPack : true,
   };
 }
 
@@ -165,6 +168,22 @@ const DEFAULT_CONFIG: PersistedAppConfig = {
   recentServers: [],
   updateRepo: '',
   shutokoDownloadUrl: '',
+  autoSyncOfficialCarPack: true,
+};
+
+const DEFAULT_OFFICIAL_CAR_PACK_STATE: OfficialCarPackState = {
+  status: 'idle',
+  releaseTag: 'cars-v1',
+  autoSyncEnabled: true,
+  installedCount: 0,
+  totalCount: 0,
+  installedBytes: 0,
+  totalBytes: 0,
+  downloadedBytes: 0,
+  percent: 0,
+  speedBytesPerSec: 0,
+  items: [],
+  message: '',
 };
 
 const DEFAULT_MAP_INSTALL_STATE: MapInstallState = {
@@ -506,6 +525,7 @@ interface AppStoreState {
   mapInstallState: MapInstallState;
   installedCarPacks: InstalledCarPackInfo[];
   carPackInstallState: CarPackInstallState;
+  officialCarPackState: OfficialCarPackState;
   importingMap: boolean;
   savingShutokoUrl: boolean;
   savingPerf: boolean;
@@ -566,6 +586,13 @@ interface AppStoreState {
   removeCarPack: (zipName: string) => Promise<RemoveCarPackResult>;
   cancelCarPackInstall: () => Promise<void>;
 
+  refreshOfficialCarPack: () => Promise<OfficialCarPackState>;
+  syncOfficialCarPack: (silent?: boolean) => Promise<ActionResult>;
+  pauseOfficialCarPack: () => Promise<void>;
+  cancelOfficialCarPack: () => Promise<void>;
+  setAutoSyncOfficialCarPack: (enabled: boolean) => Promise<void>;
+  removeAllOfficialCars: () => Promise<ActionResult>;
+
   startServer: (navigateToConsole?: boolean) => Promise<boolean>;
   stopServer: () => Promise<boolean>;
   restartServer: () => Promise<boolean>;
@@ -622,6 +649,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   mapInstallState: DEFAULT_MAP_INSTALL_STATE,
   installedCarPacks: [],
   carPackInstallState: DEFAULT_CAR_PACK_INSTALL_STATE,
+  officialCarPackState: DEFAULT_OFFICIAL_CAR_PACK_STATE,
   importingMap: false,
   savingShutokoUrl: false,
   savingPerf: false,
@@ -834,6 +862,50 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           })
         : () => {};
 
+      const unsubOfficialCars = api.officialCars?.onStateChanged
+        ? api.officialCars.onStateChanged((nextState) => {
+            const prev = get().officialCarPackState;
+            set({ officialCarPackState: nextState });
+
+            if (
+              nextState.installedCount !== prev.installedCount ||
+              (nextState.status === 'up-to-date' && prev.status !== 'up-to-date')
+            ) {
+              void (async () => {
+                try {
+                  const refreshedPacks = await api.carPacks.listInstalled();
+                  set({ installedCarPacks: refreshedPacks });
+                } catch {
+                  // Ignore background refresh error
+                }
+              })();
+            }
+
+            if (
+              nextState.status === 'up-to-date' &&
+              prev.status !== 'up-to-date' &&
+              prev.status !== 'idle' &&
+              prev.installedCount < nextState.totalCount
+            ) {
+              get().addToast({
+                kind: 'success',
+                title: 'Pack Oficial NoHesi pronto!',
+                message: `Todos os ${nextState.totalCount} carros oficiais estão sincronizados em Mods + Servidor.`,
+              });
+            } else if (
+              nextState.status === 'error' &&
+              nextState.error &&
+              (prev.status !== 'error' || prev.error !== nextState.error)
+            ) {
+              get().addToast({
+                kind: 'error',
+                title: 'Erro ao sincronizar Pack Oficial',
+                message: nextState.error,
+              });
+            }
+          })
+        : () => {};
+
       unsubscribeIPC = () => {
         unsubState();
         unsubLog();
@@ -843,6 +915,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         unsubNetwork();
         unsubMapInstall();
         unsubCarPackInstall();
+        unsubOfficialCars();
       };
     }
 
@@ -883,6 +956,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           mapInstallState,
           installedCarPacks,
           carPackInstallState,
+          officialCarPackState,
         ] = await Promise.all([
           api.mod.getStatus(),
           api.server.getState(),
@@ -901,6 +975,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           api.carPacks?.getInstallState
             ? api.carPacks.getInstallState().catch(() => DEFAULT_CAR_PACK_INSTALL_STATE)
             : Promise.resolve(DEFAULT_CAR_PACK_INSTALL_STATE),
+          api.officialCars?.getState
+            ? api.officialCars.getState().catch(() => DEFAULT_OFFICIAL_CAR_PACK_STATE)
+            : Promise.resolve(DEFAULT_OFFICIAL_CAR_PACK_STATE),
         ]);
 
         set({
@@ -915,6 +992,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           mapInstallState,
           installedCarPacks,
           carPackInstallState,
+          officialCarPackState,
           serverState: {
             ...serverState,
             lanAddress: serverState.lanAddress || lanIp || '127.0.0.1',
@@ -922,6 +1000,32 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           },
           logs: logs.slice(-500),
         });
+
+        // Auto-sync Official NoHesi Car Pack on startup if enabled and cars are missing
+        const hasAnyModTarget = Boolean(
+          config.paths.beamngUserDir?.trim() || config.paths.beammpServerExe?.trim()
+        );
+        if (
+          api.officialCars?.sync &&
+          hasAnyModTarget &&
+          config.autoSyncOfficialCarPack !== false &&
+          officialCarPackState.totalCount > 0 &&
+          officialCarPackState.installedCount < officialCarPackState.totalCount &&
+          officialCarPackState.status !== 'downloading' &&
+          officialCarPackState.status !== 'installing'
+        ) {
+          window.setTimeout(() => {
+            const live = get();
+            if (
+              live.config.autoSyncOfficialCarPack !== false &&
+              live.officialCarPackState.installedCount < live.officialCarPackState.totalCount &&
+              live.officialCarPackState.status !== 'downloading' &&
+              live.officialCarPackState.status !== 'installing'
+            ) {
+              void api.officialCars?.sync({ silent: true });
+            }
+          }, 1500);
+        }
       } catch (err) {
         set({ isInitialized: true, isPreviewMode: false });
         get().addToast({
@@ -2339,6 +2443,96 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         message: err instanceof Error ? err.message : String(err),
       });
     }
+  },
+
+  refreshOfficialCarPack: async () => {
+    const api = window.nohesi;
+    if (!api?.officialCars?.getState) {
+      return get().officialCarPackState;
+    }
+    try {
+      const nextState = await api.officialCars.getState();
+      set({ officialCarPackState: nextState });
+      return nextState;
+    } catch {
+      return get().officialCarPackState;
+    }
+  },
+
+  syncOfficialCarPack: async (silent = false) => {
+    const api = window.nohesi;
+    if (!api?.officialCars?.sync) {
+      return { ok: false, error: 'Disponível apenas na aplicação Desktop.' };
+    }
+    const res = await api.officialCars.sync({ silent });
+    if (!res.ok && res.error && !silent) {
+      get().addToast({
+        kind: 'warning',
+        title: 'Sincronização do Pack Oficial',
+        message: res.error,
+      });
+    }
+    return res;
+  },
+
+  pauseOfficialCarPack: async () => {
+    const api = window.nohesi;
+    if (!api?.officialCars?.pause) return;
+    await api.officialCars.pause();
+  },
+
+  cancelOfficialCarPack: async () => {
+    const api = window.nohesi;
+    if (!api?.officialCars?.cancel) return;
+    await api.officialCars.cancel();
+  },
+
+  setAutoSyncOfficialCarPack: async (enabled: boolean) => {
+    const api = window.nohesi;
+    set((state) => ({
+      config: { ...state.config, autoSyncOfficialCarPack: enabled },
+      officialCarPackState: { ...state.officialCarPackState, autoSyncEnabled: enabled },
+    }));
+    if (!api?.officialCars?.setAutoSync) return;
+    const nextState = await api.officialCars.setAutoSync(enabled);
+    set({ officialCarPackState: nextState });
+    get().addToast({
+      kind: 'info',
+      title: enabled ? 'Auto-Sync do Pack Oficial ligado' : 'Auto-Sync do Pack Oficial desligado',
+      message: enabled
+        ? 'Os carros oficiais NoHesi sincronizam automaticamente no arranque.'
+        : 'Podes sincronizar manualmente quando quiseres em Conteúdo.',
+    });
+  },
+
+  removeAllOfficialCars: async () => {
+    const api = window.nohesi;
+    if (!api?.officialCars?.removeAll) {
+      return { ok: false, error: 'Disponível apenas na aplicação Desktop.' };
+    }
+    const res = await api.officialCars.removeAll();
+    if (res.ok) {
+      const [refreshedOfficial, refreshedPacks] = await Promise.all([
+        api.officialCars.getState().catch(() => get().officialCarPackState),
+        api.carPacks.listInstalled().catch(() => get().installedCarPacks),
+      ]);
+      set({
+        officialCarPackState: refreshedOfficial,
+        installedCarPacks: refreshedPacks,
+      });
+      get().addToast({
+        kind: 'info',
+        title: 'Pack Oficial removido',
+        message: 'Os ficheiros dos carros oficiais foram removidos de Mods e Servidor.',
+      });
+    } else if (res.error) {
+      get().addToast({
+        kind: 'error',
+        title: 'Não foi possível remover o Pack Oficial',
+        message: res.error,
+      });
+    }
+    return res;
   },
 
   syncMod: async () => {

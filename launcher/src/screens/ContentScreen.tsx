@@ -13,6 +13,8 @@ import {
   Map,
   MapPin,
   Package,
+  Pause,
+  Play,
   RefreshCw,
   Save,
   ShieldCheck,
@@ -58,6 +60,19 @@ function formatSizeMb(bytes: number): string {
   return `${mb >= 100 ? mb.toFixed(0) : mb.toFixed(1)} MB`;
 }
 
+function formatSizeGbOrMb(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
+  const gb = bytes / (1024 * 1024 * 1024);
+  if (gb >= 1) return `${gb.toFixed(2)} GB`;
+  return formatSizeMb(bytes);
+}
+
+function formatSpeed(bytesPerSec: number): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '';
+  const mbps = bytesPerSec / (1024 * 1024);
+  return `${mbps >= 10 ? mbps.toFixed(1) : mbps.toFixed(2)} MB/s`;
+}
+
 function formatVehicleDisplayName(brand: string, name: string, fallbackKey = ''): string {
   const cleanBrand = (brand || '').trim();
   const cleanName = (name || '').trim() || fallbackKey;
@@ -73,6 +88,7 @@ export const ContentScreen: React.FC = () => {
   const mapInstallState = useAppStore((s) => s.mapInstallState);
   const installedCarPacks = useAppStore((s) => s.installedCarPacks);
   const carPackInstallState = useAppStore((s) => s.carPackInstallState);
+  const officialCarPackState = useAppStore((s) => s.officialCarPackState);
   const importingMap = useAppStore((s) => s.importingMap);
   const savingShutokoUrl = useAppStore((s) => s.savingShutokoUrl);
 
@@ -92,9 +108,18 @@ export const ContentScreen: React.FC = () => {
   const cancelCarPackInstall = useAppStore((s) => s.cancelCarPackInstall);
   const dismissCarPackInstallError = useAppStore((s) => s.dismissCarPackInstallError);
   const refreshInstalledCarPacks = useAppStore((s) => s.refreshInstalledCarPacks);
+  const refreshOfficialCarPack = useAppStore((s) => s.refreshOfficialCarPack);
+  const syncOfficialCarPack = useAppStore((s) => s.syncOfficialCarPack);
+  const pauseOfficialCarPack = useAppStore((s) => s.pauseOfficialCarPack);
+  const cancelOfficialCarPack = useAppStore((s) => s.cancelOfficialCarPack);
+  const setAutoSyncOfficialCarPack = useAppStore((s) => s.setAutoSyncOfficialCarPack);
+  const removeAllOfficialCars = useAppStore((s) => s.removeAllOfficialCars);
 
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [importingCarPack, setImportingCarPack] = useState(false);
+  const [showOfficialCarList, setShowOfficialCarList] = useState(false);
+  const [confirmRemoveOfficial, setConfirmRemoveOfficial] = useState(false);
+  const [removingOfficial, setRemovingOfficial] = useState(false);
   const [removingMapZip, setRemovingMapZip] = useState<string | null>(null);
   const [confirmRemoveMapZip, setConfirmRemoveMapZip] = useState<string | null>(null);
   const [removingCarPackZip, setRemovingCarPackZip] = useState<string | null>(null);
@@ -210,7 +235,11 @@ export const ContentScreen: React.FC = () => {
     if (refreshingAll) return;
     setRefreshingAll(true);
     try {
-      await Promise.all([refreshInstalledMaps(), refreshInstalledCarPacks()]);
+      await Promise.all([
+        refreshInstalledMaps(),
+        refreshInstalledCarPacks(),
+        refreshOfficialCarPack(),
+      ]);
     } finally {
       setRefreshingAll(false);
     }
@@ -829,6 +858,287 @@ export const ContentScreen: React.FC = () => {
             <span>{importingCarPack ? 'A importar...' : 'Importar .zip / .rar / .7z'}</span>
           </button>
         </div>
+
+        {/* Official NoHesi Car Pack Auto-Sync Hero Card */}
+        {officialCarPackState.totalCount > 0 && (() => {
+          const op = officialCarPackState;
+          const isBusyOfficial =
+            op.status === 'checking' || op.status === 'downloading' || op.status === 'installing';
+          const isUpToDate = op.status === 'up-to-date';
+          const isPaused = op.status === 'paused';
+          const totalConfigs = op.items.reduce((acc, it) => acc + it.configCount, 0);
+          const speedLabel = formatSpeed(op.speedBytesPerSec);
+
+          return (
+            <div className="rounded-xl border border-white/[0.12] bg-[#07090D] p-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1 rounded-full border border-[#E11D48]/40 bg-[#E11D48]/15 px-2 py-0.5 text-[10px] font-bold tracking-wider text-[#FB7185] uppercase">
+                      <Sparkles className="h-3 w-3" />
+                      <span>Pack Oficial NoHesi</span>
+                    </span>
+                    <span
+                      className={`telemetry-num inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                        isUpToDate
+                          ? 'border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]'
+                          : isBusyOfficial
+                            ? 'border-white/25 bg-white/10 text-white'
+                            : 'border-amber-400/35 bg-amber-400/10 text-amber-300'
+                      }`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          isUpToDate
+                            ? 'bg-[#10B981]'
+                            : isBusyOfficial
+                              ? 'animate-pulse bg-white'
+                              : 'bg-amber-400'
+                        }`}
+                      />
+                      <span>
+                        {op.installedCount}/{op.totalCount} carros · {formatSizeGbOrMb(op.totalBytes)}
+                      </span>
+                    </span>
+                    <span className="telemetry-num text-[11px] text-[#8292A8]">
+                      {totalConfigs} variantes · SHA-256 · Só baixa 1 vez
+                    </span>
+                  </div>
+
+                  <p className="text-xs text-[#94A3B8]">
+                    Vem incluído automaticamente com o NoHesi (BMW, Audi &amp; JDM) em{' '}
+                    <strong className="text-[#F4F6F8]">BeamNG Mods</strong> +{' '}
+                    <strong className="text-[#F4F6F8]">Servidor BeamMP</strong> — sem baixar carro a carro.
+                  </p>
+                </div>
+
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  {/* Auto-Sync Toggle */}
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={op.autoSyncEnabled}
+                    onClick={() => void setAutoSyncOfficialCarPack(!op.autoSyncEnabled)}
+                    title="Sincronizar automaticamente os carros oficiais ao abrir o Launcher (desliga para poupar disco)"
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
+                      op.autoSyncEnabled
+                        ? 'border-[#10B981]/35 bg-[#10B981]/10 text-[#10B981]'
+                        : 'border-white/[0.1] bg-[#131923] text-[#94A3B8] hover:text-white'
+                    }`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        op.autoSyncEnabled ? 'bg-[#10B981]' : 'bg-[#64748B]'
+                      }`}
+                    />
+                    <span>Auto-Sync: {op.autoSyncEnabled ? 'ON' : 'OFF'}</span>
+                  </button>
+
+                  {isBusyOfficial ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void pauseOfficialCarPack()}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.15] bg-[#131923] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#1E2634]"
+                      >
+                        <Pause className="h-3.5 w-3.5" />
+                        <span>Pausar</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void cancelOfficialCarPack()}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#E11D48]/40 bg-[#E11D48]/10 px-2.5 py-1.5 text-xs font-semibold text-[#FB7185] transition-colors hover:bg-[#E11D48]/20"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        <span>Cancelar</span>
+                      </button>
+                    </>
+                  ) : !isUpToDate ? (
+                    <button
+                      type="button"
+                      onClick={() => void syncOfficialCarPack(false)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-1.5 text-xs font-bold text-[#07090D] transition-colors hover:bg-[#E2E8F0]"
+                    >
+                      {isPaused ? <Play className="h-3.5 w-3.5" /> : <Download className="h-3.5 w-3.5" />}
+                      <span>
+                        {isPaused
+                          ? 'Retomar Pack Oficial'
+                          : op.installedCount > 0
+                            ? `Completar Pack (${op.totalCount - op.installedCount})`
+                            : `Instalar Pack (${op.totalCount} carros)`}
+                      </span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void refreshOfficialCarPack()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#10B981]/30 bg-[#10B981]/10 px-3 py-1.5 text-xs font-semibold text-[#10B981] transition-colors hover:bg-[#10B981]/20"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      <span>Sincronizado</span>
+                    </button>
+                  )}
+
+                  {op.installedCount > 0 && !isBusyOfficial && (
+                    confirmRemoveOfficial ? (
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={removingOfficial}
+                          onClick={async () => {
+                            setRemovingOfficial(true);
+                            try {
+                              await removeAllOfficialCars();
+                            } finally {
+                              setRemovingOfficial(false);
+                              setConfirmRemoveOfficial(false);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg bg-[#E11D48] px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-[#BE123C] disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          <span>{removingOfficial ? 'A remover...' : 'Confirmar?'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRemoveOfficial(false)}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.1] bg-[#131923] text-[#94A3B8] hover:text-white"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRemoveOfficial(true)}
+                        title="Remover carros oficiais para libertar espaço em disco"
+                        className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-[#131923] px-2.5 py-1.5 text-[11px] font-semibold text-[#94A3B8] transition-colors hover:border-[#E11D48]/40 hover:text-[#FB7185]"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>Limpar</span>
+                      </button>
+                    )
+                  )}
+                </div>
+              </div>
+
+              {/* Live Progress / Error Bar */}
+              {(isBusyOfficial || isPaused || op.status === 'error') && (
+                <div
+                  className={`mt-3 rounded-lg border p-3 ${
+                    op.status === 'error'
+                      ? 'border-[#E11D48]/40 bg-[#E11D48]/10'
+                      : 'border-white/[0.08] bg-[#0D1117]'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex min-w-0 flex-1 items-center gap-2 font-semibold text-[#F4F6F8]">
+                      {op.status === 'error' ? (
+                        <span className="h-2 w-2 shrink-0 rounded-full bg-[#E11D48]" />
+                      ) : isBusyOfficial ? (
+                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-white" />
+                      ) : (
+                        <Pause className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                      )}
+                      <span className={`truncate ${op.status === 'error' ? 'text-[#FDA4AF]' : ''}`}>
+                        {op.status === 'error' ? op.error || op.message : op.message}
+                      </span>
+                    </div>
+                    <span className="telemetry-num shrink-0 font-bold text-[#F4F6F8]">
+                      {Math.round(op.percent)}% · {formatSizeGbOrMb(op.downloadedBytes)} /{' '}
+                      {formatSizeGbOrMb(op.totalBytes)}
+                      {speedLabel ? ` · ${speedLabel}` : ''}
+                    </span>
+                  </div>
+                  {op.status !== 'error' && (
+                    <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#131923]">
+                      <div
+                        className="h-full rounded-full bg-white transition-all duration-200"
+                        style={{ width: `${Math.max(2, Math.min(100, op.percent))}%` }}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Expandable Official Car Checklist */}
+              <div className="mt-3 border-t border-white/[0.06] pt-2.5">
+                <button
+                  type="button"
+                  onClick={() => setShowOfficialCarList((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#94A3B8] transition-colors hover:text-white"
+                >
+                  {showOfficialCarList ? (
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {showOfficialCarList
+                      ? 'Ocultar lista de carros oficiais'
+                      : `Ver todos os ${op.totalCount} carros incluídos no Pack Oficial`}
+                  </span>
+                </button>
+
+                {showOfficialCarList && (
+                  <div className="mt-2.5 grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+                    {op.items.map((car) => {
+                      const isCurrent = isBusyOfficial && op.currentCarId === car.id;
+                      return (
+                        <div
+                          key={car.id}
+                          className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-[11px] ${
+                            isCurrent
+                              ? 'border-white/30 bg-[#131923]'
+                              : 'border-white/[0.06] bg-[#0D1117]'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                                  car.category === 'jdm'
+                                    ? 'bg-[#E11D48]/15 text-[#FB7185]'
+                                    : 'bg-sky-500/15 text-sky-300'
+                                }`}
+                              >
+                                {car.category === 'jdm' ? 'JDM' : 'EURO'}
+                              </span>
+                              <span className="truncate font-semibold text-[#F4F6F8]">
+                                {car.title}
+                              </span>
+                            </div>
+                            <div className="telemetry-num mt-0.5 text-[10px] text-[#8292A8]">
+                              {formatSizeMb(car.sizeBytes)} · {car.configCount} configs
+                            </div>
+                          </div>
+
+                          <span
+                            className={`shrink-0 text-[10px] font-bold ${
+                              car.installed
+                                ? 'text-[#10B981]'
+                                : isCurrent
+                                  ? 'text-white'
+                                  : 'text-[#64748B]'
+                            }`}
+                          >
+                            {car.installed
+                              ? 'OK'
+                              : isCurrent
+                                ? `${Math.round(op.currentCarPercent ?? 0)}%`
+                                : car.partialBytes > 0
+                                  ? `${Math.round((car.partialBytes / car.sizeBytes) * 100)}%`
+                                  : 'Pendente'}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
 
         {/* 3-Card Official Featured Catalog Grid */}
         <div className="grid grid-cols-1 gap-3 md:grid-cols-3">

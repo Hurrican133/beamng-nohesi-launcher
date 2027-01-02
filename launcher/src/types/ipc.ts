@@ -256,6 +256,51 @@ export interface CarPackInstallState {
   error?: string;
 }
 
+export type OfficialCarCategory = 'euro' | 'jdm';
+
+export interface OfficialCarItemStatus {
+  id: string;
+  title: string;
+  brand: string;
+  category: OfficialCarCategory;
+  vehicleDir: string;
+  configCount: number;
+  zipName: string;
+  sizeBytes: number;
+  installed: boolean;
+  inBeamngMods: boolean;
+  inServerClient: boolean;
+  partialBytes: number;
+}
+
+export type OfficialCarPackStatus =
+  | 'idle'
+  | 'checking'
+  | 'downloading'
+  | 'paused'
+  | 'installing'
+  | 'up-to-date'
+  | 'error';
+
+export interface OfficialCarPackState {
+  status: OfficialCarPackStatus;
+  releaseTag: string;
+  autoSyncEnabled: boolean;
+  installedCount: number;
+  totalCount: number;
+  installedBytes: number;
+  totalBytes: number;
+  downloadedBytes: number;
+  percent: number;
+  currentCarId?: string;
+  currentCarTitle?: string;
+  currentCarPercent?: number;
+  speedBytesPerSec: number;
+  items: OfficialCarItemStatus[];
+  message: string;
+  error?: string;
+}
+
 export type InviteMethod =
   | 'upnp-public'
   | 'radmin'
@@ -313,6 +358,7 @@ export interface PersistedAppConfig {
   lastModSyncAt?: number;
   updateRepo: string;
   shutokoDownloadUrl: string;
+  autoSyncOfficialCarPack?: boolean;
 }
 
 export interface ModSyncStatus {
@@ -472,6 +518,15 @@ export interface NoHesiAPI {
     cancelInstall: () => Promise<ActionResult>;
     getInstallState: () => Promise<CarPackInstallState>;
     onInstallStateChanged: (cb: (state: CarPackInstallState) => void) => () => void;
+  };
+  officialCars: {
+    getState: () => Promise<OfficialCarPackState>;
+    sync: (options?: { silent?: boolean }) => Promise<ActionResult>;
+    pause: () => Promise<ActionResult>;
+    cancel: () => Promise<ActionResult>;
+    setAutoSync: (enabled: boolean) => Promise<OfficialCarPackState>;
+    removeAll: () => Promise<ActionResult>;
+    onStateChanged: (cb: (state: OfficialCarPackState) => void) => () => void;
   };
   setup: {
     autoDetect: () => Promise<{ paths: AppPaths; status: DetectionResult }>;

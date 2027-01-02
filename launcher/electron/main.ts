@@ -15,6 +15,7 @@ import type {
   NearMissEvent,
   NetworkStatus,
   NoHesiSettings,
+  OfficialCarPackState,
   PersistedAppConfig,
   RecentServer,
   SavePathsResult,
@@ -62,6 +63,7 @@ import {
 } from './services/mapManager';
 import { getModSyncStatus, syncModAll } from './services/modSync';
 import { NetworkHelper } from './services/networkHelper';
+import { OfficialCarPackManager } from './services/officialCarPack';
 import { ServerManager } from './services/serverManager';
 import { AppUpdater, normalizeGitHubRepo } from './services/updater';
 import { ConfigStore } from './store';
@@ -69,6 +71,7 @@ import { ConfigStore } from './store';
 let mainWindow: BrowserWindow | null = null;
 let store: ConfigStore;
 let appUpdater: AppUpdater;
+let officialCarPack: OfficialCarPackManager;
 const serverManager = new ServerManager();
 const networkHelper = new NetworkHelper();
 const shutokoInstaller = new ShutokoAutoInstaller();
@@ -577,6 +580,9 @@ function registerIpcHandlers(): void {
       };
     }
     const saved = store.savePaths(validated.paths);
+    if (officialCarPack) {
+      officialCarPack.refreshStatus(saved.paths);
+    }
     return {
       ok: true,
       config: saved,
@@ -989,11 +995,46 @@ function registerIpcHandlers(): void {
     return { ok: true };
   });
 
+  // Official NoHesi Car Pack (GitHub Release cars-v1 auto-sync)
+  handleIpc('officialCars:getState', () => {
+    const cfg = store.get();
+    return officialCarPack.refreshStatus(cfg.paths);
+  });
+
+  handleIpc('officialCars:sync', async (_event, options?: { silent?: boolean }) => {
+    const cfg = store.get();
+    return officialCarPack.sync(cfg.paths, {
+      silent: Boolean(options?.silent),
+    });
+  });
+
+  handleIpc('officialCars:pause', () => {
+    return officialCarPack.pause();
+  });
+
+  handleIpc('officialCars:cancel', () => {
+    return officialCarPack.cancel(false);
+  });
+
+  handleIpc('officialCars:setAutoSync', (_event, enabled: boolean) => {
+    const flag = Boolean(enabled);
+    store.saveAutoSyncOfficialCarPack(flag);
+    return officialCarPack.setAutoSyncEnabled(flag);
+  });
+
+  handleIpc('officialCars:removeAll', () => {
+    const cfg = store.get();
+    return officialCarPack.removeAll(cfg.paths);
+  });
+
   // Setup & Detection
   handleIpc('setup:autoDetect', () => {
     const current = store.get();
     const detected = autoDetectPaths(current.paths);
     store.savePaths(detected.paths);
+    if (officialCarPack) {
+      officialCarPack.refreshStatus(detected.paths);
+    }
     return detected;
   });
 
@@ -1164,6 +1205,9 @@ function registerIpcHandlers(): void {
       const res = appUpdater.setRepo('');
       if (res.ok) {
         store.saveUpdateRepo(res.repo);
+        if (officialCarPack) {
+          officialCarPack.setRepo(res.repo);
+        }
       }
       return res;
     }
@@ -1230,6 +1274,7 @@ function registerIpcHandlers(): void {
     const res = appUpdater.setRepo(normalized);
     if (res.ok) {
       store.saveUpdateRepo(res.repo);
+      if (officialCarPack) officialCarPack.setRepo(res.repo);
     }
     return res;
   });
@@ -1245,6 +1290,7 @@ function registerIpcHandlers(): void {
     mapHubWindow.closeAndCancel();
     carPackHubWindow.closeAndCancel();
     shutokoInstaller.cancel();
+    if (officialCarPack) officialCarPack.pause();
     if (serverManager.getState().status !== 'stopped') {
       await serverManager.stop();
     }
@@ -1351,6 +1397,14 @@ if (!gotLock) {
         sendToRenderer('updater:stateChanged', state);
       });
 
+      officialCarPack = new OfficialCarPackManager(
+        cfg.updateRepo,
+        cfg.autoSyncOfficialCarPack !== false
+      );
+      officialCarPack.on('stateChanged', (state: OfficialCarPackState) => {
+        sendToRenderer('officialCars:stateChanged', state);
+      });
+
       // Auto-detect once on initial boot if no paths have been set yet
       const allPathsEmpty =
         !cfg.paths.beamngInstallDir &&
@@ -1391,6 +1445,9 @@ if (!gotLock) {
     mapHubWindow.closeAndCancel();
     carPackHubWindow.closeAndCancel();
     shutokoInstaller.cancel();
+    if (officialCarPack) {
+      officialCarPack.pause();
+    }
     if (isQuitting) return;
     const needsServerStop = serverManager.getState().status !== 'stopped';
     const needsUpnpTeardown = networkHelper.hasActiveUpnpMapping();
