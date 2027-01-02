@@ -1,4 +1,4 @@
--- NoHesi v6.3.1 - Shutoko C1 Infinite Loop Physical 3D Roadblocks & Custom Ramp Blocker
+-- NoHesi v6.5.0 - Shutoko C1 Infinite Loop Physical 3D Roadblocks & Custom Ramp Blocker
 -- BeamNG.drive v0.41 Client GE Lua Extension
 
 local M = {}
@@ -37,7 +37,7 @@ local C = {
 
 -- Verified Shutoko C1 Full-Loop (209.72 km SCC) Physical Gore-Nose Roadblocks
 -- Generated from 1798613601668-c1_forums.zip 3D .dae meshes (1ROAD*/1WALL*/mat_shock_*/mat_zeb_b)
--- Count: 99 barriers (42 Tier-1 Major JCTs + 57 Tier-2 Local IC Off-Ramps)
+-- Count: 106 barriers (3D mesh reachability-verified Shutoko C1 JCTs & Local IC Off-Ramps)
 -- Hard-Verified: min live ck_ai clearance = 0.62m (>= 0.30m), max Z error = 0.0267m (<= 0.05m), 0 violations.
 local OFFICIAL_BARRIERS = {
   -- === C1_Core ===
@@ -57,6 +57,7 @@ local OFFICIAL_BARRIERS = {
   { id = "r9_013_hakozaki_route_9_nb", label = "Hakozaki JCT — Route 9 NB -> Route 6 Mukojima", x = 3798.13, y = 8811.82, z = 869.79, width = 7.45, hx = -0.5405, hy = 0.8413, nx = -0.0006, ny = -0.0326, nz = 0.9995, arrowSide = "L" },
   { id = "r9_014_hakozaki_c1_r9_r6", label = "Hakozaki JCT (C1 <-> R9 <-> R6 Mukojima) (306m)", x = 3918.46, y = 8637.64, z = 867.55, width = 4.94, hx = -0.8388, hy = 0.5444, nx = 0.0354, ny = 0.0426, nz = 0.9985, arrowSide = "R" },
   -- === C1_Core ===
+  { id = "c1_014b_yaesu_north_nb_exit", label = "Yaesu Line NB -> Tokiwabashi / Kandabashi Exit", x = 2789.90, y = 8769.45, z = 852.97, width = 3.66, hx = 0.4337, hy = 0.9011, nx = -0.0157, ny = 0.0019, nz = 0.9999, arrowSide = "R" },
   { id = "c1_015_yaesu_nishi_ginza_shinbashi", label = "Yaesu Line / Nishi-Ginza / Shinbashi (142m)", x = 2755.99, y = 8636.82, z = 847.47, width = 4.17, hx = -0.4512, hy = -0.8924, nx = 0.0134, ny = -0.0068, nz = 0.9999, arrowSide = "R" },
   { id = "c1_016_kasumigaseki_c1_w", label = "Kasumigaseki (C1 W) (407m)", x = 216.31, y = 8557.41, z = 862.76, width = 7.45, hx = -0.6015, hy = 0.7988, nx = 0.0180, ny = -0.0489, nz = 0.9986, arrowSide = "R" },
   { id = "c1_017_yaesu_nishi_ginza_shinbashi", label = "Yaesu Line / Nishi-Ginza / Shinbashi (28m)", x = 2657.73, y = 8477.09, z = 848.06, width = 5.15, hx = -0.4349, hy = -0.9005, nx = 0.0053, ny = 0.0465, nz = 0.9989, arrowSide = "L" },
@@ -69,6 +70,7 @@ local OFFICIAL_BARRIERS = {
   { id = "r9_021_fukuzumi_hakozaki_s_route", label = "Fukuzumi / Hakozaki S (Route 9) (43m)", x = 4523.31, y = 8227.60, z = 861.07, width = 4.93, hx = -0.2190, hy = 0.9757, nx = 0.0066, ny = 0.0043, nz = 1.0000, arrowSide = "L" },
   { id = "r9_022_fukuzumi_hakozaki_s_route", label = "Fukuzumi / Hakozaki S (Route 9) (660m)", x = 5154.11, y = 7932.59, z = 862.35, width = 4.93, hx = 0.9793, hy = -0.2025, nx = -0.0043, ny = 0.0162, nz = 0.9999, arrowSide = "R" },
   -- === C1_Core ===
+  { id = "c1_022b_kyobashi_c1_outer_exit", label = "Kyobashi JCT (C1 Outer) -> Takaracho Exit", x = 2463.89, y = 8066.84, z = 851.25, width = 7.46, hx = 0.0020, hy = 1.0000, nx = -0.0151, ny = -0.0534, nz = 0.9985, arrowSide = "R" },
   { id = "c1_023_kyobashi_c1_e_yaesu", label = "Kyobashi JCT (C1 E <-> Yaesu) (92m)", x = 2440.19, y = 7880.96, z = 847.18, width = 7.15, hx = 0.2408, hy = 0.9706, nx = 0.0145, ny = -0.0039, nz = 0.9999, arrowSide = "L" },
   { id = "c1_024_kasumigaseki_c1_w", label = "Kasumigaseki (C1 W) (314m)", x = 42.58, y = 7881.03, z = 854.40, width = 6.94, hx = 0.8994, hy = 0.4371, nx = 0.0087, ny = 0.0207, nz = 0.9997, arrowSide = "L" },
   { id = "c1_025_kyobashi_c1_e_yaesu", label = "Kyobashi JCT (C1 E <-> Yaesu) (206m)", x = 2429.78, y = 7796.72, z = 847.05, width = 6.03, hx = 0.3771, hy = -0.9262, nx = -0.0018, ny = -0.0099, nz = 0.9999, arrowSide = "R" },
@@ -85,12 +87,14 @@ local OFFICIAL_BARRIERS = {
   -- === Route9_Tatsumi ===
   { id = "r9_035_kiba_fukagawa_route_9", label = "Kiba / Fukagawa (Route 9) (551m)", x = 5687.16, y = 6385.70, z = 861.83, width = 4.93, hx = -0.6244, hy = 0.7811, nx = 0.0136, ny = -0.0328, nz = 0.9994, arrowSide = "R" },
   -- === C1_Core ===
+  { id = "c1_035b_iikura_c1_inner_exit", label = "Iikura IC / Ichinohashi N (C1 Inner Exit)", x = -819.85, y = 6386.07, z = 870.02, width = 4.16, hx = 0.1524, hy = 0.9883, nx = -0.0124, ny = 0.0175, nz = 0.9998, arrowSide = "R" },
   { id = "c1_036_ichinohashi_c1_outer_upper", label = "Ichinohashi JCT — C1 Outer (Upper) -> Route 2 Meguro", x = -772.56, y = 6139.95, z = 871.14, width = 7.45, hx = 0.3855, hy = -0.9227, nx = 0.0382, ny = -0.0478, nz = 0.9981, arrowSide = "L" },
   { id = "c1_037_ichinohashi_c1_inner_lower", label = "Ichinohashi JCT — C1 Inner (Lower) -> Route 2 Meguro", x = -626.38, y = 6009.78, z = 863.51, width = 9.45, hx = -0.9996, hy = 0.0270, nx = 0.0199, ny = -0.0017, nz = 0.9998, arrowSide = "R" },
   { id = "c1_038_shiba_park_shibakoen_c1", label = "Shiba Park / Shibakoen (C1 S) (25m)", x = 275.36, y = 5726.27, z = 861.07, width = 7.45, hx = -0.9879, hy = 0.1550, nx = -0.0071, ny = -0.0123, nz = 0.9999, arrowSide = "R" },
+  { id = "c1_038b_shibakoen_c1_inner_exit", label = "Shiba Park / Shibakoen IC (C1 Inner Exit)", x = 115.99, y = 5808.22, z = 860.76, width = 7.45, hx = 0.7072, hy = -0.7070, nx = 0.0412, ny = 0.0129, nz = 0.9991, arrowSide = "R" },
   -- === Route9_Tatsumi ===
   { id = "r9_039_tatsumi_route_9_sb", label = "Tatsumi JCT — Route 9 SB -> Wangan EB (Kasai)", x = 6112.53, y = 4989.80, z = 870.07, width = 7.96, hx = 0.1667, hy = -0.9860, nx = 0.0155, ny = -0.0017, nz = 0.9999, arrowSide = "R" },
-  { id = "r9_040_tatsumi_wangan_eb_straight", label = "Tatsumi JCT — Wangan EB Straight (Kasai / Chiba)", x = 5526.86, y = 4502.04, z = 861.13, width = 13.48, hx = 0.9303, hy = 0.3668, nx = 0.0083, ny = -0.0128, nz = 0.9999, arrowSide = "L" },
+  { id = "r9_040_tatsumi_wangan_eb_straight", label = "Tatsumi JCT — Wangan EB Straight (Kasai / Chiba)", x = 5530.07, y = 4521.16, z = 861.10, width = 13.47, hx = 0.9301, hy = 0.3673, nx = -0.0027, ny = 0.0150, nz = 0.9999, arrowSide = "L" },
   -- === Yokohane_R1_K1 ===
   { id = "k1_041_shibaura_shibaura_pa_r1", label = "Shibaura JCT / Shibaura PA (R1 <-> R11) (398m)", x = 844.64, y = 4497.12, z = 855.85, width = 7.45, hx = -0.3842, hy = -0.9232, nx = -0.0436, ny = -0.0659, nz = 0.9969, arrowSide = "L" },
   { id = "k1_042_katsushima_suzugamori_r1_haneda", label = "Katsushima / Suzugamori (R1 Haneda) (260m)", x = 773.00, y = 4325.00, z = 859.26, width = 7.45, hx = -0.3843, hy = -0.9232, nx = 0.0154, ny = -0.0020, nz = 0.9999, arrowSide = "L" },
@@ -100,7 +104,7 @@ local OFFICIAL_BARRIERS = {
   { id = "k1_044_katsushima_suzugamori_r1_haneda", label = "Katsushima / Suzugamori (R1 Haneda) (80m)", x = 646.79, y = 4021.97, z = 860.05, width = 7.27, hx = 0.3839, hy = 0.9234, nx = 0.0018, ny = 0.0044, nz = 1.0000, arrowSide = "L" },
   { id = "k1_045_katsushima_suzugamori_r1_haneda", label = "Katsushima / Suzugamori (R1 Haneda) (249m)", x = 578.96, y = 3858.46, z = 857.87, width = 7.27, hx = 0.3844, hy = 0.9232, nx = 0.0329, ny = 0.0792, nz = 0.9963, arrowSide = "L" },
   -- === Rainbow_Bridge_Ariake ===
-  { id = "rb_046_rainbow_bridge_r11_eb", label = "Rainbow Bridge (R11 EB) -> Daiba IC Exit", x = 2291.49, y = 3701.59, z = 893.22, width = 4.93, hx = 0.9606, hy = 0.2779, nx = 0.0325, ny = 0.0456, nz = 0.9984, arrowSide = "L" },
+  { id = "rb_046_rainbow_bridge_r11_eb", label = "Rainbow Bridge (R11 EB) -> Daiba IC Exit", x = 2326.51, y = 3741.49, z = 890.60, width = 4.98, hx = 0.9012, hy = 0.4333, nx = 0.0357, ny = 0.0330, nz = 0.9988, arrowSide = "R" },
   -- === Wangan_Bayshore ===
   { id = "wg_047_rinkai_fukutoshin_tokyo_port", label = "Rinkai-Fukutoshin / Tokyo Port Tunnel E (Wangan B) (76m)", x = 2874.68, y = 2826.90, z = 847.20, width = 12.03, hx = -0.3769, hy = -0.9262, nx = -0.0239, ny = -0.0335, nz = 0.9992, arrowSide = "R" },
   { id = "wg_048_rinkai_fukutoshin_tokyo_port", label = "Rinkai-Fukutoshin / Tokyo Port Tunnel E (Wangan B) (85m)", x = 2716.44, y = 2771.45, z = 846.66, width = 5.30, hx = 0.7755, hy = 0.6313, nx = -0.0072, ny = 0.0132, nz = 0.9999, arrowSide = "R" },
@@ -112,6 +116,9 @@ local OFFICIAL_BARRIERS = {
   { id = "k1_053_haneda_ic_showa_jima", label = "Haneda IC / Showa-jima (R1 Haneda) (104m)", x = -191.41, y = -49.27, z = 857.98, width = 6.85, hx = 0.5015, hy = 0.8652, nx = 0.0094, ny = 0.0168, nz = 0.9998, arrowSide = "L" },
   { id = "k1_054_haneda_ic_showa_jima", label = "Haneda IC / Showa-jima (R1 Haneda) (142m)", x = -254.64, y = -277.95, z = 859.85, width = 6.85, hx = 0.2340, hy = 0.9722, nx = 0.0034, ny = 0.0143, nz = 0.9999, arrowSide = "L" },
   { id = "k1_055_haneda_ic_r1_haneda", label = "Haneda IC (R1 Haneda SB) -> Haneda / Ring Rd 8 Exit", x = -394.86, y = -584.30, z = 859.87, width = 6.85, hx = -0.5455, hy = -0.8381, nx = -0.0010, ny = -0.0016, nz = 1.0000, arrowSide = "L" },
+  -- === Wangan_Bayshore ===
+  { id = "wg_055b_oi_minami_wangan_nb", label = "Oi-Minami (Wangan NB) -> Route 357 Northbound", x = 906.32, y = -1041.19, z = 855.33, width = 9.13, hx = -0.0268, hy = 0.9996, nx = -0.0000, ny = -0.0028, nz = 1.0000, arrowSide = "R" },
+  -- === Yokohane_R1_K1 ===
   { id = "k1_056_heiwajima_pa_heiwajima_ic", label = "Heiwajima PA / Heiwajima IC (R1 Haneda) (359m)", x = -453.39, y = -1149.52, z = 856.79, width = 7.70, hx = -0.7244, hy = 0.6894, nx = -0.0668, ny = 0.0213, nz = 0.9975, arrowSide = "R" },
   { id = "k1_057_heiwajima_pa_heiwajima_ic", label = "Heiwajima PA / Heiwajima IC (R1 Haneda) (52m)", x = -247.46, y = -1370.95, z = 855.10, width = 4.19, hx = -0.6765, hy = 0.7364, nx = 0.0031, ny = -0.0042, nz = 1.0000, arrowSide = "R" },
   { id = "k1_058_heiwajima_r1_haneda_sb", label = "Heiwajima (R1 Haneda SB) -> Heiwajima IC / Frontage", x = -11.42, y = -1732.82, z = 855.70, width = 12.17, hx = 0.0189, hy = -0.9998, nx = -0.0006, ny = 0.0012, nz = 1.0000, arrowSide = "R" },
@@ -142,6 +149,9 @@ local OFFICIAL_BARRIERS = {
   { id = "wg_072_ukishima_wangan_eb_tokyo", label = "Ukishima JCT (Wangan EB) -> Tokyo Bay Aqua-Line", x = 3813.74, y = -8830.99, z = 840.37, width = 7.88, hx = 0.6263, hy = 0.7796, nx = -0.0184, ny = -0.0152, nz = 0.9997, arrowSide = "R" },
   -- === Yokohane_R1_K1 ===
   { id = "k1_073_shioiri_tsurumi_k1_yokohane", label = "Shioiri / Tsurumi (K1 Yokohane) (659m)", x = -4094.78, y = -9839.28, z = 860.45, width = 4.19, hx = 0.7890, hy = 0.6144, nx = 0.0069, ny = 0.0063, nz = 1.0000, arrowSide = "L" },
+  -- === Wangan_Bayshore ===
+  { id = "wg_073b_higashi_ogishima_wangan_wb", label = "Higashi-Ogishima (Wangan WB) -> Route 357 / Kawasaki Port", x = 2048.93, y = -9961.71, z = 848.84, width = 5.92, hx = -0.8946, hy = -0.4469, nx = 0.0255, ny = 0.0127, nz = 0.9996, arrowSide = "R" },
+  -- === Yokohane_R1_K1 ===
   { id = "k1_074_shioiri_tsurumi_k1_yokohane", label = "Shioiri / Tsurumi (K1 Yokohane) (12m)", x = -4664.93, y = -10195.13, z = 860.84, width = 4.22, hx = -0.8943, hy = -0.4475, nx = -0.0086, ny = -0.0047, nz = 1.0000, arrowSide = "L" },
   -- === Wangan_Bayshore ===
   { id = "wg_075_higashi_ogishima_wangan_eb", label = "Higashi-Ogishima (Wangan EB) -> Route 357 / Kawasaki Port", x = -61.15, y = -10974.00, z = 855.22, width = 6.94, hx = 0.8947, hy = 0.4467, nx = 0.0231, ny = 0.0115, nz = 0.9997, arrowSide = "R" },
@@ -162,9 +172,10 @@ local OFFICIAL_BARRIERS = {
   { id = "k5_088_daikoku_k5_nb_daikoku", label = "Daikoku JCT (K5 NB) -> Daikoku-futo / Pier Exit", x = -6113.28, y = -13897.02, z = 876.63, width = 6.43, hx = 0.0011, hy = 1.0000, nx = 0.0567, ny = 0.0269, nz = 0.9980, arrowSide = "L" },
   { id = "k5_089_daikoku_daikoku_pa_b", label = "Daikoku JCT / Daikoku PA (B <-> K5) (101m)", x = -6044.14, y = -14049.56, z = 875.60, width = 6.52, hx = -0.5871, hy = 0.8095, nx = 0.0423, ny = 0.0305, nz = 0.9986, arrowSide = "L" },
   -- === Yokohama_Mirai_K3 ===
-  { id = "k3_090_minato_mirai_yokohama_n", label = "Minato Mirai / Yokohama N (K1) (292m)", x = -11028.97, y = -14087.57, z = 861.99, width = 6.79, hx = 0.0420, hy = 0.9991, nx = 0.0003, ny = 0.0114, nz = 0.9999, arrowSide = "L" },
+  { id = "k3_090_minato_mirai_yokohama_n", label = "Minato Mirai / Yokohama N (K1 NB Exit)", x = -11034.71, y = -14079.32, z = 861.85, width = 4.10, hx = 0.0888, hy = 0.9960, nx = 0.0025, ny = 0.0261, nz = 0.9997, arrowSide = "L" },
   { id = "k3_091_sakuragicho_ishikawa_cho_k1", label = "Sakuragicho / Ishikawa-cho JCT (K1 <-> K3 Kariba) (223m)", x = -10795.34, y = -14583.68, z = 860.41, width = 4.15, hx = 0.6433, hy = -0.7656, nx = 0.0059, ny = -0.0076, nz = 1.0000, arrowSide = "R" },
   { id = "k3_092_ishikawa_cho_k1_nb", label = "Ishikawa-cho JCT (K1 NB) -> K3 Kariba / Sakuragicho Exit", x = -10655.60, y = -14813.78, z = 852.37, width = 17.68, hx = -0.6306, hy = 0.7761, nx = -0.0063, ny = 0.0075, nz = 1.0000, arrowSide = "R" },
+  { id = "k3_092b_ishikawa_cho_k1_nb_exit", label = "Ishikawa-cho JCT (K1 NB) -> Local Exit Ramp", x = -10648.37, y = -14801.49, z = 850.80, width = 4.13, hx = -0.6389, hy = 0.7693, nx = 0.0244, ny = -0.0289, nz = 0.9993, arrowSide = "R" },
   { id = "k3_094_yokohama_park_ishikawa_cho", label = "Yokohama Park / Ishikawa-cho S (K3) (196m)", x = -9877.42, y = -15971.96, z = 841.02, width = 5.41, hx = 0.8536, hy = -0.5209, nx = -0.0059, ny = 0.0036, nz = 1.0000, arrowSide = "L" },
   { id = "k3_095_shin_yamashita_ic_k3", label = "Shin-Yamashita IC (K3) (356m)", x = -8114.81, y = -15969.82, z = 872.09, width = 4.94, hx = 0.9972, hy = -0.0751, nx = 0.0198, ny = -0.0215, nz = 0.9996, arrowSide = "R" },
   { id = "k3_096_honmoku_bayshore_b_sb", label = "Honmoku JCT (Bayshore B SB) -> Sachiura / Yokosuka Stub", x = -7076.96, y = -15977.16, z = 890.03, width = 12.99, hx = -0.1691, hy = -0.9856, nx = -0.0040, ny = -0.0236, nz = 0.9997, arrowSide = "L" },
@@ -1158,7 +1169,7 @@ function M.onExtensionLoaded()
   if scenetree and scenetree.MissionGroup and isC1Level() then
     scheduleRebuild(C.MISSION_RETRY_DELAY_SEC)
   end
-  logInfo("NoHesi v6.3.1 C1 physical barrier extension loaded.")
+  logInfo("NoHesi v6.5.0 C1 physical barrier extension loaded.")
 end
 
 function M.onExtensionUnloaded()

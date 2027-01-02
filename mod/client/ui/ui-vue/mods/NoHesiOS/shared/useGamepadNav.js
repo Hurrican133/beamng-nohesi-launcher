@@ -1,11 +1,14 @@
-import { nextTick, onMounted, onUnmounted, ref, watch } from "vue"
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue"
 import { useBridge } from "@/bridge"
 import { nohesiGamepadNav } from "./nohesiBridge.js"
 import { playUiConfirm, playUiHover } from "./uiSfx.js"
 
 const FOCUS_CLASS = "nh-gp-focus"
+const FOCUS_INSET_CLASS = "nh-gp-focus-inset"
 const MOUSE_WAKE_DELTA_PX = 8
 const DROPDOWN_SELECTOR = '.nh-dropdown-menu, .nho-dropdown-menu, [role="listbox"]'
+const MODAL_SELECTOR = '[role="dialog"], [data-gp-modal]'
+const DEFAULT_SCOPE_SELECTOR = ".nh-gp-scope"
 
 const FOCUSABLE_SELECTOR = [
   "button:not(:disabled)",
@@ -13,10 +16,15 @@ const FOCUSABLE_SELECTOR = [
   'input[type="text"]:not(:disabled)',
   '[role="tab"]:not([aria-disabled="true"])',
   '[role="radio"]:not([aria-disabled="true"])',
+  '[role="switch"]:not(:disabled):not([aria-disabled="true"])',
   '[data-gp-focusable]:not([aria-disabled="true"])',
 ].join(", ")
 
 export const inputMode = ref("keyboard")
+export const isGamepadActive = computed(() => inputMode.value !== "keyboard")
+export const gamepadDevice = computed(() =>
+  inputMode.value === "keyboard" ? null : inputMode.value,
+)
 
 let isRebinding = false
 const tabHandlers = new Map()
@@ -149,7 +157,9 @@ function normalizeDevice(rawDevice) {
 
 function isElementVisible(el) {
   if (!el || !el.isConnected) return false
-  if (el.closest && el.closest('[aria-hidden="true"]')) return false
+  if (el.closest && (el.closest('[aria-hidden="true"]') || el.closest("[data-gp-ignore]"))) {
+    return false
+  }
   const rect = el.getBoundingClientRect()
   if (rect.width <= 1 || rect.height <= 1) return false
   const style = window.getComputedStyle(el)
@@ -190,6 +200,92 @@ function getActiveDropdown(root) {
   return null
 }
 
+function getActiveModal(root) {
+  if (!root || typeof root.querySelectorAll !== "function") return null
+  const modals = root.querySelectorAll(MODAL_SELECTOR)
+  for (let i = modals.length - 1; i >= 0; i--) {
+    const modal = modals[i]
+    if (isElementVisible(modal)) {
+      const items = getFocusableElements(modal)
+      if (items.length > 0) {
+        return { modal, items }
+      }
+    }
+  }
+  return null
+}
+
+function resolveScopeContainers(root, focusScopeSelector) {
+  if (!root || typeof root.querySelectorAll !== "function") return []
+  if (focusScopeSelector === null || focusScopeSelector === false) return [root]
+  const selector =
+    typeof focusScopeSelector === "string" && focusScopeSelector.trim()
+      ? focusScopeSelector.trim()
+      : DEFAULT_SCOPE_SELECTOR
+
+  try {
+    const matched = Array.from(root.querySelectorAll(selector))
+    if (matched.length > 0) {
+      const visibleScopes = []
+      for (let i = 0; i < matched.length; i++) {
+        const node = matched[i]
+        if (!isElementVisible(node)) continue
+        const items = getFocusableElements(node)
+        if (items.length > 0) {
+          visibleScopes.push(node)
+        }
+      }
+      if (visibleScopes.length > 0) {
+        return visibleScopes
+      }
+    }
+  } catch (err) {
+    // invalid selector -> fall back to root
+  }
+
+  return [root]
+}
+
+function getScopedFocusableElements(root, focusScopeSelector) {
+  if (!root) return []
+  const activeModal = getActiveModal(root)
+  if (activeModal) {
+    return activeModal.items
+  }
+
+  const containers = resolveScopeContainers(root, focusScopeSelector)
+  if (containers.length === 1) {
+    return getFocusableElements(containers[0])
+  }
+
+  const seen = new Set()
+  const result = []
+  for (let i = 0; i < containers.length; i++) {
+    const items = getFocusableElements(containers[i])
+    for (let j = 0; j < items.length; j++) {
+      const el = items[j]
+      if (!seen.has(el)) {
+        seen.add(el)
+        result.push(el)
+      }
+    }
+  }
+  return result
+}
+
+function isInsideActiveScope(el, root, focusScopeSelector) {
+  if (!el || !root || !root.contains(el)) return false
+  const activeModal = getActiveModal(root)
+  if (activeModal) {
+    return activeModal.modal.contains(el)
+  }
+  const containers = resolveScopeContainers(root, focusScopeSelector)
+  for (let i = 0; i < containers.length; i++) {
+    if (containers[i].contains(el)) return true
+  }
+  return false
+}
+
 function pickPreferredDropdownItem(items) {
   if (!items || items.length === 0) return null
   for (let i = 0; i < items.length; i++) {
@@ -205,15 +301,80 @@ function pickPreferredDropdownItem(items) {
   return items[0]
 }
 
-function pickInitialFocusElement(root) {
+function pickInitialFocusElement(root, focusScopeSelector) {
   if (!root) return null
-  const stage = root.querySelector(".nh-stage, main")
-  if (stage) {
-    const stageEls = getFocusableElements(stage)
-    if (stageEls.length > 0) return stageEls[0]
+
+  const activeModal = getActiveModal(root)
+  if (activeModal) {
+    const explicit = activeModal.modal.querySelector("[data-gp-initial]")
+    if (explicit && isElementVisible(explicit)) return explicit
+    return activeModal.items[0] || null
   }
-  const all = getFocusableElements(root)
+
+  const containers = resolveScopeContainers(root, focusScopeSelector)
+
+  for (let i = 0; i < containers.length; i++) {
+    const explicit = containers[i].querySelector("[data-gp-initial]")
+    if (explicit && isElementVisible(explicit)) return explicit
+  }
+
+  for (let i = 0; i < containers.length; i++) {
+    const stage = containers[i].querySelector(".nh-stage, .nh-main-stage, .nho-body, main")
+    if (stage && isElementVisible(stage)) {
+      const stageEls = getFocusableElements(stage)
+      if (stageEls.length > 0) return stageEls[0]
+    }
+  }
+
+  const all = getScopedFocusableElements(root, focusScopeSelector)
   return all.length > 0 ? all[0] : null
+}
+
+function shouldUseInsetFocus(el) {
+  if (!el || !el.isConnected) return false
+  if (el.tagName === "INPUT" && el.type === "range") return false
+  if (el.hasAttribute && el.hasAttribute("data-gp-inset")) return true
+  if (el.closest && el.closest("[data-gp-inset], .nh-gp-clipped")) return true
+
+  try {
+    const ownStyle = window.getComputedStyle(el)
+    if (
+      ownStyle.overflow === "hidden" ||
+      ownStyle.overflow === "clip" ||
+      ownStyle.overflowX === "hidden" ||
+      ownStyle.overflowY === "hidden"
+    ) {
+      return true
+    }
+
+    const rect = el.getBoundingClientRect()
+    let parent = el.parentElement
+    for (let depth = 0; depth < 2 && parent; depth++, parent = parent.parentElement) {
+      const ps = window.getComputedStyle(parent)
+      const clips =
+        ps.overflow === "hidden" ||
+        ps.overflow === "clip" ||
+        ps.overflowX === "hidden" ||
+        ps.overflowX === "clip" ||
+        ps.overflowY === "hidden" ||
+        ps.overflowY === "clip"
+      if (clips) {
+        const pr = parent.getBoundingClientRect()
+        if (
+          rect.left - pr.left < 4 ||
+          pr.right - rect.right < 4 ||
+          rect.top - pr.top < 4 ||
+          pr.bottom - rect.bottom < 4
+        ) {
+          return true
+        }
+      }
+    }
+  } catch (err) {
+    // ignore computed style errors
+  }
+
+  return false
 }
 
 function findNextSpatialElement(currentEl, direction, candidates) {
@@ -311,10 +472,13 @@ export function useGamepadNav(options = {}) {
     activeTabRef = null,
     isOpenRef = null,
     onTabStep = null,
+    onSubTabPrev = null,
+    onSubTabNext = null,
     onBack = null,
     onToggleMap = null,
     onActionX = null,
     onActionY = null,
+    focusScopeSelector = DEFAULT_SCOPE_SELECTOR,
   } = options
 
   let events = null
@@ -328,20 +492,28 @@ export function useGamepadNav(options = {}) {
 
   function clearFocus() {
     if (focusedEl && focusedEl.classList) {
-      focusedEl.classList.remove(FOCUS_CLASS)
+      focusedEl.classList.remove(FOCUS_CLASS, FOCUS_INSET_CLASS)
     }
     focusedEl = null
+  }
+
+  function applyFocusClasses(el) {
+    if (!el || !el.classList || inputMode.value === "keyboard") return
+    el.classList.add(FOCUS_CLASS)
+    if (shouldUseInsetFocus(el)) {
+      el.classList.add(FOCUS_INSET_CLASS)
+    } else {
+      el.classList.remove(FOCUS_INSET_CLASS)
+    }
   }
 
   function setFocus(el) {
     if (!el || !el.isConnected) return
     if (focusedEl && focusedEl !== el && focusedEl.classList) {
-      focusedEl.classList.remove(FOCUS_CLASS)
+      focusedEl.classList.remove(FOCUS_CLASS, FOCUS_INSET_CLASS)
     }
     focusedEl = el
-    if (inputMode.value !== "keyboard") {
-      focusedEl.classList.add(FOCUS_CLASS)
-    }
+    applyFocusClasses(focusedEl)
     try {
       focusedEl.scrollIntoView({ block: "nearest", inline: "nearest" })
     } catch (err) {
@@ -355,9 +527,7 @@ export function useGamepadNav(options = {}) {
     const activeDropdown = getActiveDropdown(root)
     if (activeDropdown) {
       if (focusedEl && activeDropdown.menu.contains(focusedEl) && isElementVisible(focusedEl)) {
-        if (inputMode.value !== "keyboard") {
-          focusedEl.classList.add(FOCUS_CLASS)
-        }
+        applyFocusClasses(focusedEl)
         return focusedEl
       }
       clearFocus()
@@ -365,14 +535,16 @@ export function useGamepadNav(options = {}) {
       if (pick) setFocus(pick)
       return focusedEl
     }
-    if (focusedEl && root.contains(focusedEl) && isElementVisible(focusedEl)) {
-      if (inputMode.value !== "keyboard") {
-        focusedEl.classList.add(FOCUS_CLASS)
-      }
+    if (
+      focusedEl &&
+      isElementVisible(focusedEl) &&
+      isInsideActiveScope(focusedEl, root, focusScopeSelector)
+    ) {
+      applyFocusClasses(focusedEl)
       return focusedEl
     }
     clearFocus()
-    const initial = pickInitialFocusElement(root)
+    const initial = pickInitialFocusElement(root, focusScopeSelector)
     if (initial) setFocus(initial)
     return focusedEl
   }
@@ -392,7 +564,7 @@ export function useGamepadNav(options = {}) {
     const activeDropdown = getActiveDropdown(root)
     const initial = activeDropdown
       ? pickPreferredDropdownItem(activeDropdown.items)
-      : pickInitialFocusElement(root)
+      : pickInitialFocusElement(root, focusScopeSelector)
     if (initial) setFocus(initial)
     return focusedEl
   }
@@ -449,6 +621,26 @@ export function useGamepadNav(options = {}) {
       if (typeof onTabStep === "function") {
         onTabStep(action === "tab_next" ? 1 : -1)
         scheduleFocusIntoActiveTab()
+      }
+      return
+    }
+
+    if (action === "zoom_out") {
+      if (repeatCount === 0 && typeof onSubTabPrev === "function") {
+        const handled = onSubTabPrev(evt)
+        if (handled !== false) {
+          scheduleFocusIntoActiveTab()
+        }
+      }
+      return
+    }
+
+    if (action === "zoom_in") {
+      if (repeatCount === 0 && typeof onSubTabNext === "function") {
+        const handled = onSubTabNext(evt)
+        if (handled !== false) {
+          scheduleFocusIntoActiveTab()
+        }
       }
       return
     }
@@ -522,7 +714,7 @@ export function useGamepadNav(options = {}) {
         return
       }
 
-      const candidates = getFocusableElements(root)
+      const candidates = getScopedFocusableElements(root, focusScopeSelector)
       const nextEl = findNextSpatialElement(cur, action, candidates)
       if (nextEl) {
         setFocus(nextEl)
@@ -542,9 +734,16 @@ export function useGamepadNav(options = {}) {
         cur.click()
         nextTick(() => {
           if (!getIsOpen() || inputMode.value === "keyboard") return
-          const dd = getActiveDropdown(rootRef?.value)
+          const root = rootRef?.value
+          const dd = getActiveDropdown(root)
           if (dd && (!focusedEl || !dd.menu.contains(focusedEl))) {
             const pick = pickPreferredDropdownItem(dd.items)
+            if (pick) setFocus(pick)
+            return
+          }
+          const modal = getActiveModal(root)
+          if (modal && (!focusedEl || !modal.modal.contains(focusedEl))) {
+            const pick = pickInitialFocusElement(root, focusScopeSelector)
             if (pick) setFocus(pick)
           }
         })
@@ -621,6 +820,8 @@ export function useGamepadNav(options = {}) {
 
   return {
     inputMode,
+    isGamepadActive,
+    gamepadDevice,
     clearFocus,
     ensureFocus,
     scheduleFocusIntoActiveTab,

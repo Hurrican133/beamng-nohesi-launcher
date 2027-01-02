@@ -6,6 +6,7 @@ import {
 } from "./shared/constants.js"
 import { nohesiOs } from "./shared/nohesiBridge.js"
 import { installNoHesiGlobalTheme, uninstallNoHesiGlobalTheme } from "./shared/nohesiTheme.js"
+import { clearLoadingContext } from "./shared/loadingContext.js"
 import { closeUiSfx } from "./shared/uiSfx.js"
 import { routeRecords } from "./routes.js"
 import NoHesiLoadingOverlay from "./views/NoHesiLoadingOverlay.vue"
@@ -274,11 +275,13 @@ export async function onLoad() {
   events.emit("BroadcastMainMenuButtons")
   events.on("NoHesiOsReady", onNoHesiOsReady)
   events.on("NoHesiVehicleCatalogInvalidated", clearGlobalVehicleCache)
+  events.on("onBeamMPServerLeave", clearLoadingContext)
 
   const router = getRouter()
   if (router && typeof router.afterEach === "function") {
     removeAfterEach = router.afterEach((to) => {
       if (to?.name === NOHESI_MAIN_ROUTE) {
+        clearLoadingContext()
         // Release #ui-boot cover right after Vue paints nohesiMain, and keep lightweight boot-guard active up to 2.5s..4s
         if (typeof requestAnimationFrame === "function") {
           requestAnimationFrame(() => releaseBootCover())
@@ -291,6 +294,7 @@ export async function onLoad() {
         return
       }
       if (to?.name === "menu") {
+        clearLoadingContext()
         // Always check Lua shouldAutoOpenNoHesiMain() even when bouncing from nohesiMain -> menu
         // (e.g. BeamNG core_gamestate late "show main menu (true)" at ~19s); Lua returns false ONLY when user clicked Menu Clássico.
         if (redirectingToMain) {
@@ -324,6 +328,7 @@ export async function onLoad() {
 
 export async function onUnload() {
   releaseBootCover()
+  clearLoadingContext()
   closeUiSfx()
   uninstallNoHesiGlobalTheme()
   unmountLoadingOverlay()
@@ -333,6 +338,7 @@ export async function onUnload() {
     removeAfterEach = null
   }
 
+  events.off("onBeamMPServerLeave", clearLoadingContext)
   events.off("NoHesiVehicleCatalogInvalidated", clearGlobalVehicleCache)
   events.off("NoHesiOsReady", onNoHesiOsReady)
   events.off("MainMenuButtons", addNoHesiMainMenuButton)

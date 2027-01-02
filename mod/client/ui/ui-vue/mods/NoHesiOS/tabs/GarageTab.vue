@@ -38,11 +38,13 @@
             </button>
           </div>
 
-          <div class="nh-filter-group" role="tablist" aria-label="Filtros da garagem">
+          <div class="nh-filter-group nh-gp-clipped" role="tablist" aria-label="Filtros da garagem">
             <button
               v-for="cat in GARAGE_CATEGORIES"
               :key="cat.id"
               type="button"
+              role="tab"
+              :aria-selected="garageCategory === cat.id"
               class="nh-filter-pill"
               :class="{ 'is-active': garageCategory === cat.id }"
               @click="setGarageCategory(cat.id)"
@@ -50,6 +52,10 @@
               {{ cat.label }}
             </button>
           </div>
+
+          <span v-if="vehiclesLoaded" class="nh-catalog-count nh-num" title="Modelos visíveis neste filtro">
+            {{ filteredVehicles.length }} modelos
+          </span>
 
           <button
             type="button"
@@ -62,7 +68,7 @@
           </button>
         </div>
 
-        <div class="nh-garage-scroll">
+        <div class="nh-garage-scroll nh-gp-clipped">
           <div v-if="loadingVehicles && vehicles.length === 0" class="nh-empty-box">
             A carregar catálogo de veículos...
           </div>
@@ -83,6 +89,7 @@
                 :key="car.key"
                 type="button"
                 class="nh-car-card"
+                data-gp-inset
                 @click="openCarConfigs(car)"
               >
                 <div class="nh-car-thumb">
@@ -93,6 +100,7 @@
                     decoding="async"
                     @error="onImgError"
                   />
+                  <span v-if="car.isMod" class="nh-car-mod-badge" aria-hidden="true">MOD</span>
                 </div>
                 <div class="nh-car-meta">
                   <span class="nh-car-brand">
@@ -201,7 +209,7 @@
           </button>
         </div>
 
-        <div class="nh-variant-scroll">
+        <div class="nh-variant-scroll nh-gp-clipped">
           <div v-if="loadingConfigs" class="nh-empty-box">
             A carregar variantes de {{ selectedCar.name }}...
           </div>
@@ -221,6 +229,7 @@
                 :key="item.cfg.key"
                 type="button"
                 class="nh-variant-card"
+                data-gp-inset
                 :disabled="spawningVehicle"
                 @click="spawnVehicle(selectedCar.key, item.cfg.key)"
               >
@@ -273,9 +282,35 @@
       </div>
     </Transition>
 
-    <!-- Slim Bottom Quick Action Bar -->
+    <!-- Bottom Quick-Service & Tuning Dock -->
     <div class="nh-garage-dock">
       <div class="nh-dock-group">
+        <button
+          type="button"
+          class="nh-dock-btn nh-dock-btn-tuning"
+          :disabled="openingParts"
+          title="Abrir configurador nativo de motor, turbo, suspensão, jantes e pintura (Ctrl+W)"
+          @click="openPartsTuning"
+        >
+          <svg
+            class="nh-dock-icon"
+            viewBox="0 0 24 24"
+            width="13"
+            height="13"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
+          </svg>
+          <span>{{ openingParts ? "A abrir..." : "Tuning & Peças" }}</span>
+        </button>
+
+        <span class="nh-dock-divider" aria-hidden="true" />
+
         <button type="button" class="nh-dock-btn" @click="repairInPlace">Reparar</button>
         <button type="button" class="nh-dock-btn" @click="recoverToRoad">Voltar à Estrada</button>
         <button type="button" class="nh-dock-btn" @click="respawnStarterCar">Carro da Sala</button>
@@ -286,7 +321,7 @@
       <div class="nh-dock-group nh-dock-right">
         <div class="nh-lights-control">
           <span class="nh-dock-label">Faróis</span>
-          <div class="nh-seg-group">
+          <div class="nh-seg-group nh-gp-clipped">
             <button
               type="button"
               class="nh-seg-btn"
@@ -314,7 +349,14 @@
           </div>
         </div>
 
-        <button type="button" class="nh-dock-btn" @click="toggleHazards">Piscas</button>
+        <button
+          type="button"
+          class="nh-dock-btn"
+          title="Alternar 4 piscas de emergência"
+          @click="toggleHazards"
+        >
+          4 Piscas
+        </button>
       </div>
     </div>
   </section>
@@ -333,10 +375,11 @@ const bridge = useBridge()
 const events = bridge?.events
 
 const FALLBACK_IMG = "/ui/images/appDefault.png"
-const INITIAL_VISIBLE_CARS = 12
-const VEHICLES_PAGE_STEP = 16
-const INITIAL_VISIBLE_CONFIGS = 24
-const CONFIGS_PAGE_STEP = 24
+const PAGE_SIZE = 30
+const INITIAL_VISIBLE_CARS = PAGE_SIZE
+const VEHICLES_PAGE_STEP = PAGE_SIZE
+const INITIAL_VISIBLE_CONFIGS = 36
+const CONFIGS_PAGE_STEP = 36
 const VEHICLE_CACHE_VERSION = 3
 
 const HIGHWAY_FALLBACK_KEYS = new Set([
@@ -406,6 +449,7 @@ const variantSearch = ref("")
 const visibleConfigLimit = ref(INITIAL_VISIBLE_CONFIGS)
 const loadingConfigs = ref(false)
 const spawningVehicle = ref(false)
+const openingParts = ref(false)
 const lightMode = ref(1)
 let isMounted = false
 let isActiveTab = false
@@ -679,6 +723,22 @@ async function spawnVehicle(modelKey, configKey) {
   }
 }
 
+async function openPartsTuning() {
+  if (openingParts.value) return
+  setCEFTyping(false)
+  openingParts.value = true
+  try {
+    const res = await nohesiOs.openBeamNGMenu("parts")
+    if (res === false || res?.ok === false) {
+      emit("toast", { text: res?.error || "Não foi possível abrir Tuning & Peças.", kind: "error" })
+    }
+  } catch (err) {
+    emit("toast", { text: "Não foi possível abrir Tuning & Peças.", kind: "error" })
+  } finally {
+    openingParts.value = false
+  }
+}
+
 async function respawnStarterCar() {
   try {
     const res = await nohesiMain.respawnStarterCar()
@@ -743,7 +803,7 @@ async function toggleHazards() {
       emit("toast", { text: "Não foi possível alternar os piscas.", kind: "error" })
       return
     }
-    emit("toast", { text: "Piscas alternados.", kind: "info" })
+    emit("toast", { text: "4 piscas alternados.", kind: "info" })
   } catch (err) {
     emit("toast", { text: "Não foi possível alternar os piscas.", kind: "error" })
   }
@@ -804,7 +864,7 @@ defineExpose({ handleBackspace })
 
 .nh-showroom-tr-enter-active,
 .nh-showroom-tr-leave-active {
-  transition: opacity 0.14s cubic-bezier(0.22, 1, 0.36, 1), transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 0.14s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1)), transform 0.16s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .nh-showroom-tr-enter-from {
@@ -822,12 +882,12 @@ defineExpose({ handleBackspace })
 }
 
 .nh-primary-btn {
-  padding: 0 14px;
-  height: 34px;
+  padding: 0 15px;
+  height: 36px;
   border-radius: 7px;
-  border: 1px solid #ffffff;
-  background: #ffffff;
-  color: #090b0e;
+  border: 1px solid var(--nh-cta, #ffffff);
+  background: var(--nh-cta, #ffffff);
+  color: var(--nh-floor, #090b0e);
   font-size: 12.5px;
   font-weight: 700;
   letter-spacing: 0.02em;
@@ -838,12 +898,12 @@ defineExpose({ handleBackspace })
   white-space: nowrap;
   flex-shrink: 0;
   transform: translate3d(0, 0, 0);
-  transition: transform 0.12s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  transition: transform 0.12s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1)), background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .nh-primary-btn:hover:not(:disabled) {
-  background: #e2e8f0;
-  border-color: #e2e8f0;
+  background: var(--nh-cta-hover, #e2e8f0);
+  border-color: var(--nh-cta-hover, #e2e8f0);
 }
 
 .nh-primary-btn:active:not(:disabled) {
@@ -866,7 +926,7 @@ defineExpose({ handleBackspace })
 .nh-search-wrap {
   position: relative;
   flex: 1;
-  min-width: 180px;
+  min-width: 200px;
   display: flex;
   align-items: center;
 }
@@ -874,41 +934,41 @@ defineExpose({ handleBackspace })
 .nh-search-icon {
   position: absolute;
   left: 11px;
-  color: #64748b;
+  color: var(--nh-text-kicker, #64748b);
   pointer-events: none;
 }
 
 .nh-search-wrap input {
   width: 100%;
-  height: 34px;
-  padding: 0 30px 0 32px;
+  height: 36px;
+  padding: 0 32px 0 34px;
   border-radius: 7px;
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  background: #131720;
-  color: #f4f6f8;
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
+  background: var(--nh-card, #0f1218);
+  color: var(--nh-text-primary, #f4f6f8);
   font-size: 12.5px;
   outline: none;
-  transition: border-color 0.1s ease;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
 }
 
 .nh-search-wrap input::placeholder {
-  color: #64748b;
+  color: var(--nh-text-kicker, #64748b);
 }
 
 .nh-search-wrap input:focus {
   border-color: rgba(255, 255, 255, 0.36);
-  background: #161b25;
+  background: var(--nh-elevated, #141821);
 }
 
 .nh-search-clear {
   position: absolute;
   right: 7px;
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
   border: none;
   border-radius: 4px;
   background: transparent;
-  color: #94a3b8;
+  color: var(--nh-text-muted, #94a3b8);
   font-size: 15px;
   line-height: 1;
   cursor: pointer;
@@ -916,7 +976,7 @@ defineExpose({ handleBackspace })
 }
 
 .nh-search-clear:hover {
-  color: #ffffff;
+  color: var(--nh-text-heading, #ffffff);
   background: rgba(255, 255, 255, 0.08);
 }
 
@@ -929,8 +989,8 @@ defineExpose({ handleBackspace })
   align-items: center;
   padding: 3px;
   border-radius: 7px;
-  background: #131720;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--nh-card, #0f1218);
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
   gap: 2px;
   flex-shrink: 0;
 }
@@ -938,17 +998,17 @@ defineExpose({ handleBackspace })
 .nh-filter-pill {
   border: none;
   background: transparent;
-  color: #94a3b8;
+  color: var(--nh-text-muted, #94a3b8);
   font-size: 12px;
   font-weight: 600;
-  padding: 5px 11px;
+  padding: 6px 12px;
   border-radius: 5px;
   cursor: pointer;
-  transition: color 0.14s ease, background-color 0.14s ease, transform 0.1s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: color 0.14s ease, background-color 0.14s ease, transform 0.1s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .nh-filter-pill:hover {
-  color: #f4f6f8;
+  color: var(--nh-text-primary, #f4f6f8);
 }
 
 .nh-filter-pill:active {
@@ -956,28 +1016,44 @@ defineExpose({ handleBackspace })
 }
 
 .nh-filter-pill.is-active {
-  background: #ffffff;
-  color: #090b0e;
+  background: var(--nh-cta, #ffffff);
+  color: var(--nh-floor, #090b0e);
+  font-weight: 700;
+}
+
+.nh-catalog-count {
+  padding: 0 10px;
+  height: 36px;
+  border-radius: 7px;
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
+  background: var(--nh-card, #0f1218);
+  color: var(--nh-text-muted, #94a3b8);
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .nh-refresh-btn {
-  height: 34px;
-  padding: 0 12px;
+  height: 36px;
+  padding: 0 13px;
   border-radius: 7px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: #131720;
-  color: #94a3b8;
-  font-size: 11.5px;
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
+  background: var(--nh-card, #0f1218);
+  color: var(--nh-text-secondary, #cbd5e1);
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   flex-shrink: 0;
-  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease, transform 0.1s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease, transform 0.1s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .nh-refresh-btn:hover:not(:disabled) {
-  border-color: rgba(255, 255, 255, 0.28);
-  color: #f4f6f8;
-  background: #181e29;
+  border-color: var(--nh-border-hover, rgba(255, 255, 255, 0.24));
+  color: var(--nh-text-heading, #ffffff);
+  background: var(--nh-elevated, #141821);
 }
 
 .nh-refresh-btn:active:not(:disabled) {
@@ -1001,7 +1077,7 @@ defineExpose({ handleBackspace })
 .nh-car-grid,
 .nh-variant-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(225px, 1fr));
   gap: 12px;
 }
 
@@ -1012,8 +1088,8 @@ defineExpose({ handleBackspace })
   flex-direction: column;
   padding: 0;
   text-align: left;
-  background: #131720;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--nh-card, #0f1218);
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
   border-radius: 8px;
   overflow: hidden;
   cursor: pointer;
@@ -1021,7 +1097,7 @@ defineExpose({ handleBackspace })
   content-visibility: auto;
   contain-intrinsic-size: 240px 180px;
   transform: translate3d(0, 0, 0);
-  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s ease, background-color 0.16s ease;
+  transition: transform 0.18s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1)), border-color 0.16s ease, background-color 0.16s ease;
 }
 
 .nh-car-card::after,
@@ -1032,25 +1108,28 @@ defineExpose({ handleBackspace })
   left: 0;
   right: 0;
   height: 2px;
-  background: #e11d48;
+  background: var(--nh-crimson, #e11d48);
   transform: scaleX(0);
   transform-origin: left center;
   opacity: 0;
   pointer-events: none;
-  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease;
+  z-index: 3;
+  transition: transform 0.22s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1)), opacity 0.16s ease;
 }
 
 .nh-car-card:hover,
 .nh-variant-card:hover:not(:disabled),
+.nh-car-card:focus-visible,
 .nh-variant-card:focus-visible {
-  border-color: rgba(255, 255, 255, 0.36);
-  background: #161c27;
+  border-color: rgba(255, 255, 255, 0.34);
+  background: var(--nh-elevated, #141821);
   transform: translate3d(0, -2px, 0);
   outline: none;
 }
 
 .nh-car-card:hover::after,
 .nh-variant-card:hover:not(:disabled)::after,
+.nh-car-card:focus-visible::after,
 .nh-variant-card:focus-visible::after {
   transform: scaleX(1);
   opacity: 1;
@@ -1058,7 +1137,7 @@ defineExpose({ handleBackspace })
 
 .nh-car-card:active,
 .nh-variant-card:active:not(:disabled) {
-  transform: translate3d(0, 0, 0) scale(0.97);
+  transform: translate3d(0, 0, 0) scale(0.975);
   transition-duration: 0.08s;
 }
 
@@ -1072,7 +1151,7 @@ defineExpose({ handleBackspace })
   position: relative;
   width: 100%;
   aspect-ratio: 16 / 9;
-  background: #0a0d12;
+  background: var(--nh-floor, #090b0e);
   overflow: hidden;
 }
 
@@ -1083,7 +1162,7 @@ defineExpose({ handleBackspace })
   object-fit: cover;
   display: block;
   transform: scale(1);
-  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 0.28s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .nh-car-thumb::before,
@@ -1096,7 +1175,7 @@ defineExpose({ handleBackspace })
   transform: translate3d(-140%, 0, 0) skewX(-20deg);
   pointer-events: none;
   z-index: 2;
-  transition: transform 0.52s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 0.52s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .nh-car-card:hover .nh-car-thumb::before,
@@ -1106,13 +1185,30 @@ defineExpose({ handleBackspace })
 
 .nh-car-card:hover .nh-car-thumb img,
 .nh-variant-card:hover:not(:disabled) .nh-variant-thumb img,
+.nh-car-card:focus-visible .nh-car-thumb img,
 .nh-variant-card:focus-visible .nh-variant-thumb img {
   transform: scale(1.06);
 }
 
+.nh-car-mod-badge {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.09em;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: rgba(9, 11, 14, 0.88);
+  color: var(--nh-text-primary, #f4f6f8);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  pointer-events: none;
+}
+
 .nh-car-meta,
 .nh-variant-meta {
-  padding: 9px 11px 10px;
+  padding: 10px 11px 11px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1125,7 +1221,7 @@ defineExpose({ handleBackspace })
   font-weight: 700;
   letter-spacing: 0.09em;
   text-transform: uppercase;
-  color: #64748b;
+  color: var(--nh-text-kicker, #64748b);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1134,7 +1230,7 @@ defineExpose({ handleBackspace })
 .nh-car-name {
   font-size: 13px;
   font-weight: 600;
-  color: #f4f6f8;
+  color: var(--nh-text-primary, #f4f6f8);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1147,20 +1243,20 @@ defineExpose({ handleBackspace })
 }
 
 .nh-load-more-btn {
-  padding: 8px 18px;
+  padding: 8px 20px;
   border-radius: 7px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: #131720;
-  color: #f4f6f8;
+  border: 1px solid var(--nh-border-strong, rgba(255, 255, 255, 0.14));
+  background: var(--nh-card, #0f1218);
+  color: var(--nh-text-primary, #f4f6f8);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  transition: border-color 0.14s ease, background-color 0.14s ease, transform 0.1s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: border-color 0.14s ease, background-color 0.14s ease, transform 0.1s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .nh-load-more-btn:hover {
-  border-color: rgba(255, 255, 255, 0.36);
-  background: #181e29;
+  border-color: rgba(255, 255, 255, 0.34);
+  background: var(--nh-elevated, #141821);
 }
 
 .nh-load-more-btn:active {
@@ -1175,7 +1271,7 @@ defineExpose({ handleBackspace })
   justify-content: space-between;
   gap: 12px;
   padding-bottom: 10px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  border-bottom: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
 }
 
 .nh-showroom-left {
@@ -1184,16 +1280,16 @@ defineExpose({ handleBackspace })
   gap: 10px;
   min-width: 0;
   flex: 0 1 auto;
-  max-width: 52%;
+  max-width: 54%;
 }
 
 .nh-back-btn {
-  height: 34px;
+  height: 36px;
   padding: 0 12px;
   border-radius: 7px;
-  border: 1px solid rgba(255, 255, 255, 0.11);
-  background: #131720;
-  color: #e2e8f0;
+  border: 1px solid var(--nh-border-default, rgba(255, 255, 255, 0.1));
+  background: var(--nh-card, #0f1218);
+  color: var(--nh-text-secondary, #cbd5e1);
   font-size: 12px;
   font-weight: 600;
   display: inline-flex;
@@ -1201,19 +1297,19 @@ defineExpose({ handleBackspace })
   gap: 6px;
   cursor: pointer;
   flex-shrink: 0;
-  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease, transform 0.1s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease, transform 0.1s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .nh-back-arrow {
   display: inline-block;
   transform: translate3d(0, 0, 0);
-  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 0.16s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .nh-back-btn:hover {
-  border-color: rgba(255, 255, 255, 0.36);
-  background: #181e29;
-  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.34);
+  background: var(--nh-elevated, #141821);
+  color: var(--nh-text-heading, #ffffff);
 }
 
 .nh-back-btn:hover .nh-back-arrow {
@@ -1227,7 +1323,7 @@ defineExpose({ handleBackspace })
 .nh-showroom-sep {
   width: 1px;
   height: 22px;
-  background: rgba(255, 255, 255, 0.09);
+  background: var(--nh-border, rgba(255, 255, 255, 0.08));
   flex-shrink: 0;
 }
 
@@ -1240,9 +1336,9 @@ defineExpose({ handleBackspace })
 
 .nh-showroom-name {
   margin: 0;
-  font-size: 15px;
+  font-size: 15.5px;
   font-weight: 700;
-  color: #ffffff;
+  color: var(--nh-text-heading, #ffffff);
   letter-spacing: -0.01em;
   line-height: 1.2;
   white-space: nowrap;
@@ -1251,11 +1347,11 @@ defineExpose({ handleBackspace })
 }
 
 .nh-variant-count {
-  padding: 3px 8px;
+  padding: 4px 8px;
   border-radius: 5px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: #131720;
-  color: #cbd5e1;
+  border: 1px solid var(--nh-border-default, rgba(255, 255, 255, 0.1));
+  background: var(--nh-card, #0f1218);
+  color: var(--nh-text-secondary, #cbd5e1);
   font-size: 11px;
   font-weight: 700;
   flex-shrink: 0;
@@ -1265,18 +1361,18 @@ defineExpose({ handleBackspace })
   display: flex;
   flex-direction: column;
   gap: 4px;
-  min-width: 82px;
+  min-width: 84px;
   flex-shrink: 0;
   padding: 4px 8px;
   border-radius: 5px;
-  background: #111620;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--nh-card, #0f1218);
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
 }
 
 .nh-showroom-power-label {
   font-size: 10.5px;
   font-weight: 700;
-  color: #e2e8f0;
+  color: var(--nh-text-primary, #f4f6f8);
   line-height: 1;
   white-space: nowrap;
 }
@@ -1300,11 +1396,11 @@ defineExpose({ handleBackspace })
   width: 100%;
   height: 100%;
   border-radius: 999px;
-  background: #e11d48;
+  background: var(--nh-crimson, #e11d48);
   transform-origin: left center;
   transform: scaleX(var(--nh-pwr, 0.5));
-  opacity: 0.88;
-  animation: nh-power-glide 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+  opacity: 0.9;
+  animation: nh-power-glide 0.42s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1)) both;
   transition: opacity 0.16s ease;
 }
 
@@ -1319,7 +1415,7 @@ defineExpose({ handleBackspace })
   }
   to {
     transform: scaleX(var(--nh-pwr, 0.5));
-    opacity: 0.88;
+    opacity: 0.9;
   }
 }
 
@@ -1349,13 +1445,13 @@ defineExpose({ handleBackspace })
 }
 
 .nh-vbadge.is-default {
-  background: #e11d48;
+  background: var(--nh-crimson, #e11d48);
   color: #ffffff;
 }
 
 .nh-vbadge.is-custom {
   background: rgba(9, 11, 14, 0.9);
-  color: #f4f6f8;
+  color: var(--nh-text-primary, #f4f6f8);
   border: 1px solid rgba(255, 255, 255, 0.24);
 }
 
@@ -1374,12 +1470,12 @@ defineExpose({ handleBackspace })
   line-height: 1;
   padding: 4px 8px;
   border-radius: 4px;
-  background: #ffffff;
-  color: #090b0e;
+  background: var(--nh-cta, #ffffff);
+  color: var(--nh-floor, #090b0e);
   opacity: 0;
   transform: translate3d(0, -4px, 0);
   pointer-events: none;
-  transition: opacity 0.16s ease, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 0.16s ease, transform 0.18s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .nh-variant-card:hover:not(:disabled) .nh-variant-hover-pill,
@@ -1391,7 +1487,7 @@ defineExpose({ handleBackspace })
 .nh-variant-name {
   font-size: 12.5px;
   font-weight: 700;
-  color: #f4f6f8;
+  color: var(--nh-text-primary, #f4f6f8);
   line-height: 1.25;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -1402,26 +1498,31 @@ defineExpose({ handleBackspace })
 .nh-variant-specs {
   font-size: 11px;
   font-weight: 600;
-  color: #94a3b8;
+  color: var(--nh-text-muted, #94a3b8);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+/* Bottom Quick-Service & Tuning Dock */
 .nh-garage-dock {
   flex-shrink: 0;
-  padding-top: 10px;
-  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--nh-card, #0f1218);
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
 }
 
 .nh-dock-group {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .nh-dock-right {
@@ -1431,31 +1532,59 @@ defineExpose({ handleBackspace })
 .nh-dock-divider {
   width: 1px;
   height: 20px;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--nh-border, rgba(255, 255, 255, 0.08));
   flex-shrink: 0;
 }
 
 .nh-dock-btn {
-  height: 30px;
+  height: 32px;
   padding: 0 12px;
   border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: #131720;
-  color: #e2e8f0;
+  border: 1px solid var(--nh-border-default, rgba(255, 255, 255, 0.1));
+  background: var(--nh-elevated, #141821);
+  color: var(--nh-text-secondary, #cbd5e1);
   font-size: 12px;
   font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   cursor: pointer;
-  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease, transform 0.1s cubic-bezier(0.22, 1, 0.36, 1);
+  white-space: nowrap;
+  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease, transform 0.1s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
-.nh-dock-btn:hover {
-  border-color: rgba(255, 255, 255, 0.34);
-  background: #1a212d;
+.nh-dock-btn:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.32);
+  background: var(--nh-hover, #1a2130);
+  color: var(--nh-text-heading, #ffffff);
+}
+
+.nh-dock-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.nh-dock-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.nh-dock-btn-tuning {
+  border-color: rgba(225, 29, 72, 0.42);
+  border-left: 2.5px solid var(--nh-crimson, #e11d48);
+  background: rgba(225, 29, 72, 0.12);
+  color: var(--nh-text-heading, #ffffff);
+  font-weight: 700;
+}
+
+.nh-dock-btn-tuning:hover:not(:disabled) {
+  border-color: var(--nh-crimson, #e11d48);
+  background: rgba(225, 29, 72, 0.22);
   color: #ffffff;
 }
 
-.nh-dock-btn:active {
-  transform: scale(0.97);
+.nh-dock-icon {
+  color: var(--nh-crimson, #e11d48);
+  flex-shrink: 0;
 }
 
 .nh-lights-control {
@@ -1465,36 +1594,36 @@ defineExpose({ handleBackspace })
 }
 
 .nh-dock-label {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.09em;
   text-transform: uppercase;
-  color: #64748b;
+  color: var(--nh-text-kicker, #64748b);
 }
 
 .nh-seg-group {
   display: inline-flex;
   padding: 2px;
   border-radius: 6px;
-  background: #131720;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--nh-well-deep, #0b0e14);
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
   gap: 2px;
 }
 
 .nh-seg-btn {
   border: none;
   background: transparent;
-  color: #94a3b8;
+  color: var(--nh-text-muted, #94a3b8);
   font-size: 11.5px;
   font-weight: 600;
-  padding: 4px 10px;
+  padding: 5px 10px;
   border-radius: 4px;
   cursor: pointer;
-  transition: color 0.14s ease, background-color 0.14s ease, transform 0.1s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: color 0.14s ease, background-color 0.14s ease, transform 0.1s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .nh-seg-btn:hover {
-  color: #f4f6f8;
+  color: var(--nh-text-primary, #f4f6f8);
 }
 
 .nh-seg-btn:active {
@@ -1502,17 +1631,18 @@ defineExpose({ handleBackspace })
 }
 
 .nh-seg-btn.is-active {
-  background: #ffffff;
-  color: #090b0e;
+  background: var(--nh-cta, #ffffff);
+  color: var(--nh-floor, #090b0e);
+  font-weight: 700;
 }
 
 .nh-empty-box {
   padding: 48px 20px;
   text-align: center;
   border-radius: 8px;
-  border: 1px dashed rgba(255, 255, 255, 0.1);
-  background: #11151d;
-  color: #94a3b8;
+  border: 1px dashed var(--nh-border-default, rgba(255, 255, 255, 0.1));
+  background: var(--nh-card, #0f1218);
+  color: var(--nh-text-muted, #94a3b8);
   font-size: 13px;
 }
 
@@ -1528,14 +1658,7 @@ defineExpose({ handleBackspace })
 
 .nh-garage-scroll::-webkit-scrollbar-thumb,
 .nh-variant-scroll::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.14);
   border-radius: 999px;
-}
-
-@media (max-width: 980px) {
-  .nh-car-grid,
-  .nh-variant-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
 }
 </style>

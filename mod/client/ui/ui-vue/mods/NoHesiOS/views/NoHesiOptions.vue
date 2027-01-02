@@ -1,12 +1,14 @@
 <template>
   <div class="nho-root" :class="{ 'is-menu-bg': !inMission }" @click="resMenuOpen = false">
     <div v-if="!inMission" class="nho-bg-layer" aria-hidden="true">
-      <img class="nho-bg-img" :src="BG_MAIN_URL" alt="" decoding="async" />
+      <img class="nho-bg-img" :src="BG_HERO_URL" alt="" decoding="async" />
       <div class="nho-bg-scrim" />
     </div>
 
     <div ref="shellRef" class="nho-shell" role="dialog" aria-label="Opções NoHesi OS" @click.stop="resMenuOpen = false">
-      <!-- Header -->
+      <span :key="sweepKey" class="nh-top-sweep nho-top-sweep" aria-hidden="true" />
+
+      <!-- 56px Header: Brand + Flush Top Tabs with GPU-Sliding Crimson Underline + Inline Search + Voltar -->
       <header class="nho-header">
         <div class="nho-header-left">
           <div class="nho-brand">
@@ -21,17 +23,30 @@
             {{ inputMode === "g29" ? "L1/Patilha" : "L1" }}
           </span>
 
-          <nav class="nho-tabs" aria-label="Categorias de Opções">
+          <nav ref="tabsNavRef" class="nho-tabs" role="tablist" aria-label="Categorias de Opções">
             <button
               v-for="tab in TABS"
               :key="tab.id"
+              :ref="el => setTabBtnRef(tab.id, el)"
               type="button"
+              role="tab"
+              :aria-selected="!isSearching && activeTab === tab.id"
               class="nho-tab"
               :class="{ 'is-active': !isSearching && activeTab === tab.id }"
               @click="selectTab(tab.id)"
             >
               {{ tab.label }}
             </button>
+
+            <span
+              class="nho-tab-indicator"
+              :class="{
+                'is-visible': tabIndicator.visible && !isSearching,
+                'is-animated': tabIndicator.animated,
+              }"
+              :style="tabIndicatorStyle"
+              aria-hidden="true"
+            />
           </nav>
 
           <span v-if="inputMode !== 'keyboard'" class="nho-gp-bumper" aria-hidden="true">
@@ -39,15 +54,7 @@
           </span>
         </div>
 
-        <button type="button" class="nho-close-btn" @click="goBack">
-          <span>Voltar</span>
-          <kbd>{{ inputMode === "keyboard" ? "ESC" : "○" }}</kbd>
-        </button>
-      </header>
-
-      <!-- Instant Search Bar -->
-      <div class="nho-search-strip">
-        <div class="nho-search-inner">
+        <div class="nho-header-right">
           <div class="nho-search-box" :class="{ 'is-focused': searchFocused }">
             <svg
               class="nho-search-icon"
@@ -65,1370 +72,1049 @@
               v-model="searchQuery"
               type="text"
               class="nho-search-input"
-              placeholder="Pesquisar definição (ex: FPS, resolução, volume, minimapa)..."
+              placeholder="Pesquisar definição..."
               aria-label="Pesquisar definição"
               @focus="onSearchFocus"
               @blur="onSearchBlur"
             />
             <span v-if="isSearching" class="nho-search-count nho-num">
-              {{ totalSearchMatches }} {{ totalSearchMatches === 1 ? "resultado" : "resultados" }}
+              {{ totalSearchMatches }}
             </span>
             <button
               v-if="searchQuery.length > 0"
               type="button"
               class="nho-search-clear"
+              title="Limpar pesquisa"
+              aria-label="Limpar pesquisa"
               @click="clearSearch"
             >
-              Limpar
+              ✕
             </button>
           </div>
-        </div>
-      </div>
 
-      <!-- Content Stage -->
-      <main class="nho-stage">
+          <button type="button" class="nho-close-btn" @click="goBack">
+            <span>Voltar</span>
+            <kbd>{{ inputMode === "keyboard" ? "ESC" : "○" }}</kbd>
+          </button>
+        </div>
+      </header>
+
+      <!-- Content Stage (nh-gp-scope keeps D-pad strictly inside Options content) -->
+      <main
+        class="nho-stage nh-gp-scope"
+        :class="{ 'is-controls-fill': !loading && !isSearching && activeTab === 'controls' }"
+      >
         <Transition name="opt-fade" mode="out-in" @after-enter="focusActiveTab">
           <div v-if="loading" key="loading" class="nho-empty">A carregar definições do BeamNG...</div>
 
-          <div v-else-if="isSearching && totalSearchMatches === 0" key="empty-search" class="nho-empty-search">
-            <p class="nho-empty-title">
-              Nenhuma definição encontrada para <strong class="nho-white">"{{ searchQuery.trim() }}"</strong>
-            </p>
-            <p class="nho-empty-sub">
-              Tenta termos como FPS, resolução, VSync, sombras, motor, minimapa, ABS, retrovisores ou BeamMP.
-            </p>
-            <button type="button" class="nho-ghost-btn" @click="clearSearch">
-              Limpar pesquisa
-            </button>
-          </div>
-
-          <div v-else :key="stageTransitionKey" class="nho-content-col">
-          <!-- ==================== TAB 1: ECRÃ & GRÁFICOS ==================== -->
-          <section v-if="showTabSection('display')" class="nho-section">
-            <div v-if="isSearching" class="nho-search-cat-banner">
-              <span class="nho-search-cat-dot" aria-hidden="true" />
-              <span>Ecrã &amp; Gráficos</span>
-            </div>
-
-            <!-- Essential Group A: Ecrã & Monitor -->
-            <div v-if="showGroup('display', 'screen')" class="nho-group">
-              <div class="nho-group-head">
-                <div>
-                  <span class="nho-kicker">MONITOR &amp; JANELA</span>
-                  <h3>Ecrã &amp; Resolução</h3>
-                </div>
-              </div>
-
-              <div class="nho-group-body">
-                <div v-if="displayList.length > 0 && isRowVisible('monitor')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Monitor (Ecrã)</strong>
-                    <span>Escolhe em qual monitor o BeamNG é apresentado.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <div class="nho-pill-row">
-                      <button
-                        v-for="(disp, idx) in displayList"
-                        :key="disp.key"
-                        type="button"
-                        class="nho-pill"
-                        :class="{ 'is-active': form.GraphicDisplayDriver === disp.key }"
-                        @click="form.GraphicDisplayDriver = disp.key"
-                      >
-                        {{ formatDisplayLabel(disp, idx) }}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div v-if="isRowVisible('displayMode')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Modo de Ecrã</strong>
-                    <span>Ecrã Inteiro reduz latência; Sem Bordas facilita Alt+Tab.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <div class="nho-seg nho-seg-md">
-                      <button
-                        v-for="m in DISPLAY_MODES"
-                        :key="m.key"
-                        type="button"
-                        class="nho-seg-btn"
-                        :class="{ 'is-active': form.GraphicDisplayModes === m.key }"
-                        @click="form.GraphicDisplayModes = m.key"
-                      >
-                        {{ m.label }}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div v-if="isRowVisible('resolution')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Resolução</strong>
-                    <span>Resolução de renderização da janela do jogo.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <div class="nho-dropdown-wrap" @click.stop>
-                      <button
-                        type="button"
-                        class="nho-dropdown-trigger"
-                        :class="{ 'is-open': resMenuOpen }"
-                        @click="resMenuOpen = !resMenuOpen"
-                      >
-                        <span class="nho-num">{{ formatRes(form.GraphicDisplayResolutions) }}</span>
-                        <span class="nho-caret" :class="{ 'is-open': resMenuOpen }">▾</span>
-                      </button>
-                      <Transition name="nho-drop-fade">
-                        <div v-if="resMenuOpen && resolutionList.length > 0" class="nho-dropdown-menu" role="listbox" aria-label="Resoluções">
-                          <button
-                            v-for="r in resolutionList"
-                            :key="r.key"
-                            type="button"
-                            class="nho-dropdown-opt nho-num"
-                            :class="{ 'is-active': form.GraphicDisplayResolutions === r.key }"
-                            @click="form.GraphicDisplayResolutions = r.key; resMenuOpen = false"
-                          >
-                            {{ formatRes(r.key) }}
-                          </button>
-                        </div>
-                      </Transition>
-                    </div>
-                  </div>
-                </div>
-
-                <div v-if="refreshRateList.length > 0 && isRowVisible('refreshRate')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Taxa de Atualização (Hz)</strong>
-                    <span>Frequência máxima do monitor em modo Ecrã Inteiro.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <div class="nho-pill-row">
-                      <button
-                        v-for="hz in refreshRateList.slice(0, 8)"
-                        :key="hz.key"
-                        type="button"
-                        class="nho-pill nho-num"
-                        :class="{ 'is-active': String(form.GraphicDisplayRefreshRates) === String(hz.key) }"
-                        @click="form.GraphicDisplayRefreshRates = hz.key"
-                      >
-                        {{ hz.key }} Hz
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div v-if="isRowVisible('vsync')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>VSync (Sincronização Vertical)</strong>
-                    <span>Evita cortes na imagem; desliga para menor latência.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <button
-                      type="button"
-                      role="switch"
-                      :aria-checked="form.vsync"
-                      class="nho-switch"
-                      :class="{ 'is-on': form.vsync }"
-                      @click="form.vsync = !form.vsync"
-                    >
-                      <span class="nho-switch-thumb" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <div class="nho-group-footer">
-                <span class="nho-group-footer-hint">
-                  Monitor, modo, resolução, Hz e VSync aplicam-se em conjunto.
-                </span>
-                <button
-                  type="button"
-                  class="nho-primary-btn"
-                  :disabled="applyingDisplay"
-                  @click="applyDisplay"
-                >
-                  {{ applyingDisplay ? "A aplicar ecrã..." : "Aplicar Monitor & Resolução" }}
-                </button>
-              </div>
-            </div>
-
-            <!-- Essential Group B: Performance & Upscaling -->
-            <div v-if="showGroup('display', 'perf')" class="nho-group">
-              <div class="nho-group-head">
-                <div>
-                  <span class="nho-kicker">OTIMIZADOR NOHESI 70+ FPS</span>
-                  <h3>Performance &amp; Upscaling</h3>
-                </div>
-              </div>
-
-              <div class="nho-group-body">
-                <div v-if="isRowVisible('perfProfile')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Perfil de Performance</strong>
-                    <span>Preset automático NoHesi equilibrando fluidez e nitidez visual.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <div class="nho-seg nho-seg-lg">
-                      <button
-                        v-for="p in PERF_PROFILES"
-                        :key="p.id"
-                        type="button"
-                        class="nho-seg-btn"
-                        :class="{ 'is-active': perf.profile === p.id }"
-                        @click="setPerfProfile(p.id)"
-                      >
-                        {{ p.label }}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div v-if="isRowVisible('targetFps')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Alvo de FPS Adaptativo</strong>
-                    <span>FPS mínimo que o otimizador tenta manter em tráfego denso.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <div class="nho-seg nho-seg-lg">
-                      <button
-                        v-for="fps in TARGET_FPS_OPTIONS"
-                        :key="fps"
-                        type="button"
-                        class="nho-seg-btn nho-num"
-                        :class="{ 'is-active': Number(perf.targetFps) === fps }"
-                        @click="setTargetFps(fps)"
-                      >
-                        {{ fps }} FPS
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div v-if="isRowVisible('aa')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Upscaling / Anti-Aliasing</strong>
-                    <span>Suavização de arestas ou upscaling inteligente para mais FPS.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <div class="nho-seg nho-seg-lg">
-                      <button
-                        v-for="aa in aaOptions"
-                        :key="aa.key"
-                        type="button"
-                        class="nho-seg-btn"
-                        :class="{ 'is-active': form.GraphicAntialiasType === aa.key }"
-                        @click="updateOption('GraphicAntialiasType', aa.key, aa.toast)"
-                      >
-                        {{ aa.label }}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div
-                  v-if="(form.GraphicAntialiasType === 'fsr3' || form.GraphicAntialiasType === 'dlss') && isRowVisible('upscalingQuality')"
-                  class="nho-row"
-                >
-                  <div class="nho-row-copy">
-                    <strong>
-                      {{ form.GraphicAntialiasType === "dlss" ? "Qualidade NVIDIA DLSS" : "Qualidade AMD FSR 3" }}
-                    </strong>
-                    <span>Escala interna de renderização do upscaling selecionado.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <div class="nho-seg nho-seg-md">
-                      <button
-                        v-for="q in FSR_QUALITIES"
-                        :key="q.key"
-                        type="button"
-                        class="nho-seg-btn"
-                        :class="{ 'is-active': isFsrQualityActive(q.key) }"
-                        @click="updateOption('GraphicUpscalingQuality', q.key, `${form.GraphicAntialiasType === 'dlss' ? 'DLSS' : 'FSR 3'}: ${q.label}`)"
-                      >
-                        {{ q.label }}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div v-if="isRowVisible('restoreGraphics')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Restaurar Gráficos Originais</strong>
-                    <span>Repõe o backup das tuas definições gráficas anteriores ao NoHesi.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <button type="button" class="nho-ghost-btn" @click="restoreGraphics">
-                      Restaurar Gráficos Originais
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <div v-if="isVulkanInMission" class="nho-vulkan-bar">
-                <div class="nho-vulkan-note">
-                  Modo Vulkan ativo em jogo: alterações de AA/Upscaling, Sombras e Malhas requerem o Menu Principal (proteção anti-crash GPU).
-                </div>
-              </div>
-            </div>
-
-            <!-- Collapsible Advanced: Qualidade Visual Avançada (8) -->
-            <div v-if="showGroup('display', 'advanced')" class="nho-group nho-adv-group">
-              <button
-                v-if="!isSearching"
-                type="button"
-                class="nho-adv-toggle"
-                :aria-expanded="advancedOpen.display"
-                @click="advancedOpen.display = !advancedOpen.display"
-              >
-                <div class="nho-adv-toggle-left">
-                  <div class="nho-adv-title-line">
-                    <strong>Qualidade Visual Avançada (8)</strong>
-                    <span class="nho-adv-pill">Opções Avançadas</span>
-                  </div>
-                  <span>Sombras, reflexos, malhas, iluminação, texturas, erva, SSAO e Motion Blur.</span>
-                </div>
-                <div class="nho-adv-toggle-right">
-                  <span>{{ advancedOpen.display ? "Ocultar" : "Mostrar" }}</span>
-                  <span class="nho-adv-chevron" :class="{ 'is-open': advancedOpen.display }" aria-hidden="true">▾</span>
-                </div>
+          <div
+            v-else
+            :key="stageTransitionKey"
+            class="nho-content-col"
+            :class="{ 'is-controls-fill': !isSearching && activeTab === 'controls' }"
+          >
+            <div v-if="isSearching && totalSearchMatches === 0" class="nho-empty-search">
+              <p class="nho-empty-title">
+                Nenhuma definição encontrada para <strong class="nho-white">"{{ searchQuery.trim() }}"</strong>
+              </p>
+              <p class="nho-empty-sub">
+                Tenta termos como FPS, resolução, VSync, sombras, motor, minimapa, ABS, volante, FFB ou BeamMP.
+              </p>
+              <button type="button" class="nho-ghost-btn" @click="clearSearch">
+                Limpar pesquisa
               </button>
-
-              <div v-else class="nho-group-head nho-adv-search-head">
-                <div>
-                  <span class="nho-kicker">OPÇÕES AVANÇADAS</span>
-                  <h3>Qualidade Visual Avançada</h3>
-                </div>
-              </div>
-
-              <Transition name="nho-adv-reveal">
-                <div v-if="isSearching || advancedOpen.display" class="nho-group-body nho-adv-body">
-                <div v-if="isRowVisible('shadows')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Sombras</strong>
-                    <span>Detalhe e alcance das sombras dinâmicas no cenário.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <div class="nho-seg nho-seg-lg">
-                      <button
-                        v-for="s in SHADOW_OPTS"
-                        :key="s.key"
-                        type="button"
-                        class="nho-seg-btn"
-                        :class="{ 'is-active': form.GraphicShadowsQuality === s.key }"
-                        @click="updateOption('GraphicShadowsQuality', s.key, `Sombras: ${s.label}`)"
-                      >
-                        {{ s.label }}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div v-if="isRowVisible('reflections')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Reflexos Dinâmicos</strong>
-                    <span>Reflexos em tempo real na carroçaria e superfícies.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <div class="nho-seg nho-seg-lg">
-                      <button
-                        v-for="r in REFLECTION_OPTS"
-                        :key="r.key"
-                        type="button"
-                        class="nho-seg-btn"
-                        :class="{ 'is-active': form.GraphicDynReflectionQuality === r.key }"
-                        @click="updateOption('GraphicDynReflectionQuality', r.key, `Reflexos: ${r.label}`)"
-                      >
-                        {{ r.label }}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div v-if="isRowVisible('mesh')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Qualidade de Malhas</strong>
-                    <span>Geometria e distância de detalhe dos carros e estradas.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <div class="nho-seg nho-seg-lg">
-                      <button
-                        v-for="q in MESH_QUALITY_OPTS"
-                        :key="q.key"
-                        type="button"
-                        class="nho-seg-btn"
-                        :class="{ 'is-active': form.GraphicMeshQuality === q.key }"
-                        @click="updateOption('GraphicMeshQuality', q.key, `Malhas: ${q.label}`)"
-                      >
-                        {{ q.label }}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div v-if="isRowVisible('lighting')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Iluminação</strong>
-                    <span>Qualidade de shaders de luz, faróis e iluminação global.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <div class="nho-seg nho-seg-lg">
-                      <button
-                        v-for="q in QUALITY_3"
-                        :key="q.key"
-                        type="button"
-                        class="nho-seg-btn"
-                        :class="{ 'is-active': form.GraphicLightingQuality === q.key }"
-                        @click="updateOption('GraphicLightingQuality', q.key, `Iluminação: ${q.label}`)"
-                      >
-                        {{ q.label }}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div v-if="isRowVisible('textures')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Texturas</strong>
-                    <span>Resolução de superfícies; consome mais memória VRAM.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <div class="nho-seg nho-seg-lg">
-                      <button
-                        v-for="q in QUALITY_3"
-                        :key="q.key"
-                        type="button"
-                        class="nho-seg-btn"
-                        :class="{ 'is-active': form.GraphicTextureQuality === q.key }"
-                        @click="updateOption('GraphicTextureQuality', q.key, `Texturas: ${q.label}`)"
-                      >
-                        {{ q.label }}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div v-if="isRowVisible('grass')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Densidade da Erva</strong>
-                    <span>Quantidade de vegetação renderizada nas bermas da estrada.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <div class="nho-slider-ctrl">
-                      <input
-                        type="range"
-                        class="nho-range"
-                        min="0"
-                        max="1"
-                        step="0.1"
-                        :value="form.GraphicGrassDensity"
-                        @input="onSliderInput('GraphicGrassDensity', $event)"
-                        @change="onSliderCommit('GraphicGrassDensity', $event, 'Densidade da erva atualizada')"
-                      />
-                      <span class="nho-num nho-val">{{ Math.round((form.GraphicGrassDensity || 0) * 100) }}%</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div v-if="isRowVisible('ssao')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Oclusão Ambiente (SSAO)</strong>
-                    <span>Sombras suaves de contacto; desligar ganha +10-15 FPS.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <button
-                      type="button"
-                      role="switch"
-                      :aria-checked="form.PostFXSSAOGeneralEnabled"
-                      class="nho-switch"
-                      :class="{ 'is-on': form.PostFXSSAOGeneralEnabled }"
-                      @click="toggleOption('PostFXSSAOGeneralEnabled', 'SSAO')"
-                    >
-                      <span class="nho-switch-thumb" />
-                    </button>
-                  </div>
-                </div>
-
-                <div v-if="isRowVisible('motionBlur')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Desfoque de Movimento (Motion Blur)</strong>
-                    <span>Sensação de velocidade em alta rotação.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <button
-                      type="button"
-                      role="switch"
-                      :aria-checked="form.PostFXMotionBlurEnabled"
-                      class="nho-switch"
-                      :class="{ 'is-on': form.PostFXMotionBlurEnabled }"
-                      @click="toggleOption('PostFXMotionBlurEnabled', 'Motion Blur')"
-                    >
-                      <span class="nho-switch-thumb" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-              </Transition>
-
-              <div
-                v-if="isVulkanInMission && isSearching && !showGroup('display', 'perf') && (isRowVisible('shadows') || isRowVisible('mesh'))"
-                class="nho-vulkan-bar"
-              >
-                <div class="nho-vulkan-note">
-                  Modo Vulkan ativo em jogo: alterações de AA/Upscaling, Sombras e Malhas requerem o Menu Principal (proteção anti-crash GPU).
-                </div>
-              </div>
             </div>
-          </section>
-
-          <!-- ==================== TAB 2: ÁUDIO ==================== -->
-          <section v-if="showTabSection('audio')" class="nho-section">
-            <div v-if="isSearching" class="nho-search-cat-banner">
-              <span class="nho-search-cat-dot" aria-hidden="true" />
-              <span>Áudio</span>
-            </div>
-
-            <!-- Essential Audio (3) -->
-            <div v-if="showGroup('audio', 'essential')" class="nho-group">
-              <div class="nho-group-head">
-                <div>
-                  <span class="nho-kicker">MISTURA PRINCIPAL</span>
-                  <h3>Áudio &amp; Motor</h3>
-                </div>
+            <!-- ==================== TAB 1: ECRÃ & GRÁFICOS ==================== -->
+            <section v-if="showTabSection('display')" class="nho-section">
+              <div v-if="isSearching" class="nho-search-cat-banner">
+                <span class="nho-search-cat-dot" aria-hidden="true" />
+                <span>Ecrã &amp; Gráficos</span>
               </div>
 
-              <div class="nho-group-body">
-                <div
-                  v-for="item in visibleEssentialAudioSliders"
-                  :key="item.key"
-                  class="nho-row"
-                >
-                  <div class="nho-row-copy">
-                    <strong>{{ item.label }}</strong>
-                    <span>{{ item.desc }}</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <div class="nho-slider-ctrl">
-                      <input
-                        type="range"
-                        class="nho-range"
-                        min="0"
-                        max="1.5"
-                        step="0.05"
-                        :value="form[item.key]"
-                        @input="onSliderInput(item.key, $event)"
-                        @change="onSliderCommit(item.key, $event, `${item.label} atualizado`)"
-                      />
-                      <span class="nho-num nho-val">{{ Math.round((form[item.key] || 0) * 100) }}%</span>
-                    </div>
+              <!-- Essential Group A: Ecrã & Monitor -->
+              <div v-if="showGroup('display', 'screen')" class="nho-group">
+                <div class="nho-group-head">
+                  <div>
+                    <span class="nh-kicker">MONITOR &amp; JANELA</span>
+                    <h3>Ecrã &amp; Resolução</h3>
                   </div>
                 </div>
 
-                <div v-if="isRowVisible('resetAudio')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Reiniciar Motor de Áudio</strong>
-                    <span>Reinicia o WebAudio da interface e o motor FMOD do BeamNG se o som falhar ou cortar.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <button
-                      type="button"
-                      class="nho-ghost-btn"
-                      :disabled="resettingAudio"
-                      @click="resetAudioEngine"
-                    >
-                      {{ resettingAudio ? "A reiniciar som..." : "Reiniciar Som do Jogo" }}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Collapsible Advanced: Mistura Avançada (5) -->
-            <div v-if="showGroup('audio', 'advanced')" class="nho-group nho-adv-group">
-              <button
-                v-if="!isSearching"
-                type="button"
-                class="nho-adv-toggle"
-                :aria-expanded="advancedOpen.audio"
-                @click="advancedOpen.audio = !advancedOpen.audio"
-              >
-                <div class="nho-adv-toggle-left">
-                  <div class="nho-adv-title-line">
-                    <strong>Mistura Avançada (5)</strong>
-                    <span class="nho-adv-pill">Opções Avançadas</span>
-                  </div>
-                  <span>Ambiente, UI, música, colisões e espacialização para auscultadores.</span>
-                </div>
-                <div class="nho-adv-toggle-right">
-                  <span>{{ advancedOpen.audio ? "Ocultar" : "Mostrar" }}</span>
-                  <span class="nho-adv-chevron" :class="{ 'is-open': advancedOpen.audio }" aria-hidden="true">▾</span>
-                </div>
-              </button>
-
-              <div v-else class="nho-group-head nho-adv-search-head">
-                <div>
-                  <span class="nho-kicker">OPÇÕES AVANÇADAS</span>
-                  <h3>Mistura Avançada</h3>
-                </div>
-              </div>
-
-              <Transition name="nho-adv-reveal">
-                <div v-if="isSearching || advancedOpen.audio" class="nho-group-body nho-adv-body">
-                <div
-                  v-for="item in visibleAdvancedAudioSliders"
-                  :key="item.key"
-                  class="nho-row"
-                >
-                  <div class="nho-row-copy">
-                    <strong>{{ item.label }}</strong>
-                    <span>{{ item.desc }}</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <div class="nho-slider-ctrl">
-                      <input
-                        type="range"
-                        class="nho-range"
-                        min="0"
-                        max="1.5"
-                        step="0.05"
-                        :value="form[item.key]"
-                        @input="onSliderInput(item.key, $event)"
-                        @change="onSliderCommit(item.key, $event, `${item.label} atualizado`)"
-                      />
-                      <span class="nho-num nho-val">{{ Math.round((form[item.key] || 0) * 100) }}%</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div v-if="isRowVisible('audioHeadphones')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Modo Auscultadores Estéreo</strong>
-                    <span>Melhora a espacialização 3D dos carros de tráfego e escape.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <button
-                      type="button"
-                      role="switch"
-                      :aria-checked="form.AudioEnableStereoHeadphones"
-                      class="nho-switch"
-                      :class="{ 'is-on': form.AudioEnableStereoHeadphones }"
-                      @click="toggleOption('AudioEnableStereoHeadphones', 'Auscultadores Estéreo')"
-                    >
-                      <span class="nho-switch-thumb" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-              </Transition>
-            </div>
-          </section>
-
-          <!-- ==================== TAB 3: JOGABILIDADE ==================== -->
-          <section v-if="showTabSection('gameplay')" class="nho-section">
-            <div v-if="isSearching" class="nho-search-cat-banner">
-              <span class="nho-search-cat-dot" aria-hidden="true" />
-              <span>Jogabilidade</span>
-            </div>
-
-            <!-- Essential Gameplay (4) -->
-            <div v-if="showGroup('gameplay', 'essential')" class="nho-group">
-              <div class="nho-group-head">
-                <div>
-                  <span class="nho-kicker">CONDUÇÃO &amp; ASSISTENTES</span>
-                  <h3>Controlo do Veículo</h3>
-                </div>
-              </div>
-
-              <div class="nho-group-body">
-                <div v-if="isRowVisible('units')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Unidades de Velocidade</strong>
-                    <span>Sistema de medida no velocímetro e telemetria HUD.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <div class="nho-seg nho-seg-md">
-                      <button
-                        type="button"
-                        class="nho-seg-btn"
-                        :class="{ 'is-active': form.uiUnitLength === 'metric' }"
-                        @click="updateOption('uiUnitLength', 'metric', 'Unidades: km/h (Métrico)')"
-                      >
-                        km/h · Métrico
-                      </button>
-                      <button
-                        type="button"
-                        class="nho-seg-btn"
-                        :class="{ 'is-active': form.uiUnitLength === 'imperial' }"
-                        @click="updateOption('uiUnitLength', 'imperial', 'Unidades: mph (Imperial)')"
-                      >
-                        mph · Imperial
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div v-if="isRowVisible('gearbox')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Caixa de Velocidades</strong>
-                    <span>Passagem automática (Arcade) ou controlo manual realista.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <div class="nho-seg nho-seg-md">
-                      <button
-                        type="button"
-                        class="nho-seg-btn"
-                        :class="{ 'is-active': form.defaultGearboxBehavior === 'arcade' }"
-                        @click="updateOption('defaultGearboxBehavior', 'arcade', 'Caixa: Automática')"
-                      >
-                        Automática (Arcade)
-                      </button>
-                      <button
-                        type="button"
-                        class="nho-seg-btn"
-                        :class="{ 'is-active': form.defaultGearboxBehavior === 'realistic' }"
-                        @click="updateOption('defaultGearboxBehavior', 'realistic', 'Caixa: Manual / Realista')"
-                      >
-                        Manual (Realista)
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div v-if="isRowVisible('abs')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Travagem ABS</strong>
-                    <span>Sistema antibloqueio das rodas em travagens de emergência.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <div class="nho-seg nho-seg-md">
-                      <button
-                        v-for="a in ASSIST_OPTS"
-                        :key="a.key"
-                        type="button"
-                        class="nho-seg-btn"
-                        :class="{ 'is-active': form.absBehavior === a.key }"
-                        @click="updateOption('absBehavior', a.key, `ABS: ${a.label}`)"
-                      >
-                        {{ a.label }}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div v-if="isRowVisible('esc')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Controlo de Estabilidade (ESC)</strong>
-                    <span>Assistência eletrónica de tração e estabilidade em curva.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <div class="nho-seg nho-seg-md">
-                      <button
-                        v-for="a in ASSIST_OPTS"
-                        :key="a.key"
-                        type="button"
-                        class="nho-seg-btn"
-                        :class="{ 'is-active': form.escBehavior === a.key }"
-                        @click="updateOption('escBehavior', a.key, `ESC: ${a.label}`)"
-                      >
-                        {{ a.label }}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Collapsible Advanced: Interface no Mundo (5) -->
-            <div v-if="showGroup('gameplay', 'advanced')" class="nho-group nho-adv-group">
-              <button
-                v-if="!isSearching"
-                type="button"
-                class="nho-adv-toggle"
-                :aria-expanded="advancedOpen.gameplay"
-                @click="advancedOpen.gameplay = !advancedOpen.gameplay"
-              >
-                <div class="nho-adv-toggle-left">
-                  <div class="nho-adv-title-line">
-                    <strong>Interface no Mundo (5)</strong>
-                    <span class="nho-adv-pill">Opções Avançadas</span>
-                  </div>
-                  <span>Minimapa, recuperação inteligente e marcadores flutuantes de Freeroam.</span>
-                </div>
-                <div class="nho-adv-toggle-right">
-                  <span>{{ advancedOpen.gameplay ? "Ocultar" : "Mostrar" }}</span>
-                  <span class="nho-adv-chevron" :class="{ 'is-open': advancedOpen.gameplay }" aria-hidden="true">▾</span>
-                </div>
-              </button>
-
-              <div v-else class="nho-group-head nho-adv-search-head">
-                <div>
-                  <span class="nho-kicker">OPÇÕES AVANÇADAS</span>
-                  <h3>Interface no Mundo</h3>
-                </div>
-              </div>
-
-              <Transition name="nho-adv-reveal">
-                <div v-if="isSearching || advancedOpen.gameplay" class="nho-group-body nho-adv-body">
-                <div v-if="isRowVisible('minimap')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Estilo do Minimapa</strong>
-                    <span>Formato do radar de navegação no canto do ecrã.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <div class="nho-seg nho-seg-sm">
-                      <button
-                        type="button"
-                        class="nho-seg-btn"
-                        :class="{ 'is-active': form.minimapMode === 'circle' }"
-                        @click="updateOption('minimapMode', 'circle', 'Minimapa circular')"
-                      >
-                        Circular
-                      </button>
-                      <button
-                        type="button"
-                        class="nho-seg-btn"
-                        :class="{ 'is-active': form.minimapMode === 'rect' }"
-                        @click="updateOption('minimapMode', 'rect', 'Minimapa retangular')"
-                      >
-                        Retangular
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div v-if="isRowVisible('smartRecovery')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Recuperação Inteligente</strong>
-                    <span>Mantém o carro seguro ao premir Insert / R.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <button
-                      type="button"
-                      role="switch"
-                      :aria-checked="form.smartRecovery"
-                      class="nho-switch"
-                      :class="{ 'is-on': form.smartRecovery }"
-                      @click="toggleOption('smartRecovery', 'Recuperação Inteligente')"
-                    >
-                      <span class="nho-switch-thumb" />
-                    </button>
-                  </div>
-                </div>
-
-                <div v-if="isRowVisible('missionMarkers')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Marcadores de Desafios no Mapa</strong>
-                    <span>Desliga para uma autoestrada 100% limpa estilo NoHesi.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <button
-                      type="button"
-                      role="switch"
-                      :aria-checked="form.showMissionMarkers"
-                      class="nho-switch"
-                      :class="{ 'is-on': form.showMissionMarkers }"
-                      @click="toggleOption('showMissionMarkers', 'Marcadores de Desafios')"
-                    >
-                      <span class="nho-switch-thumb" />
-                    </button>
-                  </div>
-                </div>
-
-                <div v-if="isRowVisible('gasStations')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Marcadores de Postos de Combustível</strong>
-                    <span>Ícones flutuantes nas estações de serviço.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <button
-                      type="button"
-                      role="switch"
-                      :aria-checked="form.enableGasStationsInFreeroam"
-                      class="nho-switch"
-                      :class="{ 'is-on': form.enableGasStationsInFreeroam }"
-                      @click="toggleOption('enableGasStationsInFreeroam', 'Postos de Combustível')"
-                    >
-                      <span class="nho-switch-thumb" />
-                    </button>
-                  </div>
-                </div>
-
-                <div v-if="isRowVisible('freeroamExtras')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Marcadores de Drift / Arranque</strong>
-                    <span>Esconde ícones extras de Freeroam no mapa.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <button
-                      type="button"
-                      role="switch"
-                      :aria-checked="form.enableDriftInFreeroam"
-                      class="nho-switch"
-                      :class="{ 'is-on': form.enableDriftInFreeroam }"
-                      @click="toggleFreeroamExtras"
-                    >
-                      <span class="nho-switch-thumb" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-              </Transition>
-            </div>
-          </section>
-
-          <!-- ==================== TAB 4: CONTROLOS ==================== -->
-          <section v-if="showTabSection('controls')" class="nho-section">
-            <div v-if="isSearching" class="nho-search-cat-banner">
-              <span class="nho-search-cat-dot" aria-hidden="true" />
-              <span>Controlos</span>
-            </div>
-
-            <ControlsPanel
-              v-if="!isSearching"
-              @status="p => flashStatus(p?.msg, p?.kind)"
-              @open-vanilla="openVanillaOptions"
-            />
-
-            <!-- Search-only FFB & Keybinds Results -->
-            <template v-if="isSearching">
-            <!-- Essential Controls: Force Feedback (Volante) -->
-            <div v-if="showGroup('controls', 'ffb')" class="nho-group">
-              <div class="nho-group-head">
-                <div>
-                  <span class="nho-kicker">VOLANTE &amp; DIREÇÃO</span>
-                  <h3>Force Feedback (FFB)</h3>
-                </div>
-                <div class="nho-row-actions">
-                  <span v-if="activeFfbDevice" class="nho-status-badge" :class="{ 'is-on': activeFfbDevice.isForceEnabled }">
-                    <span class="nho-dot" :class="{ 'is-on': activeFfbDevice.isForceEnabled }" />
-                    <span>{{ activeFfbDevice.name }}</span>
-                  </span>
-                  <button
-                    type="button"
-                    class="nho-ghost-btn"
-                    :disabled="ffbRefreshing"
-                    @click="refreshFfb"
-                  >
-                    {{ ffbRefreshing ? "A detetar..." : "Detetar Volante" }}
-                  </button>
-                </div>
-              </div>
-
-              <div v-if="ffbDevices.length === 0" class="nho-group-body">
-                <div class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Nenhum volante ou comando de direção detetado</strong>
-                    <span>Liga o teu volante USB (Logitech, Thrustmaster, Fanatec, Moza) e clica em Detetar Volante.</span>
-                  </div>
-                </div>
-              </div>
-
-              <div v-else-if="activeFfbDevice" class="nho-group-body">
-                <div v-if="ffbDevices.length > 1" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Dispositivo Ativo</strong>
-                    <span>Seleciona o volante ou comando cujos ajustes de Force Feedback queres editar.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <div class="nho-pill-row">
-                      <button
-                        v-for="dev in ffbDevices"
-                        :key="dev.devname"
-                        type="button"
-                        class="nho-pill"
-                        :class="{ 'is-active': selectedFfbDevname === dev.devname }"
-                        @click="selectedFfbDevname = dev.devname"
-                      >
-                        {{ dev.name }}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div v-if="isRowVisible('ffbEnabled')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Ativar Force Feedback</strong>
-                    <span>Liga ou desliga o retorno de força no volante em tempo real.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <button
-                      type="button"
-                      role="switch"
-                      :aria-checked="activeFfbDevice.isForceEnabled"
-                      class="nho-switch"
-                      :class="{ 'is-on': activeFfbDevice.isForceEnabled }"
-                      @click="toggleFfbField('isForceEnabled', 'Force Feedback')"
-                    >
-                      <span class="nho-switch-thumb" />
-                    </button>
-                  </div>
-                </div>
-
-                <div v-if="isRowVisible('ffbStrength')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Força (Strength)</strong>
-                    <span>Intensidade geral do Force Feedback na direção (0 – 600).</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <div class="nho-slider-ctrl">
-                      <input
-                        type="range"
-                        class="nho-range"
-                        min="0"
-                        max="600"
-                        step="5"
-                        :value="activeFfbDevice.forceCoef"
-                        @input="onFfbSliderInput('forceCoef', $event, true)"
-                        @change="onFfbSliderCommit('forceCoef', $event, true, 'Força FFB')"
-                      />
-                      <span class="nho-num nho-val">{{ activeFfbDevice.forceCoef }}</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div v-if="isRowVisible('ffbSmoothing')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Suavização (Smoothing)</strong>
-                    <span>Filtra vibrações bruscas da estrada; valores mais baixos dão resposta mais direta.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <div class="nho-slider-ctrl">
-                      <input
-                        type="range"
-                        class="nho-range"
-                        min="0"
-                        max="500"
-                        step="10"
-                        :value="activeFfbDevice.smoothing"
-                        @input="onFfbSliderInput('smoothing', $event, true)"
-                        @change="onFfbSliderCommit('smoothing', $event, true, 'Suavização FFB')"
-                      />
-                      <span class="nho-num nho-val">{{ activeFfbDevice.smoothing }}</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div v-if="isRowVisible('ffbInverted')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Inverter Force Feedback</strong>
-                    <span>Ativa se o volante puxar para o lado errado em curvas (comum em vários modelos).</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <button
-                      type="button"
-                      role="switch"
-                      :aria-checked="activeFfbDevice.isForceInverted"
-                      class="nho-switch"
-                      :class="{ 'is-on': activeFfbDevice.isForceInverted }"
-                      @click="toggleFfbField('isForceInverted', 'Inverter FFB')"
-                    >
-                      <span class="nho-switch-thumb" />
-                    </button>
-                  </div>
-                </div>
-
-                <div v-if="isRowVisible('ffbLowSpeed')" class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Reduzir Força a Baixa Velocidade</strong>
-                    <span>Evita vibração excessiva quando o carro está parado ou a manobrar em Tatsumi PA.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <button
-                      type="button"
-                      role="switch"
-                      :aria-checked="activeFfbDevice.lowspeedCoef"
-                      class="nho-switch"
-                      :class="{ 'is-on': activeFfbDevice.lowspeedCoef }"
-                      @click="toggleFfbField('lowspeedCoef', 'Redução FFB a baixa velocidade')"
-                    >
-                      <span class="nho-switch-thumb" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Collapsible Advanced: Force Feedback Avançado (5) -->
-            <div v-if="activeFfbDevice && showGroup('controls', 'ffbAdvanced')" class="nho-group nho-adv-group">
-              <button
-                v-if="!isSearching"
-                type="button"
-                class="nho-adv-toggle"
-                :aria-expanded="advancedOpen.ffb"
-                @click="advancedOpen.ffb = !advancedOpen.ffb"
-              >
-                <div class="nho-adv-toggle-left">
-                  <div class="nho-adv-title-line">
-                    <strong>Force Feedback Avançado (5)</strong>
-                    <span class="nho-adv-pill">Opções Avançadas</span>
-                  </div>
-                  <span>Força lateral (G-Force), batente Soft Lock, ângulo de direção, taxa Hz e tipo de atualização.</span>
-                </div>
-                <div class="nho-adv-toggle-right">
-                  <span>{{ advancedOpen.ffb ? "Ocultar" : "Mostrar" }}</span>
-                  <span class="nho-adv-chevron" :class="{ 'is-open': advancedOpen.ffb }" aria-hidden="true">▾</span>
-                </div>
-              </button>
-
-              <div v-else class="nho-group-head nho-adv-search-head">
-                <div>
-                  <span class="nho-kicker">OPÇÕES AVANÇADAS</span>
-                  <h3>Force Feedback Avançado</h3>
-                </div>
-              </div>
-
-              <Transition name="nho-adv-reveal">
-                <div v-if="isSearching || advancedOpen.ffb" class="nho-group-body nho-adv-body">
-                  <div v-if="isRowVisible('ffbGforce')" class="nho-row">
+                <div class="nho-group-body">
+                  <div v-if="displayList.length > 0 && isRowVisible('monitor')" class="nho-row">
                     <div class="nho-row-copy">
-                      <strong>Força Lateral / G-Force (Side Accel)</strong>
-                      <span>Adiciona sensação de aceleração lateral no volante em curvas rápidas na C1.</span>
-                    </div>
-                    <div class="nho-row-control">
-                      <div class="nho-slider-ctrl">
-                        <input
-                          type="range"
-                          class="nho-range"
-                          min="0"
-                          max="0.20"
-                          step="0.01"
-                          :value="activeFfbDevice.gforceCoef"
-                          @input="onFfbSliderInput('gforceCoef', $event, false)"
-                          @change="onFfbSliderCommit('gforceCoef', $event, false, 'Força Lateral FFB')"
-                        />
-                        <span class="nho-num nho-val">{{ Math.round((activeFfbDevice.gforceCoef || 0) * 100) }}%</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div v-if="isRowVisible('ffbSoftlock')" class="nho-row">
-                    <div class="nho-row-copy">
-                      <strong>Força de Batente (Soft Lock)</strong>
-                      <span>Resistência ao atingir o limite de rotação do carro atual.</span>
-                    </div>
-                    <div class="nho-row-control">
-                      <div class="nho-slider-ctrl">
-                        <input
-                          type="range"
-                          class="nho-range"
-                          min="0"
-                          max="1"
-                          step="0.05"
-                          :value="activeFfbDevice.softlockForce"
-                          @input="onFfbSliderInput('softlockForce', $event, false)"
-                          @change="onFfbSliderCommit('softlockForce', $event, false, 'Soft Lock')"
-                        />
-                        <span class="nho-num nho-val">{{ Math.round((activeFfbDevice.softlockForce || 0) * 100) }}%</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div v-if="isRowVisible('ffbAngle')" class="nho-row">
-                    <div class="nho-row-copy">
-                      <strong>Ângulo de Direção (°)</strong>
-                      <span>Rotação total do volante (deve corresponder ao software Logitech/Thrustmaster/Moza).</span>
-                    </div>
-                    <div class="nho-row-control">
-                      <div class="nho-seg nho-seg-lg">
-                        <button
-                          v-for="deg in FFB_ANGLE_OPTS"
-                          :key="deg"
-                          type="button"
-                          class="nho-seg-btn nho-num"
-                          :class="{ 'is-active': Number(activeFfbDevice.angle) === deg }"
-                          @click="patchFfb({ angle: deg }, `Ângulo de direção: ${deg}°`)"
-                        >
-                          {{ deg }}°
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div v-if="isRowVisible('ffbFrequency')" class="nho-row">
-                    <div class="nho-row-copy">
-                      <strong>Taxa de Atualização FFB (Hz)</strong>
-                      <span>Limite de frequência enviado ao volante; Auto recomenda-se para a maioria dos volantes.</span>
+                      <strong>Monitor (Ecrã)</strong>
+                      <span>Escolhe em qual monitor o BeamNG é apresentado.</span>
                     </div>
                     <div class="nho-row-control">
                       <div class="nho-pill-row">
                         <button
-                          v-for="hz in FFB_FREQ_OPTS"
-                          :key="hz.value"
+                          v-for="(disp, idx) in displayList"
+                          :key="disp.key"
                           type="button"
-                          class="nho-pill nho-num"
-                          :class="{ 'is-active': Number(activeFfbDevice.frequency) === hz.value }"
-                          @click="patchFfb({ frequency: hz.value }, `Taxa FFB: ${hz.label}`)"
+                          class="nho-pill"
+                          :class="{ 'is-active': form.GraphicDisplayDriver === disp.key }"
+                          @click="form.GraphicDisplayDriver = disp.key"
                         >
-                          {{ hz.label }}
+                          {{ formatDisplayLabel(disp, idx) }}
                         </button>
                       </div>
                     </div>
                   </div>
 
-                  <div v-if="isRowVisible('ffbUpdateType')" class="nho-row">
+                  <div v-if="isRowVisible('displayMode')" class="nho-row">
                     <div class="nho-row-copy">
-                      <strong>Modo de Atualização FFB</strong>
-                      <span>Rápido (padrão) reduz carga de CPU; Completo força atualização a cada passo físico.</span>
+                      <strong>Modo de Ecrã</strong>
+                      <span>Ecrã Inteiro reduz latência; Sem Bordas facilita Alt+Tab.</span>
                     </div>
                     <div class="nho-row-control">
-                      <div class="nho-seg nho-seg-sm">
+                      <div class="nho-seg nho-seg-md">
+                        <button
+                          v-for="m in DISPLAY_MODES"
+                          :key="m.key"
+                          type="button"
+                          class="nho-seg-btn"
+                          :class="{ 'is-active': form.GraphicDisplayModes === m.key }"
+                          @click="form.GraphicDisplayModes = m.key"
+                        >
+                          {{ m.label }}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div v-if="isRowVisible('resolution')" class="nho-row">
+                    <div class="nho-row-copy">
+                      <strong>Resolução</strong>
+                      <span>Resolução de renderização da janela do jogo.</span>
+                    </div>
+                    <div class="nho-row-control">
+                      <div class="nho-dropdown-wrap" @click.stop>
+                        <button
+                          type="button"
+                          class="nho-dropdown-trigger"
+                          :class="{ 'is-open': resMenuOpen }"
+                          @click="resMenuOpen = !resMenuOpen"
+                        >
+                          <span class="nho-num">{{ formatRes(form.GraphicDisplayResolutions) }}</span>
+                          <span class="nho-caret" :class="{ 'is-open': resMenuOpen }">▾</span>
+                        </button>
+                        <Transition name="nho-drop-fade">
+                          <div v-if="resMenuOpen && resolutionList.length > 0" class="nho-dropdown-menu" role="listbox" aria-label="Resoluções">
+                            <button
+                              v-for="r in resolutionList"
+                              :key="r.key"
+                              type="button"
+                              class="nho-dropdown-opt nho-num"
+                              :class="{ 'is-active': form.GraphicDisplayResolutions === r.key }"
+                              @click="form.GraphicDisplayResolutions = r.key; resMenuOpen = false"
+                            >
+                              {{ formatRes(r.key) }}
+                            </button>
+                          </div>
+                        </Transition>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div v-if="refreshRateList.length > 0 && isRowVisible('refreshRate')" class="nho-row">
+                    <div class="nho-row-copy">
+                      <strong>Taxa de Atualização (Hz)</strong>
+                      <span>Frequência máxima do monitor em modo Ecrã Inteiro.</span>
+                    </div>
+                    <div class="nho-row-control">
+                      <div class="nho-pill-row">
+                        <button
+                          v-for="hz in refreshRateList.slice(0, 8)"
+                          :key="hz.key"
+                          type="button"
+                          class="nho-pill nho-num"
+                          :class="{ 'is-active': String(form.GraphicDisplayRefreshRates) === String(hz.key) }"
+                          @click="form.GraphicDisplayRefreshRates = hz.key"
+                        >
+                          {{ hz.key }} Hz
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div v-if="isRowVisible('vsync')" class="nho-row">
+                    <div class="nho-row-copy">
+                      <strong>VSync (Sincronização Vertical)</strong>
+                      <span>Evita cortes na imagem; desliga para menor latência.</span>
+                    </div>
+                    <div class="nho-row-control">
+                      <button
+                        type="button"
+                        role="switch"
+                        :aria-checked="form.vsync"
+                        class="nh-switch"
+                        :class="{ 'is-on': form.vsync }"
+                        @click="form.vsync = !form.vsync"
+                      >
+                        <span class="nh-switch-thumb" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="nho-group-footer">
+                  <span class="nho-group-footer-hint">
+                    Monitor, modo, resolução, Hz e VSync aplicam-se em conjunto.
+                  </span>
+                  <button
+                    type="button"
+                    class="nho-primary-btn"
+                    :disabled="applyingDisplay"
+                    @click="applyDisplay"
+                  >
+                    {{ applyingDisplay ? "A aplicar ecrã..." : "Aplicar Monitor & Resolução" }}
+                  </button>
+                </div>
+              </div>
+
+              <!-- Essential Group B: Performance & Upscaling -->
+              <div v-if="showGroup('display', 'perf')" class="nho-group">
+                <div class="nho-group-head">
+                  <div>
+                    <span class="nh-kicker">OTIMIZADOR NOHESI 70+ FPS</span>
+                    <h3>Performance &amp; Upscaling</h3>
+                  </div>
+                </div>
+
+                <div class="nho-group-body">
+                  <div v-if="isRowVisible('perfProfile')" class="nho-row">
+                    <div class="nho-row-copy">
+                      <strong>Perfil de Performance</strong>
+                      <span>Preset automático NoHesi equilibrando fluidez e nitidez visual.</span>
+                    </div>
+                    <div class="nho-row-control">
+                      <div class="nho-seg nho-seg-lg">
+                        <button
+                          v-for="p in PERF_PROFILES"
+                          :key="p.id"
+                          type="button"
+                          class="nho-seg-btn"
+                          :class="{ 'is-active': perf.profile === p.id }"
+                          @click="setPerfProfile(p.id)"
+                        >
+                          {{ p.label }}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div v-if="isRowVisible('targetFps')" class="nho-row">
+                    <div class="nho-row-copy">
+                      <strong>Alvo de FPS Adaptativo</strong>
+                      <span>FPS mínimo que o otimizador tenta manter em tráfego denso.</span>
+                    </div>
+                    <div class="nho-row-control">
+                      <div class="nho-seg nho-seg-lg">
+                        <button
+                          v-for="fps in TARGET_FPS_OPTIONS"
+                          :key="fps"
+                          type="button"
+                          class="nho-seg-btn nho-num"
+                          :class="{ 'is-active': Number(perf.targetFps) === fps }"
+                          @click="setTargetFps(fps)"
+                        >
+                          {{ fps }} FPS
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div v-if="isRowVisible('aa')" class="nho-row">
+                    <div class="nho-row-copy">
+                      <strong>Upscaling / Anti-Aliasing</strong>
+                      <span>Suavização de arestas ou upscaling inteligente para mais FPS.</span>
+                    </div>
+                    <div class="nho-row-control">
+                      <div class="nho-seg nho-seg-lg">
+                        <button
+                          v-for="aa in aaOptions"
+                          :key="aa.key"
+                          type="button"
+                          class="nho-seg-btn"
+                          :class="{ 'is-active': form.GraphicAntialiasType === aa.key }"
+                          @click="updateOption('GraphicAntialiasType', aa.key, aa.toast)"
+                        >
+                          {{ aa.label }}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div
+                    v-if="(form.GraphicAntialiasType === 'fsr3' || form.GraphicAntialiasType === 'dlss') && isRowVisible('upscalingQuality')"
+                    class="nho-row"
+                  >
+                    <div class="nho-row-copy">
+                      <strong>
+                        {{ form.GraphicAntialiasType === "dlss" ? "Qualidade NVIDIA DLSS" : "Qualidade AMD FSR 3" }}
+                      </strong>
+                      <span>Escala interna de renderização do upscaling selecionado.</span>
+                    </div>
+                    <div class="nho-row-control">
+                      <div class="nho-seg nho-seg-md">
+                        <button
+                          v-for="q in FSR_QUALITIES"
+                          :key="q.key"
+                          type="button"
+                          class="nho-seg-btn"
+                          :class="{ 'is-active': isFsrQualityActive(q.key) }"
+                          @click="updateOption('GraphicUpscalingQuality', q.key, `${form.GraphicAntialiasType === 'dlss' ? 'DLSS' : 'FSR 3'}: ${q.label}`)"
+                        >
+                          {{ q.label }}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div v-if="isRowVisible('restoreGraphics')" class="nho-row">
+                    <div class="nho-row-copy">
+                      <strong>Restaurar Gráficos Originais</strong>
+                      <span>Repõe o backup das tuas definições gráficas anteriores ao NoHesi.</span>
+                    </div>
+                    <div class="nho-row-control">
+                      <button type="button" class="nho-ghost-btn" @click="restoreGraphics">
+                        Restaurar Gráficos Originais
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div v-if="isVulkanInMission" class="nho-vulkan-bar">
+                  <div class="nho-vulkan-note">
+                    Modo Vulkan ativo em jogo: alterações de AA/Upscaling, Sombras e Malhas requerem o Menu Principal (proteção anti-crash GPU).
+                  </div>
+                </div>
+              </div>
+
+              <!-- Collapsible Advanced: Qualidade Visual Avançada (8) -->
+              <div v-if="showGroup('display', 'advanced')" class="nho-group nho-adv-group">
+                <button
+                  v-if="!isSearching"
+                  type="button"
+                  class="nho-adv-toggle"
+                  :aria-expanded="advancedOpen.display"
+                  @click="advancedOpen.display = !advancedOpen.display"
+                >
+                  <div class="nho-adv-toggle-left">
+                    <div class="nho-adv-title-line">
+                      <strong>Qualidade Visual Avançada (8)</strong>
+                      <span class="nho-adv-pill">Opções Avançadas</span>
+                    </div>
+                    <span>Sombras, reflexos, malhas, iluminação, texturas, erva, SSAO e Motion Blur.</span>
+                  </div>
+                  <div class="nho-adv-toggle-right">
+                    <span>{{ advancedOpen.display ? "Ocultar" : "Mostrar" }}</span>
+                    <span class="nho-adv-chevron" :class="{ 'is-open': advancedOpen.display }" aria-hidden="true">▾</span>
+                  </div>
+                </button>
+
+                <div v-else class="nho-group-head nho-adv-search-head">
+                  <div>
+                    <span class="nh-kicker">OPÇÕES AVANÇADAS</span>
+                    <h3>Qualidade Visual Avançada</h3>
+                  </div>
+                </div>
+
+                <Transition name="nho-adv-reveal">
+                  <div v-if="isSearching || advancedOpen.display" class="nho-group-body nho-adv-body">
+                    <div v-if="isRowVisible('shadows')" class="nho-row">
+                      <div class="nho-row-copy">
+                        <strong>Sombras</strong>
+                        <span>Detalhe e alcance das sombras dinâmicas no cenário.</span>
+                      </div>
+                      <div class="nho-row-control">
+                        <div class="nho-seg nho-seg-lg">
+                          <button
+                            v-for="s in SHADOW_OPTS"
+                            :key="s.key"
+                            type="button"
+                            class="nho-seg-btn"
+                            :class="{ 'is-active': form.GraphicShadowsQuality === s.key }"
+                            @click="updateOption('GraphicShadowsQuality', s.key, `Sombras: ${s.label}`)"
+                          >
+                            {{ s.label }}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div v-if="isRowVisible('reflections')" class="nho-row">
+                      <div class="nho-row-copy">
+                        <strong>Reflexos Dinâmicos</strong>
+                        <span>Reflexos em tempo real na carroçaria e superfícies.</span>
+                      </div>
+                      <div class="nho-row-control">
+                        <div class="nho-seg nho-seg-lg">
+                          <button
+                            v-for="r in REFLECTION_OPTS"
+                            :key="r.key"
+                            type="button"
+                            class="nho-seg-btn"
+                            :class="{ 'is-active': form.GraphicDynReflectionQuality === r.key }"
+                            @click="updateOption('GraphicDynReflectionQuality', r.key, `Reflexos: ${r.label}`)"
+                          >
+                            {{ r.label }}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div v-if="isRowVisible('mesh')" class="nho-row">
+                      <div class="nho-row-copy">
+                        <strong>Qualidade de Malhas</strong>
+                        <span>Geometria e distância de detalhe dos carros e estradas.</span>
+                      </div>
+                      <div class="nho-row-control">
+                        <div class="nho-seg nho-seg-lg">
+                          <button
+                            v-for="q in MESH_QUALITY_OPTS"
+                            :key="q.key"
+                            type="button"
+                            class="nho-seg-btn"
+                            :class="{ 'is-active': form.GraphicMeshQuality === q.key }"
+                            @click="updateOption('GraphicMeshQuality', q.key, `Malhas: ${q.label}`)"
+                          >
+                            {{ q.label }}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div v-if="isRowVisible('lighting')" class="nho-row">
+                      <div class="nho-row-copy">
+                        <strong>Iluminação</strong>
+                        <span>Qualidade de shaders de luz, faróis e iluminação global.</span>
+                      </div>
+                      <div class="nho-row-control">
+                        <div class="nho-seg nho-seg-lg">
+                          <button
+                            v-for="q in QUALITY_3"
+                            :key="q.key"
+                            type="button"
+                            class="nho-seg-btn"
+                            :class="{ 'is-active': form.GraphicLightingQuality === q.key }"
+                            @click="updateOption('GraphicLightingQuality', q.key, `Iluminação: ${q.label}`)"
+                          >
+                            {{ q.label }}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div v-if="isRowVisible('textures')" class="nho-row">
+                      <div class="nho-row-copy">
+                        <strong>Texturas</strong>
+                        <span>Resolução de superfícies; consome mais memória VRAM.</span>
+                      </div>
+                      <div class="nho-row-control">
+                        <div class="nho-seg nho-seg-lg">
+                          <button
+                            v-for="q in QUALITY_3"
+                            :key="q.key"
+                            type="button"
+                            class="nho-seg-btn"
+                            :class="{ 'is-active': form.GraphicTextureQuality === q.key }"
+                            @click="updateOption('GraphicTextureQuality', q.key, `Texturas: ${q.label}`)"
+                          >
+                            {{ q.label }}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div v-if="isRowVisible('grass')" class="nho-row">
+                      <div class="nho-row-copy">
+                        <strong>Densidade da Erva</strong>
+                        <span>Quantidade de vegetação renderizada nas bermas da estrada.</span>
+                      </div>
+                      <div class="nho-row-control">
+                        <div class="nho-slider-ctrl">
+                          <input
+                            type="range"
+                            class="nh-range"
+                            min="0"
+                            max="1"
+                            step="0.1"
+                            :value="form.GraphicGrassDensity"
+                            :style="{ '--nh-range-progress': sliderPct(form.GraphicGrassDensity, 0, 1) }"
+                            @input="onSliderInput('GraphicGrassDensity', $event)"
+                            @change="onSliderCommit('GraphicGrassDensity', $event, 'Densidade da erva atualizada')"
+                          />
+                          <span class="nho-num nho-val">{{ Math.round((form.GraphicGrassDensity || 0) * 100) }}%</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div v-if="isRowVisible('ssao')" class="nho-row">
+                      <div class="nho-row-copy">
+                        <strong>Oclusão Ambiente (SSAO)</strong>
+                        <span>Sombras suaves de contacto; desligar ganha +10-15 FPS.</span>
+                      </div>
+                      <div class="nho-row-control">
+                        <button
+                          type="button"
+                          role="switch"
+                          :aria-checked="form.PostFXSSAOGeneralEnabled"
+                          class="nh-switch"
+                          :class="{ 'is-on': form.PostFXSSAOGeneralEnabled }"
+                          @click="toggleOption('PostFXSSAOGeneralEnabled', 'SSAO')"
+                        >
+                          <span class="nh-switch-thumb" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div v-if="isRowVisible('motionBlur')" class="nho-row">
+                      <div class="nho-row-copy">
+                        <strong>Desfoque de Movimento (Motion Blur)</strong>
+                        <span>Sensação de velocidade em alta rotação.</span>
+                      </div>
+                      <div class="nho-row-control">
+                        <button
+                          type="button"
+                          role="switch"
+                          :aria-checked="form.PostFXMotionBlurEnabled"
+                          class="nh-switch"
+                          :class="{ 'is-on': form.PostFXMotionBlurEnabled }"
+                          @click="toggleOption('PostFXMotionBlurEnabled', 'Motion Blur')"
+                        >
+                          <span class="nh-switch-thumb" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </Transition>
+
+                <div
+                  v-if="isVulkanInMission && isSearching && !showGroup('display', 'perf') && (isRowVisible('shadows') || isRowVisible('mesh'))"
+                  class="nho-vulkan-bar"
+                >
+                  <div class="nho-vulkan-note">
+                    Modo Vulkan ativo em jogo: alterações de AA/Upscaling, Sombras e Malhas requerem o Menu Principal (proteção anti-crash GPU).
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- ==================== TAB 2: ÁUDIO ==================== -->
+            <section v-if="showTabSection('audio')" class="nho-section">
+              <div v-if="isSearching" class="nho-search-cat-banner">
+                <span class="nho-search-cat-dot" aria-hidden="true" />
+                <span>Áudio</span>
+              </div>
+
+              <!-- Essential Audio -->
+              <div v-if="showGroup('audio', 'essential')" class="nho-group">
+                <div class="nho-group-head">
+                  <div>
+                    <span class="nh-kicker">MISTURA PRINCIPAL</span>
+                    <h3>Áudio &amp; Motor</h3>
+                  </div>
+                </div>
+
+                <div class="nho-group-body">
+                  <div
+                    v-for="item in visibleEssentialAudioSliders"
+                    :key="item.key"
+                    class="nho-row"
+                  >
+                    <div class="nho-row-copy">
+                      <strong>{{ item.label }}</strong>
+                      <span>{{ item.desc }}</span>
+                    </div>
+                    <div class="nho-row-control">
+                      <div class="nho-slider-ctrl">
+                        <input
+                          type="range"
+                          class="nh-range"
+                          min="0"
+                          max="1.5"
+                          step="0.05"
+                          :value="form[item.key]"
+                          :style="{ '--nh-range-progress': sliderPct(form[item.key], 0, 1.5) }"
+                          @input="onSliderInput(item.key, $event)"
+                          @change="onSliderCommit(item.key, $event, `${item.label} atualizado`)"
+                        />
+                        <span class="nho-num nho-val">{{ Math.round((form[item.key] || 0) * 100) }}%</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div v-if="isRowVisible('resetAudio')" class="nho-row">
+                    <div class="nho-row-copy">
+                      <strong>Reiniciar Motor de Áudio</strong>
+                      <span>Reinicia o WebAudio da interface e o motor FMOD do BeamNG se o som falhar ou cortar.</span>
+                    </div>
+                    <div class="nho-row-control">
+                      <button
+                        type="button"
+                        class="nho-ghost-btn"
+                        :disabled="resettingAudio"
+                        @click="resetAudioEngine"
+                      >
+                        {{ resettingAudio ? "A reiniciar som..." : "Reiniciar Som do Jogo" }}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Collapsible Advanced: Mistura Avançada (5) -->
+              <div v-if="showGroup('audio', 'advanced')" class="nho-group nho-adv-group">
+                <button
+                  v-if="!isSearching"
+                  type="button"
+                  class="nho-adv-toggle"
+                  :aria-expanded="advancedOpen.audio"
+                  @click="advancedOpen.audio = !advancedOpen.audio"
+                >
+                  <div class="nho-adv-toggle-left">
+                    <div class="nho-adv-title-line">
+                      <strong>Mistura Avançada (5)</strong>
+                      <span class="nho-adv-pill">Opções Avançadas</span>
+                    </div>
+                    <span>Ambiente, UI, música, colisões e espacialização para auscultadores.</span>
+                  </div>
+                  <div class="nho-adv-toggle-right">
+                    <span>{{ advancedOpen.audio ? "Ocultar" : "Mostrar" }}</span>
+                    <span class="nho-adv-chevron" :class="{ 'is-open': advancedOpen.audio }" aria-hidden="true">▾</span>
+                  </div>
+                </button>
+
+                <div v-else class="nho-group-head nho-adv-search-head">
+                  <div>
+                    <span class="nh-kicker">OPÇÕES AVANÇADAS</span>
+                    <h3>Mistura Avançada</h3>
+                  </div>
+                </div>
+
+                <Transition name="nho-adv-reveal">
+                  <div v-if="isSearching || advancedOpen.audio" class="nho-group-body nho-adv-body">
+                    <div
+                      v-for="item in visibleAdvancedAudioSliders"
+                      :key="item.key"
+                      class="nho-row"
+                    >
+                      <div class="nho-row-copy">
+                        <strong>{{ item.label }}</strong>
+                        <span>{{ item.desc }}</span>
+                      </div>
+                      <div class="nho-row-control">
+                        <div class="nho-slider-ctrl">
+                          <input
+                            type="range"
+                            class="nh-range"
+                            min="0"
+                            max="1.5"
+                            step="0.05"
+                            :value="form[item.key]"
+                            :style="{ '--nh-range-progress': sliderPct(form[item.key], 0, 1.5) }"
+                            @input="onSliderInput(item.key, $event)"
+                            @change="onSliderCommit(item.key, $event, `${item.label} atualizado`)"
+                          />
+                          <span class="nho-num nho-val">{{ Math.round((form[item.key] || 0) * 100) }}%</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div v-if="isRowVisible('audioHeadphones')" class="nho-row">
+                      <div class="nho-row-copy">
+                        <strong>Modo Auscultadores Estéreo</strong>
+                        <span>Melhora a espacialização 3D dos carros de tráfego e escape.</span>
+                      </div>
+                      <div class="nho-row-control">
+                        <button
+                          type="button"
+                          role="switch"
+                          :aria-checked="form.AudioEnableStereoHeadphones"
+                          class="nh-switch"
+                          :class="{ 'is-on': form.AudioEnableStereoHeadphones }"
+                          @click="toggleOption('AudioEnableStereoHeadphones', 'Auscultadores Estéreo')"
+                        >
+                          <span class="nh-switch-thumb" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </Transition>
+              </div>
+            </section>
+
+            <!-- ==================== TAB 3: JOGABILIDADE ==================== -->
+            <section v-if="showTabSection('gameplay')" class="nho-section">
+              <div v-if="isSearching" class="nho-search-cat-banner">
+                <span class="nho-search-cat-dot" aria-hidden="true" />
+                <span>Jogabilidade</span>
+              </div>
+
+              <!-- Essential Gameplay (4) -->
+              <div v-if="showGroup('gameplay', 'essential')" class="nho-group">
+                <div class="nho-group-head">
+                  <div>
+                    <span class="nh-kicker">CONDUÇÃO &amp; ASSISTENTES</span>
+                    <h3>Controlo do Veículo</h3>
+                  </div>
+                </div>
+
+                <div class="nho-group-body">
+                  <div v-if="isRowVisible('units')" class="nho-row">
+                    <div class="nho-row-copy">
+                      <strong>Unidades de Velocidade</strong>
+                      <span>Sistema de medida no velocímetro e telemetria HUD.</span>
+                    </div>
+                    <div class="nho-row-control">
+                      <div class="nho-seg nho-seg-md">
                         <button
                           type="button"
                           class="nho-seg-btn"
-                          :class="{ 'is-active': Number(activeFfbDevice.updateType) === 0 }"
-                          @click="patchFfb({ updateType: 0 }, 'Atualização FFB: Rápido')"
+                          :class="{ 'is-active': form.uiUnitLength === 'metric' }"
+                          @click="updateOption('uiUnitLength', 'metric', 'Unidades: km/h (Métrico)')"
                         >
-                          Rápido
+                          km/h · Métrico
                         </button>
                         <button
                           type="button"
                           class="nho-seg-btn"
-                          :class="{ 'is-active': Number(activeFfbDevice.updateType) === 1 }"
-                          @click="patchFfb({ updateType: 1 }, 'Atualização FFB: Completo')"
+                          :class="{ 'is-active': form.uiUnitLength === 'imperial' }"
+                          @click="updateOption('uiUnitLength', 'imperial', 'Unidades: mph (Imperial)')"
                         >
-                          Completo
+                          mph · Imperial
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div v-if="isRowVisible('gearbox')" class="nho-row">
+                    <div class="nho-row-copy">
+                      <strong>Caixa de Velocidades</strong>
+                      <span>Passagem automática (Arcade) ou controlo manual realista.</span>
+                    </div>
+                    <div class="nho-row-control">
+                      <div class="nho-seg nho-seg-md">
+                        <button
+                          type="button"
+                          class="nho-seg-btn"
+                          :class="{ 'is-active': form.defaultGearboxBehavior === 'arcade' }"
+                          @click="updateOption('defaultGearboxBehavior', 'arcade', 'Caixa: Automática')"
+                        >
+                          Automática (Arcade)
+                        </button>
+                        <button
+                          type="button"
+                          class="nho-seg-btn"
+                          :class="{ 'is-active': form.defaultGearboxBehavior === 'realistic' }"
+                          @click="updateOption('defaultGearboxBehavior', 'realistic', 'Caixa: Manual / Realista')"
+                        >
+                          Manual (Realista)
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div v-if="isRowVisible('abs')" class="nho-row">
+                    <div class="nho-row-copy">
+                      <strong>Travagem ABS</strong>
+                      <span>Sistema antibloqueio das rodas em travagens de emergência.</span>
+                    </div>
+                    <div class="nho-row-control">
+                      <div class="nho-seg nho-seg-md">
+                        <button
+                          v-for="a in ASSIST_OPTS"
+                          :key="a.key"
+                          type="button"
+                          class="nho-seg-btn"
+                          :class="{ 'is-active': form.absBehavior === a.key }"
+                          @click="updateOption('absBehavior', a.key, `ABS: ${a.label}`)"
+                        >
+                          {{ a.label }}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div v-if="isRowVisible('esc')" class="nho-row">
+                    <div class="nho-row-copy">
+                      <strong>Controlo de Estabilidade (ESC)</strong>
+                      <span>Assistência eletrónica de tração e estabilidade em curva.</span>
+                    </div>
+                    <div class="nho-row-control">
+                      <div class="nho-seg nho-seg-md">
+                        <button
+                          v-for="a in ASSIST_OPTS"
+                          :key="a.key"
+                          type="button"
+                          class="nho-seg-btn"
+                          :class="{ 'is-active': form.escBehavior === a.key }"
+                          @click="updateOption('escBehavior', a.key, `ESC: ${a.label}`)"
+                        >
+                          {{ a.label }}
                         </button>
                       </div>
                     </div>
                   </div>
                 </div>
-              </Transition>
-            </div>
-
-            <div v-if="visibleKeybinds.length > 0" class="nho-group">
-              <div class="nho-group-head">
-                <div>
-                  <span class="nho-kicker">TECLADO &amp; ATALHOS</span>
-                  <h3>Atalhos NoHesi OS</h3>
-                </div>
               </div>
 
-              <div class="nho-group-body">
-                <div
-                  v-for="k in visibleKeybinds"
-                  :key="Array.isArray(k.keys) ? k.keys.join('+') : k.keys"
-                  class="nho-row nho-row-compact"
+              <!-- Collapsible Advanced: Interface no Mundo (5) -->
+              <div v-if="showGroup('gameplay', 'advanced')" class="nho-group nho-adv-group">
+                <button
+                  v-if="!isSearching"
+                  type="button"
+                  class="nho-adv-toggle"
+                  :aria-expanded="advancedOpen.gameplay"
+                  @click="advancedOpen.gameplay = !advancedOpen.gameplay"
                 >
-                  <div class="nho-row-copy">
-                    <strong>{{ k.label }}</strong>
+                  <div class="nho-adv-toggle-left">
+                    <div class="nho-adv-title-line">
+                      <strong>Interface no Mundo (5)</strong>
+                      <span class="nho-adv-pill">Opções Avançadas</span>
+                    </div>
+                    <span>Minimapa, recuperação inteligente e marcadores flutuantes de Freeroam.</span>
                   </div>
-                  <div class="nho-row-control nho-kbd-group">
-                    <kbd
-                      v-for="cap in (Array.isArray(k.keys) ? k.keys : [k.keys])"
-                      :key="cap"
-                      class="nho-kbd"
-                    >
-                      {{ cap }}
-                    </kbd>
+                  <div class="nho-adv-toggle-right">
+                    <span>{{ advancedOpen.gameplay ? "Ocultar" : "Mostrar" }}</span>
+                    <span class="nho-adv-chevron" :class="{ 'is-open': advancedOpen.gameplay }" aria-hidden="true">▾</span>
                   </div>
-                </div>
-              </div>
-            </div>
+                </button>
 
-            <div v-if="isRowVisible('hardwareFfb')" class="nho-group">
-              <div class="nho-group-head">
-                <div>
-                  <span class="nho-kicker">VOLANTE, COMANDO &amp; FORCE FEEDBACK</span>
-                  <h3>Mapeamento Completo de Hardware</h3>
-                </div>
-              </div>
-
-              <div class="nho-group-body">
-                <div class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Controlos, Volante &amp; FFB Completo</strong>
-                    <span>Remapeia botões (Logitech, Thrustmaster, Fanatec, Moza), pedais e curvas de Force Feedback.</span>
-                  </div>
-                  <div class="nho-row-control">
-                    <button type="button" class="nho-primary-btn" @click="openVanillaOptions">
-                      Abrir Controlos, Volante &amp; FFB Completo
-                    </button>
+                <div v-else class="nho-group-head nho-adv-search-head">
+                  <div>
+                    <span class="nh-kicker">OPÇÕES AVANÇADAS</span>
+                    <h3>Interface no Mundo</h3>
                   </div>
                 </div>
+
+                <Transition name="nho-adv-reveal">
+                  <div v-if="isSearching || advancedOpen.gameplay" class="nho-group-body nho-adv-body">
+                    <div v-if="isRowVisible('minimap')" class="nho-row">
+                      <div class="nho-row-copy">
+                        <strong>Estilo do Minimapa</strong>
+                        <span>Formato do radar de navegação no canto do ecrã.</span>
+                      </div>
+                      <div class="nho-row-control">
+                        <div class="nho-seg nho-seg-sm">
+                          <button
+                            type="button"
+                            class="nho-seg-btn"
+                            :class="{ 'is-active': form.minimapMode === 'circle' }"
+                            @click="updateOption('minimapMode', 'circle', 'Minimapa circular')"
+                          >
+                            Circular
+                          </button>
+                          <button
+                            type="button"
+                            class="nho-seg-btn"
+                            :class="{ 'is-active': form.minimapMode === 'rect' }"
+                            @click="updateOption('minimapMode', 'rect', 'Minimapa retangular')"
+                          >
+                            Retangular
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div v-if="isRowVisible('smartRecovery')" class="nho-row">
+                      <div class="nho-row-copy">
+                        <strong>Recuperação Inteligente</strong>
+                        <span>Mantém o carro seguro ao premir Insert / R.</span>
+                      </div>
+                      <div class="nho-row-control">
+                        <button
+                          type="button"
+                          role="switch"
+                          :aria-checked="form.smartRecovery"
+                          class="nh-switch"
+                          :class="{ 'is-on': form.smartRecovery }"
+                          @click="toggleOption('smartRecovery', 'Recuperação Inteligente')"
+                        >
+                          <span class="nh-switch-thumb" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div v-if="isRowVisible('missionMarkers')" class="nho-row">
+                      <div class="nho-row-copy">
+                        <strong>Marcadores de Desafios no Mapa</strong>
+                        <span>Desliga para uma autoestrada 100% limpa estilo NoHesi.</span>
+                      </div>
+                      <div class="nho-row-control">
+                        <button
+                          type="button"
+                          role="switch"
+                          :aria-checked="form.showMissionMarkers"
+                          class="nh-switch"
+                          :class="{ 'is-on': form.showMissionMarkers }"
+                          @click="toggleOption('showMissionMarkers', 'Marcadores de Desafios')"
+                        >
+                          <span class="nh-switch-thumb" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div v-if="isRowVisible('gasStations')" class="nho-row">
+                      <div class="nho-row-copy">
+                        <strong>Marcadores de Postos de Combustível</strong>
+                        <span>Ícones flutuantes nas estações de serviço.</span>
+                      </div>
+                      <div class="nho-row-control">
+                        <button
+                          type="button"
+                          role="switch"
+                          :aria-checked="form.enableGasStationsInFreeroam"
+                          class="nh-switch"
+                          :class="{ 'is-on': form.enableGasStationsInFreeroam }"
+                          @click="toggleOption('enableGasStationsInFreeroam', 'Postos de Combustível')"
+                        >
+                          <span class="nh-switch-thumb" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div v-if="isRowVisible('freeroamExtras')" class="nho-row">
+                      <div class="nho-row-copy">
+                        <strong>Marcadores de Drift / Arranque</strong>
+                        <span>Esconde ícones extras de Freeroam no mapa.</span>
+                      </div>
+                      <div class="nho-row-control">
+                        <button
+                          type="button"
+                          role="switch"
+                          :aria-checked="form.enableDriftInFreeroam"
+                          class="nh-switch"
+                          :class="{ 'is-on': form.enableDriftInFreeroam }"
+                          @click="toggleFreeroamExtras"
+                        >
+                          <span class="nh-switch-thumb" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </Transition>
               </div>
-            </div>
-            </template>
-          </section>
+            </section>
 
-          <!-- ==================== TAB 5: BEAMMP ==================== -->
-          <section v-if="showTabSection('beammp')" class="nho-section">
-            <div v-if="isSearching" class="nho-search-cat-banner">
-              <span class="nho-search-cat-dot" aria-hidden="true" />
-              <span>BeamMP</span>
-            </div>
-
-            <div v-if="isRowVisible('beammpStatus')" class="nho-group">
-              <div class="nho-group-head">
-                <div>
-                  <span class="nho-kicker">MULTIPLAYER</span>
-                  <h3>Estado do BeamMP</h3>
-                </div>
-                <span class="nho-status-badge" :class="{ 'is-on': beammp.launcherConnected }">
-                  <span class="nho-dot" :class="{ 'is-on': beammp.launcherConnected }" />
-                  <span>
-                    {{
-                      !beammp.available
-                        ? "Mod BeamMP não detetado"
-                        : beammp.launcherConnected
-                          ? (beammp.loggedIn ? "Ligado ao BeamMP-Launcher" : "Launcher ligado · Login pendente")
-                          : "BeamMP-Launcher Offline"
-                    }}
-                  </span>
-                </span>
+            <!-- ==================== TAB 4: CONTROLOS (Single Unified ControlsPanel) ==================== -->
+            <section
+              v-if="isSearching || activeTab === 'controls'"
+              v-show="!isSearching || controlsSearchCount > 0"
+              class="nho-section"
+              :class="{ 'is-controls-fill': !isSearching && activeTab === 'controls' }"
+            >
+              <div v-if="isSearching && controlsSearchCount > 0" class="nho-search-cat-banner">
+                <span class="nho-search-cat-dot" aria-hidden="true" />
+                <span>Controlos &amp; Volante</span>
               </div>
 
-              <div class="nho-group-body">
-                <div class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Lista de Servidores BeamMP</strong>
+              <ControlsPanel
+                :active="true"
+                :inMission="inMission"
+                :searchQuery="isSearching ? searchQuery : ''"
+                @search-count="onControlsSearchCount"
+                @status="p => flashStatus(p?.msg, p?.kind)"
+                @open-vanilla="openVanillaOptions"
+              />
+            </section>
+
+            <!-- ==================== TAB 5: BEAMMP ==================== -->
+            <section v-if="showTabSection('beammp')" class="nho-section">
+              <div v-if="isSearching" class="nho-search-cat-banner">
+                <span class="nho-search-cat-dot" aria-hidden="true" />
+                <span>BeamMP</span>
+              </div>
+
+              <div v-if="isRowVisible('beammpStatus')" class="nho-group">
+                <div class="nho-group-head">
+                  <div>
+                    <span class="nh-kicker">MULTIPLAYER</span>
+                    <h3>Estado do BeamMP</h3>
+                  </div>
+                  <span class="nho-status-badge" :class="{ 'is-on': beammp.launcherConnected }">
+                    <span class="nho-dot" :class="{ 'is-on': beammp.launcherConnected }" />
                     <span>
-                      Último servidor guardado:
-                      <span class="nho-num nho-white">{{ beammp.lastIp }}:{{ beammp.lastPort }}</span>
+                      {{
+                        !beammp.available
+                          ? "Mod BeamMP não detetado"
+                          : beammp.launcherConnected
+                            ? (beammp.loggedIn ? "Ligado ao BeamMP-Launcher" : "Launcher ligado · Login pendente")
+                            : "BeamMP-Launcher Offline"
+                      }}
                     </span>
-                  </div>
-                  <div class="nho-row-control nho-row-actions">
-                    <button type="button" class="nho-ghost-btn" @click="openBeamMP('menu.beammp.login')">
-                      Conta &amp; Login
-                    </button>
-                    <button type="button" class="nho-primary-btn" @click="openBeamMP('menu.beammp.servers')">
-                      Lista de Servidores
-                    </button>
-                  </div>
+                  </span>
                 </div>
-              </div>
-            </div>
 
-            <div v-if="isRowVisible('beammpAdvanced')" class="nho-group">
-              <div class="nho-group-head">
-                <div>
-                  <span class="nho-kicker">SISTEMA AVANÇADO</span>
-                  <h3>Definições Avançadas BeamNG</h3>
+                <div class="nho-group-body">
+                  <div class="nho-row">
+                    <div class="nho-row-copy">
+                      <strong>Lista de Servidores BeamMP</strong>
+                      <span>
+                        Último servidor guardado:
+                        <span class="nho-num nho-white">{{ beammp.lastIp }}:{{ beammp.lastPort }}</span>
+                      </span>
+                    </div>
+                    <div class="nho-row-control nho-row-actions">
+                      <button type="button" class="nho-ghost-btn" @click="openBeamMP('menu.beammp.login')">
+                        Conta &amp; Login
+                      </button>
+                      <button type="button" class="nho-primary-btn" @click="openBeamMP('menu.beammp.servers')">
+                        Lista de Servidores
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
 
-              <div class="nho-group-body">
-                <div class="nho-row">
-                  <div class="nho-row-copy">
-                    <strong>Painel Avançado BeamNG</strong>
-                    <span>Nametags, chat, queue BeamMP ou câmara avançada no painel completo estilizado NoHesi OS.</span>
+              <div v-if="isRowVisible('beammpAdvanced')" class="nho-group">
+                <div class="nho-group-head">
+                  <div>
+                    <span class="nh-kicker">SISTEMA AVANÇADO</span>
+                    <h3>Definições Avançadas BeamNG</h3>
                   </div>
-                  <div class="nho-row-control">
-                    <button type="button" class="nho-ghost-btn" @click="openVanillaOptions">
-                      Abrir Painel Avançado BeamNG
-                    </button>
+                </div>
+
+                <div class="nho-group-body">
+                  <div class="nho-row">
+                    <div class="nho-row-copy">
+                      <strong>Painel Avançado BeamNG</strong>
+                      <span>Nametags, chat, queue BeamMP ou câmara avançada no painel completo estilizado NoHesi OS.</span>
+                    </div>
+                    <div class="nho-row-control">
+                      <button type="button" class="nho-ghost-btn" @click="openVanillaOptions">
+                        Abrir Painel Avançado BeamNG
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
-          </section>
+            </section>
           </div>
         </Transition>
       </main>
 
-      <!-- Footer -->
+      <!-- Clean Unified Footer (Status + Inline Gamepad Hints + Actions) -->
       <footer class="nho-footer">
         <div class="nho-footer-status">
           <Transition name="nho-toast-fade" mode="out-in">
             <span v-if="statusMsg" :key="statusMsg" class="nho-toast" :class="'is-' + statusKind" role="status">{{ statusMsg }}</span>
+            <div v-else-if="inputMode !== 'keyboard'" key="gp-hints" class="nho-gp-inline" aria-hidden="true">
+              <span class="nho-gp-device">
+                <span class="nho-gp-device-dot" />
+                {{ inputMode === "g29" ? "Logitech G29" : "DualSense" }}
+              </span>
+              <span class="nho-dot-sep">·</span>
+              <span><kbd>D-Pad</kbd> Navegar</span>
+              <span class="nho-dot-sep">·</span>
+              <span><kbd>✕</kbd> Confirmar</span>
+              <span class="nho-dot-sep">·</span>
+              <span><kbd>○</kbd> Voltar</span>
+              <span class="nho-dot-sep">·</span>
+              <span><kbd>{{ inputMode === "g29" ? "L1/R1 · Patilhas" : "L1/R1" }}</kbd> Abas</span>
+            </div>
             <span v-else key="hint" class="nho-hint">Todas as alterações são guardadas automaticamente no BeamNG.</span>
           </Transition>
         </div>
@@ -1442,35 +1128,19 @@
           </button>
         </div>
       </footer>
-
-      <!-- Auto-detected DualSense / G29 Prompt Bar -->
-      <div v-if="inputMode !== 'keyboard'" class="nho-gp-bar" aria-hidden="true">
-        <span class="nho-gp-device">
-          <span class="nho-gp-device-dot" />
-          {{ inputMode === "g29" ? "Logitech G29" : "DualSense" }}
-        </span>
-        <div class="nho-gp-hints">
-          <span><kbd>D-Pad</kbd> Navegar</span>
-          <span class="nho-dot-sep">·</span>
-          <span><kbd>✕</kbd> Confirmar</span>
-          <span class="nho-dot-sep">·</span>
-          <span><kbd>○</kbd> Voltar</span>
-          <span class="nho-dot-sep">·</span>
-          <span><kbd>{{ inputMode === "g29" ? "L1/R1 · Patilhas" : "L1/R1" }}</kbd> Abas</span>
-        </div>
-      </div>
     </div>
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref } from "vue"
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue"
 import { nohesiMain, nohesiOs, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
+import { MAP_BANNERS } from "../shared/loadingContext.js"
 import { inputMode, useGamepadNav } from "../shared/useGamepadNav.js"
 import { playUiTab, resetSharedAudio } from "../shared/uiSfx.js"
 import ControlsPanel from "../components/ControlsPanel.vue"
 
-const BG_MAIN_URL = "/ui/ui-vue/mods/NoHesiOS/assets/bg-main.jpg"
+const BG_HERO_URL = MAP_BANNERS.hero
 
 const TABS = [
   { id: "display", label: "Ecrã & Gráficos" },
@@ -1535,16 +1205,6 @@ const ASSIST_OPTS = [
   { key: "off", label: "Desligado" },
 ]
 
-const FFB_ANGLE_OPTS = [540, 720, 900, 1080]
-
-const FFB_FREQ_OPTS = [
-  { value: 0, label: "Auto" },
-  { value: 200, label: "200 Hz" },
-  { value: 333, label: "333 Hz" },
-  { value: 500, label: "500 Hz" },
-  { value: 1000, label: "1000 Hz" },
-]
-
 const ESSENTIAL_AUDIO_SLIDERS = [
   {
     id: "audioMaster",
@@ -1593,54 +1253,6 @@ const ADVANCED_AUDIO_SLIDERS = [
   },
 ]
 
-const KEYBINDS = [
-  {
-    label: "Abrir / Fechar NoHesi OS",
-    keys: "ESC / F9",
-    keywords: "menu hub pause pausa nohesi f9 esc abrir fechar",
-  },
-  {
-    keys: ["M"],
-    label: "Abrir Mapa Interativo NoHesi OS (240 FPS)",
-    keywords: "mapa interativo bigmap gps teleporte 240 fps navegacao tecla m",
-  },
-  {
-    label: "Alternar Retrovisores Virtuais (3 Espelhos / Só Central / Off)",
-    keys: "Alt + M",
-    keywords: "retrovisor retrovisores espelho espelhos mirror triple central alt m",
-  },
-  {
-    label: "Menu Radial (Ações Rápidas)",
-    keys: "E",
-    keywords: "radial acoes rapidas tecla e",
-  },
-  {
-    label: "Reparar / Recuperar Carro",
-    keys: "R / Insert",
-    keywords: "reparar recuperar reset carro r insert",
-  },
-  {
-    label: "Trocar de Câmara",
-    keys: "C",
-    keywords: "camara camera vista cockpit tecla c",
-  },
-  {
-    label: "Faróis (Off / Médios / Máximos)",
-    keys: "N",
-    keywords: "farois luzes medios maximos tecla n",
-  },
-  {
-    label: "Seletor de Peças & Tuning",
-    keys: "Ctrl + W",
-    keywords: "pecas tuning garagem configuracao ctrl w",
-  },
-  {
-    label: "Seletor de Veículos Rápido",
-    keys: "Ctrl + E",
-    keywords: "veiculos carros spawn garagem ctrl e",
-  },
-]
-
 const SEARCH_REGISTRY = [
   // Display — Screen
   { id: "monitor", tab: "display", group: "screen", text: "monitor ecra display tela janela" },
@@ -1685,18 +1297,6 @@ const SEARCH_REGISTRY = [
   { id: "missionMarkers", tab: "gameplay", group: "advanced", text: "marcadores de desafios mapa missoes icones freeroam" },
   { id: "gasStations", tab: "gameplay", group: "advanced", text: "marcadores de postos de combustivel bombas gasolina estacoes freeroam" },
   { id: "freeroamExtras", tab: "gameplay", group: "advanced", text: "marcadores de drift arranque drag race freeroam icones" },
-  // Controls — Force Feedback & Hardware
-  { id: "ffbEnabled", tab: "controls", group: "ffb", text: "ativar force feedback ffb volante direcao ligar desligar" },
-  { id: "ffbStrength", tab: "controls", group: "ffb", text: "forca strength force feedback ffb intensidade volante peso" },
-  { id: "ffbSmoothing", tab: "controls", group: "ffb", text: "suavizacao smoothing force feedback ffb vibracao filtro volante" },
-  { id: "ffbInverted", tab: "controls", group: "ffb", text: "inverter force feedback ffb direcao volante contrario" },
-  { id: "ffbLowSpeed", tab: "controls", group: "ffb", text: "reduzir forca baixa velocidade parado force feedback ffb volante" },
-  { id: "ffbGforce", tab: "controls", group: "ffbAdvanced", text: "forca lateral g-force side accel force feedback ffb curvas volante" },
-  { id: "ffbSoftlock", tab: "controls", group: "ffbAdvanced", text: "batente soft lock limite rotacao force feedback ffb volante" },
-  { id: "ffbAngle", tab: "controls", group: "ffbAdvanced", text: "angulo direcao graus 540 720 900 1080 rotacao volante ffb" },
-  { id: "ffbFrequency", tab: "controls", group: "ffbAdvanced", text: "taxa atualizacao hz frequencia 200 333 500 1000 force feedback ffb" },
-  { id: "ffbUpdateType", tab: "controls", group: "ffbAdvanced", text: "modo atualizacao rapido completo update type force feedback ffb" },
-  { id: "hardwareFfb", tab: "controls", group: "hardware", text: "controlos volante comando force feedback ffb pedais logitech thrustmaster fanatec moza mapeamento" },
   // BeamMP
   { id: "beammpStatus", tab: "beammp", group: "status", text: "beammp multiplayer servidor lista servidores conta login launcher ip porta" },
   { id: "beammpAdvanced", tab: "beammp", group: "advanced", text: "painel avancado beamng beammp nametags chat queue camara opcoes" },
@@ -1710,16 +1310,65 @@ function normalizeSearchText(str) {
     .trim()
 }
 
+function sliderPct(val, min, max) {
+  const num = Number(val)
+  if (!Number.isFinite(num) || max <= min) return "0%"
+  const pct = ((num - min) / (max - min)) * 100
+  return `${Math.max(0, Math.min(100, pct)).toFixed(2)}%`
+}
+
 const shellRef = ref(null)
 const isOptionsOpen = ref(true)
 const activeTab = ref("display")
+const sweepKey = ref(0)
+
+// GPU-Sliding Crimson Tab Underline (Exact Launcher TitleBar pattern)
+const tabsNavRef = ref(null)
+const tabBtnRefs = {}
+const tabIndicator = ref({ x: 0, w: 0, visible: false, animated: false })
+let tabsResizeObserver = null
+
+function setTabBtnRef(tabId, el) {
+  if (el) tabBtnRefs[tabId] = el
+  else delete tabBtnRefs[tabId]
+}
+
+const tabIndicatorStyle = computed(() => ({
+  transform: `translate3d(${tabIndicator.value.x}px, 0, 0)`,
+  width: `${tabIndicator.value.w}px`,
+}))
+
+function measureTabIndicator(allowAnim = true) {
+  const btn = tabBtnRefs[activeTab.value]
+  if (!btn) return
+  const x = btn.offsetLeft
+  const w = btn.offsetWidth
+  if (w <= 0) return
+  tabIndicator.value = {
+    x,
+    w,
+    visible: true,
+    animated: allowAnim && tabIndicator.value.visible,
+  }
+}
+
+function onWindowResize() {
+  measureTabIndicator(false)
+}
+
+watch(activeTab, () => {
+  nextTick(() => measureTabIndicator(true))
+})
+
+watch(inputMode, () => {
+  nextTick(() => measureTabIndicator(false))
+})
 
 function stepOptionsTab(delta) {
   const idx = TABS.findIndex(t => t.id === activeTab.value)
   const baseIdx = idx >= 0 ? idx : 0
   const nextIdx = (baseIdx + delta + TABS.length) % TABS.length
   selectTab(TABS[nextIdx].id)
-  playUiTab()
 }
 
 const { focusActiveTab } = useGamepadNav({
@@ -1735,6 +1384,7 @@ const { focusActiveTab } = useGamepadNav({
     goBack()
   },
 })
+
 const loading = ref(true)
 const inMission = ref(false)
 const resMenuOpen = ref(false)
@@ -1747,24 +1397,17 @@ let statusTimer = null
 const searchInputRef = ref(null)
 const searchQuery = ref("")
 const searchFocused = ref(false)
+const controlsSearchCount = ref(0)
+
+function onControlsSearchCount(count) {
+  const n = Number(count)
+  controlsSearchCount.value = Number.isFinite(n) && n > 0 ? Math.floor(n) : 0
+}
 
 const advancedOpen = reactive({
   display: false,
   audio: false,
   gameplay: false,
-  ffb: false,
-})
-
-const ffbDevices = ref([])
-const selectedFfbDevname = ref("")
-const ffbRefreshing = ref(false)
-
-const activeFfbDevice = computed(() => {
-  if (!ffbDevices.value.length) return null
-  return (
-    ffbDevices.value.find(d => d.devname === selectedFfbDevname.value) ||
-    ffbDevices.value[0]
-  )
 })
 
 const displayList = ref([])
@@ -1851,26 +1494,12 @@ const normalizedQuery = computed(() => normalizeSearchText(searchQuery.value))
 const isSearching = computed(() => normalizedQuery.value.length > 0)
 const stageTransitionKey = computed(() => (isSearching.value ? "search" : activeTab.value))
 
-const FFB_SETTING_IDS = new Set([
-  "ffbEnabled",
-  "ffbStrength",
-  "ffbSmoothing",
-  "ffbInverted",
-  "ffbLowSpeed",
-  "ffbGforce",
-  "ffbSoftlock",
-  "ffbAngle",
-  "ffbFrequency",
-  "ffbUpdateType",
-])
-
 function isSettingAvailable(id) {
   if (id === "monitor") return displayList.value.length > 0
   if (id === "refreshRate") return refreshRateList.value.length > 0
   if (id === "upscalingQuality") {
     return form.GraphicAntialiasType === "fsr3" || form.GraphicAntialiasType === "dlss"
   }
-  if (FFB_SETTING_IDS.has(id)) return ffbDevices.value.length > 0
   return true
 }
 
@@ -1900,19 +1529,9 @@ const visibleAdvancedAudioSliders = computed(() =>
   ADVANCED_AUDIO_SLIDERS.filter(item => isRowVisible(item.id)),
 )
 
-const visibleKeybinds = computed(() => {
-  if (!isSearching.value) return KEYBINDS
-  const tokens = normalizedQuery.value.split(/\s+/).filter(Boolean)
-  return KEYBINDS.filter(k => {
-    const keysText = Array.isArray(k.keys) ? k.keys.join(" ") : String(k.keys || "")
-    const hay = normalizeSearchText(`${k.label} ${keysText} ${k.keywords || ""}`)
-    return tokens.every(tok => hay.includes(tok))
-  })
-})
-
 const totalSearchMatches = computed(() => {
   if (!isSearching.value) return 0
-  return matchedRegistryItems.value.length + visibleKeybinds.value.length
+  return matchedRegistryItems.value.length + controlsSearchCount.value
 })
 
 function isRowVisible(id) {
@@ -1927,14 +1546,14 @@ function showGroup(tabId, groupId) {
 
 function showTabSection(tabId) {
   if (!isSearching.value) return activeTab.value === tabId
-  if (tabId === "controls") {
-    return (
-      visibleKeybinds.value.length > 0 ||
-      matchedRegistryItems.value.some(item => item.tab === "controls")
-    )
-  }
   return matchedRegistryItems.value.some(item => item.tab === tabId)
 }
+
+watch(isSearching, searching => {
+  if (!searching) {
+    controlsSearchCount.value = 0
+  }
+})
 
 function onSearchFocus() {
   searchFocused.value = true
@@ -1953,9 +1572,14 @@ function clearSearch() {
     searchInputRef.value.blur()
   }
   setCEFTyping(false)
+  nextTick(() => measureTabIndicator(false))
 }
 
 function selectTab(tabId) {
+  if (activeTab.value !== tabId) {
+    playUiTab()
+    sweepKey.value += 1
+  }
   activeTab.value = tabId
   resMenuOpen.value = false
   if (searchQuery.value) {
@@ -1964,7 +1588,7 @@ function selectTab(tabId) {
   setCEFTyping(false)
 }
 
-// ==================== Existing Helpers & Bridge Logic ====================
+// ==================== Helpers & Bridge Logic ====================
 
 function flashStatus(msg, kind = "info") {
   statusMsg.value = msg || ""
@@ -2058,7 +1682,6 @@ async function loadOptions() {
         beammp.lastIp = snap.beammp.lastIp || "127.0.0.1"
         beammp.lastPort = snap.beammp.lastPort || 30814
       }
-      applyFfbSnapshot(snap.ffb)
     }
   } catch (err) {
     flashStatus("Erro ao ler definições do BeamNG.", "error")
@@ -2186,82 +1809,6 @@ async function setTargetFps(fps) {
   }
 }
 
-function applyFfbSnapshot(ffbSnap) {
-  const list = ffbSnap && typeof ffbSnap === "object" ? toLuaArray(ffbSnap.devices) : []
-  ffbDevices.value = list
-  if (list.length === 0) {
-    selectedFfbDevname.value = ""
-    return
-  }
-  if (!list.some(d => d.devname === selectedFfbDevname.value)) {
-    selectedFfbDevname.value = list[0].devname
-  }
-}
-
-async function refreshFfb() {
-  if (ffbRefreshing.value) return
-  ffbRefreshing.value = true
-  try {
-    const snap = await nohesiOs.getFfbSnapshot()
-    applyFfbSnapshot(snap)
-    if (ffbDevices.value.length > 0) {
-      flashStatus(`Volante detetado: ${activeFfbDevice.value?.name || ffbDevices.value[0].devname}`)
-    } else {
-      flashStatus("Nenhum volante detetado. Verifica a ligação USB.", "warn")
-    }
-  } catch (err) {
-    flashStatus("Erro ao detetar dispositivos de volante.", "error")
-  } finally {
-    ffbRefreshing.value = false
-  }
-}
-
-async function patchFfb(patch, label) {
-  const dev = activeFfbDevice.value
-  if (!dev) return
-  const payload = { ...patch, control: dev.control }
-  try {
-    const res = await nohesiOs.setFfbConfig(dev.devname, payload)
-    if (res && res.ok !== false) {
-      if (res.ffb) applyFfbSnapshot(res.ffb)
-      flashStatus(label || "Force Feedback atualizado", "info")
-    } else {
-      flashStatus(res?.error || "Não foi possível guardar o Force Feedback.", "error")
-      await refreshFfb()
-    }
-  } catch (err) {
-    flashStatus(err?.message || "Falha ao aplicar Force Feedback.", "error")
-    await refreshFfb()
-  }
-}
-
-async function toggleFfbField(field, label) {
-  const dev = activeFfbDevice.value
-  if (!dev) return
-  const next = !dev[field]
-  dev[field] = next
-  await patchFfb({ [field]: next }, `${label}: ${next ? "Ligado" : "Desligado"}`)
-}
-
-function onFfbSliderInput(field, event, isInt) {
-  const dev = activeFfbDevice.value
-  if (!dev) return
-  const raw = parseFloat(event?.target?.value)
-  if (!Number.isFinite(raw)) return
-  dev[field] = isInt ? Math.round(raw) : raw
-}
-
-async function onFfbSliderCommit(field, event, isInt, label) {
-  const raw = parseFloat(event?.target?.value)
-  if (!Number.isFinite(raw)) return
-  const val = isInt ? Math.round(raw) : raw
-  const suffix =
-    field === "gforceCoef" || field === "softlockForce"
-      ? `${Math.round(val * 100)}%`
-      : String(val)
-  await patchFfb({ [field]: val }, `${label}: ${suffix}`)
-}
-
 async function restoreGraphics() {
   try {
     const res = await nohesiMain.restoreOriginalGraphics()
@@ -2357,11 +1904,24 @@ function onKeyDown(event) {
 
 onMounted(() => {
   window.addEventListener("keydown", onKeyDown)
+  window.addEventListener("resize", onWindowResize)
+  nextTick(() => {
+    measureTabIndicator(false)
+    if (typeof ResizeObserver !== "undefined" && tabsNavRef.value) {
+      tabsResizeObserver = new ResizeObserver(() => measureTabIndicator(false))
+      tabsResizeObserver.observe(tabsNavRef.value)
+    }
+  })
   loadOptions()
 })
 
 onUnmounted(() => {
   window.removeEventListener("keydown", onKeyDown)
+  window.removeEventListener("resize", onWindowResize)
+  if (tabsResizeObserver) {
+    tabsResizeObserver.disconnect()
+    tabsResizeObserver = null
+  }
   if (statusTimer) clearTimeout(statusTimer)
   setCEFTyping(false)
 })
@@ -2375,15 +1935,21 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(9, 11, 14, 0.78);
+  background: rgba(9, 11, 14, 0.8);
   color: #f4f6f8;
-  font-family: "Inter", "Segoe UI", Roboto, Arial, sans-serif;
+  font-family: var(--nh-font, "Inter", "Segoe UI", Roboto, Arial, sans-serif);
   user-select: none;
   pointer-events: all;
 }
 
 .nho-root.is-menu-bg {
   background: #090b0e;
+}
+
+.nho-root *,
+.nho-root *::before,
+.nho-root *::after {
+  box-sizing: border-box;
 }
 
 .nho-root :deep(*::-webkit-scrollbar) {
@@ -2416,27 +1982,36 @@ onUnmounted(() => {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  opacity: 0.42;
+  opacity: 0.45;
 }
 
 .nho-bg-scrim {
   position: absolute;
   inset: 0;
-  background: linear-gradient(180deg, rgba(9, 11, 14, 0.65) 0%, rgba(9, 11, 14, 0.92) 100%);
+  background: linear-gradient(180deg, rgba(9, 11, 14, 0.6) 0%, rgba(9, 11, 14, 0.94) 100%);
 }
 
+/* Responsive Wide Shell (min(1480px, 92vw) x min(880px, 90vh)) */
 .nho-shell {
   position: relative;
   z-index: 2;
-  width: min(1100px, 92vw);
-  height: min(760px, 86vh);
+  width: min(1480px, 92vw);
+  height: min(880px, 90vh);
   display: flex;
   flex-direction: column;
   border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: #0c0f14;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #0d1016;
   overflow: hidden;
   animation: nho-shell-in 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.nho-top-sweep {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 5;
 }
 
 @keyframes nho-shell-in {
@@ -2450,7 +2025,7 @@ onUnmounted(() => {
   }
 }
 
-/* ==================== Header ==================== */
+/* ==================== 56px Header with Flush Top Tabs + Inline Search ==================== */
 .nho-header {
   height: 56px;
   padding: 0 20px;
@@ -2459,7 +2034,7 @@ onUnmounted(() => {
   justify-content: space-between;
   gap: 16px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  background: #090b0e;
+  background: #0b0e13;
   flex-shrink: 0;
 }
 
@@ -2467,6 +2042,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 14px;
+  height: 100%;
   min-width: 0;
 }
 
@@ -2479,56 +2055,63 @@ onUnmounted(() => {
 
 .nho-brand-bar {
   width: 3px;
-  height: 20px;
-  border-radius: 2px;
+  height: 18px;
+  border-radius: 1px;
   background: #e11d48;
 }
 
 .nho-brand-title {
   font-size: 14px;
-  font-weight: 700;
-  letter-spacing: 0.2em;
-  color: #ffffff;
+  font-weight: 800;
+  letter-spacing: 0.18em;
+  color: #f4f6f8;
 }
 
 .nho-brand-sub {
   font-size: 10px;
   font-weight: 700;
-  letter-spacing: 0.16em;
+  letter-spacing: 0.15em;
   color: #94a3b8;
-  padding-left: 6px;
+  padding-left: 8px;
   border-left: 1px solid rgba(255, 255, 255, 0.12);
 }
 
 .nho-sep {
   width: 1px;
-  height: 22px;
-  background: rgba(255, 255, 255, 0.09);
+  height: 20px;
+  background: rgba(255, 255, 255, 0.08);
+  flex-shrink: 0;
 }
 
 .nho-tabs {
+  position: relative;
   display: flex;
-  align-items: center;
-  gap: 4px;
+  align-items: stretch;
+  height: 100%;
+  gap: 2px;
+  flex-shrink: 0;
 }
 
 .nho-tab {
-  height: 34px;
+  position: relative;
+  height: 100%;
   padding: 0 13px;
-  border: 1px solid transparent;
-  border-radius: 6px;
+  border: 0;
   background: transparent;
   color: #94a3b8;
   font-family: inherit;
-  font-size: 12.5px;
-  font-weight: 500;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
   cursor: pointer;
-  transition: color 130ms ease, background-color 130ms ease, border-color 130ms ease, transform 100ms ease;
+  transition: color 140ms ease, transform 100ms ease;
 }
 
 .nho-tab:hover {
   color: #f4f6f8;
-  background: rgba(255, 255, 255, 0.04);
 }
 
 .nho-tab:active {
@@ -2537,8 +2120,114 @@ onUnmounted(() => {
 
 .nho-tab.is-active {
   color: #ffffff;
+}
+
+.nho-tab-indicator {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  height: 2px;
+  background-color: #e11d48;
+  pointer-events: none;
+  opacity: 0;
+  will-change: transform, width;
+}
+
+.nho-tab-indicator.is-visible {
+  opacity: 1;
+}
+
+.nho-tab-indicator.is-animated {
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), width 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease;
+}
+
+.nho-header-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+/* Inline Header Search */
+.nho-search-box {
+  width: clamp(200px, 19vw, 290px);
+  height: 34px;
+  padding: 0 8px 0 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #10141c;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.nho-search-box.is-focused {
+  border-color: rgba(225, 29, 72, 0.65);
   background: #141821;
-  border-color: rgba(255, 255, 255, 0.12);
+}
+
+.nho-search-icon {
+  width: 14px;
+  height: 14px;
+  color: #64748b;
+  flex-shrink: 0;
+}
+
+.nho-search-box.is-focused .nho-search-icon {
+  color: #e11d48;
+}
+
+.nho-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  user-select: text;
+}
+
+.nho-search-input::placeholder {
+  color: #64748b;
+}
+
+.nho-search-count {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #1a2130;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #cbd5e1;
+  flex-shrink: 0;
+}
+
+.nho-search-clear {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 4px;
+  border: 0;
+  background: rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.nho-search-clear:hover {
+  background: rgba(225, 29, 72, 0.28);
+  color: #ffffff;
 }
 
 .nho-close-btn {
@@ -2569,7 +2258,7 @@ onUnmounted(() => {
 }
 
 .nho-close-btn kbd {
-  font-family: "JetBrains Mono", Consolas, monospace;
+  font-family: var(--nh-mono, Consolas, monospace);
   font-size: 10px;
   padding: 2px 5px;
   border-radius: 3px;
@@ -2580,106 +2269,21 @@ onUnmounted(() => {
   background: rgba(9, 11, 14, 0.14);
 }
 
-/* ==================== Instant Search Bar ==================== */
-.nho-search-strip {
-  padding: 12px 24px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-  background: #0a0d12;
-  flex-shrink: 0;
-}
-
-.nho-search-inner {
-  max-width: 920px;
-  margin: 0 auto;
-}
-
-.nho-search-box {
-  height: 38px;
-  padding: 0 10px 0 12px;
-  border-radius: 7px;
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  background: #10141c;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  transition: border-color 120ms ease, background-color 120ms ease;
-}
-
-.nho-search-box.is-focused {
-  border-color: rgba(225, 29, 72, 0.65);
-  background: #121722;
-}
-
-.nho-search-icon {
-  width: 15px;
-  height: 15px;
-  color: #64748b;
-  flex-shrink: 0;
-}
-
-.nho-search-box.is-focused .nho-search-icon {
-  color: #e11d48;
-}
-
-.nho-search-input {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  border: 0;
-  outline: none;
-  background: transparent;
-  color: #ffffff;
-  font-family: inherit;
-  font-size: 12.5px;
-  font-weight: 500;
-  user-select: text;
-}
-
-.nho-search-input::placeholder {
-  color: #64748b;
-}
-
-.nho-search-count {
-  font-size: 11px;
-  font-weight: 600;
-  color: #94a3b8;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.nho-search-clear {
-  height: 24px;
-  padding: 0 9px;
-  border-radius: 4px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: #171d28;
-  color: #cbd5e1;
-  font-family: inherit;
-  font-size: 11px;
-  font-weight: 600;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: border-color 130ms ease, color 130ms ease, transform 100ms ease;
-}
-
-.nho-search-clear:hover {
-  border-color: rgba(255, 255, 255, 0.35);
-  color: #ffffff;
-}
-
-.nho-search-clear:active {
-  transform: scale(0.96);
-}
-
-/* ==================== Stage & Clean 1-Column Layout ==================== */
+/* ==================== Stage & Wide Content Column ==================== */
 .nho-stage {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 20px 24px 28px;
+  padding: 22px 28px 28px;
 }
 
-/* GPU Category Switch Transition */
+.nho-stage.is-controls-fill {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  padding: 18px 28px 18px;
+}
+
 .opt-fade-enter-active {
   transition: opacity 140ms cubic-bezier(0.22, 1, 0.36, 1), transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -2698,25 +2302,19 @@ onUnmounted(() => {
   transform: translate3d(0, -4px, 0);
 }
 
-.nho-stage::-webkit-scrollbar {
-  width: 6px;
-}
-
-.nho-stage::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.nho-stage::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
-  border-radius: 999px;
-}
-
 .nho-content-col {
-  max-width: 920px;
+  width: 100%;
+  max-width: 1180px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
   gap: 20px;
+}
+
+.nho-content-col.is-controls-fill {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
 }
 
 .nho-empty {
@@ -2727,12 +2325,12 @@ onUnmounted(() => {
 }
 
 .nho-empty-search {
-  max-width: 480px;
-  margin: 48px auto;
+  max-width: 500px;
+  margin: 52px auto;
   padding: 28px 24px;
   border-radius: 8px;
   border: 1px solid rgba(255, 255, 255, 0.08);
-  background: #10141c;
+  background: #0f1218;
   text-align: center;
   display: flex;
   flex-direction: column;
@@ -2759,6 +2357,12 @@ onUnmounted(() => {
   gap: 14px;
 }
 
+.nho-section.is-controls-fill {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+}
+
 .nho-search-cat-banner {
   display: flex;
   align-items: center;
@@ -2778,11 +2382,11 @@ onUnmounted(() => {
   background: #e11d48;
 }
 
-/* ==================== Clean Grouped Surface ==================== */
+/* ==================== Clean Matte Carbon Groups ==================== */
 .nho-group {
   border-radius: 8px;
   border: 1px solid rgba(255, 255, 255, 0.08);
-  background: #10141c;
+  background: #0f1218;
   display: flex;
   flex-direction: column;
   overflow: visible;
@@ -2802,15 +2406,6 @@ onUnmounted(() => {
   font-size: 14px;
   font-weight: 600;
   color: #ffffff;
-}
-
-.nho-kicker {
-  display: block;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.15em;
-  text-transform: uppercase;
-  color: #64748b;
 }
 
 .nho-group-body {
@@ -2836,11 +2431,6 @@ onUnmounted(() => {
 
 .nho-group-body > .nho-row:first-child {
   border-top: 0;
-}
-
-.nho-row-compact {
-  min-height: 44px;
-  padding: 10px 16px;
 }
 
 .nho-row-copy {
@@ -2878,7 +2468,7 @@ onUnmounted(() => {
 .nho-group-footer {
   padding: 12px 16px;
   border-top: 1px solid rgba(255, 255, 255, 0.06);
-  background: #0d1017;
+  background: #0b0e13;
   border-radius: 0 0 8px 8px;
   display: flex;
   align-items: center;
@@ -2893,7 +2483,7 @@ onUnmounted(() => {
 
 /* ==================== Collapsible Advanced Disclosure ==================== */
 .nho-adv-group {
-  background: #0e1219;
+  background: #0f1218;
 }
 
 .nho-adv-toggle {
@@ -2943,7 +2533,7 @@ onUnmounted(() => {
   text-transform: uppercase;
   padding: 2px 7px;
   border-radius: 4px;
-  background: #171d28;
+  background: #141821;
   border: 1px solid rgba(255, 255, 255, 0.09);
   color: #94a3b8;
 }
@@ -2994,18 +2584,18 @@ onUnmounted(() => {
 }
 
 .nho-adv-search-head {
-  background: #0d1017;
+  background: #0b0e13;
   border-radius: 8px 8px 0 0;
 }
 
-/* ==================== Compact Controls ==================== */
+/* ==================== Controls ==================== */
 .nho-seg {
   display: flex;
   gap: 4px;
   background: #090b0e;
   padding: 3px;
   border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .nho-seg-sm {
@@ -3017,7 +2607,7 @@ onUnmounted(() => {
 }
 
 .nho-seg-lg {
-  min-width: 340px;
+  min-width: 348px;
 }
 
 .nho-seg-btn {
@@ -3057,7 +2647,7 @@ onUnmounted(() => {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 6px;
-  max-width: 440px;
+  max-width: 480px;
 }
 
 .nho-pill {
@@ -3091,7 +2681,7 @@ onUnmounted(() => {
 
 .nho-dropdown-wrap {
   position: relative;
-  width: 240px;
+  width: 248px;
 }
 
 .nho-dropdown-trigger {
@@ -3181,50 +2771,17 @@ onUnmounted(() => {
   font-weight: 700;
 }
 
-.nho-switch {
-  width: 40px;
-  height: 22px;
-  padding: 2px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: #141821;
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-  cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease;
-}
-
-.nho-switch.is-on {
-  background: #e11d48;
-  border-color: #e11d48;
-}
-
-.nho-switch-thumb {
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: #ffffff;
-  transform: translate3d(0, 0, 0);
-  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.nho-switch.is-on .nho-switch-thumb {
-  transform: translate3d(18px, 0, 0);
-}
-
 .nho-slider-ctrl {
   display: flex;
   align-items: center;
   gap: 12px;
-  width: 270px;
+  width: 280px;
 }
 
-.nho-range {
+.nho-slider-ctrl .nh-range {
   flex: 1;
   min-width: 0;
-  accent-color: #e11d48;
-  cursor: pointer;
+  width: auto;
 }
 
 .nho-val {
@@ -3280,28 +2837,18 @@ onUnmounted(() => {
   transition: border-color 130ms ease, background-color 130ms ease, transform 100ms ease;
 }
 
-.nho-ghost-btn:hover {
-  border-color: rgba(255, 255, 255, 0.4);
-  background: #1a202c;
+.nho-ghost-btn:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.36);
+  background: #1a2130;
 }
 
-.nho-ghost-btn:active {
+.nho-ghost-btn:active:not(:disabled) {
   transform: scale(0.97);
 }
 
-.nho-kbd-group {
-  gap: 6px;
-}
-
-.nho-kbd {
-  font-family: "JetBrains Mono", Consolas, monospace;
-  font-size: 11px;
-  font-weight: 700;
-  padding: 4px 9px;
-  border-radius: 4px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: #141821;
-  color: #ffffff;
+.nho-ghost-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .nho-status-badge {
@@ -3309,7 +2856,7 @@ onUnmounted(() => {
   align-items: center;
   gap: 8px;
   padding: 5px 10px;
-  border-radius: 5px;
+  border-radius: 6px;
   background: #090b0e;
   border: 1px solid rgba(255, 255, 255, 0.08);
   font-size: 11.5px;
@@ -3318,12 +2865,11 @@ onUnmounted(() => {
 }
 
 .nho-status-badge.is-on {
-  border-color: rgba(34, 197, 94, 0.35);
+  border-color: rgba(16, 185, 129, 0.35);
   color: #ffffff;
 }
 
 .nho-dot {
-  position: relative;
   width: 7px;
   height: 7px;
   border-radius: 50%;
@@ -3332,7 +2878,7 @@ onUnmounted(() => {
 }
 
 .nho-dot.is-on {
-  background: #22c55e;
+  background: #10b981;
 }
 
 .nho-vulkan-bar {
@@ -3355,13 +2901,13 @@ onUnmounted(() => {
 }
 
 .nho-num {
-  font-family: "JetBrains Mono", Consolas, monospace;
+  font-family: var(--nh-mono, Consolas, monospace);
   font-variant-numeric: tabular-nums;
 }
 
 /* ==================== Footer ==================== */
 .nho-footer {
-  height: 52px;
+  height: 48px;
   padding: 0 20px;
   display: flex;
   align-items: center;
@@ -3370,6 +2916,12 @@ onUnmounted(() => {
   border-top: 1px solid rgba(255, 255, 255, 0.08);
   background: #090b0e;
   flex-shrink: 0;
+}
+
+.nho-footer-status {
+  min-width: 0;
+  display: flex;
+  align-items: center;
 }
 
 .nho-toast {
@@ -3422,12 +2974,13 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .nho-foot-btn {
   height: 32px;
   padding: 0 12px;
-  border-radius: 5px;
+  border-radius: 6px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   background: #141821;
   color: #cbd5e1;
@@ -3466,25 +3019,20 @@ onUnmounted(() => {
   border: 1px solid rgba(255, 255, 255, 0.22);
   background: rgba(255, 255, 255, 0.08);
   color: #e2e8f0;
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.04em;
   white-space: nowrap;
   flex-shrink: 0;
 }
 
-.nho-gp-bar {
-  height: 28px;
-  flex-shrink: 0;
-  background: #07090c;
-  border-top: 1px solid rgba(255, 255, 255, 0.07);
-  padding: 0 20px;
+.nho-gp-inline {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
   font-size: 11px;
   color: #94a3b8;
+  white-space: nowrap;
 }
 
 .nho-gp-device {
@@ -3493,8 +3041,6 @@ onUnmounted(() => {
   gap: 6px;
   font-weight: 700;
   color: #f4f6f8;
-  letter-spacing: 0.03em;
-  white-space: nowrap;
 }
 
 .nho-gp-device-dot {
@@ -3504,21 +3050,14 @@ onUnmounted(() => {
   background: #e11d48;
 }
 
-.nho-gp-hints {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  white-space: nowrap;
-}
-
-.nho-gp-hints kbd {
-  font-family: inherit;
-  font-size: 10px;
+.nho-gp-inline kbd {
+  font-family: var(--nh-mono, Consolas, monospace);
+  font-size: 9.5px;
   font-weight: 700;
   padding: 1px 5px;
   border-radius: 4px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: #141821;
   color: #f4f6f8;
   margin-right: 3px;
 }
@@ -3527,9 +3066,19 @@ onUnmounted(() => {
   color: #334155;
 }
 
-.nho-shell :deep(.nh-gp-focus) {
-  outline: 2px solid #e11d48;
-  outline-offset: 2px;
-  border-color: rgba(255, 255, 255, 0.72) !important;
+@media (max-width: 1180px) {
+  .nho-brand-sub,
+  .nho-sep {
+    display: none;
+  }
+
+  .nho-tab {
+    padding: 0 9px;
+    font-size: 12px;
+  }
+
+  .nho-search-box {
+    width: 180px;
+  }
 }
 </style>

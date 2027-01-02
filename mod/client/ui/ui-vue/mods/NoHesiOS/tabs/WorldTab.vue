@@ -6,9 +6,9 @@
     </div>
 
     <div class="nh-world-grid">
-      <!-- LEFT COLUMN: TRÁFEGO & IA -->
+      <!-- LEFT COLUMN: TRÁFEGO & REGRAS DA IA -->
       <div class="nh-col">
-        <div class="nh-card" :class="{ 'is-room-locked': isRoomLocked }">
+        <div class="nh-card" :class="{ 'is-room-locked': isTrafficLocked }">
           <div class="nh-card-head">
             <div>
               <span class="nh-kicker">TRÁFEGO DA AUTOESTRADA</span>
@@ -26,8 +26,9 @@
               :key="preset.id"
               type="button"
               class="nh-preset-btn"
+              data-gp-inset
               :class="{ 'is-active': nohesi.presetId === preset.id }"
-              :disabled="isRoomLocked"
+              :disabled="isTrafficLocked"
               @click="applyPreset(preset)"
             >
               <div class="nh-preset-top">
@@ -35,76 +36,58 @@
                 <span v-if="nohesi.presetId === preset.id" class="nh-tag-active">ATIVO</span>
                 <span v-else class="nh-tag-muted">{{ preset.tag }}</span>
               </div>
-              <span class="nh-preset-meta nh-num">{{ props.isMultiplayer ? Math.min(16, preset.cars) : preset.cars }} carros · {{ preset.speed }} km/h</span>
+              <span class="nh-preset-meta nh-num">
+                {{ props.isMultiplayer ? Math.min(16, preset.cars) : preset.cars }} carros · {{ preset.speed }} km/h
+              </span>
             </button>
           </div>
 
-          <!-- Unified Compact Controls: Carros + Velocidade -->
+          <!-- Unified Compact Steppers: Carros + Velocidade -->
           <div class="nh-stepper-pair">
             <div class="nh-mini-box">
               <span class="nh-label">CARROS</span>
               <div class="nh-stepper">
-                <button type="button" class="nh-step" :disabled="isRoomLocked" @click="adjustTrafficCount(-2)">−2</button>
-                <button type="button" class="nh-step" :disabled="isRoomLocked" @click="adjustTrafficCount(-1)">−1</button>
+                <button type="button" class="nh-step" :disabled="isTrafficLocked" @click="adjustTrafficCount(-2)">−2</button>
+                <button type="button" class="nh-step" :disabled="isTrafficLocked" @click="adjustTrafficCount(-1)">−1</button>
                 <strong class="nh-step-val nh-num">{{ nohesi.configuredTrafficCount }}</strong>
-                <button type="button" class="nh-step" :disabled="isRoomLocked" @click="adjustTrafficCount(1)">+1</button>
-                <button type="button" class="nh-step" :disabled="isRoomLocked" @click="adjustTrafficCount(2)">+2</button>
+                <button type="button" class="nh-step" :disabled="isTrafficLocked" @click="adjustTrafficCount(1)">+1</button>
+                <button type="button" class="nh-step" :disabled="isTrafficLocked" @click="adjustTrafficCount(2)">+2</button>
               </div>
             </div>
 
             <div class="nh-mini-box">
-              <span class="nh-label">VELOCIDADE</span>
+              <span class="nh-label">VELOCIDADE (KM/H)</span>
               <div class="nh-stepper">
-                <button type="button" class="nh-step" :disabled="isRoomLocked" @click="adjustTrafficSpeed(-20)">−20</button>
-                <button type="button" class="nh-step" :disabled="isRoomLocked" @click="adjustTrafficSpeed(-10)">−10</button>
+                <button type="button" class="nh-step" :disabled="isTrafficLocked" @click="adjustTrafficSpeed(-20)">−20</button>
+                <button type="button" class="nh-step" :disabled="isTrafficLocked" @click="adjustTrafficSpeed(-10)">−10</button>
                 <strong class="nh-step-val nh-num">{{ nohesi.trafficSpeedKmh }}</strong>
-                <button type="button" class="nh-step" :disabled="isRoomLocked" @click="adjustTrafficSpeed(10)">+10</button>
-                <button type="button" class="nh-step" :disabled="isRoomLocked" @click="adjustTrafficSpeed(20)">+20</button>
+                <button type="button" class="nh-step" :disabled="isTrafficLocked" @click="adjustTrafficSpeed(10)">+10</button>
+                <button type="button" class="nh-step" :disabled="isTrafficLocked" @click="adjustTrafficSpeed(20)">+20</button>
               </div>
             </div>
           </div>
 
-          <!-- Solo: Local PC Traffic Cap | MP: Shared Room Traffic Count (6-16 synced for all players) -->
+          <!-- Multiplayer Only: Shared Room Traffic Count (6–16 synced for all players) -->
           <div v-if="props.isMultiplayer" class="nh-cap-line">
-            <span class="nh-label">
-              TRÁFEGO PARTILHADO MP
-              <em class="nh-hint nh-num">(6–16 carros sincronizados para todos)</em>
-            </span>
-            <div class="nh-seg4">
+            <div class="nh-cap-copy">
+              <span class="nh-label">TRÁFEGO PARTILHADO MP</span>
+              <span class="nh-hint nh-num">6–16 carros sincronizados para toda a sala</span>
+            </div>
+            <div class="nh-seg4 nh-gp-clipped" :class="{ 'nh-seg-sliding': mpSharedCountIndex >= 0 }">
+              <span
+                v-if="mpSharedCountIndex >= 0"
+                class="nh-seg-pill is-4"
+                :style="{ transform: `translate3d(${mpSharedCountIndex * 100}%, 0, 0)` }"
+                aria-hidden="true"
+              />
               <button
                 v-for="cap in MP_SHARED_COUNTS"
                 :key="cap.val"
                 type="button"
                 class="nh-seg-btn nh-num"
                 :class="{ 'is-active': nohesi.configuredTrafficCount === cap.val }"
-                :disabled="isRoomLocked"
+                :disabled="isTrafficLocked"
                 @click="setSharedMpTrafficCount(cap.val)"
-              >
-                {{ cap.label }}
-              </button>
-            </div>
-          </div>
-          <div v-else class="nh-cap-line">
-            <span class="nh-label">
-              LIMITE PC
-              <template v-if="nohesi.perf.localMaxTraffic === 0 && nohesi.perf.effectiveTrafficCap > 0">
-                <em class="nh-hint nh-num">(Auto → {{ nohesi.perf.effectiveTrafficCap }})</em>
-              </template>
-            </span>
-            <div class="nh-seg4 nh-seg-sliding">
-              <span
-                class="nh-seg-pill is-4"
-                :style="{ transform: `translate3d(${trafficCapIndex * 100}%, 0, 0)` }"
-                aria-hidden="true"
-              />
-              <button
-                v-for="cap in TRAFFIC_CAPS"
-                :key="cap.val"
-                type="button"
-                class="nh-seg-btn nh-num"
-                :class="{ 'is-active': nohesi.perf.localMaxTraffic === cap.val }"
-                :disabled="isRoomLocked"
-                @click="setLocalTrafficCap(cap.val, cap.label)"
               >
                 {{ cap.label }}
               </button>
@@ -113,23 +96,30 @@
 
           <!-- Primary Traffic Actions (Reiniciar Run ALWAYS enabled for Guests!) -->
           <div class="nh-btn-row">
-            <button type="button" class="nh-btn-primary" :disabled="isRoomLocked" @click="spawnTraffic">Gerar Tráfego</button>
-            <button type="button" class="nh-btn-danger" :disabled="isRoomLocked" @click="clearTraffic">Limpar</button>
-            <button type="button" class="nh-btn-ghost" @click="resetRun">Reiniciar Run</button>
+            <button type="button" class="nh-btn-primary" :disabled="isTrafficLocked" @click="spawnTraffic">
+              Gerar Tráfego
+            </button>
+            <button type="button" class="nh-btn-danger" :disabled="isTrafficLocked" @click="clearTraffic">
+              Limpar
+            </button>
+            <button type="button" class="nh-btn-ghost" @click="resetRun">
+              Reiniciar Run
+            </button>
           </div>
         </div>
 
         <!-- Collapsible Advanced: Regras & Comportamento da IA -->
-        <div class="nh-adv-card" :class="{ 'is-room-locked': isRoomLocked }">
+        <div class="nh-adv-card" :class="{ 'is-room-locked': isTrafficLocked }">
           <button
             type="button"
             class="nh-adv-head"
+            data-gp-inset
             :aria-expanded="advAiOpen"
             @click="advAiOpen = !advAiOpen"
           >
             <div class="nh-adv-copy">
               <strong>Regras da IA</strong>
-              <span>{{ currentAiStyleLabel }} · Frota {{ nohesi.modernTrafficFleet ? "Moderna" : "Mista" }} · Piscas {{ nohesi.trafficSignalsAndLights ? "ON" : "OFF" }}</span>
+              <span>{{ aiSummaryLine }}</span>
             </div>
             <span class="nh-adv-pill">
               {{ advAiOpen ? "Ocultar" : "Avançado" }}
@@ -139,14 +129,19 @@
 
           <Transition name="nh-adv-reveal">
             <div v-if="advAiOpen" class="nh-adv-body">
-              <div class="nh-seg3">
+              <div class="nh-seg3 nh-seg-sliding nh-gp-clipped">
+                <span
+                  class="nh-seg-pill is-3"
+                  :style="{ transform: `translate3d(${aiStyleIndex * 100}%, 0, 0)` }"
+                  aria-hidden="true"
+                />
                 <button
                   v-for="style in TRAFFIC_AI_STYLES"
                   :key="style.id"
                   type="button"
                   class="nh-seg-btn"
                   :class="{ 'is-active': nohesi.trafficAiStyle === style.id }"
-                  :disabled="isRoomLocked || updatingAiStyle"
+                  :disabled="isTrafficLocked || updatingAiStyle"
                   @click="setTrafficAiStyle(style)"
                 >
                   {{ style.label }}
@@ -158,39 +153,113 @@
                   type="button"
                   role="switch"
                   :aria-checked="nohesi.modernTrafficFleet"
-                  :disabled="isRoomLocked || updatingFleet"
+                  :disabled="isTrafficLocked || updatingFleet"
                   class="nh-toggle-row"
                   :class="{ 'is-on': nohesi.modernTrafficFleet }"
                   @click="toggleModernTrafficFleet"
                 >
                   <span>Frota Moderna (sem clássicos dos anos 60)</span>
-                  <span class="nh-sw" :class="{ 'is-on': nohesi.modernTrafficFleet }"><span class="nh-sw-thumb" /></span>
+                  <span class="nh-switch" :class="{ 'is-on': nohesi.modernTrafficFleet }">
+                    <span class="nh-switch-thumb" />
+                  </span>
                 </button>
 
                 <button
                   type="button"
                   role="switch"
                   :aria-checked="nohesi.trafficSignalsAndLights"
-                  :disabled="isRoomLocked || updatingSignals"
+                  :disabled="isTrafficLocked || updatingSignals"
                   class="nh-toggle-row"
                   :class="{ 'is-on': nohesi.trafficSignalsAndLights }"
                   @click="toggleTrafficSignalsAndLights"
                 >
                   <span>Piscas, 4 Piscas &amp; Faróis Automáticos</span>
-                  <span class="nh-sw" :class="{ 'is-on': nohesi.trafficSignalsAndLights }"><span class="nh-sw-thumb" /></span>
+                  <span class="nh-switch" :class="{ 'is-on': nohesi.trafficSignalsAndLights }">
+                    <span class="nh-switch-thumb" />
+                  </span>
                 </button>
 
                 <button
                   type="button"
                   role="switch"
                   :aria-checked="nohesi.trafficPoliceEnabled"
-                  :disabled="isRoomLocked || updatingPolice"
+                  :disabled="isTrafficLocked || updatingPolice"
                   class="nh-toggle-row"
-                  :class="{ 'is-on': nohesi.trafficPoliceEnabled }"
+                  :class="{ 'is-on is-crimson-row': nohesi.trafficPoliceEnabled }"
                   @click="toggleTrafficPolice"
                 >
                   <span>Polícia IA (patrulhas &amp; perseguições)</span>
-                  <span class="nh-sw is-crimson" :class="{ 'is-on': nohesi.trafficPoliceEnabled }"><span class="nh-sw-thumb" /></span>
+                  <span class="nh-switch is-crimson" :class="{ 'is-on': nohesi.trafficPoliceEnabled }">
+                    <span class="nh-switch-thumb" />
+                  </span>
+                </button>
+              </div>
+            </div>
+          </Transition>
+        </div>
+
+        <!-- Collapsible Advanced: Barreiras Loop Infinito Shutoko (C1 Only) -->
+        <div v-if="barriers.isC1" class="nh-adv-card" :class="{ 'is-room-locked': isBarriersLocked }">
+          <button
+            type="button"
+            class="nh-adv-head"
+            data-gp-inset
+            :aria-expanded="advBarriersOpen"
+            @click="advBarriersOpen = !advBarriersOpen"
+          >
+            <div class="nh-adv-copy">
+              <strong>Barreiras Loop Shutoko</strong>
+              <span>{{ barriersSummaryLine }}</span>
+            </div>
+            <span class="nh-adv-pill">
+              {{ advBarriersOpen ? "Ocultar" : "Avançado" }}
+              <span class="nh-chev" :class="{ 'is-open': advBarriersOpen }" aria-hidden="true">▾</span>
+            </span>
+          </button>
+
+          <Transition name="nh-adv-reveal">
+            <div v-if="advBarriersOpen" class="nh-adv-body">
+              <button
+                type="button"
+                role="switch"
+                :aria-checked="barriers.loopEnabled"
+                :disabled="isBarriersLocked || barrierBusy"
+                class="nh-toggle-row"
+                :class="{ 'is-on': barriers.loopEnabled }"
+                @click="toggleLoopBarriers"
+              >
+                <span>Loop Infinito Shutoko (209 km)</span>
+                <span class="nh-switch" :class="{ 'is-on': barriers.loopEnabled }">
+                  <span class="nh-switch-thumb" />
+                </span>
+              </button>
+
+              <div class="nh-btn-row">
+                <button
+                  type="button"
+                  class="nh-btn-primary"
+                  :disabled="isBarriersLocked || barrierBusy"
+                  @click="placeBarrierAtPlayer"
+                >
+                  Bloquear Rampa Aqui
+                </button>
+                <button
+                  v-if="barriers.customCount > 0"
+                  type="button"
+                  class="nh-btn-ghost"
+                  :disabled="isBarriersLocked || barrierBusy"
+                  @click="undoLastCustomBarrier"
+                >
+                  Desfazer ({{ barriers.customCount }})
+                </button>
+                <button
+                  v-if="barriers.customCount > 0"
+                  type="button"
+                  class="nh-btn-danger"
+                  :disabled="isBarriersLocked || barrierBusy"
+                  @click="clearAllCustomBarriers"
+                >
+                  Limpar Extras
                 </button>
               </div>
             </div>
@@ -200,8 +269,8 @@
 
       <!-- RIGHT COLUMN: AMBIENTE & SPAWNS -->
       <div class="nh-col">
-        <!-- Compact Ambiente & Hora Card -->
-        <div class="nh-card" :class="{ 'is-room-locked': isRoomLocked }">
+        <!-- Atmosphere & Clock Card -->
+        <div class="nh-card" :class="{ 'is-room-locked': isEnvLocked }">
           <div class="nh-card-head">
             <div>
               <span class="nh-kicker">ATMOSFERA &amp; RELÓGIO</span>
@@ -213,7 +282,7 @@
                 type="button"
                 role="switch"
                 :aria-checked="localPlay"
-                :disabled="isRoomLocked"
+                :disabled="isEnvLocked"
                 class="nh-mini-toggle"
                 :class="{ 'is-on': localPlay }"
                 title="Ativar ou pausar passagem dinâmica do tempo"
@@ -227,7 +296,7 @@
                 type="button"
                 role="switch"
                 :aria-checked="syncWithRoom"
-                :disabled="isRoomLocked"
+                :disabled="isEnvLocked"
                 class="nh-mini-toggle"
                 :class="{ 'is-on': syncWithRoom }"
                 title="Sincronizar clima e hora para toda a sala (Host/Admin)"
@@ -244,8 +313,9 @@
               :key="preset.id"
               type="button"
               class="nh-env-pill"
+              data-gp-inset
               :class="['env-' + preset.id, { 'is-active': activeEnvPreset === preset.id }]"
-              :disabled="isRoomLocked"
+              :disabled="isEnvLocked"
               @click="applyEnvPreset(preset)"
             >
               <span class="nh-env-bar" aria-hidden="true" />
@@ -271,18 +341,28 @@
             />
           </div>
 
-          <input
-            v-model.number="localHour24"
-            type="range"
-            class="nh-slider"
-            min="0"
-            max="23.95"
-            step="0.05"
-            :disabled="isRoomLocked"
-            aria-label="Hora do dia"
-            @input="onTimeSliderInput"
-            @change="onTimeSliderCommit"
-          />
+          <div class="nh-time-slider-wrap">
+            <input
+              v-model.number="localHour24"
+              type="range"
+              class="nh-range"
+              :style="{ '--nh-range-progress': `${timeSliderPercent}%` }"
+              min="0"
+              max="23.95"
+              step="0.05"
+              :disabled="isEnvLocked"
+              aria-label="Hora do dia"
+              @input="onTimeSliderInput"
+              @change="onTimeSliderCommit"
+            />
+            <div class="nh-time-ticks nh-num" aria-hidden="true">
+              <span>00:00</span>
+              <span>06:00</span>
+              <span>12:00</span>
+              <span>18:00</span>
+              <span>24:00</span>
+            </div>
+          </div>
         </div>
 
         <!-- Spawns & Teleporte Card -->
@@ -332,7 +412,7 @@
             </button>
           </div>
 
-          <div class="nh-spawn-list">
+          <div class="nh-spawn-list nh-gp-clipped">
             <div
               v-for="zone in displaySpawnZones"
               :key="zone.id"
@@ -346,72 +426,13 @@
               <button
                 type="button"
                 class="nh-tp-btn"
+                data-gp-inset
                 @click="teleportToSpawn(zone.id, zone.name)"
               >
                 Teleportar
               </button>
             </div>
           </div>
-        </div>
-
-        <!-- Collapsible Advanced: Barreiras Loop Infinito Shutoko -->
-        <div v-if="barriers.isC1" class="nh-adv-card" :class="{ 'is-room-locked': isRoomLocked }">
-          <button
-            type="button"
-            class="nh-adv-head"
-            :aria-expanded="advBarriersOpen"
-            @click="advBarriersOpen = !advBarriersOpen"
-          >
-            <div class="nh-adv-copy">
-              <strong>Barreiras Loop Shutoko</strong>
-              <span>{{ barriers.loopEnabled ? `Ativo · ${barriers.officialCount} saídas bloqueadas` : "Desativado" }}</span>
-            </div>
-            <span class="nh-adv-pill">
-              {{ advBarriersOpen ? "Ocultar" : "Avançado" }}
-              <span class="nh-chev" :class="{ 'is-open': advBarriersOpen }" aria-hidden="true">▾</span>
-            </span>
-          </button>
-
-          <Transition name="nh-adv-reveal">
-            <div v-if="advBarriersOpen" class="nh-adv-body">
-              <button
-                type="button"
-                role="switch"
-                :aria-checked="barriers.loopEnabled"
-                :disabled="isRoomLocked || barrierBusy"
-                class="nh-toggle-row"
-                :class="{ 'is-on': barriers.loopEnabled }"
-                @click="toggleLoopBarriers"
-              >
-                <span>Loop Infinito Shutoko (209 km)</span>
-                <span class="nh-sw" :class="{ 'is-on': barriers.loopEnabled }"><span class="nh-sw-thumb" /></span>
-              </button>
-
-              <div class="nh-btn-row">
-                <button type="button" class="nh-btn-primary" :disabled="isRoomLocked || barrierBusy" @click="placeBarrierAtPlayer">
-                  Bloquear Rampa Aqui
-                </button>
-                <button
-                  v-if="barriers.customCount > 0"
-                  type="button"
-                  class="nh-btn-ghost"
-                  :disabled="isRoomLocked || barrierBusy"
-                  @click="undoLastCustomBarrier"
-                >
-                  Desfazer ({{ barriers.customCount }})
-                </button>
-                <button
-                  v-if="barriers.customCount > 0"
-                  type="button"
-                  class="nh-btn-danger"
-                  :disabled="isRoomLocked || barrierBusy"
-                  @click="clearAllCustomBarriers"
-                >
-                  Limpar Extras
-                </button>
-              </div>
-            </div>
-          </Transition>
         </div>
       </div>
     </div>
@@ -441,13 +462,6 @@ const TRAFFIC_PRESETS = [
   { id: "wrong_way_chaos", title: "Wrong-Way Chaos", tag: "EXTREMO", cars: 20, speed: 150, aiStyle: "aggressive" },
 ]
 
-const TRAFFIC_CAPS = [
-  { val: 0, label: "Auto" },
-  { val: 6, label: "6" },
-  { val: 8, label: "8" },
-  { val: 12, label: "12" },
-]
-
 const MP_SHARED_COUNTS = [
   { val: 6, label: "6" },
   { val: 10, label: "10" },
@@ -464,6 +478,9 @@ const resolvedIsAdmin = computed(() => {
 })
 
 const isRoomLocked = computed(() => Boolean(props.isMultiplayer && resolvedIsAdmin.value === false))
+const isTrafficLocked = computed(() => isRoomLocked.value)
+const isEnvLocked = computed(() => isRoomLocked.value)
+const isBarriersLocked = computed(() => isRoomLocked.value)
 
 const TRAFFIC_AI_STYLES = [
   { id: "realistic", label: "Realista" },
@@ -528,11 +545,38 @@ const currentAiStyleLabel = computed(() => {
   return found ? found.label : "Fluido C1"
 })
 
-const trafficCapIndex = computed(() =>
-  Math.max(0, TRAFFIC_CAPS.findIndex(c => c.val === props.nohesi.perf.localMaxTraffic)),
+const aiStyleIndex = computed(() => {
+  const idx = TRAFFIC_AI_STYLES.findIndex(s => s.id === props.nohesi.trafficAiStyle)
+  return idx >= 0 ? idx : 1
+})
+
+const aiSummaryLine = computed(() => {
+  const parts = [
+    currentAiStyleLabel.value,
+    `Frota ${props.nohesi.modernTrafficFleet ? "Moderna" : "Mista"}`,
+    `Piscas ${props.nohesi.trafficSignalsAndLights ? "ON" : "OFF"}`,
+  ]
+  if (props.nohesi.trafficPoliceEnabled) parts.push("Polícia ON")
+  return parts.join(" · ")
+})
+
+const barriersSummaryLine = computed(() => {
+  const base = barriers.value.loopEnabled
+    ? `Ativo · ${barriers.value.officialCount} saídas bloqueadas`
+    : "Desativado"
+  return barriers.value.customCount > 0 ? `${base} · +${barriers.value.customCount} extras` : base
+})
+
+const mpSharedCountIndex = computed(() =>
+  MP_SHARED_COUNTS.findIndex(c => c.val === props.nohesi.configuredTrafficCount),
 )
 
 const effectiveRoomSync = computed(() => !!props.isMultiplayer && syncWithRoom.value)
+
+const timeSliderPercent = computed(() => {
+  const raw = Number(localHour24.value) || 0
+  return Math.min(100, Math.max(0, (raw / 23.95) * 100)).toFixed(2)
+})
 
 const formattedClock = computed(() => {
   const raw = Number(localHour24.value) || 0
@@ -555,7 +599,7 @@ const displaySpawnZones = computed(() => {
 
 // ==================== Traffic Handlers ====================
 async function applyPreset(preset) {
-  if (isRoomLocked.value) return
+  if (isTrafficLocked.value) return
   const prevPresetId = props.nohesi.presetId
   const prevAiStyle = props.nohesi.trafficAiStyle
   const patch = { presetId: preset.id }
@@ -576,7 +620,7 @@ async function applyPreset(preset) {
 }
 
 async function adjustTrafficCount(delta) {
-  if (isRoomLocked.value) return
+  if (isTrafficLocked.value) return
   try {
     const res = await nohesiMain.adjustTrafficCount(delta)
     if (res?.ok === false) {
@@ -588,7 +632,7 @@ async function adjustTrafficCount(delta) {
 }
 
 async function setSharedMpTrafficCount(targetCount) {
-  if (isRoomLocked.value) return
+  if (isTrafficLocked.value) return
   const current = Math.floor(Number(props.nohesi?.configuredTrafficCount) || 12)
   const delta = targetCount - current
   if (delta === 0) return
@@ -605,7 +649,7 @@ async function setSharedMpTrafficCount(targetCount) {
 }
 
 async function adjustTrafficSpeed(delta) {
-  if (isRoomLocked.value) return
+  if (isTrafficLocked.value) return
   try {
     const res = await nohesiMain.adjustTrafficSpeed(delta)
     if (res?.ok === false) {
@@ -616,26 +660,8 @@ async function adjustTrafficSpeed(delta) {
   }
 }
 
-async function setLocalTrafficCap(val, label) {
-  if (isRoomLocked.value) return
-  const prev = props.nohesi.perf.localMaxTraffic
-  emit("patch-nohesi", { perf: { localMaxTraffic: val } })
-  try {
-    const res = await nohesiMain.setLocalTrafficCap(val)
-    if (res === false || res?.ok === false) {
-      emit("patch-nohesi", { perf: { localMaxTraffic: prev } })
-      emit("toast", { text: res?.error || "Não foi possível definir o limite de tráfego.", kind: "error" })
-      return
-    }
-    emit("toast", { text: `Limite local de tráfego: ${label}`, kind: "info" })
-  } catch (err) {
-    emit("patch-nohesi", { perf: { localMaxTraffic: prev } })
-    emit("toast", { text: "Não foi possível definir o limite de tráfego.", kind: "error" })
-  }
-}
-
 async function spawnTraffic() {
-  if (isRoomLocked.value) return
+  if (isTrafficLocked.value) return
   try {
     const res = await nohesiMain.spawnTraffic()
     if (res === false || res?.ok === false) {
@@ -649,7 +675,7 @@ async function spawnTraffic() {
 }
 
 async function clearTraffic() {
-  if (isRoomLocked.value) return
+  if (isTrafficLocked.value) return
   try {
     const res = await nohesiMain.clearTraffic()
     if (res === false || res?.ok === false) {
@@ -672,7 +698,7 @@ async function resetRun() {
 }
 
 async function setTrafficAiStyle(style) {
-  if (isRoomLocked.value || updatingAiStyle.value) return
+  if (isTrafficLocked.value || updatingAiStyle.value) return
   const prev = props.nohesi.trafficAiStyle
   updatingAiStyle.value = true
   emit("lock-field", { field: "trafficAiStyle", locked: true })
@@ -695,7 +721,7 @@ async function setTrafficAiStyle(style) {
 }
 
 async function toggleModernTrafficFleet() {
-  if (isRoomLocked.value || updatingFleet.value) return
+  if (isTrafficLocked.value || updatingFleet.value) return
   const prev = props.nohesi.modernTrafficFleet
   const next = !prev
   updatingFleet.value = true
@@ -719,7 +745,7 @@ async function toggleModernTrafficFleet() {
 }
 
 async function toggleTrafficSignalsAndLights() {
-  if (isRoomLocked.value || updatingSignals.value) return
+  if (isTrafficLocked.value || updatingSignals.value) return
   const prev = props.nohesi.trafficSignalsAndLights
   const next = !prev
   updatingSignals.value = true
@@ -743,7 +769,7 @@ async function toggleTrafficSignalsAndLights() {
 }
 
 async function toggleTrafficPolice() {
-  if (isRoomLocked.value || updatingPolice.value) return
+  if (isTrafficLocked.value || updatingPolice.value) return
   const prev = props.nohesi.trafficPoliceEnabled
   const next = !prev
   updatingPolice.value = true
@@ -768,7 +794,7 @@ async function toggleTrafficPolice() {
 
 // ==================== Environment Handlers ====================
 function toggleRoomSync() {
-  if (!props.isMultiplayer || isRoomLocked.value) return
+  if (!props.isMultiplayer || isEnvLocked.value) return
   userToggledSync.value = true
   syncWithRoom.value = !syncWithRoom.value
   emit("toast", {
@@ -794,7 +820,7 @@ async function refreshEnvironment() {
 }
 
 async function syncRoomEnvIfEnabled(payload) {
-  if (isRoomLocked.value || !effectiveRoomSync.value || typeof nohesiMain.syncRoomEnvironment !== "function") return
+  if (isEnvLocked.value || !effectiveRoomSync.value || typeof nohesiMain.syncRoomEnvironment !== "function") return
   try {
     await nohesiMain.syncRoomEnvironment(payload)
   } catch (err) {
@@ -803,7 +829,7 @@ async function syncRoomEnvIfEnabled(payload) {
 }
 
 async function applyEnvPreset(preset) {
-  if (isRoomLocked.value) return
+  if (isEnvLocked.value) return
   activeEnvPreset.value = preset.id
   localHour24.value = preset.hour
   localPlay.value = false
@@ -827,7 +853,7 @@ async function applyEnvPreset(preset) {
 }
 
 function sendTimeHour(commit = false) {
-  if (isRoomLocked.value) return
+  if (isEnvLocked.value) return
   activeEnvPreset.value = ""
   const hour24 = Number(localHour24.value) || 0
   const play = !!localPlay.value
@@ -837,7 +863,7 @@ function sendTimeHour(commit = false) {
 }
 
 function onTimeSliderInput() {
-  if (isRoomLocked.value) return
+  if (isEnvLocked.value) return
   if (timeSliderTimer) return
   timeSliderTimer = setTimeout(() => {
     timeSliderTimer = null
@@ -846,7 +872,7 @@ function onTimeSliderInput() {
 }
 
 function onTimeSliderCommit() {
-  if (isRoomLocked.value) return
+  if (isEnvLocked.value) return
   if (timeSliderTimer) {
     clearTimeout(timeSliderTimer)
     timeSliderTimer = null
@@ -855,7 +881,7 @@ function onTimeSliderCommit() {
 }
 
 function toggleTimePlay() {
-  if (isRoomLocked.value) return
+  if (isEnvLocked.value) return
   localPlay.value = !localPlay.value
   sendTimeHour(true)
   emit("toast", { text: localPlay.value ? "Tempo dinâmico ativado." : "Hora fixa.", kind: "info" })
@@ -887,7 +913,7 @@ async function refreshBarriersState() {
 }
 
 async function toggleLoopBarriers() {
-  if (isRoomLocked.value || barrierBusy.value) return
+  if (isBarriersLocked.value || barrierBusy.value) return
   barrierBusy.value = true
   const next = !barriers.value.loopEnabled
   try {
@@ -908,7 +934,7 @@ async function toggleLoopBarriers() {
 }
 
 async function placeBarrierAtPlayer() {
-  if (isRoomLocked.value || barrierBusy.value) return
+  if (isBarriersLocked.value || barrierBusy.value) return
   barrierBusy.value = true
   try {
     const res = await nohesiBarriers.addCustomBarrierAtPlayer()
@@ -926,7 +952,7 @@ async function placeBarrierAtPlayer() {
 }
 
 async function undoLastCustomBarrier() {
-  if (isRoomLocked.value || barrierBusy.value) return
+  if (isBarriersLocked.value || barrierBusy.value) return
   barrierBusy.value = true
   try {
     const res = await nohesiBarriers.removeLastCustomBarrier()
@@ -944,7 +970,7 @@ async function undoLastCustomBarrier() {
 }
 
 async function clearAllCustomBarriers() {
-  if (isRoomLocked.value || barrierBusy.value) return
+  if (isBarriersLocked.value || barrierBusy.value) return
   barrierBusy.value = true
   try {
     const res = await nohesiBarriers.clearCustomBarriers()
@@ -1051,6 +1077,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  setCEFTyping(false)
   if (timeSliderTimer) {
     clearTimeout(timeSliderTimer)
     timeSliderTimer = null
@@ -1068,28 +1095,23 @@ onUnmounted(() => {
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 
-@keyframes nhDotPulse {
-  0% { transform: scale(1); opacity: 0.65; }
-  100% { transform: scale(2.4); opacity: 0; }
-}
-
 .nh-panel {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .nh-host-banner {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 9px 13px;
+  padding: 9px 14px;
   border-radius: 8px;
   background: rgba(245, 158, 11, 0.1);
   border: 1px solid rgba(245, 158, 11, 0.35);
-  border-left: 3px solid #f59e0b;
+  border-left: 3px solid var(--nh-amber, #f59e0b);
   flex-shrink: 0;
 }
 
@@ -1097,8 +1119,8 @@ onUnmounted(() => {
   font-size: 9.5px;
   font-weight: 800;
   letter-spacing: 0.1em;
-  color: #0b0e14;
-  background: #f59e0b;
+  color: var(--nh-floor, #090b0e);
+  background: var(--nh-amber, #f59e0b);
   padding: 2px 7px;
   border-radius: 4px;
   flex-shrink: 0;
@@ -1127,39 +1149,39 @@ onUnmounted(() => {
   min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
-  gap: 14px;
+  gap: 16px;
 }
 
 .nh-col {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   overflow-y: auto;
   overflow-x: hidden;
-  padding-right: 2px;
+  padding-right: 4px;
 }
 
 .nh-card {
-  background: #10141c;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--nh-card, #0f1218);
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
   border-radius: 10px;
-  padding: 13px 14px;
+  padding: 15px 16px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   flex-shrink: 0;
-  animation: nhCardIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: nhCardIn 0.22s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 
 .nh-col > .nh-card:nth-child(2),
 .nh-col > .nh-adv-card {
-  animation: nhCardIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) 50ms both;
+  animation: nhCardIn 0.24s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1)) 45ms both;
 }
 
 .nh-spawns-card {
   flex: 1;
-  min-height: 220px;
+  min-height: 280px;
 }
 
 .nh-card-head {
@@ -1174,15 +1196,15 @@ onUnmounted(() => {
   font-size: 9.5px;
   font-weight: 700;
   letter-spacing: 0.13em;
-  color: #64748b;
+  color: var(--nh-text-kicker, #64748b);
   text-transform: uppercase;
 }
 
 .nh-card-head h3 {
-  margin: 1px 0 0;
-  font-size: 14.5px;
+  margin: 2px 0 0;
+  font-size: 15px;
   font-weight: 700;
-  color: #f4f6f8;
+  color: var(--nh-text-primary, #f4f6f8);
 }
 
 .nh-num {
@@ -1194,30 +1216,30 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 9px;
+  padding: 4px 10px;
   border-radius: 999px;
   font-size: 11px;
   font-weight: 600;
-  color: #94a3b8;
-  background: #161b26;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: var(--nh-text-muted, #94a3b8);
+  background: var(--nh-elevated, #141821);
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
 }
 
 .nh-status-pill.is-live {
   color: #34d399;
-  border-color: rgba(16, 185, 129, 0.35);
-  background: rgba(16, 185, 129, 0.1);
+  border-color: rgba(16, 185, 129, 0.38);
+  background: rgba(16, 185, 129, 0.12);
 }
 
 .nh-dot {
   width: 6px;
   height: 6px;
   border-radius: 999px;
-  background: #64748b;
+  background: var(--nh-text-kicker, #64748b);
 }
 
 .nh-dot.is-live {
-  background: #10b981;
+  background: var(--nh-emerald, #10b981);
 }
 
 /* Traffic Presets 2x2 */
@@ -1231,16 +1253,16 @@ onUnmounted(() => {
   position: relative;
   overflow: hidden;
   text-align: left;
-  padding: 9px 11px;
+  padding: 10px 12px;
   border-radius: 8px;
-  background: #151a24;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  color: #f4f6f8;
+  background: var(--nh-control, #151a24);
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
+  color: var(--nh-text-primary, #f4f6f8);
   display: flex;
   flex-direction: column;
   gap: 4px;
   cursor: pointer;
-  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.15s ease, background-color 0.15s ease;
+  transition: transform 0.16s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1)), border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .nh-preset-btn::before {
@@ -1251,30 +1273,30 @@ onUnmounted(() => {
   bottom: 7px;
   width: 2.5px;
   border-radius: 0 2px 2px 0;
-  background: #e11d48;
+  background: var(--nh-crimson, #e11d48);
   transform: scaleY(0);
   opacity: 0;
-  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.15s ease;
+  transition: transform 0.18s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1)), opacity 0.15s ease;
 }
 
-.nh-preset-btn:hover {
-  border-color: rgba(255, 255, 255, 0.25);
-  background: #1a2130;
+.nh-preset-btn:hover:not(:disabled) {
+  border-color: var(--nh-border-hover, rgba(255, 255, 255, 0.24));
+  background: var(--nh-hover, #1a2130);
   transform: translate3d(0, -1.5px, 0);
 }
 
-.nh-preset-btn:hover::before,
+.nh-preset-btn:hover:not(:disabled)::before,
 .nh-preset-btn.is-active::before {
   transform: scaleY(1);
   opacity: 1;
 }
 
-.nh-preset-btn:active {
+.nh-preset-btn:active:not(:disabled) {
   transform: scale(0.985);
 }
 
 .nh-preset-btn.is-active {
-  border-color: #e11d48;
+  border-color: var(--nh-crimson, #e11d48);
   background: rgba(225, 29, 72, 0.12);
 }
 
@@ -1286,7 +1308,7 @@ onUnmounted(() => {
 }
 
 .nh-preset-top strong {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 700;
 }
 
@@ -1294,7 +1316,7 @@ onUnmounted(() => {
   font-size: 9px;
   font-weight: 700;
   letter-spacing: 0.1em;
-  color: #64748b;
+  color: var(--nh-text-kicker, #64748b);
 }
 
 .nh-tag-active {
@@ -1302,46 +1324,45 @@ onUnmounted(() => {
   font-weight: 700;
   letter-spacing: 0.1em;
   color: #ffffff;
-  background: #e11d48;
-  padding: 1px 6px;
+  background: var(--nh-crimson, #e11d48);
+  padding: 2px 6px;
   border-radius: 4px;
 }
 
 .nh-preset-meta {
-  font-size: 11px;
-  color: #94a3b8;
+  font-size: 11.5px;
+  color: var(--nh-text-muted, #94a3b8);
 }
 
 /* Steppers */
 .nh-stepper-pair {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: 10px;
 }
 
 .nh-mini-box {
-  background: #151a24;
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: var(--nh-control, #151a24);
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
   border-radius: 8px;
-  padding: 8px 10px;
+  padding: 9px 11px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
 }
 
 .nh-label {
   font-size: 9.5px;
   font-weight: 700;
   letter-spacing: 0.11em;
-  color: #8292a8;
+  color: var(--nh-text-label, #8292a8);
   text-transform: uppercase;
 }
 
 .nh-hint {
-  font-style: normal;
-  font-weight: 600;
-  color: #64748b;
-  margin-left: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--nh-text-kicker, #64748b);
 }
 
 .nh-stepper {
@@ -1352,46 +1373,59 @@ onUnmounted(() => {
 }
 
 .nh-step {
-  height: 26px;
-  min-width: 32px;
-  padding: 0 5px;
+  height: 28px;
+  min-width: 34px;
+  padding: 0 6px;
   border-radius: 6px;
-  background: #0d1117;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  color: #cbd5e1;
-  font-size: 11px;
+  background: var(--nh-well-deep, #0b0e14);
+  border: 1px solid var(--nh-border-default, rgba(255, 255, 255, 0.1));
+  color: var(--nh-text-secondary, #cbd5e1);
+  font-size: 11.5px;
   font-weight: 700;
   cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
-.nh-step:hover {
-  background: #1e2636;
-  color: #ffffff;
+.nh-step:hover:not(:disabled) {
+  background: var(--nh-hover-strong, #1e2636);
+  border-color: var(--nh-border-hover, rgba(255, 255, 255, 0.24));
+  color: var(--nh-text-heading, #ffffff);
 }
 
 .nh-step-val {
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 700;
-  color: #ffffff;
-  min-width: 34px;
+  color: var(--nh-text-heading, #ffffff);
+  min-width: 36px;
   text-align: center;
 }
 
-/* Cap & Segmented */
+/* MP Shared Traffic Line & Segmented Controls */
 .nh-cap-line {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: var(--nh-control, #151a24);
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
+}
+
+.nh-cap-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 
 .nh-seg4,
 .nh-seg3 {
   position: relative;
   display: grid;
-  gap: 4px;
-  background: #0b0e14;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  gap: 0;
+  background: var(--nh-well-deep, #0b0e14);
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
   border-radius: 7px;
   padding: 3px;
 }
@@ -1399,113 +1433,130 @@ onUnmounted(() => {
 .nh-seg4 {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   min-width: 210px;
+  flex-shrink: 0;
 }
 
 .nh-seg3 {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
-.nh-seg-pill.is-4 {
+.nh-seg-pill {
   position: absolute;
   top: 3px;
   bottom: 3px;
   left: 3px;
-  width: calc((100% - 6px) / 4);
   border-radius: 5px;
-  background: #ffffff;
+  background: var(--nh-cta, #ffffff);
   pointer-events: none;
-  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 0.22s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.nh-seg-pill.is-4 {
+  width: calc((100% - 6px) / 4);
+}
+
+.nh-seg-pill.is-3 {
+  width: calc((100% - 6px) / 3);
 }
 
 .nh-seg-btn {
   position: relative;
   z-index: 1;
-  height: 26px;
+  height: 28px;
   border: none;
   border-radius: 5px;
   background: transparent;
-  color: #94a3b8;
-  font-size: 11px;
+  color: var(--nh-text-muted, #94a3b8);
+  font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
   transition: color 0.14s ease, transform 0.1s ease;
 }
 
-.nh-seg-btn:hover {
-  color: #ffffff;
+.nh-seg-btn:hover:not(:disabled) {
+  color: var(--nh-text-heading, #ffffff);
 }
 
-.nh-seg-btn:active {
+.nh-seg-btn:active:not(:disabled) {
   transform: scale(0.96);
+}
+
+.nh-seg-btn.is-active {
+  background: var(--nh-cta, #ffffff);
+  color: var(--nh-floor, #090b0e);
+  font-weight: 700;
 }
 
 .nh-seg-sliding .nh-seg-btn.is-active {
   background: transparent;
-  color: #07090d;
+  color: var(--nh-floor, #090b0e);
   font-weight: 700;
 }
 
-.nh-seg-btn.is-active {
-  background: #ffffff;
-  color: #07090d;
-  font-weight: 700;
-}
-
-/* Buttons */
+/* Primary Buttons */
 .nh-btn-row {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .nh-btn-primary,
 .nh-btn-danger,
 .nh-btn-ghost {
-  height: 32px;
-  padding: 0 13px;
+  height: 34px;
+  padding: 0 14px;
   border-radius: 7px;
   font-size: 12px;
   font-weight: 700;
   cursor: pointer;
-  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.1s ease;
 }
 
 .nh-btn-primary {
-  background: #ffffff;
-  color: #07090d;
-  border: 1px solid #ffffff;
+  background: var(--nh-cta, #ffffff);
+  color: var(--nh-floor, #090b0e);
+  border: 1px solid var(--nh-cta, #ffffff);
 }
 
 .nh-btn-primary:hover:not(:disabled) {
-  background: #e2e8f0;
+  background: var(--nh-cta-hover, #e2e8f0);
+  border-color: var(--nh-cta-hover, #e2e8f0);
 }
 
 .nh-btn-danger {
   background: rgba(225, 29, 72, 0.12);
   color: #fda4af;
-  border: 1px solid rgba(225, 29, 72, 0.4);
+  border: 1px solid rgba(225, 29, 72, 0.42);
 }
 
 .nh-btn-danger:hover:not(:disabled) {
-  background: rgba(225, 29, 72, 0.22);
+  background: rgba(225, 29, 72, 0.24);
   color: #ffffff;
 }
 
 .nh-btn-ghost {
-  background: #151a24;
-  color: #cbd5e1;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: var(--nh-control, #151a24);
+  color: var(--nh-text-secondary, #cbd5e1);
+  border: 1px solid var(--nh-border-default, rgba(255, 255, 255, 0.1));
 }
 
 .nh-btn-ghost:hover:not(:disabled) {
-  background: #1d2433;
-  color: #ffffff;
+  background: var(--nh-hover, #1a2130);
+  border-color: var(--nh-border-hover, rgba(255, 255, 255, 0.24));
+  color: var(--nh-text-heading, #ffffff);
 }
 
-/* Collapsible Advanced */
+.nh-btn-primary:active:not(:disabled),
+.nh-btn-danger:active:not(:disabled),
+.nh-btn-ghost:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Collapsible Advanced Drawers */
 .nh-adv-card {
-  background: #0e121a;
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: var(--nh-card, #0f1218);
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
   border-radius: 10px;
   overflow: hidden;
   flex-shrink: 0;
@@ -1515,14 +1566,15 @@ onUnmounted(() => {
   width: 100%;
   background: transparent;
   border: none;
-  padding: 10px 14px;
+  padding: 11px 15px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  color: #f4f6f8;
+  color: var(--nh-text-primary, #f4f6f8);
   cursor: pointer;
   text-align: left;
+  transition: background-color 0.14s ease;
 }
 
 .nh-adv-head:hover {
@@ -1532,17 +1584,22 @@ onUnmounted(() => {
 .nh-adv-copy {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
+  min-width: 0;
 }
 
 .nh-adv-copy strong {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 700;
+  color: var(--nh-text-primary, #f4f6f8);
 }
 
 .nh-adv-copy span {
   font-size: 11px;
-  color: #8292a8;
+  color: var(--nh-text-label, #8292a8);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .nh-adv-pill {
@@ -1551,16 +1608,17 @@ onUnmounted(() => {
   gap: 5px;
   font-size: 11px;
   font-weight: 600;
-  color: #cbd5e1;
-  background: #161c28;
-  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: var(--nh-text-secondary, #cbd5e1);
+  background: var(--nh-elevated, #141821);
+  border: 1px solid var(--nh-border-default, rgba(255, 255, 255, 0.1));
   border-radius: 6px;
-  padding: 4px 8px;
+  padding: 4px 9px;
+  flex-shrink: 0;
 }
 
 .nh-chev {
   display: inline-block;
-  transition: transform 0.16s ease;
+  transition: transform 0.16s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .nh-chev.is-open {
@@ -1568,10 +1626,10 @@ onUnmounted(() => {
 }
 
 .nh-adv-body {
-  padding: 0 14px 12px;
+  padding: 2px 15px 14px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
 .nh-toggle-list {
@@ -1585,53 +1643,31 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 7px 10px;
+  gap: 12px;
+  padding: 8px 11px;
   border-radius: 7px;
-  background: #151a24;
-  border: 1px solid rgba(255, 255, 255, 0.07);
-  color: #cbd5e1;
-  font-size: 11.5px;
+  background: var(--nh-control, #151a24);
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
+  color: var(--nh-text-secondary, #cbd5e1);
+  font-size: 12px;
   font-weight: 600;
+  text-align: left;
   cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.nh-toggle-row:hover:not(:disabled) {
+  background: var(--nh-hover, #1a2130);
+  border-color: var(--nh-border-strong, rgba(255, 255, 255, 0.14));
 }
 
 .nh-toggle-row.is-on {
   border-color: rgba(16, 185, 129, 0.35);
-  color: #f4f6f8;
+  color: var(--nh-text-primary, #f4f6f8);
 }
 
-.nh-sw {
-  width: 30px;
-  height: 16px;
-  border-radius: 999px;
-  background: #283244;
-  position: relative;
-  flex-shrink: 0;
-  transition: background-color 0.15s ease;
-}
-
-.nh-sw.is-on {
-  background: #10b981;
-}
-
-.nh-sw.is-crimson.is-on {
-  background: #e11d48;
-}
-
-.nh-sw-thumb {
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 12px;
-  height: 12px;
-  border-radius: 999px;
-  background: #ffffff;
-  transition: transform 0.15s ease;
-}
-
-.nh-sw.is-on .nh-sw-thumb {
-  transform: translate3d(14px, 0, 0);
+.nh-toggle-row.is-crimson-row {
+  border-color: rgba(225, 29, 72, 0.42);
 }
 
 /* Environment */
@@ -1639,63 +1675,74 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
 }
 
 .nh-clock {
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 700;
-  color: #ffffff;
-  margin-right: 2px;
+  color: var(--nh-text-heading, #ffffff);
+  margin-right: 4px;
 }
 
 .nh-mini-toggle {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 24px;
-  padding: 0 8px;
+  height: 26px;
+  padding: 0 9px;
   border-radius: 6px;
-  background: #151a24;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  color: #94a3b8;
-  font-size: 10.5px;
+  background: var(--nh-control, #151a24);
+  border: 1px solid var(--nh-border-default, rgba(255, 255, 255, 0.1));
+  color: var(--nh-text-muted, #94a3b8);
+  font-size: 11px;
   font-weight: 600;
   cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease;
+}
+
+.nh-mini-toggle:hover:not(:disabled) {
+  border-color: var(--nh-border-hover, rgba(255, 255, 255, 0.24));
+  color: var(--nh-text-primary, #f4f6f8);
 }
 
 .nh-mini-toggle.is-on {
   color: #34d399;
-  border-color: rgba(16, 185, 129, 0.35);
+  border-color: rgba(16, 185, 129, 0.38);
+  background: rgba(16, 185, 129, 0.1);
 }
 
 .nh-env-pills {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
+  gap: 8px;
 }
 
 .nh-env-pill {
   position: relative;
   overflow: hidden;
-  padding: 8px 8px 7px;
+  padding: 9px 10px 8px;
   border-radius: 7px;
-  background: #151a24;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  color: #e2e8f0;
+  background: var(--nh-control, #151a24);
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
+  color: var(--nh-text-secondary, #cbd5e1);
   display: flex;
   flex-direction: column;
   gap: 2px;
   text-align: left;
   cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, transform 0.12s ease;
 }
 
-.nh-env-pill:hover {
-  border-color: rgba(255, 255, 255, 0.28);
+.nh-env-pill:hover:not(:disabled) {
+  border-color: var(--nh-border-hover, rgba(255, 255, 255, 0.24));
+  background: var(--nh-hover, #1a2130);
 }
 
 .nh-env-pill.is-active {
-  border-color: #ffffff;
-  background: #1b2230;
+  border-color: var(--nh-cta, #ffffff);
+  background: var(--nh-hover, #1a2130);
+  color: var(--nh-text-heading, #ffffff);
 }
 
 .nh-env-bar {
@@ -1706,33 +1753,77 @@ onUnmounted(() => {
   height: 3px;
 }
 
-.env-midnight .nh-env-bar { background: #1e3a8a; }
+.env-midnight .nh-env-bar { background: #2563eb; }
 .env-sunset .nh-env-bar { background: #ea580c; }
 .env-day .nh-env-bar { background: #38bdf8; }
 .env-rain .nh-env-bar { background: #64748b; }
 
 .nh-env-pill strong {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 700;
 }
 
 .nh-env-pill span {
-  font-size: 10px;
-  color: #8292a8;
+  font-size: 10.5px;
+  color: var(--nh-text-label, #8292a8);
 }
 
-.nh-slider {
-  width: 100%;
-  accent-color: #ffffff;
-  cursor: pointer;
-  margin: 2px 0 0;
+.nh-sky-strip {
+  position: relative;
+  height: 18px;
+  border-radius: 6px;
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
+  overflow: hidden;
+  background: linear-gradient(90deg, #070b16 0%, #172554 50%, #070b16 100%);
+  transition: background 280ms ease;
 }
 
-/* Spawns */
-.nh-friends-strip {
+.nh-sky-strip.is-dawn {
+  background: linear-gradient(90deg, #1e1b4b 0%, #9f1239 45%, #f59e0b 100%);
+}
+
+.nh-sky-strip.is-day {
+  background: linear-gradient(90deg, #0c4a6e 0%, #0284c7 50%, #38bdf8 100%);
+}
+
+.nh-sky-strip.is-sunset {
+  background: linear-gradient(90deg, #1e1b4b 0%, #e11d48 52%, #fb923c 100%);
+}
+
+.nh-sky-orb {
+  position: absolute;
+  top: 50%;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #fde68a;
+  transform: translate3d(-50%, -50%, 0);
+  transition: left 120ms ease-out, background-color 240ms ease;
+}
+
+.nh-sky-strip.is-night .nh-sky-orb {
+  background: #e2e8f0;
+}
+
+.nh-time-slider-wrap {
   display: flex;
   flex-direction: column;
   gap: 5px;
+}
+
+.nh-time-ticks {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--nh-text-kicker, #64748b);
+}
+
+/* Spawns & Friends */
+.nh-friends-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .nh-friend-item {
@@ -1740,10 +1831,10 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 9px;
+  padding: 7px 10px;
   border-radius: 7px;
-  background: rgba(16, 185, 129, 0.08);
-  border: 1px solid rgba(16, 185, 129, 0.28);
+  background: rgba(16, 185, 129, 0.09);
+  border: 1px solid rgba(16, 185, 129, 0.3);
 }
 
 .nh-friend-info {
@@ -1751,34 +1842,39 @@ onUnmounted(() => {
   align-items: center;
   gap: 7px;
   font-size: 12px;
-  color: #f4f6f8;
+  color: var(--nh-text-primary, #f4f6f8);
 }
 
 .nh-friend-info span {
   font-size: 11px;
-  color: #94a3b8;
+  color: var(--nh-text-muted, #94a3b8);
 }
 
 .nh-save-row {
   display: flex;
-  gap: 7px;
+  gap: 8px;
 }
 
 .nh-save-row input {
   flex: 1;
   min-width: 0;
-  height: 32px;
-  padding: 0 10px;
+  height: 34px;
+  padding: 0 11px;
   border-radius: 7px;
-  background: #0b0e14;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  color: #f4f6f8;
+  background: var(--nh-well-deep, #0b0e14);
+  border: 1px solid var(--nh-border-default, rgba(255, 255, 255, 0.1));
+  color: var(--nh-text-primary, #f4f6f8);
   font-size: 12px;
   outline: none;
+  transition: border-color 0.14s ease;
+}
+
+.nh-save-row input::placeholder {
+  color: var(--nh-text-kicker, #64748b);
 }
 
 .nh-save-row input:focus {
-  border-color: rgba(255, 255, 255, 0.4);
+  border-color: rgba(255, 255, 255, 0.38);
 }
 
 .nh-save-btn {
@@ -1791,7 +1887,7 @@ onUnmounted(() => {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
   padding-right: 4px;
 }
 
@@ -1818,23 +1914,23 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 10px;
+  padding: 8px 11px;
   border-radius: 7px;
-  background: #151a24;
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: var(--nh-control, #151a24);
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
   border-left: 2.5px solid transparent;
-  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.14s ease, border-color 0.14s ease;
+  transition: transform 0.14s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1)), background-color 0.14s ease, border-color 0.14s ease;
 }
 
 .nh-spawn-row:hover {
-  background: #1a2130;
-  border-color: rgba(255, 255, 255, 0.14);
+  background: var(--nh-hover, #1a2130);
+  border-color: var(--nh-border-strong, rgba(255, 255, 255, 0.14));
   transform: translate3d(2px, 0, 0);
 }
 
 .nh-spawn-row.is-active {
-  border-left-color: #e11d48;
-  background: #181d29;
+  border-left-color: var(--nh-crimson, #e11d48);
+  background: var(--nh-elevated, #141821);
 }
 
 .nh-spawn-copy {
@@ -1847,7 +1943,7 @@ onUnmounted(() => {
 .nh-spawn-copy strong {
   font-size: 12.5px;
   font-weight: 700;
-  color: #f4f6f8;
+  color: var(--nh-text-primary, #f4f6f8);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1855,70 +1951,40 @@ onUnmounted(() => {
 
 .nh-spawn-copy span {
   font-size: 10.5px;
-  color: #8292a8;
+  color: var(--nh-text-label, #8292a8);
 }
 
 .nh-tp-btn {
-  height: 26px;
-  padding: 0 11px;
+  height: 28px;
+  padding: 0 12px;
   border-radius: 6px;
-  background: #0d1117;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  color: #e2e8f0;
+  background: var(--nh-well-deep, #0b0e14);
+  border: 1px solid var(--nh-border-strong, rgba(255, 255, 255, 0.14));
+  color: var(--nh-text-secondary, #cbd5e1);
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
   flex-shrink: 0;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
-.nh-tp-btn:hover {
-  background: #ffffff;
-  color: #07090d;
-  border-color: #ffffff;
+.nh-tp-btn:hover:not(:disabled) {
+  background: var(--nh-cta, #ffffff);
+  color: var(--nh-floor, #090b0e);
+  border-color: var(--nh-cta, #ffffff);
 }
 
 .nh-tp-btn.is-emerald {
-  background: #10b981;
+  background: var(--nh-emerald, #10b981);
   color: #04130d;
-  border-color: #10b981;
+  border-color: var(--nh-emerald, #10b981);
   font-weight: 700;
 }
 
-.nh-sky-strip {
-  position: relative;
-  height: 16px;
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  overflow: hidden;
-  background: linear-gradient(90deg, #070b16 0%, #172554 50%, #070b16 100%);
-  transition: background 280ms ease;
-}
-
-.nh-sky-strip.is-dawn {
-  background: linear-gradient(90deg, #1e1b4b 0%, #9f1239 45%, #f59e0b 100%);
-}
-
-.nh-sky-strip.is-day {
-  background: linear-gradient(90deg, #0c4a6e 0%, #0284c7 50%, #38bdf8 100%);
-}
-
-.nh-sky-strip.is-sunset {
-  background: linear-gradient(90deg, #1e1b4b 0%, #e11d48 52%, #fb923c 100%);
-}
-
-.nh-sky-orb {
-  position: absolute;
-  top: 50%;
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: #fde68a;
-  transform: translate3d(-50%, -50%, 0);
-  transition: left 120ms ease-out, background-color 240ms ease;
-}
-
-.nh-sky-strip.is-night .nh-sky-orb {
-  background: #e2e8f0;
+.nh-tp-btn.is-emerald:hover:not(:disabled) {
+  background: #34d399;
+  border-color: #34d399;
+  color: #04130d;
 }
 
 .nh-adv-reveal-enter-active,

@@ -126,14 +126,13 @@
       overflow: hidden;
     }
 
-    /* NoHesi OS AAA Motorsport Boot Screen */
+    /* NoHesi OS v6.5.0 Motorsport Boot Splash (1:1 Launcher Carbon Aesthetic) */
     #ui-boot {
       --bg: #090b0e;
       --white: #f4f6f8;
       --text: #94a3b8;
       --accent: #e11d48;
-      --accent-soft: rgba(225, 29, 72, 0.35);
-      --inactive: rgba(255, 255, 255, 0.1);
+      --inactive: rgba(255, 255, 255, 0.12);
       --red: #e11d48;
 
       position: fixed;
@@ -144,23 +143,22 @@
       inset: 0;
       display: flex;
       flex-direction: column;
-      align-items: stretch;
-      justify-content: space-between;
-      padding: clamp(28px, 4.5vw, 64px);
+      align-items: center;
+      padding: 0 24px;
       box-sizing: border-box;
-      font-family: "Noto Sans", "Segoe UI", Roboto, sans-serif !important;
+      font-family: "Inter", "Segoe UI", "Noto Sans", Roboto, system-ui, -apple-system, sans-serif !important;
       font-size: 16px !important;
       color: var(--white);
       background-color: var(--bg);
       background-image:
-        linear-gradient(180deg, rgba(9, 11, 14, 0.72) 0%, rgba(9, 11, 14, 0.45) 45%, rgba(9, 11, 14, 0.94) 100%),
-        linear-gradient(90deg, rgba(9, 11, 14, 0.88) 0%, rgba(9, 11, 14, 0.32) 55%, rgba(9, 11, 14, 0.65) 100%),
-        url("/ui/ui-vue/mods/NoHesiOS/assets/bg-loading.jpg");
+        linear-gradient(180deg, rgba(9, 11, 14, 0.42) 0%, rgba(9, 11, 14, 0.14) 30%, rgba(9, 11, 14, 0.34) 64%, rgba(9, 11, 14, 0.90) 100%),
+        linear-gradient(90deg, #090b0e 0%, rgba(9, 11, 14, 0.86) 34%, rgba(9, 11, 14, 0.40) 68%, rgba(9, 11, 14, 0.72) 100%),
+        url("/ui/ui-vue/mods/NoHesiOS/assets/banners/hero-night-highway.jpg");
       background-size: cover;
       background-position: center;
       background-repeat: no-repeat;
       opacity: 1;
-      transition: opacity 600ms ease-out;
+      transition: opacity 520ms cubic-bezier(0.22, 1, 0.36, 1);
       user-select: none;
       pointer-events: all;
       z-index: 2147483647;
@@ -185,14 +183,14 @@
       inset: 0;
       background-color: #090b0e;
       background-image:
-        linear-gradient(180deg, rgba(9, 11, 14, 0.72) 0%, rgba(9, 11, 14, 0.45) 45%, rgba(9, 11, 14, 0.94) 100%),
-        linear-gradient(90deg, rgba(9, 11, 14, 0.88) 0%, rgba(9, 11, 14, 0.32) 55%, rgba(9, 11, 14, 0.65) 100%),
-        url("/ui/ui-vue/mods/NoHesiOS/assets/bg-loading.jpg");
+        linear-gradient(180deg, rgba(9, 11, 14, 0.42) 0%, rgba(9, 11, 14, 0.14) 30%, rgba(9, 11, 14, 0.34) 64%, rgba(9, 11, 14, 0.90) 100%),
+        linear-gradient(90deg, #090b0e 0%, rgba(9, 11, 14, 0.86) 34%, rgba(9, 11, 14, 0.40) 68%, rgba(9, 11, 14, 0.72) 100%),
+        url("/ui/ui-vue/mods/NoHesiOS/assets/banners/hero-night-highway.jpg");
       background-size: cover;
       background-position: center;
       background-repeat: no-repeat;
       opacity: 1;
-      transition: opacity 420ms ease-out;
+      transition: opacity 420ms cubic-bezier(0.22, 1, 0.36, 1);
       pointer-events: all;
       z-index: 2147483646;
     }
@@ -200,6 +198,56 @@
     #nh-boot-veil.nh-boot-veil-out {
       opacity: 0;
       pointer-events: none;
+    }
+
+    @keyframes nhBootSweepIn {
+      0% {
+        opacity: 0.95;
+        transform: scaleX(0);
+      }
+      65% {
+        opacity: 0.85;
+        transform: scaleX(1);
+      }
+      100% {
+        opacity: 0.28;
+        transform: scaleX(1);
+      }
+    }
+
+    .nh-boot-sweep {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 2px;
+      pointer-events: none;
+      background: linear-gradient(
+        90deg,
+        rgba(225, 29, 72, 0) 0%,
+        #e11d48 50%,
+        rgba(255, 255, 255, 0.78) 100%
+      );
+      transform-origin: left center;
+      will-change: transform, opacity;
+      animation: nhBootSweepIn 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+      z-index: 2;
+    }
+
+    /* Unified Ultrawide-Safe Container (Matches Loading & MainMenu Grid) */
+    .nh-boot-shell {
+      position: relative;
+      z-index: 1;
+      width: clamp(1120px, 84vw, 1680px);
+      max-width: 100%;
+      height: 100%;
+      margin: 0 auto;
+      padding: clamp(28px, 4vh, 52px) 0 clamp(32px, 5vh, 60px);
+      box-sizing: border-box;
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      justify-content: space-between;
     }
 
     .nh-boot-top {
@@ -212,49 +260,73 @@
     .nh-boot-brand {
       display: flex;
       align-items: center;
-      gap: 14px;
+      gap: 11px;
     }
 
     .nh-boot-bar {
       width: 3px;
-      height: 36px;
+      height: 20px;
       background: var(--accent);
-      border-radius: 2px;
+      border-radius: 1px;
       flex-shrink: 0;
     }
 
     .nh-boot-wordmark {
-      font-size: 24px;
-      font-weight: 600;
-      letter-spacing: 0.24em;
-      line-height: 1.1;
+      font-size: 16px;
+      font-weight: 800;
+      letter-spacing: 0.2em;
+      line-height: 1;
       color: #ffffff;
+      text-transform: uppercase;
     }
 
-    .nh-boot-sub {
-      margin-top: 4px;
-      font-size: 10px;
+    .nh-boot-version {
+      padding: 3px 7px;
+      border-radius: 4px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      background-color: #0f1218;
+      font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+      font-size: 10.5px;
       font-weight: 600;
-      letter-spacing: 0.22em;
-      text-transform: uppercase;
-      color: #64748b;
+      letter-spacing: 0.04em;
+      font-variant-numeric: tabular-nums;
+      color: #94a3b8;
     }
 
     .nh-boot-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
       padding: 6px 12px;
-      border-radius: 4px;
-      border: 1px solid rgba(255, 255, 255, 0.12);
-      background: rgba(15, 18, 24, 0.85);
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      background-color: #0d1016;
       font-size: 10px;
-      font-weight: 600;
-      letter-spacing: 0.18em;
+      font-weight: 700;
+      letter-spacing: 0.16em;
       text-transform: uppercase;
       color: #cbd5e1;
+    }
+
+    .nh-boot-pill-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 9999px;
+      background-color: #e11d48;
+      flex-shrink: 0;
     }
 
     /* Hidden compatibility hook for boot.js logo reference */
     .ui-boot-logo {
       display: none !important;
+    }
+
+    .nh-boot-bottom {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 40px;
+      width: 100%;
     }
 
     .ui-boot-panel {
@@ -263,7 +335,7 @@
       align-items: flex-start;
       justify-content: flex-end;
       width: 100%;
-      max-width: 720px;
+      max-width: 680px;
       gap: 14px;
     }
 
@@ -276,19 +348,38 @@
       gap: 10px;
     }
 
+    .nh-boot-kicker {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: #cbd5e1;
+    }
+
+    .nh-boot-kicker-bar {
+      width: 3px;
+      height: 12px;
+      border-radius: 1px;
+      background-color: #e11d48;
+      flex-shrink: 0;
+    }
+
     .ui-boot-row {
       display: flex;
       flex-direction: column;
       align-items: flex-start;
-      gap: 4px;
+      gap: 6px;
       width: 100%;
     }
 
     .ui-boot-title {
-      font-size: 28px;
-      font-weight: 600;
-      line-height: 1.15;
-      letter-spacing: 0.04em;
+      font-size: clamp(28px, 2.4vw, 38px);
+      font-weight: 800;
+      line-height: 1.08;
+      letter-spacing: -0.02em;
       color: #ffffff;
       white-space: nowrap;
     }
@@ -296,10 +387,10 @@
     .ui-boot-text,
     .ui-boot-help {
       font-size: 13px;
-      font-weight: 400;
-      line-height: 1.4;
+      font-weight: 500;
+      line-height: 1.45;
       color: var(--text);
-      letter-spacing: 0.02em;
+      letter-spacing: 0.01em;
     }
 
     .ui-boot-text > * {
@@ -321,12 +412,12 @@
       justify-content: flex-start;
       gap: 6px;
       width: 100%;
-      margin-top: 4px;
+      margin-top: 6px;
     }
 
     .ui-boot-phases > * {
       flex: 1 1 0;
-      height: 4px;
+      height: 3px;
       border-radius: 2px;
       background-color: var(--inactive);
       transition: background-color 200ms ease, opacity 200ms ease;
@@ -349,9 +440,46 @@
       opacity: 1;
     }
 
+    .nh-boot-meta {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 4px;
+      flex-shrink: 0;
+      text-align: right;
+    }
+
+    .nh-boot-meta-tag {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      color: #64748b;
+    }
+
+    .nh-boot-meta-val {
+      font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+      font-size: 11.5px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      color: #cbd5e1;
+    }
+
     @keyframes nh-boot-pulse {
       0%, 100% { opacity: 0.45; }
       50%      { opacity: 1.0; }
+    }
+
+    @media (max-width: 900px) {
+      .nh-boot-bottom {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 20px;
+      }
+      .nh-boot-meta {
+        align-items: flex-start;
+        text-align: left;
+      }
     }
   </style>
 
@@ -361,30 +489,46 @@
   <div id="vue-app"></div>
 
   <div id="ui-boot" aria-live="polite">
-    <div class="nh-boot-top">
-      <div class="nh-boot-brand">
-        <span class="nh-boot-bar" aria-hidden="true"></span>
-        <div>
-          <div class="nh-boot-wordmark">NOHESI</div>
-          <div class="nh-boot-sub">BEAMNG.DRIVE EDITION</div>
+    <span class="nh-boot-sweep" aria-hidden="true"></span>
+
+    <div class="nh-boot-shell">
+      <div class="nh-boot-top">
+        <div class="nh-boot-brand">
+          <span class="nh-boot-bar" aria-hidden="true"></span>
+          <span class="nh-boot-wordmark">NOHESI</span>
+          <span class="nh-boot-version">v6.5.0</span>
+        </div>
+        <div class="nh-boot-pill">
+          <span class="nh-boot-pill-dot" aria-hidden="true"></span>
+          <span>BEAMNG.DRIVE · NOHESI OS</span>
         </div>
       </div>
-      <div class="nh-boot-pill">NOHESI OS</div>
-    </div>
 
-    <div class="ui-boot-panel">
-      <div class="ui-boot-logo" aria-hidden="true">
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" class="ui-boot-logo-static"></svg>
-      </div>
+      <div class="nh-boot-bottom">
+        <div class="ui-boot-panel">
+          <div class="ui-boot-logo" aria-hidden="true">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" class="ui-boot-logo-static"></svg>
+          </div>
 
-      <div class="ui-boot-content ui-boot-column">
-        <div class="ui-boot-row">
-          <div class="ui-boot-title">A iniciar NoHesi OS</div>
-          <div class="ui-boot-text ui-boot-column">
-            <div data-boot-text>A preparar motor gráfico e interface...</div>
+          <div class="ui-boot-content ui-boot-column">
+            <div class="nh-boot-kicker">
+              <span class="nh-boot-kicker-bar" aria-hidden="true"></span>
+              <span>AUTOESTRADA MULTIPLAYER · ARRANQUE</span>
+            </div>
+            <div class="ui-boot-row">
+              <div class="ui-boot-title">A iniciar NoHesi OS</div>
+              <div class="ui-boot-text ui-boot-column">
+                <div data-boot-text>A preparar motor gráfico e interface...</div>
+              </div>
+            </div>
+            <div class="ui-boot-phases"></div>
           </div>
         </div>
-        <div class="ui-boot-phases"></div>
+
+        <div class="nh-boot-meta" aria-hidden="true">
+          <span class="nh-boot-meta-tag">SISTEMA INTEGRADO</span>
+          <span class="nh-boot-meta-val">NOHESI OS · v6.5.0</span>
+        </div>
       </div>
     </div>
   </div>

@@ -1,10 +1,10 @@
 <template>
   <section class="nh-panel">
     <div class="nh-race-grid">
-      <!-- LEFT COLUMN: SESSÃO, DUELOS, RANKING & RADARES -->
+      <!-- LEFT COLUMN: TELEMETRIA, DUELOS, RANKING & RADARES -->
       <div class="nh-col">
         <div class="nh-stats-row">
-          <div class="nh-stat-tile">
+          <div class="nh-stat-tile is-primary">
             <span>SCORE</span>
             <strong class="nh-num">{{ formatNumber(nohesi.score) }}</strong>
           </div>
@@ -12,7 +12,7 @@
             <span>MELHOR</span>
             <strong class="nh-num">{{ formatNumber(nohesi.bestScore) }}</strong>
           </div>
-          <div class="nh-stat-tile">
+          <div class="nh-stat-tile" :class="{ 'is-hot': Number(nohesi.multiplier) > 1.05 }">
             <span>COMBO</span>
             <strong class="nh-num">{{ formatMult(nohesi.multiplier) }}</strong>
           </div>
@@ -53,7 +53,7 @@
                 Último vencedor: <strong>{{ duelState.winnerName }}</strong> ({{ formatNumber(duelState.winnerScore) }} pts)
               </template>
               <template v-else-if="isDuelLocked">Apenas o Host pode iniciar ou parar duelos.</template>
-              <template v-else>Lança um duelo cronometrado com todos na sala.</template>
+              <template v-else>Lança um duelo cronometrado com todos os pilotos da sala.</template>
             </span>
             <div v-if="!isDuelLocked" class="nh-duel-btns">
               <button type="button" class="nh-btn-primary" @click="startDuel(2)">2 min</button>
@@ -93,7 +93,7 @@
                 :key="`${row.name || idx}-${idx}`"
                 :class="{ 'is-top': idx === 0 }"
               >
-                <td class="nh-num">{{ idx + 1 }}</td>
+                <td class="nh-num col-rank">{{ idx + 1 }}</td>
                 <td class="col-name">{{ row.name || row.playerName || "Piloto" }}</td>
                 <td class="col-num nh-num">{{ formatNumber(row.bestScore ?? row.score) }}</td>
                 <td class="col-num nh-num">{{ formatMult(row.multiplier) }}</td>
@@ -129,14 +129,15 @@
         </div>
       </div>
 
-      <!-- RIGHT COLUMN: APENAS AS 5 FERRAMENTAS ÚNICAS DO BEAMNG (ZERO DUPLICADOS!) -->
+      <!-- RIGHT COLUMN: STREAMLINED FERRAMENTAS BEAMNG -->
       <div class="nh-col">
         <div class="nh-card nh-tools-card">
           <div class="nh-card-head">
             <div>
-              <span class="nh-kicker">FERRAMENTAS NATIVAS BEAMNG</span>
-              <h3>Atalhos Únicos</h3>
+              <span class="nh-kicker">FERRAMENTAS NATIVAS</span>
+              <h3>Ferramentas BeamNG</h3>
             </div>
+            <span class="nh-pill-muted nh-num">{{ UNIQUE_BEAMNG_TOOLS.length }} atalhos</span>
           </div>
 
           <div class="nh-tools-list">
@@ -145,18 +146,67 @@
               :key="item.id"
               type="button"
               class="nh-tool-row"
-              :class="{ 'is-accent': item.accent }"
+              data-gp-inset
               :disabled="openingId === item.id"
               @click="openMenu(item)"
             >
+              <div class="nh-tool-icon" aria-hidden="true">
+                <svg
+                  v-if="item.id === 'photomode'"
+                  viewBox="0 0 24 24"
+                  width="16"
+                  height="16"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+                  <circle cx="12" cy="13" r="4" />
+                </svg>
+                <svg
+                  v-else-if="item.id === 'replay'"
+                  viewBox="0 0 24 24"
+                  width="16"
+                  height="16"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <polygon points="5 3 19 12 5 21 5 3" />
+                </svg>
+                <svg
+                  v-else
+                  viewBox="0 0 24 24"
+                  width="16"
+                  height="16"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
+                  <polyline points="3.27 6.96 12 12.01 20.73 6.96" />
+                  <line x1="12" y1="22.08" x2="12" y2="12" />
+                </svg>
+              </div>
+
               <div class="nh-tool-copy">
                 <span class="nh-tool-tag">{{ item.tag }}</span>
-                <strong>{{ item.title }}</strong>
+                <strong>{{ openingId === item.id ? "A abrir..." : item.title }}</strong>
                 <p>{{ item.desc }}</p>
               </div>
               <span class="nh-tool-arrow" aria-hidden="true">→</span>
             </button>
           </div>
+
+          <p class="nh-tools-hint">
+            Procuras <strong>Tuning &amp; Peças</strong>? Está na barra rápida da <strong>Garagem</strong>. O <strong>Editor de Apps HUD</strong> está em <strong>Definições → HUD &amp; Espelhos</strong>.
+          </p>
         </div>
       </div>
     </div>
@@ -189,13 +239,6 @@ const isDuelLocked = computed(() => Boolean(props.nohesi?.isMultiplayer && resol
 
 const UNIQUE_BEAMNG_TOOLS = [
   {
-    id: "parts",
-    tag: "VEÍCULO",
-    title: "Tuning & Peças",
-    desc: "Motor, turbo, suspensão, jantes e pintura do veículo atual.",
-    accent: true,
-  },
-  {
     id: "photomode",
     tag: "CÂMARA",
     title: "Modo Foto",
@@ -206,12 +249,6 @@ const UNIQUE_BEAMNG_TOOLS = [
     tag: "GRAVAÇÃO",
     title: "Replay",
     desc: "Gravar, rever e exportar as tuas melhores voltas e desvios.",
-  },
-  {
-    id: "hudApps",
-    tag: "INTERFACE",
-    title: "Editor de Apps HUD",
-    desc: "Mover, redimensionar ou adicionar widgets ao ecrã de condução.",
   },
   {
     id: "mods",
@@ -363,68 +400,99 @@ async function openMenu(item) {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.9fr);
-  gap: 14px;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.85fr);
+  gap: 16px;
 }
 
 .nh-col {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   overflow-y: auto;
+  overflow-x: hidden;
   padding-right: 4px;
 }
 
 .nh-stats-row {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
-  animation: nhCardIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+  gap: 10px;
+  animation: nhCardIn 0.2s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 
 .nh-stat-tile {
-  background: #10141c;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 9px;
-  padding: 10px 12px;
+  position: relative;
+  overflow: hidden;
+  background: var(--nh-card, #0f1218);
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
+  border-radius: 10px;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s ease;
+  gap: 4px;
+  transition: border-color 160ms ease, transform 160ms var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.nh-stat-tile::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--nh-crimson, #e11d48);
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 220ms var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.nh-stat-tile.is-primary::before,
+.nh-stat-tile.is-hot::before {
+  transform: scaleX(1);
 }
 
 .nh-stat-tile:hover {
-  border-color: rgba(255, 255, 255, 0.2);
+  border-color: var(--nh-border-hover, rgba(255, 255, 255, 0.24));
   transform: translate3d(0, -1.5px, 0);
+}
+
+.nh-stat-tile:hover::before {
+  transform: scaleX(1);
 }
 
 .nh-stat-tile span {
   font-size: 9.5px;
   font-weight: 700;
-  letter-spacing: 0.12em;
-  color: #64748b;
+  letter-spacing: 0.13em;
+  color: var(--nh-text-kicker, #64748b);
 }
 
 .nh-stat-tile strong {
-  font-size: 18px;
+  font-size: 20px;
   font-weight: 700;
-  color: #ffffff;
+  color: var(--nh-text-heading, #ffffff);
+  line-height: 1.15;
+}
+
+.nh-stat-tile.is-hot strong {
+  color: #fda4af;
 }
 
 .nh-card {
-  background: #10141c;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--nh-card, #0f1218);
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
   border-radius: 10px;
-  padding: 13px 14px;
+  padding: 15px 16px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  animation: nhCardIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) 40ms both;
+  gap: 11px;
+  flex-shrink: 0;
+  animation: nhCardIn 0.22s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1)) 40ms both;
 }
 
 .nh-card.is-duel-live {
-  border-color: rgba(225, 29, 72, 0.5);
+  border-color: rgba(225, 29, 72, 0.55);
 }
 
 .nh-card-head {
@@ -439,15 +507,15 @@ async function openMenu(item) {
   font-size: 9.5px;
   font-weight: 700;
   letter-spacing: 0.13em;
-  color: #64748b;
+  color: var(--nh-text-kicker, #64748b);
   text-transform: uppercase;
 }
 
 .nh-card-head h3 {
-  margin: 1px 0 0;
-  font-size: 14.5px;
+  margin: 2px 0 0;
+  font-size: 15px;
   font-weight: 700;
-  color: #f4f6f8;
+  color: var(--nh-text-primary, #f4f6f8);
 }
 
 .nh-num {
@@ -456,39 +524,33 @@ async function openMenu(item) {
 
 .nh-pill-muted,
 .nh-pill-live,
+.nh-pill-locked,
 .nh-duel-timer {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 8px;
+  padding: 4px 10px;
   border-radius: 999px;
   font-size: 10.5px;
   font-weight: 700;
 }
 
 .nh-pill-muted {
-  color: #8292a8;
-  background: #161c28;
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  color: var(--nh-text-label, #8292a8);
+  background: var(--nh-elevated, #141821);
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
 }
 
 .nh-pill-live {
   color: #34d399;
   background: rgba(16, 185, 129, 0.12);
-  border: 1px solid rgba(16, 185, 129, 0.35);
+  border: 1px solid rgba(16, 185, 129, 0.36);
 }
 
 .nh-pill-locked {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 8px;
-  border-radius: 999px;
-  font-size: 10.5px;
-  font-weight: 700;
   color: #fbbf24;
   background: rgba(245, 158, 11, 0.12);
-  border: 1px solid rgba(245, 158, 11, 0.35);
+  border: 1px solid rgba(245, 158, 11, 0.36);
 }
 
 .nh-duel-lock-note {
@@ -508,45 +570,52 @@ async function openMenu(item) {
   width: 6px;
   height: 6px;
   border-radius: 999px;
-  background: #e11d48;
+  background: var(--nh-crimson, #e11d48);
 }
 
 .nh-duel-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
 }
 
 .nh-duel-info {
-  font-size: 12px;
-  color: #94a3b8;
+  font-size: 12.5px;
+  color: var(--nh-text-muted, #94a3b8);
 }
 
 .nh-duel-info strong {
-  color: #ffffff;
+  color: var(--nh-text-heading, #ffffff);
 }
 
 .nh-duel-btns {
   display: flex;
-  gap: 6px;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .nh-btn-primary,
 .nh-btn-danger,
 .nh-btn-ghost {
-  height: 28px;
-  padding: 0 12px;
-  border-radius: 6px;
-  font-size: 11.5px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 7px;
+  font-size: 12px;
   font-weight: 700;
   cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.1s ease;
 }
 
 .nh-btn-primary {
-  background: #ffffff;
-  color: #07090d;
-  border: 1px solid #ffffff;
+  background: var(--nh-cta, #ffffff);
+  color: var(--nh-floor, #090b0e);
+  border: 1px solid var(--nh-cta, #ffffff);
+}
+
+.nh-btn-primary:hover:not(:disabled) {
+  background: var(--nh-cta-hover, #e2e8f0);
+  border-color: var(--nh-cta-hover, #e2e8f0);
 }
 
 .nh-btn-danger {
@@ -555,17 +624,35 @@ async function openMenu(item) {
   border: 1px solid rgba(225, 29, 72, 0.45);
 }
 
+.nh-btn-danger:hover:not(:disabled) {
+  background: rgba(225, 29, 72, 0.24);
+  color: #ffffff;
+}
+
 .nh-btn-ghost {
-  background: #151a24;
-  color: #cbd5e1;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: var(--nh-control, #151a24);
+  color: var(--nh-text-secondary, #cbd5e1);
+  border: 1px solid var(--nh-border-default, rgba(255, 255, 255, 0.1));
+}
+
+.nh-btn-ghost:hover:not(:disabled) {
+  background: var(--nh-hover, #1a2130);
+  border-color: var(--nh-border-hover, rgba(255, 255, 255, 0.24));
+  color: var(--nh-text-heading, #ffffff);
+}
+
+.nh-btn-primary:active:not(:disabled),
+.nh-btn-danger:active:not(:disabled),
+.nh-btn-ghost:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .nh-empty {
-  padding: 12px;
+  padding: 14px;
   border-radius: 7px;
-  background: #151a24;
-  color: #8292a8;
+  background: var(--nh-control, #151a24);
+  border: 1px dashed var(--nh-border, rgba(255, 255, 255, 0.08));
+  color: var(--nh-text-label, #8292a8);
   font-size: 12px;
   text-align: center;
 }
@@ -573,28 +660,33 @@ async function openMenu(item) {
 .nh-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: 12.5px;
 }
 
 .nh-table th {
   text-align: left;
   font-size: 10px;
   font-weight: 700;
-  letter-spacing: 0.08em;
-  color: #64748b;
-  padding: 4px 6px 6px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--nh-text-kicker, #64748b);
+  padding: 4px 8px 8px;
+  border-bottom: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
 }
 
 .nh-table td {
-  padding: 6px;
-  color: #cbd5e1;
+  padding: 7px 8px;
+  color: var(--nh-text-secondary, #cbd5e1);
   border-bottom: 1px solid rgba(255, 255, 255, 0.04);
 }
 
 .nh-table tr.is-top td {
-  color: #ffffff;
+  color: var(--nh-text-heading, #ffffff);
   font-weight: 700;
+}
+
+.nh-table tr.is-top .col-rank {
+  color: var(--nh-crimson, #e11d48);
 }
 
 .col-num {
@@ -603,13 +695,13 @@ async function openMenu(item) {
 
 .col-name {
   font-weight: 600;
-  color: #f4f6f8;
+  color: var(--nh-text-primary, #f4f6f8);
 }
 
 .nh-traps-list {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 
 .nh-trap-row {
@@ -617,69 +709,93 @@ async function openMenu(item) {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 7px 10px;
+  padding: 8px 11px;
   border-radius: 7px;
-  background: #151a24;
+  background: var(--nh-control, #151a24);
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
 }
 
 .nh-trap-copy {
   display: flex;
   flex-direction: column;
   gap: 1px;
+  min-width: 0;
 }
 
 .nh-trap-copy strong {
-  font-size: 12px;
-  color: #f4f6f8;
+  font-size: 12.5px;
+  color: var(--nh-text-primary, #f4f6f8);
 }
 
 .nh-trap-copy span {
-  font-size: 10.5px;
-  color: #8292a8;
+  font-size: 11px;
+  color: var(--nh-text-label, #8292a8);
 }
 
 .nh-trap-speed {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 700;
   color: #fbbf24;
+  flex-shrink: 0;
 }
 
-/* Unique BeamNG Tools List */
+/* Streamlined BeamNG Tools List */
 .nh-tools-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 9px;
 }
 
 .nh-tool-row {
   width: 100%;
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
-  padding: 12px 13px;
+  padding: 13px 14px;
   border-radius: 8px;
-  background: #151a24;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--nh-control, #151a24);
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
   border-left: 2.5px solid transparent;
-  color: #f4f6f8;
+  color: var(--nh-text-primary, #f4f6f8);
   text-align: left;
   cursor: pointer;
-  transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
-}
-
-.nh-tool-row.is-accent {
-  border-left-color: #e11d48;
+  transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.14s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .nh-tool-row:hover:not(:disabled) {
-  background: #1a2130;
-  border-color: rgba(255, 255, 255, 0.28);
-  border-left-color: #e11d48;
+  background: var(--nh-hover, #1a2130);
+  border-color: var(--nh-border-hover, rgba(255, 255, 255, 0.24));
+  border-left-color: var(--nh-crimson, #e11d48);
   transform: translate3d(2px, 0, 0);
 }
 
+.nh-tool-row:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.nh-tool-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 7px;
+  background: var(--nh-card, #0f1218);
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
+  color: var(--nh-text-secondary, #cbd5e1);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: color 0.14s ease, border-color 0.14s ease;
+}
+
+.nh-tool-row:hover:not(:disabled) .nh-tool-icon {
+  color: var(--nh-crimson, #e11d48);
+  border-color: rgba(225, 29, 72, 0.4);
+}
+
 .nh-tool-copy {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -689,60 +805,46 @@ async function openMenu(item) {
   font-size: 9.5px;
   font-weight: 700;
   letter-spacing: 0.11em;
-  color: #64748b;
+  color: var(--nh-text-kicker, #64748b);
 }
 
 .nh-tool-copy strong {
   font-size: 13.5px;
   font-weight: 700;
-  color: #ffffff;
+  color: var(--nh-text-heading, #ffffff);
 }
 
 .nh-tool-copy p {
   margin: 0;
   font-size: 11.5px;
-  color: #8292a8;
-  line-height: 1.35;
+  color: var(--nh-text-label, #8292a8);
+  line-height: 1.38;
 }
 
 .nh-tool-arrow {
   font-size: 14px;
   font-weight: 700;
-  color: #64748b;
+  color: var(--nh-text-kicker, #64748b);
   flex-shrink: 0;
-  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), color 140ms ease;
+  transition: transform 160ms var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1)), color 140ms ease;
 }
 
 .nh-tool-row:hover:not(:disabled) .nh-tool-arrow {
-  color: #ffffff;
+  color: var(--nh-text-heading, #ffffff);
   transform: translate3d(4px, 0, 0);
 }
 
-.nh-stat-tile {
-  position: relative;
-  overflow: hidden;
-  transition: border-color 160ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+.nh-tools-hint {
+  margin: 2px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--nh-text-kicker, #64748b);
 }
 
-.nh-stat-tile::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 2px;
-  background: #e11d48;
-  transform: scaleX(0);
-  transform-origin: left center;
-  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.nh-stat-tile:hover {
-  border-color: rgba(255, 255, 255, 0.22);
-  transform: translate3d(0, -2px, 0);
-}
-
-.nh-stat-tile:hover::before {
-  transform: scaleX(1);
+.nh-tools-hint strong {
+  color: var(--nh-text-secondary, #cbd5e1);
+  font-weight: 600;
 }
 </style>

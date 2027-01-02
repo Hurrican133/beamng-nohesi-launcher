@@ -7,42 +7,71 @@
     aria-live="polite"
     aria-label="A carregar sessão NoHesi"
   >
+    <span :key="sweepKey" class="nh-top-sweep nh-load-top-sweep" aria-hidden="true"></span>
+
     <img
       v-if="!bgError"
+      :key="effectiveBannerUrl"
       class="nh-load-bg"
-      src="/ui/ui-vue/mods/NoHesiOS/assets/bg-loading.jpg"
+      :src="effectiveBannerUrl"
       alt=""
       decoding="async"
       draggable="false"
-      @error="bgError = true"
+      @error="onBannerError"
     />
-    <div class="nh-load-scrim" aria-hidden="true"></div>
+    <div class="nh-load-scrim-v" aria-hidden="true"></div>
+    <div class="nh-load-scrim-h" aria-hidden="true"></div>
 
     <div class="nh-load-shell">
       <header class="nh-load-top">
         <div class="nh-load-brand">
           <span class="nh-load-accent" aria-hidden="true"></span>
-          <div class="nh-load-brand-copy">
-            <div class="nh-load-wordmark">NOHESI</div>
-            <div class="nh-load-caption">SHUTOKO · HIGHWAY SESSION</div>
-          </div>
+          <span class="nh-load-wordmark">NOHESI</span>
+          <span class="nh-load-version">v6.5.0</span>
         </div>
 
-        <button
-          v-if="showCancelButton"
-          type="button"
-          class="nh-load-cancel-btn"
-          :disabled="cancelling"
-          @click="cancelMultiplayerJoin"
-        >
-          {{ cancelling ? "A cancelar..." : "Cancelar Ligação" }}
-        </button>
+        <div class="nh-load-top-right">
+          <span class="nh-load-mode-pill" :class="modePillClass">
+            <span class="nh-load-mode-dot" aria-hidden="true"></span>
+            <span>{{ modeBadgeLabel }}</span>
+          </span>
+
+          <button
+            v-if="showCancelButton"
+            type="button"
+            class="nh-load-cancel-btn"
+            :disabled="cancelling"
+            @click="cancelMultiplayerJoin"
+          >
+            {{ cancelling ? "A cancelar..." : "Cancelar Ligação" }}
+          </button>
+        </div>
       </header>
+
+      <section class="nh-load-hero">
+        <div class="nh-load-kicker">
+          <span class="nh-load-kicker-bar" aria-hidden="true"></span>
+          <span>{{ sessionKicker }}</span>
+        </div>
+
+        <h1 class="nh-load-title">{{ sessionTitle }}</h1>
+
+        <div v-if="sessionMetaItems.length > 0" class="nh-load-meta-strip">
+          <div
+            v-for="meta in sessionMetaItems"
+            :key="meta.label"
+            class="nh-load-meta-item"
+          >
+            <span class="nh-load-meta-k">{{ meta.label }}</span>
+            <span class="nh-load-meta-v" :class="{ 'nh-mono': meta.mono }">{{ meta.value }}</span>
+          </div>
+        </div>
+      </section>
 
       <footer class="nh-load-bottom">
         <section class="nh-load-progress-col">
           <div class="nh-load-stage-head">
-            <h1 class="nh-load-stage-title">{{ displayStage }}</h1>
+            <h2 class="nh-load-stage-title">{{ displayStage }}</h2>
             <span class="nh-load-percent">
               {{ hasDeterminateProgress ? `${progressPercent}%` : "A PREPARAR" }}
             </span>
@@ -97,6 +126,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue"
 import { useBridge } from "@/bridge"
 import * as screenCover from "@/services/screenCover"
 import { nohesiOs } from "../shared/nohesiBridge.js"
+import { MAP_BANNERS, useLoadingContext } from "../shared/loadingContext.js"
 
 const COVER_CLASS = "nh-loading-cover"
 const COVER_STYLE_ID = "nohesi-loading-cover-style"
@@ -157,11 +187,14 @@ const NOHESI_TIPS = [
 ]
 
 const { lua, events } = useBridge()
+const loadingCtx = useLoadingContext()
 
 const isVisible = ref(false)
 const isActive = ref(false)
 const isFadingOut = ref(false)
 const bgError = ref(false)
+const fallbackToHero = ref(false)
+const sweepKey = ref(0)
 const mapLoadingActive = ref(false)
 const mpSyncActive = ref(false)
 
@@ -189,6 +222,87 @@ let stopScreenCoverWatch = null
 let loadSessionCount = 0
 
 const showCancelButton = computed(() => mpSyncActive.value || infobox.value === "multiplayer_cancel")
+
+const effectiveBannerUrl = computed(() => {
+  if (fallbackToHero.value) return MAP_BANNERS.hero
+  return loadingCtx.value?.bannerUrl || MAP_BANNERS.hero
+})
+
+watch(
+  () => loadingCtx.value?.bannerUrl,
+  () => {
+    bgError.value = false
+    fallbackToHero.value = false
+  },
+)
+
+function onBannerError() {
+  if (!fallbackToHero.value && effectiveBannerUrl.value !== MAP_BANNERS.hero) {
+    fallbackToHero.value = true
+    return
+  }
+  bgError.value = true
+}
+
+const isMultiplayerContext = computed(() => {
+  return (
+    mpSyncActive.value ||
+    infobox.value === "multiplayer_cancel" ||
+    loadingCtx.value?.mode === "multiplayer"
+  )
+})
+
+const isMenuReturnContext = computed(() => loadingCtx.value?.mode === "menu")
+
+const modeBadgeLabel = computed(() => {
+  if (isMultiplayerContext.value) return "MULTIPLAYER"
+  if (isMenuReturnContext.value) return "MENU"
+  return "SOLO"
+})
+
+const modePillClass = computed(() => {
+  if (isMultiplayerContext.value) return "is-mp"
+  if (isMenuReturnContext.value) return "is-menu"
+  return "is-solo"
+})
+
+const sessionKicker = computed(() => {
+  if (isMultiplayerContext.value) return "BEAMMP · SESSÃO MULTIPLAYER"
+  if (isMenuReturnContext.value) return "NOHESI OS · TRANSIÇÃO"
+  return "AUTOESTRADA · SESSÃO SOLO"
+})
+
+const sessionTitle = computed(() => {
+  const ctx = loadingCtx.value || {}
+  if (isMenuReturnContext.value) {
+    return ctx.targetLabel || "Menu Principal NoHesi"
+  }
+  if (isMultiplayerContext.value) {
+    return ctx.mapName || ctx.targetLabel || "Sessão BeamMP NoHesi"
+  }
+  return ctx.mapName || ctx.targetLabel || "Autoestrada NoHesi"
+})
+
+const sessionMetaItems = computed(() => {
+  const ctx = loadingCtx.value || {}
+  const items = []
+  if (isMultiplayerContext.value) {
+    if (ctx.targetLabel && ctx.targetLabel !== sessionTitle.value) {
+      items.push({ label: "SERVIDOR", value: ctx.targetLabel, mono: true })
+    }
+    if (ctx.spawnName) {
+      items.push({ label: "SPAWN", value: ctx.spawnName, mono: false })
+    }
+  } else if (!isMenuReturnContext.value) {
+    if (ctx.spawnName) {
+      items.push({ label: "SPAWN", value: ctx.spawnName, mono: false })
+    }
+    if (ctx.targetLabel && ctx.targetLabel !== sessionTitle.value) {
+      items.push({ label: "VEÍCULO", value: ctx.targetLabel, mono: false })
+    }
+  }
+  return items
+})
 
 const currentTip = computed(() => NOHESI_TIPS[tipIndex.value % NOHESI_TIPS.length])
 
@@ -287,6 +401,9 @@ const displayDetail = computed(() => {
   }
   if (showCancelButton.value) {
     return "A sincronizar sessão multiplayer e recursos do servidor"
+  }
+  if (isMenuReturnContext.value) {
+    return "A encerrar sessão atual e a preparar o menu inicial"
   }
   return "A carregar mapa, física e recursos da autoestrada"
 })
@@ -437,6 +554,7 @@ function activateOverlay(nextInfobox = "") {
   const wasInactive = !isActive.value
   if (wasInactive) {
     resetProgressState()
+    sweepKey.value += 1
     if (loadSessionCount > 0) {
       tipIndex.value = (tipIndex.value + 1) % NOHESI_TIPS.length
     }
@@ -944,17 +1062,27 @@ onUnmounted(() => {
   z-index: 2147483640;
   background-color: #090b0e;
   color: #f4f6f8;
-  font-family: "Segoe UI", "Inter", Roboto, Arial, sans-serif;
+  font-family: var(--nh-font, "Inter", "Segoe UI", Roboto, Arial, sans-serif);
+  padding: 0 24px;
+  box-sizing: border-box;
   overflow: hidden;
   opacity: 1;
   pointer-events: auto;
   user-select: none;
-  transition: opacity 420ms ease-out;
+  transition: opacity 420ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .nh-load-root.nh-load-fading {
   opacity: 0;
   pointer-events: none;
+}
+
+.nh-load-top-sweep {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 3;
 }
 
 .nh-load-bg {
@@ -963,31 +1091,46 @@ onUnmounted(() => {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  object-position: center 45%;
+  object-position: center;
   pointer-events: none;
 }
 
-.nh-load-scrim {
+.nh-load-scrim-v {
   position: absolute;
   inset: 0;
   background: linear-gradient(
     180deg,
-    rgba(9, 11, 14, 0.45) 0%,
-    rgba(9, 11, 14, 0.68) 65%,
-    rgba(9, 11, 14, 0.96) 100%
+    rgba(9, 11, 14, 0.44) 0%,
+    rgba(9, 11, 14, 0.16) 30%,
+    rgba(9, 11, 14, 0.36) 64%,
+    rgba(9, 11, 14, 0.94) 100%
   );
   pointer-events: none;
 }
 
+.nh-load-scrim-h {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    #090b0e 0%,
+    rgba(9, 11, 14, 0.84) 34%,
+    rgba(9, 11, 14, 0.38) 68%,
+    rgba(9, 11, 14, 0.72) 100%
+  );
+  pointer-events: none;
+}
+
+/* Unified Ultrawide-Safe Grid (Matches Boot Splash & Main Menu) */
 .nh-load-shell {
   position: relative;
   z-index: 1;
   box-sizing: border-box;
-  width: 100%;
-  max-width: 1280px;
+  width: clamp(1120px, 84vw, 1680px);
+  max-width: 100%;
   height: 100%;
   margin: 0 auto;
-  padding: 44px 48px 52px;
+  padding: clamp(28px, 4vh, 52px) 0 clamp(32px, 5vh, 58px);
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -995,78 +1138,198 @@ onUnmounted(() => {
 
 .nh-load-top {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 24px;
 }
 
 .nh-load-brand {
   display: flex;
-  align-items: stretch;
-  gap: 14px;
+  align-items: center;
+  gap: 11px;
 }
 
 .nh-load-accent {
-  width: 2px;
-  min-height: 36px;
+  width: 3px;
+  height: 20px;
+  border-radius: 1px;
   background-color: #e11d48;
   flex-shrink: 0;
 }
 
-.nh-load-brand-copy {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-}
-
 .nh-load-wordmark {
-  font-size: 24px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 0.24em;
-  line-height: 1;
-  color: #f8fafc;
-}
-
-.nh-load-caption {
-  margin-top: 6px;
-  font-size: 11px;
-  font-weight: 600;
   letter-spacing: 0.2em;
   line-height: 1;
+  color: #ffffff;
+  text-transform: uppercase;
+}
+
+.nh-load-version {
+  padding: 3px 7px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background-color: #0f1218;
+  font-family: var(--nh-mono, Consolas, monospace);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
   color: #94a3b8;
+}
+
+.nh-load-top-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.nh-load-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background-color: #0d1016;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: #f4f6f8;
+}
+
+.nh-load-mode-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background-color: #ffffff;
+  flex-shrink: 0;
+}
+
+.nh-load-mode-pill.is-mp {
+  border-color: rgba(16, 185, 129, 0.35);
+  color: #d1fae5;
+}
+
+.nh-load-mode-pill.is-mp .nh-load-mode-dot {
+  background-color: #10b981;
+}
+
+.nh-load-mode-pill.is-solo .nh-load-mode-dot {
+  background-color: #e11d48;
+}
+
+.nh-load-mode-pill.is-menu .nh-load-mode-dot {
+  background-color: #94a3b8;
 }
 
 .nh-load-cancel-btn {
   pointer-events: all !important;
   cursor: pointer;
-  padding: 10px 18px;
-  border-radius: 4px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  background-color: rgba(15, 18, 24, 0.92);
-  color: #f8fafc;
+  padding: 7px 14px;
+  border-radius: 6px;
+  border: 1px solid rgba(225, 29, 72, 0.45);
+  background-color: #141821;
+  color: #fecdd3;
   font-family: inherit;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
   transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease;
 }
 
 .nh-load-cancel-btn:hover:not(:disabled) {
   border-color: #e11d48;
-  background-color: rgba(225, 29, 72, 0.16);
+  background-color: rgba(225, 29, 72, 0.22);
   color: #ffffff;
 }
 
 .nh-load-cancel-btn:disabled {
-  opacity: 0.6;
+  opacity: 0.55;
   cursor: default;
+}
+
+/* Mid-Left Editorial Session Context */
+.nh-load-hero {
+  margin: auto 0;
+  max-width: 780px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.nh-load-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: #cbd5e1;
+}
+
+.nh-load-kicker-bar {
+  width: 3px;
+  height: 13px;
+  border-radius: 1px;
+  background-color: #e11d48;
+  flex-shrink: 0;
+}
+
+.nh-load-title {
+  margin: 0;
+  font-size: clamp(32px, 3vw, 46px);
+  font-weight: 900;
+  letter-spacing: -0.025em;
+  line-height: 1.06;
+  color: #ffffff;
+}
+
+.nh-load-meta-strip {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 4px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background-color: #0d1016;
+  overflow: hidden;
+}
+
+.nh-load-meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-left: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.nh-load-meta-item:first-child {
+  border-left: 0;
+}
+
+.nh-load-meta-k {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #64748b;
+}
+
+.nh-load-meta-v {
+  font-size: 12px;
+  font-weight: 600;
+  color: #f4f6f8;
 }
 
 .nh-load-bottom {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(300px, 0.85fr);
-  gap: 48px;
+  grid-template-columns: minmax(0, 1.35fr) minmax(320px, 0.85fr);
+  gap: clamp(28px, 3.5vw, 56px);
   align-items: end;
 }
 
@@ -1085,11 +1348,11 @@ onUnmounted(() => {
 
 .nh-load-stage-title {
   margin: 0;
-  font-size: 22px;
-  font-weight: 600;
+  font-size: 20px;
+  font-weight: 700;
   letter-spacing: -0.01em;
   line-height: 1.2;
-  color: #f8fafc;
+  color: #ffffff;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1097,15 +1360,16 @@ onUnmounted(() => {
 
 .nh-load-percent {
   flex-shrink: 0;
+  font-family: var(--nh-mono, Consolas, monospace);
   font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.14em;
+  font-weight: 700;
+  letter-spacing: 0.1em;
   font-variant-numeric: tabular-nums;
-  color: #f8fafc;
+  color: #ffffff;
 }
 
 .nh-load-detail {
-  margin: 6px 0 0;
+  margin: 5px 0 0;
   font-size: 13px;
   font-weight: 400;
   line-height: 1.4;
@@ -1119,7 +1383,8 @@ onUnmounted(() => {
   position: relative;
   width: 100%;
   height: 3px;
-  margin-top: 18px;
+  margin-top: 16px;
+  border-radius: 9999px;
   background-color: rgba(255, 255, 255, 0.12);
   overflow: hidden;
 }
@@ -1127,7 +1392,7 @@ onUnmounted(() => {
 .nh-load-fill {
   width: 100%;
   height: 100%;
-  background: linear-gradient(90deg, #e11d48 0%, #f8fafc 100%);
+  background: linear-gradient(90deg, #e11d48 0%, #ffffff 100%);
   transform-origin: left center;
   will-change: transform;
   transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -1141,9 +1406,9 @@ onUnmounted(() => {
   width: 32%;
   background: linear-gradient(
     90deg,
-    rgba(248, 250, 252, 0) 0%,
-    #f8fafc 50%,
-    rgba(248, 250, 252, 0) 100%
+    rgba(225, 29, 72, 0) 0%,
+    #e11d48 45%,
+    #ffffff 100%
   );
   will-change: transform;
   animation: nhLoadingSweep 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
@@ -1159,7 +1424,7 @@ onUnmounted(() => {
 }
 
 .nh-load-stages {
-  margin: 16px 0 0;
+  margin: 14px 0 0;
   padding: 0;
   list-style: none;
   display: flex;
@@ -1183,8 +1448,8 @@ onUnmounted(() => {
 }
 
 .nh-load-stage-label {
-  font-size: 11px;
-  font-weight: 500;
+  font-size: 10.5px;
+  font-weight: 600;
   letter-spacing: 0.12em;
   text-transform: uppercase;
   color: #64748b;
@@ -1192,7 +1457,7 @@ onUnmounted(() => {
 }
 
 .nh-load-stage-item.is-done .nh-load-stage-dot {
-  background-color: #f8fafc;
+  background-color: #ffffff;
 }
 
 .nh-load-stage-item.is-done .nh-load-stage-label {
@@ -1202,6 +1467,11 @@ onUnmounted(() => {
 .nh-load-stage-item.is-active .nh-load-stage-dot {
   background-color: #e11d48;
   animation: nhStagePulse 1.4s ease-in-out infinite;
+}
+
+.nh-load-stage-item.is-active .nh-load-stage-label {
+  color: #ffffff;
+  font-weight: 700;
 }
 
 @keyframes nhStagePulse {
@@ -1233,17 +1503,12 @@ onUnmounted(() => {
   transform: translate3d(0, -5px, 0);
 }
 
-.nh-load-stage-item.is-active .nh-load-stage-label {
-  color: #f8fafc;
-  font-weight: 600;
-}
-
 .nh-load-tip-card {
   box-sizing: border-box;
   padding: 18px 20px;
-  border-radius: 6px;
-  background-color: rgba(15, 18, 24, 0.9);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  background-color: #0d1016;
+  border: 1px solid rgba(255, 255, 255, 0.1);
 }
 
 .nh-load-tip-head {
@@ -1256,14 +1521,15 @@ onUnmounted(() => {
 .nh-load-tip-tag {
   font-size: 10px;
   font-weight: 700;
-  letter-spacing: 0.2em;
+  letter-spacing: 0.18em;
   color: #e11d48;
 }
 
 .nh-load-tip-index {
-  font-size: 10px;
+  font-family: var(--nh-mono, Consolas, monospace);
+  font-size: 10.5px;
   font-weight: 600;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.1em;
   font-variant-numeric: tabular-nums;
   color: #64748b;
 }
@@ -1278,10 +1544,6 @@ onUnmounted(() => {
 }
 
 @media (max-width: 960px) {
-  .nh-load-shell {
-    padding: 32px 28px 36px;
-  }
-
   .nh-load-bottom {
     grid-template-columns: 1fr;
     gap: 24px;

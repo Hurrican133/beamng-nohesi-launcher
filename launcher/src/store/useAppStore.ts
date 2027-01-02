@@ -276,8 +276,8 @@ const DEFAULT_UPDATE_STATE: UpdateState = {
 const PREVIEW_UPDATE_STATE: UpdateState = {
   status: 'up-to-date',
   repo: 'Hurrican133/beamng-nohesi-launcher',
-  currentVersion: '6.4.1',
-  latestVersion: '6.4.1',
+  currentVersion: '6.5.0',
+  latestVersion: '6.5.0',
   downloadPercent: 0,
   downloadedBytes: 0,
   totalBytes: 0,

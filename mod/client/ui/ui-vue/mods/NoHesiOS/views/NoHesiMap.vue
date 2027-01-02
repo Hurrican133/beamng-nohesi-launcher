@@ -193,7 +193,7 @@
         title="Abrir o mapa 3D clássico do BeamNG"
         @click="openVanillaBigMap"
       >
-        Mapa 3D Clássico
+        Mapa 3D
       </button>
     </div>
 
@@ -285,7 +285,19 @@
                 <span class="nh-pill-dot nh-dot-white" aria-hidden="true" />
                 Pontos de Spawn / PA
               </span>
-              <span class="nh-group-count nh-num">{{ filteredSpawns.length }}</span>
+              <div class="nh-group-meta">
+                <button
+                  v-if="!isSpawnSaveLocked"
+                  type="button"
+                  class="nh-save-spawn-btn"
+                  :disabled="savingSpawn || actionBusy"
+                  title="Guardar a posição atual do veículo como ponto de spawn"
+                  @click="executeSaveCurrentSpawn"
+                >
+                  {{ savingSpawn ? "..." : "+ Guardar" }}
+                </button>
+                <span class="nh-group-count nh-num">{{ filteredSpawns.length }}</span>
+              </div>
             </div>
 
             <div v-if="filteredSpawns.length === 0" class="nh-group-empty">
@@ -638,6 +650,7 @@ import { inputMode, registerTabNavHandler, useGamepadNav } from "../shared/useGa
 
 const props = defineProps({
   embedded: { type: Boolean, default: false },
+  canSaveSpawn: { type: Boolean, default: null },
 })
 
 const emit = defineEmits(["close"])
@@ -669,11 +682,22 @@ const isC1 = ref(false)
 const loopEnabled = ref(false)
 const isMultiplayer = ref(false)
 const sidebarCollapsed = ref(false)
+const sidebarOpen = computed(() => !sidebarCollapsed.value)
 const searchQuery = ref("")
 const actionBusy = ref(false)
+const savingSpawn = ref(false)
+const fallbackCanEditSpawns = ref(true)
+let spawnPermissionFetched = false
 const isDragging = ref(false)
 const isHoveringMarker = ref(false)
 const mapPanMode = ref(false)
+
+const isSpawnSaveLocked = computed(() => {
+  if (props.canSaveSpawn !== null) {
+    return !props.canSaveSpawn
+  }
+  return isMultiplayer.value && !fallbackCanEditSpawns.value
+})
 
 const layers = reactive({
   spawns: true,
@@ -1449,7 +1473,11 @@ function applyEntitiesPayload(data) {
     }
   }
   if (data.isMultiplayer !== undefined) {
-    isMultiplayer.value = Boolean(data.isMultiplayer)
+    const nextMp = Boolean(data.isMultiplayer)
+    isMultiplayer.value = nextMp
+    if (nextMp && props.canSaveSpawn === null && !spawnPermissionFetched) {
+      syncSpawnSavePermission()
+    }
   }
 
   // Player
@@ -2020,6 +2048,55 @@ function jumpToEntity(type, item) {
   focusWorldPoint(finiteNum(item.x), finiteNum(item.y), Math.max(targetZoom, 0.45))
 }
 
+async function syncSpawnSavePermission() {
+  if (props.canSaveSpawn !== null || spawnPermissionFetched) return
+  spawnPermissionFetched = true
+  try {
+    const snap = await nohesiOs.getHubSnapshot()
+    if (!isUnmounted && snap?.nohesi) {
+      const n = snap.nohesi
+      if (n.isMultiplayer) {
+        fallbackCanEditSpawns.value = Boolean(n.isAdmin === true || n.isHost === true)
+      } else {
+        fallbackCanEditSpawns.value = true
+      }
+    }
+  } catch (err) {
+    // Lua saveCurrentSpawn still enforces requireAdminOrBlock()
+  }
+}
+
+async function executeSaveCurrentSpawn() {
+  if (isSpawnSaveLocked.value || savingSpawn.value || actionBusy.value) return
+  savingSpawn.value = true
+  setCEFTyping(false)
+  try {
+    const res = await nohesiMain.saveCurrentSpawn("")
+    if (res === false || res?.ok === false) {
+      showToast(res?.error || "Entra num veículo antes de guardar um spawn.", "error")
+      return
+    }
+    showToast(
+      isMultiplayer.value
+        ? "Spawn enviado para sincronização com a sala."
+        : "Spawn atual guardado no mapa!",
+      "success",
+    )
+    try {
+      const ent = await nohesiMap.getEntities()
+      if (!isUnmounted && ent) {
+        applyEntitiesPayload(ent)
+      }
+    } catch (_) {
+      // 4 Hz stream will populate the saved spawn
+    }
+  } catch (err) {
+    showToast(err?.message || "Não foi possível guardar o spawn atual.", "error")
+  } finally {
+    savingSpawn.value = false
+  }
+}
+
 async function executeTeleportToSpawn(spawn) {
   if (!spawn || actionBusy.value) return
   actionBusy.value = true
@@ -2568,7 +2645,18 @@ function traceRoundedRect(c, x, y, w, h, r) {
   c.closePath()
 }
 
-function drawPillTag(c, sx, sy, text, bgColor, borderColor, textColor, force = false) {
+function drawPillTag(
+  c,
+  sx,
+  sy,
+  text,
+  bgColor,
+  borderColor,
+  textColor,
+  force = false,
+  offsetAbove = 12,
+  offsetBelow = 14,
+) {
   c.font = '600 11px "Segoe UI", "Inter", Roboto, Arial, sans-serif'
   let textW = labelWidthCache.get(text)
   if (textW === undefined) {
@@ -2579,8 +2667,29 @@ function drawPillTag(c, sx, sy, text, bgColor, borderColor, textColor, force = f
   const padX = 7
   const boxW = textW + padX * 2
   const boxH = 20
-  const x0 = Math.round(sx - boxW * 0.5)
-  const y0 = Math.round(sy - boxH)
+
+  const topSafeY = props.embedded ? 66 : 74
+  const bottomSafeY = viewH - 64
+  const leftSafeX = sidebarOpen.value ? 286 : 14
+  const rightSafeX = viewW - 14
+
+  // Skip non-forced labels for markers hidden completely behind the expanded left sidebar
+  if (!force && sidebarOpen.value && sx < leftSafeX - 20) {
+    return false
+  }
+
+  let x0 = Math.round(sx - boxW * 0.5)
+  const rightEdgeMax = Math.max(10, Math.min(viewW - boxW - 10, rightSafeX - boxW))
+  const minX = sidebarOpen.value && sx >= leftSafeX - 20 ? Math.min(leftSafeX, rightEdgeMax) : 10
+  x0 = Math.max(minX, Math.min(rightEdgeMax, x0))
+
+  let y0 = Math.round(sy - offsetAbove - boxH)
+  if (y0 < topSafeY) {
+    y0 = Math.round(sy + offsetBelow)
+  }
+  const maxY = Math.max(topSafeY, bottomSafeY - boxH)
+  y0 = Math.max(topSafeY, Math.min(maxY, y0))
+
   if (!canPlaceLabel(x0 - 3, y0 - 2, x0 + boxW + 3, y0 + boxH + 2, force)) {
     return false
   }
@@ -2702,12 +2811,14 @@ function drawBarriersLayer(c, timeSec) {
       drawPillTag(
         c,
         sx,
-        sy - 13,
+        sy,
         b.label,
         "rgba(20, 8, 13, 0.94)",
         "rgba(225, 29, 72, 0.55)",
         "#FECDD3",
         isSel || isHov,
+        13,
+        14,
       )
     }
   }
@@ -2755,12 +2866,14 @@ function drawSpeedTrapsLayer(c) {
       drawPillTag(
         c,
         sx,
-        sy - 13,
+        sy,
         label,
         "rgba(18, 14, 7, 0.94)",
         "rgba(245, 158, 11, 0.48)",
         "#FDE68A",
         isSel || isHov,
+        13,
+        14,
       )
     }
   }
@@ -2803,13 +2916,13 @@ function drawSpawnsLayer(c, timeSec) {
     c.fillStyle = active ? "#FDA4AF" : "#FFFFFF"
     c.fill()
 
-    // Spawn / PA readable label (canPlaceLabel prevents overlap even across full 209 km Shutoko overview)
+    // Spawn / PA readable label (HUD-safe clamped & auto-flips below marker near top bar)
     const spawnLabelZoom = liveIsC1 ? 0.018 : 0.11
     if (isSel || isHov || active || camZoom >= spawnLabelZoom) {
       drawPillTag(
         c,
         sx,
-        sy - 12,
+        sy,
         s.name,
         active ? "rgba(22, 10, 15, 0.95)" : "rgba(11, 14, 20, 0.93)",
         active
@@ -2819,6 +2932,8 @@ function drawSpawnsLayer(c, timeSec) {
             : "rgba(255, 255, 255, 0.16)",
         active ? "#FFE4E6" : "#F4F6F8",
         isSel || isHov || active,
+        12,
+        14,
       )
     }
   }
@@ -2879,12 +2994,14 @@ function drawFriendsLayer(c, timeSec) {
     drawPillTag(
       c,
       sx,
-      sy - 14,
+      sy,
       tag,
       "rgba(7, 22, 17, 0.94)",
       "rgba(16, 185, 129, 0.55)",
       "#A7F3D0",
       true,
+      14,
+      15,
     )
   }
 }
@@ -3042,7 +3159,7 @@ function drawCanvasTelemetryHud(c) {
 
   // Subtle North indicator top-right below header
   const nx = viewW - 28
-  const ny = props.embedded ? 70 : 82
+  const ny = props.embedded ? 74 : 78
   c.beginPath()
   c.arc(nx, ny, 14, 0, Math.PI * 2)
   c.fillStyle = "rgba(11, 14, 19, 0.9)"
@@ -3379,8 +3496,8 @@ onUnmounted(() => {
   height: 100%;
   flex: 1;
   min-height: 0;
-  border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 0;
+  border: none;
   inset: auto;
   z-index: auto;
 }
@@ -3432,8 +3549,8 @@ onUnmounted(() => {
   top: 0;
   left: 0;
   right: 0;
-  height: 54px;
-  padding: 0 18px;
+  min-height: 54px;
+  padding: 6px 18px;
   background: rgba(11, 14, 19, 0.95);
   border-bottom: 1px solid rgba(255, 255, 255, 0.09);
   display: flex;
@@ -3458,7 +3575,7 @@ onUnmounted(() => {
 }
 
 .nh-brand-bar {
-  width: 2px;
+  width: 3px;
   height: 18px;
   background: #e11d48;
   border-radius: 1px;
@@ -3530,9 +3647,8 @@ onUnmounted(() => {
 .nh-layer-pills {
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: nowrap;
-  overflow: hidden;
+  gap: 5px;
+  flex-wrap: wrap;
 }
 
 .nh-pill {
@@ -3620,8 +3736,8 @@ onUnmounted(() => {
   top: 10px;
   left: 12px;
   right: 12px;
-  height: 40px;
-  padding: 0 10px;
+  min-height: 40px;
+  padding: 5px 10px;
   border-radius: 8px;
   background: rgba(11, 14, 19, 0.94);
   border: 1px solid rgba(255, 255, 255, 0.1);
@@ -3635,13 +3751,13 @@ onUnmounted(() => {
 .nh-embedded-left {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 7px;
   min-width: 0;
-  overflow: hidden;
 }
 
 .nh-classic-compact {
-  height: 28px;
+  height: 26px;
   padding: 0 10px;
   font-size: 11px;
   flex-shrink: 0;
@@ -3650,6 +3766,7 @@ onUnmounted(() => {
 .nh-map-root.is-embedded .nh-pill {
   height: 26px;
   padding: 0 8px;
+  gap: 5px;
   font-size: 11px;
 }
 
@@ -3940,6 +4057,44 @@ onUnmounted(() => {
   letter-spacing: 0.12em;
   text-transform: uppercase;
   color: #94a3b8;
+}
+
+.nh-group-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.nh-save-spawn-btn {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: #151a24;
+  color: #f4f6f8;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, transform 0.1s ease;
+}
+
+.nh-save-spawn-btn:hover:not(:disabled) {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #090b0e;
+}
+
+.nh-save-spawn-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.nh-save-spawn-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .nh-group-count {

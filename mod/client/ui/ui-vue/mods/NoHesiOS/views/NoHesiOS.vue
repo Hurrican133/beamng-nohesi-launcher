@@ -1,14 +1,16 @@
 <template>
   <div class="nh-scrim" @click.self="closeHub">
     <div ref="shellRef" class="nh-shell" role="dialog" aria-label="NoHesi OS">
-      <!-- Top Motorsport Telemetry Accent Line (GPU sweep on open & tab change) -->
-      <div :key="tabSweepKey" class="nh-top-sweep" aria-hidden="true" />
-      <!-- Minimalist Header (56px) -->
+      <!-- Top Motorsport Telemetry Accent Line (GPU sweep on open & primary tab switch) -->
+      <div :key="tabSweepKey" class="nh-top-sweep nh-shell-sweep" aria-hidden="true" />
+
+      <!-- 56px Header Bar (Unified Launcher v6.4 Rhythm) -->
       <header class="nh-header">
         <div class="nh-header-left">
           <div class="nh-brand">
             <span class="nh-brand-bar" aria-hidden="true" />
             <span class="nh-brand-wordmark">NOHESI</span>
+            <span class="nh-brand-version nh-num">v6.5.0</span>
           </div>
 
           <span class="nh-header-sep" aria-hidden="true" />
@@ -17,17 +19,17 @@
             {{ inputMode === "g29" ? "L1/Patilha" : "L1" }}
           </span>
 
-          <nav ref="tabsNavRef" class="nh-tabs" aria-label="Navegação NoHesi OS">
+          <nav ref="tabsNavRef" class="nh-tabs" role="tablist" aria-label="Navegação NoHesi OS">
             <button
-              v-for="tab in TABS"
+              v-for="tab in PRIMARY_TABS"
               :key="tab.id"
               :ref="el => setTabBtnRef(tab.id, el)"
               type="button"
               role="tab"
-              :aria-selected="activeTab === tab.id"
+              :aria-selected="primaryTab === tab.id"
               class="nh-tab-btn"
-              :class="{ 'is-active': activeTab === tab.id }"
-              @click="selectTab(tab.id)"
+              :class="{ 'is-active': primaryTab === tab.id }"
+              @click="selectPrimaryTab(tab.id)"
             >
               <span>{{ tab.label }}</span>
             </button>
@@ -52,24 +54,85 @@
         </div>
       </header>
 
-      <!-- Main Body Stage (GarageTab cached via KeepAlive for instant 0ms switches) -->
-      <main class="nh-stage">
+      <!-- Flush 44px Sub-Tab Bar (Inside Sessão & Definições only) -->
+      <div v-if="activeSubTabs.length > 0" class="nh-subbar">
+        <div class="nh-subbar-inner">
+          <div class="nh-sub-nav-group">
+            <span v-if="inputMode !== 'keyboard'" class="nh-sub-gp-badge" aria-hidden="true">
+              {{ inputMode === "g29" ? "−" : "L2" }}
+            </span>
+
+            <div
+              class="nh-sub-seg"
+              role="tablist"
+              :aria-label="primaryTab === 'session' ? 'Secções de Sessão' : 'Secções de Definições'"
+            >
+              <div
+                class="nh-sub-seg-grid"
+                :style="{ gridTemplateColumns: `repeat(${activeSubTabs.length}, minmax(0, 1fr))` }"
+              >
+                <span
+                  class="nh-sub-seg-thumb"
+                  :style="subTabThumbStyle"
+                  aria-hidden="true"
+                />
+                <button
+                  v-for="sub in activeSubTabs"
+                  :key="sub.id"
+                  type="button"
+                  role="tab"
+                  :aria-selected="activeSubTab === sub.id"
+                  class="nh-sub-seg-btn"
+                  :class="{ 'is-active': activeSubTab === sub.id }"
+                  @click="selectSubTab(sub.id)"
+                >
+                  <span>{{ sub.label }}</span>
+                </button>
+              </div>
+            </div>
+
+            <span v-if="inputMode !== 'keyboard'" class="nh-sub-gp-badge" aria-hidden="true">
+              {{ inputMode === "g29" ? "+" : "R2" }}
+            </span>
+          </div>
+
+          <span v-if="inputMode !== 'keyboard'" class="nh-sub-gp-caption" aria-hidden="true">
+            <kbd>{{ inputMode === "g29" ? "− / +" : "L2 / R2" }}</kbd>
+            Alternar secção
+          </span>
+        </div>
+      </div>
+
+      <!-- Main Workspace Stage (Scoped for Gamepad D-Pad so focus never wanders into footer) -->
+      <main
+        class="nh-stage nh-gp-scope"
+        :class="{
+          'is-map-stage': activeLeafTab === 'map',
+          'is-garage-stage': activeLeafTab === 'garage',
+          'is-form-stage': isFormTab,
+        }"
+      >
         <KeepAlive include="GarageTab">
-          <NoHesiMap
-            v-if="activeTab === 'map'"
-            key="map"
-            :embedded="true"
-            @close="closeHub"
-          />
           <GarageTab
-            v-else-if="activeTab === 'garage'"
+            v-if="activeLeafTab === 'garage'"
             key="garage"
             ref="garageTabRef"
             @toast="onTabToast"
             @close="closeHub"
           />
+        </KeepAlive>
+
+        <NoHesiMap
+          v-if="activeLeafTab === 'map'"
+          key="map"
+          :embedded="true"
+          :can-save-spawn="canSaveSpawn"
+          @close="closeHub"
+        />
+
+        <div v-else-if="isFormTab" class="nh-form-container">
           <WorldTab
-            v-else-if="activeTab === 'world'"
+            v-if="activeLeafTab === 'world'"
             key="world"
             :nohesi="nohesi"
             :env="env"
@@ -80,94 +143,101 @@
             @update-env="updateEnv"
             @close="closeHub"
           />
-          <HudMirrorsTab
-            v-else-if="activeTab === 'hud'"
-            key="hud"
+          <RaceToolsTab
+            v-else-if="activeLeafTab === 'race'"
+            key="race"
             :nohesi="nohesi"
             @toast="onTabToast"
-            @patch-nohesi="patchNoHesi"
           />
           <VideoTab
-            v-else-if="activeTab === 'video'"
+            v-else-if="activeLeafTab === 'video'"
             key="video"
             :nohesi="nohesi"
             @toast="onTabToast"
             @patch-nohesi="patchNoHesi"
             @lock-field="setFieldLock"
           />
-          <div v-else-if="activeTab === 'controls'" key="controls" class="nh-scroll-wrap">
+          <HudMirrorsTab
+            v-else-if="activeLeafTab === 'hud'"
+            key="hud"
+            :nohesi="nohesi"
+            @toast="onTabToast"
+            @patch-nohesi="patchNoHesi"
+          />
+          <div v-else-if="activeLeafTab === 'controls'" key="controls" class="nh-controls-host">
             <ControlsPanel
               @status="p => onTabToast({ text: p?.msg, kind: p?.kind })"
               @open-vanilla="openVanillaOptions"
             />
           </div>
-          <RaceToolsTab
-            v-else-if="activeTab === 'race'"
-            key="race"
-            :nohesi="nohesi"
+          <AudioGameTab
+            v-else-if="activeLeafTab === 'audio'"
+            key="audio"
+            :active="activeLeafTab === 'audio'"
             @toast="onTabToast"
           />
-        </KeepAlive>
+        </div>
       </main>
 
-      <!-- Minimalist Footer (44px) -->
+      <!-- Clean 40px StatusFooter (#090B0E) -->
       <footer class="nh-footer">
-        <div class="nh-footer-status nh-num">
-          <span class="nh-live-dot" aria-hidden="true" />
-          <span>{{ nohesi.perf.fps || "--" }} FPS</span>
-          <span class="nh-dot-sep">·</span>
-          <span>Tráfego: {{ nohesi.trafficActive ? nohesi.trafficCount : "OFF" }}</span>
-          <span class="nh-dot-sep">·</span>
-          <span>{{ currentPresetLabel }}</span>
-          <template v-if="nohesi.isMultiplayer">
+        <div class="nh-footer-left">
+          <div class="nh-footer-status nh-num">
+            <span class="nh-live-dot" aria-hidden="true" />
+            <span>{{ nohesi.perf.fps || "--" }} FPS</span>
             <span class="nh-dot-sep">·</span>
-            <span>Multiplayer</span>
-          </template>
+            <span>Tráfego {{ nohesi.trafficActive ? nohesi.trafficCount : "OFF" }}</span>
+            <span class="nh-dot-sep">·</span>
+            <span>{{ currentPresetLabel }}</span>
+            <span class="nh-dot-sep">·</span>
+            <span :class="{ 'nh-mp-tag': nohesi.isMultiplayer }">
+              {{ nohesi.isMultiplayer ? "MP" : "Solo" }}
+            </span>
+          </div>
+
+          <!-- Inline DualSense / G29 Compact Prompt Strip -->
+          <div v-if="inputMode !== 'keyboard'" class="nh-gp-inline" aria-hidden="true">
+            <span class="nh-footer-vsep" />
+            <span class="nh-gp-device">
+              <span class="nh-gp-device-dot" />
+              {{ inputMode === "g29" ? "G29" : "DualSense" }}
+            </span>
+            <span class="nh-gp-chip"><kbd>D-Pad</kbd> Nav</span>
+            <span class="nh-gp-chip"><kbd>✕</kbd> OK</span>
+            <span class="nh-gp-chip"><kbd>○</kbd> Voltar</span>
+            <span class="nh-gp-chip">
+              <kbd>{{ inputMode === "g29" ? "Patilhas" : "L1/R1" }}</kbd> Abas
+            </span>
+            <span v-if="activeSubTabs.length > 0" class="nh-gp-chip">
+              <kbd>{{ inputMode === "g29" ? "−/+" : "L2/R2" }}</kbd> Sub
+            </span>
+          </div>
         </div>
 
         <div class="nh-footer-actions">
           <button
             type="button"
-            class="nh-foot-btn nh-sfx-btn"
-            :class="{ 'is-muted': !uiSfxEnabled }"
-            title="Ativar ou silenciar micro-cliques sonoros dos menus NoHesi OS"
-            @click="onToggleUiSfx"
-          >
-            {{ uiSfxEnabled ? "Som UI: ON" : "Som UI: OFF" }}
-          </button>
-          <button type="button" class="nh-foot-btn" @click="openBeamngOptions">
-            Opções
-          </button>
-          <button
-            type="button"
             class="nh-foot-btn"
-            title="Abrir menu de pausa clássico do BeamNG (Controlos, HUD, Replay, Peças)"
+            title="Abrir menu de pausa clássico do BeamNG"
             @click="openVanillaPause"
           >
             Pausa Clássica
           </button>
-          <button type="button" class="nh-foot-btn" @click="openMainMenu">
-            Menu Principal
+          <button
+            type="button"
+            class="nh-foot-btn"
+            :class="{ 'is-confirm-danger': confirmExitArmed }"
+            :title="
+              confirmExitArmed
+                ? 'Clica novamente para sair para o Menu Principal'
+                : 'Voltar ao Menu Principal (requer confirmação)'
+            "
+            @click="handleMainMenuClick"
+          >
+            {{ confirmExitArmed ? "Confirmar Saída?" : "Menu Principal" }}
           </button>
         </div>
       </footer>
-
-      <!-- Auto-detected DualSense / G29 Prompt Bar -->
-      <div v-if="inputMode !== 'keyboard'" class="nh-gp-bar" aria-hidden="true">
-        <span class="nh-gp-device">
-          <span class="nh-gp-device-dot" />
-          {{ inputMode === "g29" ? "Logitech G29" : "DualSense" }}
-        </span>
-        <div class="nh-gp-hints">
-          <span><kbd>D-Pad</kbd> Navegar</span>
-          <span class="nh-dot-sep">·</span>
-          <span><kbd>✕</kbd> Confirmar</span>
-          <span class="nh-dot-sep">·</span>
-          <span><kbd>○</kbd> Voltar</span>
-          <span class="nh-dot-sep">·</span>
-          <span><kbd>{{ inputMode === "g29" ? "L1/R1 · Patilhas" : "L1/R1" }}</kbd> Abas</span>
-        </div>
-      </div>
 
       <!-- Subtle Action Toast -->
       <Transition name="nh-toast-pop">
@@ -180,35 +250,59 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, ref } from "vue"
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue"
 import { useBridge } from "@/bridge"
+import { clearLoadingContext, setLoadingContext } from "../shared/loadingContext.js"
 import { nohesiOs, setCEFTyping, toLuaArray } from "../shared/nohesiBridge.js"
 import { inputMode, useGamepadNav } from "../shared/useGamepadNav.js"
-import { playUiBack, playUiConfirm, playUiOpen, playUiTab, toggleUiSfx, uiSfxEnabled } from "../shared/uiSfx.js"
+import { playUiBack, playUiConfirm, playUiOpen, playUiTab } from "../shared/uiSfx.js"
 import NoHesiMap from "./NoHesiMap.vue"
 import GarageTab from "../tabs/GarageTab.vue"
 import WorldTab from "../tabs/WorldTab.vue"
-import HudMirrorsTab from "../tabs/HudMirrorsTab.vue"
-import VideoTab from "../tabs/VideoTab.vue"
 import RaceToolsTab from "../tabs/RaceToolsTab.vue"
+import VideoTab from "../tabs/VideoTab.vue"
+import HudMirrorsTab from "../tabs/HudMirrorsTab.vue"
 import ControlsPanel from "../components/ControlsPanel.vue"
+import AudioGameTab from "../tabs/AudioGameTab.vue"
 
 const { events } = useBridge()
 
 const NOHESI_UPDATE_THROTTLE_MS = 400
-const STATIC_TABS = new Set(["map", "garage", "controls"])
+const STATIC_TABS = new Set(["map", "garage", "controls", "audio"])
+const EXIT_CONFIRM_TIMEOUT_MS = 3500
 
-const TABS = [
+const PRIMARY_TABS = [
   { id: "map", label: "Mapa" },
   { id: "garage", label: "Garagem" },
-  { id: "world", label: "Mundo" },
-  { id: "hud", label: "HUD & Espelhos" },
-  { id: "video", label: "Vídeo" },
-  { id: "controls", label: "Controlos" },
-  { id: "race", label: "Corrida" },
+  { id: "session", label: "Sessão" },
+  { id: "settings", label: "Definições" },
 ]
 
-const VALID_TAB_IDS = new Set(TABS.map(t => t.id))
+const SUB_TABS = {
+  session: [
+    { id: "world", label: "Mundo & Tráfego" },
+    { id: "race", label: "Corrida & Ferramentas" },
+  ],
+  settings: [
+    { id: "video", label: "Vídeo & FPS" },
+    { id: "hud", label: "HUD & Espelhos" },
+    { id: "controls", label: "Controlos & Volante" },
+    { id: "audio", label: "Áudio & Jogo" },
+  ],
+}
+
+const TAB_ROUTE_MAP = {
+  map: { primary: "map" },
+  garage: { primary: "garage" },
+  session: { primary: "session" },
+  world: { primary: "session", sub: "world" },
+  race: { primary: "session", sub: "race" },
+  settings: { primary: "settings" },
+  video: { primary: "settings", sub: "video" },
+  hud: { primary: "settings", sub: "hud" },
+  controls: { primary: "settings", sub: "controls" },
+  audio: { primary: "settings", sub: "audio" },
+}
 
 const PRESET_LABELS = {
   chill_cruise: "Chill Cruise",
@@ -217,7 +311,9 @@ const PRESET_LABELS = {
   wrong_way_chaos: "Wrong-Way Chaos",
 }
 
-const activeTab = ref("map")
+const primaryTab = ref("map")
+const sessionSubTab = ref("world")
+const settingsSubTab = ref("video")
 const tabSweepKey = ref(0)
 const shellRef = ref(null)
 const isHubOpen = ref(true)
@@ -225,11 +321,47 @@ const garageTabRef = ref(null)
 const tabsNavRef = ref(null)
 const tabBtnRefs = new Map()
 const tabIndicator = ref({ x: 0, w: 0, visible: false, animated: false })
+const confirmExitArmed = ref(false)
+
 let tabIndicatorRaf = null
+let tabsResizeObserver = null
+let confirmExitTimer = null
+let lastSyncedLuaTab = ""
+
+const activeSubTabs = computed(() => SUB_TABS[primaryTab.value] || [])
+
+const activeSubTab = computed(() => {
+  if (primaryTab.value === "session") return sessionSubTab.value
+  if (primaryTab.value === "settings") return settingsSubTab.value
+  return ""
+})
+
+const activeSubIndex = computed(() => {
+  const subs = activeSubTabs.value
+  if (!subs.length) return 0
+  const idx = subs.findIndex(s => s.id === activeSubTab.value)
+  return idx >= 0 ? idx : 0
+})
+
+const activeLeafTab = computed(() => {
+  if (primaryTab.value === "session") return sessionSubTab.value
+  if (primaryTab.value === "settings") return settingsSubTab.value
+  return primaryTab.value
+})
+
+const isFormTab = computed(() => activeLeafTab.value !== "map" && activeLeafTab.value !== "garage")
 
 const tabIndicatorStyle = computed(() => ({
   transform: `translate3d(${tabIndicator.value.x}px, 0, 0) scaleX(${tabIndicator.value.w})`,
 }))
+
+const subTabThumbStyle = computed(() => {
+  const count = Math.max(1, activeSubTabs.value.length)
+  return {
+    width: `${100 / count}%`,
+    transform: `translate3d(${activeSubIndex.value * 100}%, 0, 0)`,
+  }
+})
 
 function setTabBtnRef(tabId, el) {
   if (el) {
@@ -240,7 +372,7 @@ function setTabBtnRef(tabId, el) {
 }
 
 function updateTabIndicator(enableTransition = true) {
-  const btn = tabBtnRefs.get(activeTab.value)
+  const btn = tabBtnRefs.get(primaryTab.value)
   if (!btn) return
   const x = btn.offsetLeft
   const w = btn.offsetWidth
@@ -356,7 +488,13 @@ let closingHub = false
 
 const currentPresetLabel = computed(() => PRESET_LABELS[nohesi.value.presetId] || nohesi.value.presetId)
 
+const canSaveSpawn = computed(() => {
+  if (!nohesi.value.isMultiplayer) return true
+  return Boolean(nohesi.value.isAdmin || nohesi.value.isHost)
+})
+
 function showToast(text, kind = "info") {
+  if (!text) return
   toast.value = { visible: true, kind, text }
   if (toastTimer) clearTimeout(toastTimer)
   toastTimer = setTimeout(() => {
@@ -365,9 +503,15 @@ function showToast(text, kind = "info") {
   }, 2400)
 }
 
-function onTabToast(payload) {
-  if (!payload || !payload.text) return
-  showToast(payload.text, payload.kind || "info")
+function onTabToast(payload, kindArg = "info") {
+  if (!payload) return
+  if (typeof payload === "string") {
+    showToast(payload, kindArg || "info")
+    return
+  }
+  if (typeof payload === "object" && payload.text) {
+    showToast(payload.text, payload.kind || kindArg || "info")
+  }
 }
 
 function setFieldLock(payload) {
@@ -446,19 +590,20 @@ function applyNoHesiPayload(data, options = {}) {
   state.sharedTraffic = data.sharedTraffic === true || !!data.isMultiplayer
 
   const forceLists = options.forceLists === true
-  if (data.spawnZones !== undefined && (forceLists || activeTab.value === "world")) {
+  const curLeaf = activeLeafTab.value
+  if (data.spawnZones !== undefined && (forceLists || curLeaf === "world")) {
     state.spawnZones = toLuaArray(data.spawnZones)
   }
-  if (data.onlinePlayers !== undefined && (forceLists || activeTab.value === "world")) {
+  if (data.onlinePlayers !== undefined && (forceLists || curLeaf === "world")) {
     state.onlinePlayers = toLuaArray(data.onlinePlayers)
   }
-  if (data.leaderboard !== undefined && (forceLists || activeTab.value === "race")) {
+  if (data.leaderboard !== undefined && (forceLists || curLeaf === "race")) {
     state.leaderboard = toLuaArray(data.leaderboard)
   }
-  if (data.speedTraps !== undefined && (forceLists || activeTab.value === "race")) {
+  if (data.speedTraps !== undefined && (forceLists || curLeaf === "race")) {
     state.speedTraps = data.speedTraps
   }
-  if (data.duel && typeof data.duel === "object" && (forceLists || activeTab.value === "race")) {
+  if (data.duel && typeof data.duel === "object" && (forceLists || curLeaf === "race")) {
     state.duel = {
       active: !!data.duel.active,
       remainingSec: Math.floor(Number(data.duel.remainingSec) || 0),
@@ -469,7 +614,7 @@ function applyNoHesiPayload(data, options = {}) {
       winnerScore: Math.floor(Number(data.duel.winnerScore) || 0),
     }
   }
-  if (data.mirror && typeof data.mirror === "object" && (forceLists || activeTab.value === "hud")) {
+  if (data.mirror && typeof data.mirror === "object" && (forceLists || curLeaf === "hud")) {
     state.mirror = data.mirror
   }
 
@@ -513,7 +658,7 @@ function onNoHesiUpdate(data) {
   latestRawPayload = data
 
   // Pause reactive updates on static tabs for zero Vue diffing overhead
-  if (STATIC_TABS.has(activeTab.value)) {
+  if (STATIC_TABS.has(activeLeafTab.value)) {
     pendingNoHesiPayload = null
     if (noHesiThrottleTimer) {
       clearTimeout(noHesiThrottleTimer)
@@ -539,7 +684,7 @@ function onNoHesiUpdate(data) {
   if (!noHesiThrottleTimer) {
     noHesiThrottleTimer = setTimeout(() => {
       noHesiThrottleTimer = null
-      if (!pendingNoHesiPayload || STATIC_TABS.has(activeTab.value)) return
+      if (!pendingNoHesiPayload || STATIC_TABS.has(activeLeafTab.value)) return
       const payload = pendingNoHesiPayload
       pendingNoHesiPayload = null
       lastNoHesiUpdateAt = Date.now()
@@ -548,45 +693,96 @@ function onNoHesiUpdate(data) {
   }
 }
 
-function selectTab(tabId, { silent = false } = {}) {
-  if (!VALID_TAB_IDS.has(tabId)) return
-  if (activeTab.value !== tabId) {
-    tabSweepKey.value += 1
-    if (!silent) playUiTab()
-  }
-  setCEFTyping(false)
-  activeTab.value = tabId
+function syncLuaActiveHubTab(leafId, force = false) {
+  const id = String(leafId || "")
+  if (!id) return
+  if (!force && lastSyncedLuaTab === id) return
+  lastSyncedLuaTab = id
   if (typeof nohesiOs.setActiveHubTab === "function") {
-    nohesiOs.setActiveHubTab(tabId).catch(() => {})
+    nohesiOs.setActiveHubTab(id).catch(() => {})
   }
+}
+
+function disarmExitConfirm() {
+  confirmExitArmed.value = false
+  if (confirmExitTimer) {
+    clearTimeout(confirmExitTimer)
+    confirmExitTimer = null
+  }
+}
+
+function resolveTabTarget(rawId) {
+  const key = String(rawId || "").trim().toLowerCase()
+  return TAB_ROUTE_MAP[key] || null
+}
+
+function selectTab(tabId, { silent = false } = {}) {
+  const target = resolveTabTarget(tabId)
+  if (!target) return
+
+  const prevPrimary = primaryTab.value
+  const prevLeaf = activeLeafTab.value
+
+  primaryTab.value = target.primary
+  if (target.primary === "session" && target.sub) {
+    sessionSubTab.value = target.sub
+  } else if (target.primary === "settings" && target.sub) {
+    settingsSubTab.value = target.sub
+  }
+
+  const nextLeaf = activeLeafTab.value
+  if (prevPrimary !== target.primary) {
+    tabSweepKey.value += 1
+  }
+  if (prevLeaf !== nextLeaf && !silent) {
+    playUiTab()
+  }
+
+  setCEFTyping(false)
+  disarmExitConfirm()
+  syncLuaActiveHubTab(nextLeaf)
   nextTick(() => updateTabIndicator(true))
-  if (!STATIC_TABS.has(tabId) && latestRawPayload) {
+
+  if (!STATIC_TABS.has(nextLeaf) && latestRawPayload) {
     lastNoHesiUpdateAt = Date.now()
     applyNoHesiPayload(latestRawPayload, { forceLists: true })
   }
 }
 
-function onToggleUiSfx() {
-  const enabled = toggleUiSfx()
-  showToast(enabled ? "Som tátil dos menus ativado." : "Som tátil dos menus silenciado.", "info")
+function selectPrimaryTab(primaryId) {
+  selectTab(primaryId)
 }
 
-function stepTab(delta) {
-  const idx = TABS.findIndex(t => t.id === activeTab.value)
+function selectSubTab(subId) {
+  selectTab(subId)
+}
+
+function stepPrimaryTab(delta) {
+  const idx = PRIMARY_TABS.findIndex(t => t.id === primaryTab.value)
   const baseIdx = idx >= 0 ? idx : 0
-  const nextIdx = (baseIdx + delta + TABS.length) % TABS.length
-  selectTab(TABS[nextIdx].id)
+  const nextIdx = (baseIdx + delta + PRIMARY_TABS.length) % PRIMARY_TABS.length
+  selectPrimaryTab(PRIMARY_TABS[nextIdx].id)
+}
+
+function stepSubTab(delta) {
+  const subs = activeSubTabs.value
+  if (!subs || subs.length < 2) return false
+  const idx = subs.findIndex(s => s.id === activeSubTab.value)
+  const baseIdx = idx >= 0 ? idx : 0
+  const nextIdx = (baseIdx + delta + subs.length) % subs.length
+  selectSubTab(subs[nextIdx].id)
+  return true
 }
 
 function handleGamepadBack() {
-  if (activeTab.value === "garage" && garageTabRef.value?.handleBackspace?.()) {
+  if (activeLeafTab.value === "garage" && garageTabRef.value?.handleBackspace?.()) {
     return
   }
   closeHub()
 }
 
 function handleToggleMap() {
-  if (activeTab.value === "map") {
+  if (activeLeafTab.value === "map") {
     closeHub()
     return
   }
@@ -595,16 +791,26 @@ function handleToggleMap() {
 
 useGamepadNav({
   rootRef: shellRef,
-  activeTabRef: activeTab,
+  activeTabRef: activeLeafTab,
   isOpenRef: isHubOpen,
-  onTabStep: stepTab,
+  onTabStep: stepPrimaryTab,
+  onSubTabPrev: () => stepSubTab(-1),
+  onSubTabNext: () => stepSubTab(1),
   onBack: handleGamepadBack,
   onToggleMap: handleToggleMap,
 })
 
+watch(activeLeafTab, nextLeaf => {
+  syncLuaActiveHubTab(nextLeaf)
+})
+
+watch(inputMode, () => {
+  nextTick(() => scheduleTabIndicator(false))
+})
+
 function onSetTab(data) {
   const tabId = typeof data === "string" ? data : data?.tab
-  if (tabId && VALID_TAB_IDS.has(tabId)) {
+  if (tabId && resolveTabTarget(tabId)) {
     selectTab(tabId)
   }
 }
@@ -614,22 +820,21 @@ async function syncInitialHubTab() {
     if (typeof nohesiOs.consumePendingHubTab === "function") {
       const pending = await nohesiOs.consumePendingHubTab()
       const pendingId = typeof pending === "string" ? pending : pending?.tab
-      if (pendingId && VALID_TAB_IDS.has(pendingId)) {
-        selectTab(pendingId)
+      if (pendingId && resolveTabTarget(pendingId)) {
+        selectTab(pendingId, { silent: true })
         return
       }
     }
   } catch (err) {
     // ignore
   }
-  if (typeof nohesiOs.setActiveHubTab === "function") {
-    nohesiOs.setActiveHubTab(activeTab.value).catch(() => {})
-  }
+  syncLuaActiveHubTab(activeLeafTab.value, true)
 }
 
 async function closeHub() {
   if (closingHub) return
   closingHub = true
+  disarmExitConfirm()
   playUiBack()
   isHubOpen.value = false
   setCEFTyping(false)
@@ -643,6 +848,7 @@ async function closeHub() {
 }
 
 async function openVanillaPause() {
+  disarmExitConfirm()
   setCEFTyping(false)
   try {
     await nohesiOs.openVanillaPause()
@@ -651,8 +857,24 @@ async function openVanillaPause() {
   }
 }
 
+function handleMainMenuClick() {
+  if (!confirmExitArmed.value) {
+    confirmExitArmed.value = true
+    playUiConfirm()
+    if (confirmExitTimer) clearTimeout(confirmExitTimer)
+    confirmExitTimer = setTimeout(() => {
+      confirmExitArmed.value = false
+      confirmExitTimer = null
+    }, EXIT_CONFIRM_TIMEOUT_MS)
+    return
+  }
+  disarmExitConfirm()
+  openMainMenu()
+}
+
 async function openMainMenu() {
   setCEFTyping(false)
+  setLoadingContext({ mode: "menu" })
   try {
     await nohesiOs.openMainMenu()
   } catch (err) {
@@ -660,16 +882,8 @@ async function openMainMenu() {
   }
 }
 
-async function openBeamngOptions() {
-  setCEFTyping(false)
-  try {
-    await nohesiOs.openBeamngOptions()
-  } catch (err) {
-    // ignore
-  }
-}
-
 async function openVanillaOptions() {
+  disarmExitConfirm()
   setCEFTyping(false)
   try {
     await nohesiOs.openVanillaOptions()
@@ -702,7 +916,7 @@ function onKeyDown(event) {
     tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || !!target?.isContentEditable
 
   if (event.key === "Backspace" && !isTypingTarget) {
-    if (activeTab.value === "garage" && garageTabRef.value?.handleBackspace?.()) {
+    if (activeLeafTab.value === "garage" && garageTabRef.value?.handleBackspace?.()) {
       event.preventDefault()
     }
     return
@@ -720,11 +934,16 @@ function onKeyDown(event) {
 }
 
 onMounted(() => {
+  clearLoadingContext()
   playUiOpen()
   events.on("NoHesiUpdate", onNoHesiUpdate)
   events.on("NoHesiSetTab", onSetTab)
   window.addEventListener("keydown", onKeyDown)
   window.addEventListener("resize", onWindowResize)
+  if (typeof ResizeObserver !== "undefined" && tabsNavRef.value) {
+    tabsResizeObserver = new ResizeObserver(() => scheduleTabIndicator(false))
+    tabsResizeObserver.observe(tabsNavRef.value)
+  }
   nextTick(() => {
     updateTabIndicator(false)
     scheduleTabIndicator(false)
@@ -738,11 +957,16 @@ onUnmounted(() => {
   events.off("NoHesiSetTab", onSetTab)
   window.removeEventListener("keydown", onKeyDown)
   window.removeEventListener("resize", onWindowResize)
+  if (tabsResizeObserver) {
+    tabsResizeObserver.disconnect()
+    tabsResizeObserver = null
+  }
   if (tabIndicatorRaf !== null) {
     cancelAnimationFrame(tabIndicatorRaf)
     tabIndicatorRaf = null
   }
   tabBtnRefs.clear()
+  disarmExitConfirm()
   setCEFTyping(false)
   if (toastTimer) {
     clearTimeout(toastTimer)
@@ -760,11 +984,11 @@ onUnmounted(() => {
   position: fixed;
   inset: 0;
   z-index: 50;
-  background: rgba(7, 9, 12, 0.86);
+  background: rgba(7, 9, 12, 0.84);
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 28px;
+  padding: clamp(14px, 2.2vh, 28px);
   pointer-events: all;
   user-select: none;
   box-sizing: border-box;
@@ -796,17 +1020,17 @@ onUnmounted(() => {
 
 .nh-shell {
   position: relative;
-  width: min(1180px, 93vw);
-  height: min(760px, 85vh);
-  background: #0d1015;
-  border: 1px solid rgba(255, 255, 255, 0.11);
+  width: min(2360px, 95vw);
+  height: min(1160px, 92vh);
+  background: var(--nh-floor, #090b0e);
+  border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 12px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  color: #f4f6f8;
-  font-family: "Segoe UI", "Inter", Roboto, Arial, sans-serif;
-  animation: nh-shell-in 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  color: var(--nh-text-primary, #f4f6f8);
+  font-family: var(--nh-font, "Inter", "Segoe UI", Roboto, system-ui, Arial, sans-serif);
+  animation: nh-shell-in 160ms var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 
 @keyframes nh-scrim-in {
@@ -821,7 +1045,7 @@ onUnmounted(() => {
 @keyframes nh-shell-in {
   from {
     opacity: 0;
-    transform: scale(0.985) translate3d(0, 6px, 0);
+    transform: scale(0.988) translate3d(0, 6px, 0);
   }
   to {
     opacity: 1;
@@ -833,10 +1057,19 @@ onUnmounted(() => {
   font-variant-numeric: tabular-nums;
 }
 
+.nh-shell-sweep {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 6;
+}
+
+/* 56px Header Bar (Exact Launcher v6.4 Rhythm) */
 .nh-header {
   height: 56px;
   flex-shrink: 0;
-  background: #0b0e13;
+  background: var(--nh-well, #0b0e13);
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   padding: 0 20px;
   display: flex;
@@ -856,43 +1089,16 @@ onUnmounted(() => {
 .nh-brand {
   display: inline-flex;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
   flex-shrink: 0;
 }
 
-.nh-top-sweep {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 2px;
-  z-index: 4;
-  pointer-events: none;
-  background: linear-gradient(90deg, rgba(225, 29, 72, 0) 0%, #e11d48 50%, rgba(255, 255, 255, 0.7) 100%);
-  transform-origin: left center;
-  animation: nh-top-sweep-in 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-@keyframes nh-top-sweep-in {
-  0% {
-    opacity: 0.95;
-    transform: scaleX(0);
-  }
-  65% {
-    opacity: 0.85;
-    transform: scaleX(1);
-  }
-  100% {
-    opacity: 0.25;
-    transform: scaleX(1);
-  }
-}
-
 .nh-brand-bar {
-  width: 2px;
+  width: 3px;
   height: 18px;
-  background: #e11d48;
+  background: var(--nh-crimson, #e11d48);
   border-radius: 1px;
+  flex-shrink: 0;
 }
 
 .nh-brand-wordmark {
@@ -900,6 +1106,18 @@ onUnmounted(() => {
   font-weight: 800;
   letter-spacing: 0.18em;
   color: #f4f6f8;
+  text-transform: uppercase;
+}
+
+.nh-brand-version {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--nh-text-kicker, #64748b);
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.07);
 }
 
 .nh-header-sep {
@@ -921,11 +1139,11 @@ onUnmounted(() => {
   position: relative;
   border: none;
   background: transparent;
-  color: #94a3b8;
+  color: var(--nh-text-muted, #94a3b8);
   font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.01em;
-  padding: 0 12px;
+  padding: 0 14px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -951,7 +1169,7 @@ onUnmounted(() => {
   bottom: 0;
   width: 1px;
   height: 2px;
-  background: #e11d48;
+  background: var(--nh-crimson, #e11d48);
   transform-origin: 0 50%;
   pointer-events: none;
   opacity: 0;
@@ -963,13 +1181,13 @@ onUnmounted(() => {
 }
 
 .nh-tab-indicator.is-animated {
-  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease;
+  transition: transform 200ms var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1)), opacity 140ms ease;
 }
 
 .nh-header-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   flex-shrink: 0;
 }
 
@@ -977,21 +1195,22 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 14px;
+  height: 34px;
+  padding: 0 14px;
   border-radius: 6px;
-  border: 1px solid #ffffff;
-  background: #ffffff;
+  border: 1px solid var(--nh-cta, #ffffff);
+  background: var(--nh-cta, #ffffff);
   color: #090b0e;
   font-size: 12.5px;
   font-weight: 700;
   letter-spacing: 0.02em;
   cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 110ms ease;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 110ms ease;
 }
 
 .nh-resume-btn:hover {
-  background: #e2e8f0;
-  border-color: #e2e8f0;
+  background: var(--nh-cta-hover, #e2e8f0);
+  border-color: var(--nh-cta-hover, #e2e8f0);
 }
 
 .nh-resume-btn:active {
@@ -1009,32 +1228,173 @@ onUnmounted(() => {
   color: #334155;
 }
 
+/* Flush 44px Sub-Tab Bar (Sessão & Definições) */
+.nh-subbar {
+  height: 44px;
+  flex-shrink: 0;
+  background: var(--nh-well, #0b0e13);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  padding: 0 22px;
+  display: flex;
+  align-items: center;
+}
+
+.nh-subbar-inner {
+  width: 100%;
+  max-width: 1480px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.nh-sub-nav-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.nh-sub-seg {
+  display: inline-block;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--nh-well-deep, #0b0e14);
+  padding: 3px;
+}
+
+.nh-sub-seg-grid {
+  position: relative;
+  display: grid;
+}
+
+.nh-sub-seg-thumb {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 5px;
+  background: #ffffff;
+  pointer-events: none;
+  will-change: transform;
+  transition: transform 220ms var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.nh-sub-seg-btn {
+  position: relative;
+  z-index: 1;
+  height: 28px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--nh-text-muted, #94a3b8);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: color 140ms ease;
+}
+
+.nh-sub-seg-btn:hover {
+  color: #f4f6f8;
+}
+
+.nh-sub-seg-btn.is-active {
+  color: #090b0e;
+  font-weight: 700;
+}
+
+.nh-sub-gp-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.07);
+  color: #e2e8f0;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nh-sub-gp-caption {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: #64748b;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nh-sub-gp-caption kbd {
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: #cbd5e1;
+}
+
+/* Main Stage with Width Discipline */
 .nh-stage {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  padding: 16px 20px 14px;
+  background: var(--nh-floor, #090b0e);
 }
 
-.nh-scroll-wrap {
+.nh-stage.is-map-stage {
+  padding: 0;
+}
+
+.nh-stage.is-garage-stage {
+  padding: 16px 22px;
+}
+
+.nh-stage.is-form-stage {
+  padding: 16px 22px 14px;
+}
+
+.nh-form-container {
+  width: 100%;
+  max-width: 1480px;
+  margin: 0 auto;
   flex: 1;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.nh-controls-host {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   overflow-y: auto;
-  padding-right: 4px;
+  padding-right: 2px;
 }
 
-.nh-foot-btn.nh-sfx-btn.is-muted {
-  color: #64748b;
-  border-color: rgba(255, 255, 255, 0.05);
-}
-
+/* Clean 40px StatusFooter (#090B0E) */
 .nh-footer {
-  height: 44px;
+  height: 40px;
   flex-shrink: 0;
-  background: #090b0e;
-  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  background: var(--nh-floor, #090b0e);
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
   padding: 0 20px;
   display: flex;
   align-items: center;
@@ -1042,28 +1402,93 @@ onUnmounted(() => {
   gap: 14px;
 }
 
+.nh-footer-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  overflow: hidden;
+}
+
 .nh-footer-status {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   font-size: 11.5px;
-  color: #64748b;
+  color: var(--nh-text-muted, #94a3b8);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  flex-shrink: 0;
 }
 
 .nh-live-dot {
-  position: relative;
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #10b981;
+  background: var(--nh-emerald, #10b981);
   flex-shrink: 0;
 }
 
 .nh-dot-sep {
   color: #334155;
+}
+
+.nh-mp-tag {
+  color: #34d399;
+  font-weight: 700;
+}
+
+.nh-footer-vsep {
+  width: 1px;
+  height: 14px;
+  background: rgba(255, 255, 255, 0.1);
+  flex-shrink: 0;
+}
+
+.nh-gp-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 10.5px;
+  color: #94a3b8;
+  white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.nh-gp-device {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 700;
+  color: #f4f6f8;
+  letter-spacing: 0.03em;
+  flex-shrink: 0;
+}
+
+.nh-gp-device-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--nh-crimson, #e11d48);
+}
+
+.nh-gp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #94a3b8;
+  flex-shrink: 0;
+}
+
+.nh-gp-chip kbd {
+  font-family: inherit;
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 4px;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.07);
+  color: #f4f6f8;
 }
 
 .nh-footer-actions {
@@ -1074,13 +1499,15 @@ onUnmounted(() => {
 }
 
 .nh-foot-btn {
-  padding: 5px 11px;
+  height: 28px;
+  padding: 0 11px;
   border-radius: 5px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.09);
   background: transparent;
-  color: #94a3b8;
+  color: var(--nh-text-muted, #94a3b8);
   font-size: 11.5px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease, transform 110ms ease;
 }
@@ -1095,46 +1522,17 @@ onUnmounted(() => {
   transform: scale(0.97);
 }
 
-.nh-toast {
-  position: absolute;
-  left: 50%;
-  bottom: 56px;
-  transform: translate3d(-50%, 0, 0);
-  padding: 8px 14px;
-  border-radius: 7px;
-  background: #151a22;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-left: 3px solid #ffffff;
-  color: #f4f6f8;
-  font-size: 12px;
-  font-weight: 600;
-  pointer-events: none;
+.nh-foot-btn.is-confirm-danger {
+  border-color: rgba(225, 29, 72, 0.65);
+  background: rgba(225, 29, 72, 0.18);
+  color: #fecdd3;
+  font-weight: 700;
 }
 
-.nh-toast-pop-enter-active {
-  transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1), transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.nh-toast-pop-leave-active {
-  transition: opacity 120ms ease-in, transform 120ms ease-in;
-}
-
-.nh-toast-pop-enter-from,
-.nh-toast-pop-leave-to {
-  opacity: 0;
-  transform: translate3d(-50%, 10px, 0) scale(0.96);
-}
-
-.nh-toast.toast-success {
-  border-left-color: #10b981;
-}
-
-.nh-toast.toast-warn {
-  border-left-color: #f59e0b;
-}
-
-.nh-toast.toast-error {
-  border-left-color: #e11d48;
+.nh-foot-btn.is-confirm-danger:hover {
+  border-color: #e11d48;
+  background: rgba(225, 29, 72, 0.28);
+  color: #ffffff;
 }
 
 .nh-gp-bumper {
@@ -1153,59 +1551,58 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 
-.nh-gp-bar {
-  height: 28px;
-  flex-shrink: 0;
-  background: #07090c;
-  border-top: 1px solid rgba(255, 255, 255, 0.07);
-  padding: 0 20px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: 11px;
-  color: #94a3b8;
-}
-
-.nh-gp-device {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: 700;
+.nh-toast {
+  position: absolute;
+  left: 50%;
+  bottom: 52px;
+  transform: translate3d(-50%, 0, 0);
+  padding: 8px 14px;
+  border-radius: 7px;
+  background: #151a22;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-left: 3px solid #ffffff;
   color: #f4f6f8;
-  letter-spacing: 0.03em;
-  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  pointer-events: none;
+  z-index: 20;
 }
 
-.nh-gp-device-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #e11d48;
+.nh-toast-pop-enter-active {
+  transition: opacity 160ms var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    transform 160ms var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
-.nh-gp-hints {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  white-space: nowrap;
+.nh-toast-pop-leave-active {
+  transition: opacity 120ms ease-in, transform 120ms ease-in;
 }
 
-.nh-gp-hints kbd {
-  font-family: inherit;
-  font-size: 10px;
-  font-weight: 700;
-  padding: 1px 5px;
-  border-radius: 4px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  background: rgba(255, 255, 255, 0.07);
-  color: #f4f6f8;
-  margin-right: 3px;
+.nh-toast-pop-enter-from,
+.nh-toast-pop-leave-to {
+  opacity: 0;
+  transform: translate3d(-50%, 10px, 0) scale(0.96);
+}
+
+.nh-toast.toast-success {
+  border-left-color: var(--nh-emerald, #10b981);
+}
+
+.nh-toast.toast-warn {
+  border-left-color: var(--nh-amber, #f59e0b);
+}
+
+.nh-toast.toast-error {
+  border-left-color: var(--nh-crimson, #e11d48);
 }
 
 .nh-shell :deep(.nh-gp-focus) {
   outline: 2px solid #e11d48;
   outline-offset: 2px;
   border-color: rgba(255, 255, 255, 0.72) !important;
+}
+
+.nh-shell :deep(.nh-gp-focus.nh-gp-focus-inset) {
+  outline: 2px solid #e11d48;
+  outline-offset: -2px;
 }
 </style>

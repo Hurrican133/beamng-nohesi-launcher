@@ -42,7 +42,7 @@
 
           <div class="nh-field">
             <span class="nh-label">MODO DE ECRÃ</span>
-            <div class="nh-seg nh-seg-3" role="radiogroup" aria-label="Modo de Ecrã">
+            <div class="nh-seg nh-seg-3" role="radiogroup" aria-label="Modo de Ecrã" data-gp-inset>
               <span
                 class="nh-seg-pill nh-pill-3"
                 :style="{ transform: `translate3d(${displayModeIndex * 100}%, 0, 0)` }"
@@ -77,7 +77,13 @@
                   <span class="nh-caret" :class="{ 'is-open': resMenuOpen }">▾</span>
                 </button>
                 <Transition name="nh-drop-fade">
-                  <div v-if="resMenuOpen && resolutionList.length > 0" class="nh-dropdown-menu" role="listbox" aria-label="Resoluções">
+                  <div
+                    v-if="resMenuOpen && resolutionList.length > 0"
+                    class="nh-dropdown-menu"
+                    role="listbox"
+                    aria-label="Resoluções"
+                    data-gp-inset
+                  >
                     <button
                       v-for="r in resolutionList"
                       :key="r.key"
@@ -104,7 +110,9 @@
                 @click="form.vsync = !form.vsync"
               >
                 <span>{{ form.vsync ? "Ligado" : "Desligado" }}</span>
-                <span class="nh-sw" :class="{ 'is-on': form.vsync }"><span class="nh-sw-thumb" /></span>
+                <span class="nh-switch" :class="{ 'is-on': form.vsync }" aria-hidden="true">
+                  <span class="nh-switch-thumb" />
+                </span>
               </button>
             </div>
           </div>
@@ -127,7 +135,7 @@
         </div>
 
         <!-- Card 2: Performance & Upscaling -->
-        <div class="nh-card">
+        <div class="nh-card nh-perf-card">
           <div class="nh-card-head">
             <div class="nh-head-title">
               <span class="nh-kicker">OTIMIZADOR NOHESI 70+ FPS</span>
@@ -170,7 +178,7 @@
 
           <div class="nh-field">
             <span class="nh-label">PERFIL PERFORMANCE</span>
-            <div class="nh-seg nh-seg-4" role="radiogroup" aria-label="Perfil de Performance">
+            <div class="nh-seg nh-seg-4" role="radiogroup" aria-label="Perfil de Performance" data-gp-inset>
               <span
                 class="nh-seg-pill nh-pill-4"
                 :style="{ transform: `translate3d(${perfProfileIndex * 100}%, 0, 0)` }"
@@ -194,11 +202,16 @@
           <div class="nh-field">
             <div class="nh-field-head">
               <span class="nh-label">ALVO DE FPS</span>
-              <span class="nh-hint" :class="{ 'is-warn-hint': isLowVramGpu && Number(perf.targetFps) > 70 }">
+              <span
+                v-if="isLowVramGpu"
+                class="nh-hint"
+                :class="{ 'is-warn-hint': Number(perf.targetFps) > 70 }"
+              >
                 4 GB VRAM: recomenda-se 60 ou 70 FPS
               </span>
+              <span v-else class="nh-hint">Alvo mínimo do otimizador adaptativo</span>
             </div>
-            <div class="nh-seg nh-seg-4" role="radiogroup" aria-label="Alvo de FPS">
+            <div class="nh-seg nh-seg-4" role="radiogroup" aria-label="Alvo de FPS" data-gp-inset>
               <span
                 v-if="targetFpsIndex >= 0"
                 class="nh-seg-pill nh-pill-4"
@@ -232,15 +245,18 @@
               <strong>Auto-FPS Adaptativo</strong>
               <span>Mantém fluidez automática em tráfego denso (alvo {{ perf.targetFps }} FPS)</span>
             </div>
-            <span class="nh-sw" :class="{ 'is-on': adaptiveFpsEnabled }"><span class="nh-sw-thumb" /></span>
+            <span class="nh-switch" :class="{ 'is-on': adaptiveFpsEnabled }" aria-hidden="true">
+              <span class="nh-switch-thumb" />
+            </span>
           </button>
 
           <div class="nh-field">
             <div class="nh-field-head">
               <span class="nh-label">LIMITE LOCAL DE TRÁFEGO</span>
-              <span class="nh-hint">Menos IA = +FPS (4 GB VRAM: 2–4 ou Off)</span>
+              <span v-if="isLowVramGpu" class="nh-hint">4 GB VRAM: recomenda-se 2–4 ou Off</span>
+              <span v-else class="nh-hint">Limite máximo de veículos IA no teu PC</span>
             </div>
-            <div class="nh-seg nh-seg-6" role="radiogroup" aria-label="Limite Local de Tráfego">
+            <div class="nh-seg nh-seg-6" role="radiogroup" aria-label="Limite Local de Tráfego" data-gp-inset>
               <span
                 v-if="trafficCapIndex >= 0"
                 class="nh-seg-pill nh-pill-6"
@@ -263,46 +279,13 @@
           </div>
 
           <div class="nh-field">
-            <div class="nh-field-head">
-              <span class="nh-label">MINIMAPA EM CONDUÇÃO</span>
-              <span class="nh-hint">Alternância instantânea na HUD</span>
-            </div>
-            <div class="nh-seg nh-seg-2" role="radiogroup" aria-label="Minimapa em Condução">
-              <span
-                class="nh-seg-pill nh-pill-2"
-                :style="{ transform: `translate3d(${minimapHidden ? 100 : 0}%, 0, 0)` }"
-                aria-hidden="true"
-              />
-              <button
-                type="button"
-                role="radio"
-                :aria-checked="!minimapHidden"
-                class="nh-seg-btn"
-                :class="{ 'is-active': !minimapHidden }"
-                @click="setMinimapHidden(false)"
-              >
-                Ligado
-              </button>
-              <button
-                type="button"
-                role="radio"
-                :aria-checked="minimapHidden"
-                class="nh-seg-btn"
-                :class="{ 'is-active': minimapHidden }"
-                @click="setMinimapHidden(true)"
-              >
-                Oculto (+FPS)
-              </button>
-            </div>
-          </div>
-
-          <div class="nh-field">
             <span class="nh-label">UPSCALING / ANTI-ALIASING</span>
             <div
               class="nh-seg"
               :class="aaOptions.length === 4 ? 'nh-seg-4' : aaOptions.length === 2 ? 'nh-seg-2' : 'nh-seg-3'"
               role="radiogroup"
               aria-label="Upscaling e Anti-Aliasing"
+              data-gp-inset
             >
               <span
                 class="nh-seg-pill"
@@ -340,6 +323,7 @@
               :class="activeRenderScaleOpts.length === 4 ? 'nh-seg-4' : 'nh-seg-3'"
               role="radiogroup"
               aria-label="Qualidade de Upscaling"
+              data-gp-inset
             >
               <span
                 class="nh-seg-pill"
@@ -372,7 +356,7 @@
               <span class="nh-kicker">MOTOR GRÁFICO · BEAMNG</span>
               <h3>Qualidade Gráfica</h3>
             </div>
-            <span v-if="hardwareBadge" class="nh-hw-badge">{{ hardwareBadge }}</span>
+            <span v-if="hardwareBadge" class="nh-hw-badge" :title="hardwareBadge">{{ hardwareBadge }}</span>
           </div>
 
           <div v-if="isVulkanInMission" class="nh-vulkan-banner" role="note">
@@ -387,7 +371,7 @@
               <span class="nh-label">SOMBRAS</span>
               <span class="nh-hint">Detalhe das sombras dinâmicas</span>
             </div>
-            <div class="nh-seg nh-seg-4" role="radiogroup" aria-label="Sombras">
+            <div class="nh-seg nh-seg-4" role="radiogroup" aria-label="Sombras" data-gp-inset>
               <span
                 class="nh-seg-pill nh-pill-4"
                 :style="{ transform: `translate3d(${shadowIndex * 100}%, 0, 0)` }"
@@ -413,7 +397,7 @@
               <span class="nh-label">REFLEXOS DINÂMICOS</span>
               <span class="nh-hint">Reflexos em tempo real na carroçaria</span>
             </div>
-            <div class="nh-seg nh-seg-4" role="radiogroup" aria-label="Reflexos Dinâmicos">
+            <div class="nh-seg nh-seg-4" role="radiogroup" aria-label="Reflexos Dinâmicos" data-gp-inset>
               <span
                 class="nh-seg-pill nh-pill-4"
                 :style="{ transform: `translate3d(${reflectionIndex * 100}%, 0, 0)` }"
@@ -438,10 +422,14 @@
             <div class="nh-field-head">
               <span class="nh-label">MALHAS (GEOMETRIA)</span>
               <span class="nh-hint" :class="{ 'is-warn-hint': form.GraphicMeshQuality === 'Lowest' }">
-                {{ form.GraphicMeshQuality === "Lowest" ? "Usa 'Baixo' para evitar carros/ruas invisíveis" : "Detalhe de veículos e estradas (mín. Baixo)" }}
+                {{
+                  form.GraphicMeshQuality === "Lowest"
+                    ? "Usa 'Baixo' para evitar carros/ruas invisíveis"
+                    : "Detalhe de veículos e estradas (mín. Baixo)"
+                }}
               </span>
             </div>
-            <div class="nh-seg nh-seg-4" role="radiogroup" aria-label="Malhas">
+            <div class="nh-seg nh-seg-4" role="radiogroup" aria-label="Malhas" data-gp-inset>
               <span
                 class="nh-seg-pill nh-pill-4"
                 :style="{ transform: `translate3d(${meshIndex * 100}%, 0, 0)` }"
@@ -467,7 +455,7 @@
               <span class="nh-label">ILUMINAÇÃO</span>
               <span class="nh-hint">Shaders de luz, faróis e túneis</span>
             </div>
-            <div class="nh-seg nh-seg-4" role="radiogroup" aria-label="Iluminação">
+            <div class="nh-seg nh-seg-4" role="radiogroup" aria-label="Iluminação" data-gp-inset>
               <span
                 class="nh-seg-pill nh-pill-4"
                 :style="{ transform: `translate3d(${lightingIndex * 100}%, 0, 0)` }"
@@ -493,7 +481,7 @@
               <span class="nh-label">TEXTURAS</span>
               <span class="nh-hint">Resolução de superfícies (VRAM)</span>
             </div>
-            <div class="nh-seg nh-seg-4" role="radiogroup" aria-label="Texturas">
+            <div class="nh-seg nh-seg-4" role="radiogroup" aria-label="Texturas" data-gp-inset>
               <span
                 class="nh-seg-pill nh-pill-4"
                 :style="{ transform: `translate3d(${textureIndex * 100}%, 0, 0)` }"
@@ -517,7 +505,7 @@
           <div class="nh-slider-box">
             <div class="nh-field-head">
               <span class="nh-label">DENSIDADE DA ERVA</span>
-              <strong class="nh-num nh-val">{{ Math.round((form.GraphicGrassDensity || 0) * 100) }}%</strong>
+              <strong class="nh-num nh-val">{{ grassPct }}%</strong>
             </div>
             <input
               type="range"
@@ -526,6 +514,8 @@
               max="1"
               step="0.1"
               :value="form.GraphicGrassDensity"
+              :style="{ '--nh-range-progress': `${grassPct}%` }"
+              aria-label="Densidade da Erva"
               @input="onSliderInput('GraphicGrassDensity', $event)"
               @change="onSliderCommit('GraphicGrassDensity', $event, 'Densidade da erva atualizada')"
             />
@@ -544,7 +534,9 @@
                 <strong>SSAO</strong>
                 <span>Oclusão ambiente</span>
               </div>
-              <span class="nh-sw" :class="{ 'is-on': form.PostFXSSAOGeneralEnabled }"><span class="nh-sw-thumb" /></span>
+              <span class="nh-switch" :class="{ 'is-on': form.PostFXSSAOGeneralEnabled }" aria-hidden="true">
+                <span class="nh-switch-thumb" />
+              </span>
             </button>
 
             <button
@@ -559,7 +551,9 @@
                 <strong>Motion Blur</strong>
                 <span>Desfoque de velocidade</span>
               </div>
-              <span class="nh-sw" :class="{ 'is-on': form.PostFXMotionBlurEnabled }"><span class="nh-sw-thumb" /></span>
+              <span class="nh-switch" :class="{ 'is-on': form.PostFXMotionBlurEnabled }" aria-hidden="true">
+                <span class="nh-switch-thumb" />
+              </span>
             </button>
           </div>
         </div>
@@ -578,8 +572,6 @@ const props = defineProps({
 })
 
 const emit = defineEmits(["toast", "patch-nohesi", "lock-field"])
-
-const MINIMAP_HIDDEN_STORAGE_KEY = "nohesi_minimap_hidden"
 
 const DISPLAY_MODES = [
   { key: "Fullscreen", label: "Ecrã Inteiro" },
@@ -639,6 +631,9 @@ const QUALITY_4 = [
   { key: "High", label: "Alto" },
 ]
 
+const LOW_VRAM_GPU_RE =
+  /\b(gtx\s*1650|gtx\s*1050|gtx\s*960|gtx\s*970|rx\s*560|rx\s*550|rx\s*6400|rx\s*6500|mx\d{3}|intel\s*(uhd|hd|iris))\b/i
+
 const loading = ref(true)
 const inMission = ref(false)
 const resMenuOpen = ref(false)
@@ -651,16 +646,6 @@ const hardwareGpuName = ref("")
 const hardwareGpuMemoryMB = ref(0)
 const adapterType = ref("")
 const pendingRestartBanner = ref(false)
-
-function readMinimapHiddenPref() {
-  try {
-    return window.localStorage?.getItem(MINIMAP_HIDDEN_STORAGE_KEY) === "1"
-  } catch (_) {
-    return false
-  }
-}
-
-const minimapHidden = ref(readMinimapHiddenPref())
 
 const form = reactive({
   GraphicDisplayDriver: "",
@@ -735,6 +720,10 @@ const fpsColorClass = computed(() => {
   return "is-low"
 })
 
+const resolvedGpuName = computed(() =>
+  String(hardwareGpuName.value || props.nohesi?.perf?.hardware?.gpuName || "").trim(),
+)
+
 const gpuMemoryMB = computed(() => {
   const localMem = Number(hardwareGpuMemoryMB.value) || 0
   if (localMem > 0) return localMem
@@ -760,7 +749,12 @@ const isDx11 = computed(() => {
   return low.includes("direct3d11") || low.includes("d3d11") || low === "dx11"
 })
 
-const isLowVramGpu = computed(() => gpuMemoryMB.value > 0 && gpuMemoryMB.value <= 4600)
+const isLowVramGpu = computed(() => {
+  const mem = gpuMemoryMB.value
+  if (mem > 0) return mem <= 4600
+  return LOW_VRAM_GPU_RE.test(resolvedGpuName.value)
+})
+
 const isUnsafeLowVramBackend = computed(() => isLowVramGpu.value && (isVulkan.value || isD3D12.value))
 const isVulkanInMission = computed(() => inMission.value && isVulkan.value)
 
@@ -778,7 +772,7 @@ const activeRenderScaleOpts = computed(() =>
 const isDlssAvailable = computed(() => {
   if (isDx11.value) return false
   if (String(form.GraphicAntialiasType || "").toLowerCase() === "dlss") return true
-  return /\brtx\b/i.test(String(hardwareGpuName.value || ""))
+  return /\brtx\b/i.test(resolvedGpuName.value)
 })
 
 const aaOptions = computed(() => {
@@ -797,9 +791,15 @@ const aaOptions = computed(() => {
 
 const hardwareBadge = computed(() => {
   const parts = []
-  if (hardwareGpuName.value) parts.push(hardwareGpuName.value)
-  if (adapterType.value) parts.push(adapterType.value)
+  if (resolvedGpuName.value) parts.push(resolvedGpuName.value)
+  if (resolvedAdapterType.value) parts.push(resolvedAdapterType.value)
   return parts.join(" · ")
+})
+
+const grassPct = computed(() => {
+  const v = Number(form.GraphicGrassDensity)
+  if (!Number.isFinite(v)) return 0
+  return Math.max(0, Math.min(100, Math.round(v * 100)))
 })
 
 // Sliding pill indices
@@ -1153,37 +1153,6 @@ async function setLocalTrafficCap(opt) {
   }
 }
 
-function setMinimapHidden(hidden) {
-  const nextHidden = Boolean(hidden)
-  minimapHidden.value = nextHidden
-  try {
-    window.localStorage?.setItem(MINIMAP_HIDDEN_STORAGE_KEY, nextHidden ? "1" : "0")
-  } catch (_) {}
-  try {
-    window.dispatchEvent(new CustomEvent("nohesi-minimap-visibility", { detail: { hidden: nextHidden } }))
-  } catch (_) {}
-  emit("toast", {
-    text: nextHidden ? "Minimapa oculto em condução (+FPS)." : "Minimapa em condução ligado.",
-    kind: "info",
-  })
-}
-
-function onMinimapStorageSync(ev) {
-  if (ev && ev.key && ev.key !== MINIMAP_HIDDEN_STORAGE_KEY) return
-  minimapHidden.value = readMinimapHiddenPref()
-}
-
-function onMinimapVisibilitySync(ev) {
-  const detail = ev?.detail
-  if (typeof detail === "boolean") {
-    minimapHidden.value = detail
-  } else if (detail && typeof detail === "object" && typeof detail.hidden === "boolean") {
-    minimapHidden.value = detail.hidden
-  } else {
-    minimapHidden.value = readMinimapHiddenPref()
-  }
-}
-
 async function restoreGraphics() {
   try {
     const res = await nohesiMain.restoreOriginalGraphics()
@@ -1221,17 +1190,12 @@ function onVideoKeyDown(event) {
 }
 
 onMounted(() => {
-  minimapHidden.value = readMinimapHiddenPref()
-  window.addEventListener("storage", onMinimapStorageSync)
-  window.addEventListener("nohesi-minimap-visibility", onMinimapVisibilitySync)
   window.addEventListener("keydown", onVideoKeyDown, true)
   unregisterVideoNav = registerTabNavHandler("video", handleVideoGamepadNav)
   loadOptions(false)
 })
 
 onUnmounted(() => {
-  window.removeEventListener("storage", onMinimapStorageSync)
-  window.removeEventListener("nohesi-minimap-visibility", onMinimapVisibilitySync)
   window.removeEventListener("keydown", onVideoKeyDown, true)
   if (typeof unregisterVideoNav === "function") {
     unregisterVideoNav()
@@ -1259,7 +1223,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #94a3b8;
+  color: var(--nh-text-muted, #94a3b8);
   font-size: 13px;
 }
 
@@ -1268,17 +1232,17 @@ onUnmounted(() => {
   min-height: 0;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
+  gap: 16px;
 }
 
 .nh-video-col {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   overflow-y: auto;
   padding-right: 2px;
-  animation: nhCardIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: nhCardIn 0.22s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 
 .nh-stagger-1 { animation-delay: 0ms; }
@@ -1302,15 +1266,16 @@ onUnmounted(() => {
 }
 
 .nh-card {
-  background: #10141c;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--nh-card, #0f1218);
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
   border-radius: 10px;
-  padding: 13px 14px;
+  padding: 15px 16px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 11px;
 }
 
+.nh-perf-card,
 .nh-quality-card {
   flex: 1;
 }
@@ -1333,27 +1298,27 @@ onUnmounted(() => {
   font-size: 9.5px;
   font-weight: 700;
   letter-spacing: 0.13em;
-  color: #64748b;
+  color: var(--nh-text-kicker, #64748b);
   text-transform: uppercase;
 }
 
 .nh-card-head h3 {
-  margin: 1px 0 0;
-  font-size: 14px;
+  margin: 2px 0 0;
+  font-size: 14.5px;
   font-weight: 700;
-  color: #f4f6f8;
+  color: var(--nh-text-primary, #f4f6f8);
 }
 
 .nh-num { font-variant-numeric: tabular-nums; }
 
 .nh-hw-badge {
-  max-width: 240px;
-  padding: 3px 8px;
-  border-radius: 5px;
-  background: #161c28;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  color: #94a3b8;
-  font-size: 10px;
+  max-width: 260px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  background: var(--nh-elevated, #141821);
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
+  color: var(--nh-text-muted, #94a3b8);
+  font-size: 10.5px;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -1361,12 +1326,12 @@ onUnmounted(() => {
 }
 
 .nh-primary-btn {
-  height: 28px;
-  padding: 0 12px;
+  height: 30px;
+  padding: 0 13px;
   border-radius: 6px;
-  border: 1px solid #ffffff;
-  background: #ffffff;
-  color: #07090d;
+  border: 1px solid var(--nh-cta, #ffffff);
+  background: var(--nh-cta, #ffffff);
+  color: var(--nh-floor, #090b0e);
   font-family: inherit;
   font-size: 11.5px;
   font-weight: 700;
@@ -1375,7 +1340,7 @@ onUnmounted(() => {
 }
 
 .nh-primary-btn:hover:not(:disabled) {
-  background: #e2e8f0;
+  background: var(--nh-cta-hover, #e2e8f0);
   transform: translate3d(0, -1px, 0);
 }
 
@@ -1383,22 +1348,22 @@ onUnmounted(() => {
 .nh-primary-btn:disabled { opacity: 0.55; cursor: default; }
 
 .nh-mini-btn {
-  height: 26px;
-  padding: 0 9px;
+  height: 28px;
+  padding: 0 10px;
   border-radius: 6px;
-  background: #161c28;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  color: #cbd5e1;
+  background: var(--nh-control, #151a24);
+  border: 1px solid var(--nh-border-default, rgba(255, 255, 255, 0.1));
+  color: var(--nh-text-secondary, #cbd5e1);
   font-family: inherit;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   cursor: pointer;
   transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.1s ease;
 }
 
 .nh-mini-btn:hover {
-  background: #1e2636;
-  border-color: rgba(255, 255, 255, 0.28);
+  background: var(--nh-hover-strong, #1e2636);
+  border-color: var(--nh-border-hover, rgba(255, 255, 255, 0.24));
   color: #ffffff;
   transform: translate3d(0, -1px, 0);
 }
@@ -1413,7 +1378,7 @@ onUnmounted(() => {
 .nh-field {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 
 .nh-field-head {
@@ -1427,17 +1392,17 @@ onUnmounted(() => {
   font-size: 9.5px;
   font-weight: 700;
   letter-spacing: 0.11em;
-  color: #8292a8;
+  color: var(--nh-text-label, #8292a8);
   text-transform: uppercase;
 }
 
 .nh-hint {
   font-size: 10.5px;
-  color: #64748b;
+  color: var(--nh-text-kicker, #64748b);
 }
 
 .nh-hint.is-warn-hint {
-  color: #fbbf24;
+  color: var(--nh-amber, #f59e0b);
   font-weight: 600;
 }
 
@@ -1451,8 +1416,8 @@ onUnmounted(() => {
 .nh-seg {
   position: relative;
   display: grid;
-  background: #0b0e14;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--nh-well-deep, #0b0e14);
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
   border-radius: 8px;
   padding: 3px;
 }
@@ -1468,9 +1433,9 @@ onUnmounted(() => {
   bottom: 3px;
   left: 3px;
   border-radius: 6px;
-  background: #ffffff;
+  background: var(--nh-cta, #ffffff);
   pointer-events: none;
-  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 0.22s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .nh-pill-2 { width: calc((100% - 6px) / 2); }
@@ -1481,14 +1446,14 @@ onUnmounted(() => {
 .nh-seg-btn {
   position: relative;
   z-index: 1;
-  height: 27px;
-  padding: 0 4px;
+  height: 29px;
+  padding: 0 5px;
   border: none;
   border-radius: 6px;
   background: transparent;
-  color: #94a3b8;
+  color: var(--nh-text-muted, #94a3b8);
   font-family: inherit;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -1499,22 +1464,22 @@ onUnmounted(() => {
 
 .nh-seg-btn:hover { color: #ffffff; }
 .nh-seg-btn:active { transform: scale(0.97); }
-.nh-seg-btn.is-active { color: #07090d; font-weight: 700; }
+.nh-seg-btn.is-active { color: var(--nh-floor, #090b0e); font-weight: 700; }
 
 /* Pills (Monitor / Hz) */
 .nh-pill-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 6px;
 }
 
 .nh-pill {
-  height: 26px;
-  padding: 0 9px;
+  height: 28px;
+  padding: 0 10px;
   border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: #0b0e14;
-  color: #cbd5e1;
+  border: 1px solid var(--nh-border-default, rgba(255, 255, 255, 0.1));
+  background: var(--nh-well-deep, #0b0e14);
+  color: var(--nh-text-secondary, #cbd5e1);
   font-family: inherit;
   font-size: 11px;
   font-weight: 600;
@@ -1523,20 +1488,20 @@ onUnmounted(() => {
 }
 
 .nh-pill:hover {
-  border-color: rgba(255, 255, 255, 0.32);
+  border-color: var(--nh-border-hover, rgba(255, 255, 255, 0.24));
   color: #ffffff;
 }
 
 .nh-pill:active { transform: scale(0.96); }
 
 .nh-pill.is-active {
-  background: #ffffff;
-  border-color: #ffffff;
-  color: #07090d;
+  background: var(--nh-cta, #ffffff);
+  border-color: var(--nh-cta, #ffffff);
+  color: var(--nh-floor, #090b0e);
   font-weight: 700;
 }
 
-/* Custom Dark Dropdown (no native select) */
+/* Custom Dark Dropdown (zero native select) */
 .nh-dropdown-wrap {
   position: relative;
   width: 100%;
@@ -1544,12 +1509,12 @@ onUnmounted(() => {
 
 .nh-dropdown-trigger {
   width: 100%;
-  height: 32px;
-  padding: 0 10px;
+  height: 34px;
+  padding: 0 11px;
   border-radius: 7px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: #0b0e14;
-  color: #f4f6f8;
+  border: 1px solid var(--nh-border-default, rgba(255, 255, 255, 0.1));
+  background: var(--nh-well-deep, #0b0e14);
+  color: var(--nh-text-primary, #f4f6f8);
   font-family: inherit;
   font-size: 12px;
   font-weight: 600;
@@ -1562,18 +1527,18 @@ onUnmounted(() => {
 
 .nh-dropdown-trigger:hover,
 .nh-dropdown-trigger.is-open {
-  border-color: rgba(255, 255, 255, 0.38);
+  border-color: rgba(255, 255, 255, 0.36);
 }
 
 .nh-caret {
   display: inline-block;
-  color: #94a3b8;
-  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), color 0.14s ease;
+  color: var(--nh-text-muted, #94a3b8);
+  transition: transform 0.16s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1)), color 0.14s ease;
 }
 
 .nh-caret.is-open {
   transform: rotate(180deg);
-  color: #e11d48;
+  color: var(--nh-crimson, #e11d48);
 }
 
 .nh-dropdown-menu {
@@ -1581,13 +1546,13 @@ onUnmounted(() => {
   top: calc(100% + 4px);
   left: 0;
   right: 0;
-  max-height: 196px;
+  max-height: 210px;
   overflow-y: auto;
   z-index: 20;
   padding: 4px;
   border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: #0d1118;
+  border: 1px solid var(--nh-border-strong, rgba(255, 255, 255, 0.14));
+  background: var(--nh-modal, #0d1016);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1601,12 +1566,12 @@ onUnmounted(() => {
 
 .nh-dropdown-opt {
   width: 100%;
-  height: 28px;
+  height: 29px;
   padding: 0 9px;
   border: none;
   border-radius: 5px;
   background: transparent;
-  color: #cbd5e1;
+  color: var(--nh-text-secondary, #cbd5e1);
   font-family: inherit;
   font-size: 11.5px;
   font-weight: 600;
@@ -1621,13 +1586,13 @@ onUnmounted(() => {
 }
 
 .nh-dropdown-opt.is-active {
-  background: #ffffff;
-  color: #07090d;
+  background: var(--nh-cta, #ffffff);
+  color: var(--nh-floor, #090b0e);
   font-weight: 700;
 }
 
 .nh-drop-fade-enter-active {
-  transition: opacity 0.14s cubic-bezier(0.22, 1, 0.36, 1), transform 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 0.14s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1)), transform 0.14s var(--nh-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .nh-drop-fade-leave-active {
@@ -1642,12 +1607,12 @@ onUnmounted(() => {
 
 /* Switches */
 .nh-compact-switch-btn {
-  height: 32px;
+  height: 34px;
   padding: 0 10px;
   border-radius: 7px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: #0b0e14;
-  color: #cbd5e1;
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
+  background: var(--nh-well-deep, #0b0e14);
+  color: var(--nh-text-secondary, #cbd5e1);
   font-family: inherit;
   font-size: 11.5px;
   font-weight: 600;
@@ -1659,8 +1624,12 @@ onUnmounted(() => {
   transition: border-color 0.15s ease, color 0.15s ease;
 }
 
+.nh-compact-switch-btn:hover {
+  border-color: var(--nh-border-hover, rgba(255, 255, 255, 0.24));
+}
+
 .nh-compact-switch-btn.is-on {
-  border-color: rgba(16, 185, 129, 0.4);
+  border-color: rgba(16, 185, 129, 0.42);
   color: #ffffff;
 }
 
@@ -1670,11 +1639,11 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 10px;
+  padding: 10px 12px;
   border-radius: 8px;
-  background: #141923;
-  border: 1px solid rgba(255, 255, 255, 0.07);
-  color: #f4f6f8;
+  background: var(--nh-elevated, #141821);
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
+  color: var(--nh-text-primary, #f4f6f8);
   font-family: inherit;
   text-align: left;
   cursor: pointer;
@@ -1682,7 +1651,8 @@ onUnmounted(() => {
 }
 
 .nh-toggle-row:hover {
-  background: #19202e;
+  background: var(--nh-hover, #1a2130);
+  border-color: var(--nh-border-strong, rgba(255, 255, 255, 0.14));
   transform: translate3d(0, -1px, 0);
 }
 
@@ -1692,80 +1662,49 @@ onUnmounted(() => {
 .nh-toggle-copy {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
   min-width: 0;
 }
 
-.nh-toggle-copy strong { font-size: 12px; font-weight: 700; color: #f4f6f8; }
-.nh-toggle-copy span { font-size: 10.5px; color: #8292a8; }
+.nh-toggle-copy strong { font-size: 12px; font-weight: 700; color: var(--nh-text-primary, #f4f6f8); }
+.nh-toggle-copy span { font-size: 10.5px; color: var(--nh-text-label, #8292a8); }
 
 .nh-switches-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: 10px;
+  margin-top: auto;
 }
 
-.nh-sw {
-  width: 34px;
-  height: 18px;
-  border-radius: 999px;
-  background: #283244;
-  position: relative;
-  flex-shrink: 0;
-  transition: background-color 0.18s ease;
-}
-
-.nh-sw.is-on { background: #10b981; }
-
-.nh-sw-thumb {
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 14px;
-  height: 14px;
-  border-radius: 999px;
-  background: #ffffff;
-  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.nh-sw.is-on .nh-sw-thumb { transform: translate3d(16px, 0, 0); }
-
-/* Slider */
+/* Slider Box */
 .nh-slider-box {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 8px 10px;
+  gap: 8px;
+  padding: 10px 12px;
   border-radius: 8px;
-  background: #141923;
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: var(--nh-elevated, #141821);
+  border: 1px solid var(--nh-border, rgba(255, 255, 255, 0.08));
 }
 
 .nh-val {
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 700;
   color: #ffffff;
 }
 
-.nh-range {
-  width: 100%;
-  accent-color: #e11d48;
-  cursor: pointer;
-  margin: 0;
-}
-
-/* Vulkan Notice Banner */
+/* Notice Banners */
 .nh-vulkan-banner {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 8px 10px;
-  border-radius: 7px;
+  padding: 9px 11px;
+  border-radius: 8px;
   background: rgba(245, 158, 11, 0.1);
   border: 1px solid rgba(245, 158, 11, 0.32);
   color: #fde68a;
   font-size: 11px;
-  line-height: 1.4;
+  line-height: 1.42;
 }
 
 .nh-vulkan-banner strong {
@@ -1777,13 +1716,13 @@ onUnmounted(() => {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 8px 10px;
-  border-radius: 7px;
+  padding: 9px 11px;
+  border-radius: 8px;
   background: rgba(225, 29, 72, 0.12);
   border: 1px solid rgba(225, 29, 72, 0.38);
   color: #fecdd3;
   font-size: 11px;
-  line-height: 1.4;
+  line-height: 1.42;
 }
 
 .nh-restart-banner strong {
@@ -1795,7 +1734,7 @@ onUnmounted(() => {
   width: 6px;
   height: 6px;
   border-radius: 999px;
-  background: #e11d48;
+  background: var(--nh-crimson, #e11d48);
   margin-top: 5px;
   flex-shrink: 0;
 }
@@ -1804,7 +1743,7 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: #f4f6f8;
+  color: var(--nh-text-primary, #f4f6f8);
 }
 
 .nh-fps-badge.is-good { color: #34d399; }
@@ -1836,7 +1775,7 @@ onUnmounted(() => {
   width: 6px;
   height: 6px;
   border-radius: 999px;
-  background: #f59e0b;
+  background: var(--nh-amber, #f59e0b);
   margin-top: 5px;
   flex-shrink: 0;
 }
